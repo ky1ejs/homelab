@@ -20,7 +20,7 @@ func testEnv(over map[string]string) func(string) string {
 		"MAC_DIAG_SNAPSHOT":     "/var/db/mac-diag/snapshot.json",
 		"MAC_DIAG_QUEUE":        "/var/db/mac-diag/queue",
 		"MAC_DIAG_STATE_DIR":    "/var/db/mac-diag-mcp",
-		"MAC_DIAG_HOSTNAME":     "mac-diag",
+		"MAC_DIAG_HOSTNAME":     "mac-studio-diag",
 		"MAC_DIAG_CONFIG":       "/var/db/mac-diag/settings",
 	}
 	for k, v := range over {
@@ -42,7 +42,7 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.oauthIssuer != "https://auth.example.com" || len(c.oauthSubjects) != 1 || c.hostname != "mac-diag" {
+	if c.oauthIssuer != "https://auth.example.com" || len(c.oauthSubjects) != 1 || c.hostname != "mac-studio-diag" {
 		t.Fatalf("config = %+v", c)
 	}
 }
@@ -73,9 +73,9 @@ func TestLoadConfigFailsClosed(t *testing.T) {
 // this node's own connector URL.
 func TestLoadConfigResource(t *testing.T) {
 	for _, r := range []string{
-		"http://mac-diag.example.ts.net/mcp",
-		"https://mac-diag.example.ts.net/",
-		"https://mac-diag.example.ts.net/mcp/x",
+		"http://mac-studio-diag.example.ts.net/mcp",
+		"https://mac-studio-diag.example.ts.net/",
+		"https://mac-studio-diag.example.ts.net/mcp/x",
 		"https://gmail-mcp.example.ts.net/mcp",
 		"https://mac-diagx.example.ts.net/mcp",
 	} {
@@ -155,20 +155,20 @@ func TestOwnedByRoot(t *testing.T) {
 }
 
 func TestCheckNode(t *testing.T) {
-	tags := views.SliceOf([]string{"tag:mac-diag"})
+	tags := views.SliceOf([]string{"tag:mac-studio-diag"})
 	other := views.SliceOf([]string{"tag:mac-studio"})
 	for _, c := range []struct {
 		name string
 		self *ipnstate.PeerStatus
 		ok   bool
 	}{
-		{"right", &ipnstate.PeerStatus{DNSName: "mac-diag.tail0.ts.net.", Tags: &tags}, true},
+		{"right", &ipnstate.PeerStatus{DNSName: "mac-studio-diag.tail0.ts.net.", Tags: &tags}, true},
 		{"renamed", &ipnstate.PeerStatus{DNSName: "mac-diag-1.tail0.ts.net.", Tags: &tags}, false},
-		{"other tag", &ipnstate.PeerStatus{DNSName: "mac-diag.tail0.ts.net.", Tags: &other}, false},
-		{"untagged", &ipnstate.PeerStatus{DNSName: "mac-diag.tail0.ts.net."}, false},
+		{"other tag", &ipnstate.PeerStatus{DNSName: "mac-studio-diag.tail0.ts.net.", Tags: &other}, false},
+		{"untagged", &ipnstate.PeerStatus{DNSName: "mac-studio-diag.tail0.ts.net."}, false},
 		{"no self", nil, false},
 	} {
-		name, err := checkNode(&ipnstate.Status{Self: c.self}, "mac-diag")
+		name, err := checkNode(&ipnstate.Status{Self: c.self}, "mac-studio-diag")
 		if (err == nil) != c.ok {
 			t.Errorf("%s: %q %v", c.name, name, err)
 		}
@@ -216,7 +216,7 @@ func TestRateLog(t *testing.T) {
 func TestRunLoginRejectsNonKey(t *testing.T) {
 	var out strings.Builder
 	for _, in := range []string{"", "hunter2\n", "tskey-api-abcdefgh12345\n", "tskey-auth-x\n", "tskey-auth-abcdefgh12345 rm -rf\n"} {
-		if err := runLogin(t.TempDir(), "mac-diag", strings.NewReader(in), &out); err == nil {
+		if err := runLogin(t.TempDir(), "mac-studio-diag", strings.NewReader(in), &out); err == nil {
 			t.Errorf("login accepted %q", in)
 		}
 	}

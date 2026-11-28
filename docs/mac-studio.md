@@ -200,7 +200,7 @@ Left out, on purpose:
      // The ad hoc builds server (Ad hoc builds). Not in the Funnel nodeAttrs.
      "tag:builds": ["autogroup:admin"],
      // The diagnostics connector (Diagnostics connector). Funnel, no grant.
-     "tag:mac-diag": ["autogroup:admin"]
+     "tag:mac-studio-diag": ["autogroup:admin"]
    },
    "grants": [
      // Your devices reach everything, as under allow-all. The Funnel tags,
@@ -239,7 +239,7 @@ Left out, on purpose:
      { "src": "tag:vault-mcp", "deny": ["tag:builds:443"] },
      { "src": "tag:gmail-mcp", "deny": ["tag:builds:443"] },
      // The diagnostics connector reaches nothing.
-     { "src": "tag:mac-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
+     { "src": "tag:mac-studio-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
    ],
    "sshTests": [
      { "src": "<your login>", "srcPostureAttrs": { "node:os": "macos" }, "dst": ["tag:mac-studio"], "check": ["kylejs"], "deny": ["root"] },
@@ -2735,24 +2735,24 @@ public; and it never merges. Its instructions say it never pushes to
   following a symlink and only if it is a regular file.
 - **Why Funnel.** claude.ai calls a custom connector from Anthropic's
   servers, which are not on the tailnet, so a tailnet-only address cannot
-  work. The node is its own, `mac-diag`, tagged `tag:mac-diag`, which the
-  policy below grants nothing: it reaches no device on the tailnet, and
-  Funnel publishes its port 443 and nothing else. It is a node inside the
-  server's process (`tsnet`), not the mac studio's `tailscaled`, so the
-  mac studio's own node is not on Funnel.
+  work. The node is its own, `mac-studio-diag`, tagged
+  `tag:mac-studio-diag`, which the policy below grants nothing: it reaches
+  no device on the tailnet, and Funnel publishes its port 443 and nothing
+  else. It is a node inside the server's process (`tsnet`), not the mac
+  studio's `tailscaled`, so the mac studio's own node is not on Funnel.
 - **Why a user of its own.** The server faces the internet. As `worker`,
   any agent session could read its tailnet key or stop it; as `nobody`,
   Beszel's agent could. `_macdiag` (uid 471, hidden, no shell) owns the
   node's state, `/var/db/mac-diag-mcp`, and reads the snapshot through its
   group. `mac-diag login` clears that state before it joins, and the server
-  checks that the node is named `mac-diag` and tagged `tag:mac-diag`: a
-  node joined with a key for another tag, or as a person, logs out again,
-  and the server refuses to start on one.
+  checks that the node is named `mac-studio-diag` and tagged
+  `tag:mac-studio-diag`: a node joined with a key for another tag, or as a
+  person, logs out again, and the server refuses to start on one.
 - **What the public repo holds.** The connector URL, whose tailnet name is
   already in `mac/builds/settings.nix`, and claude.ai's client id. The
   WorkOS domain and user id are in `/var/db/mac-diag/settings`, root's and
-  readable by `_macdiag`, which `sudo mac-diag login` writes. The tailnet auth key is used once and never
-  stored.
+  readable by `_macdiag`, which `sudo mac-diag login` writes. The tailnet
+  auth key is used once and never stored.
 
 ### Setting it up
 
@@ -2776,42 +2776,42 @@ All remote. In this order:
    ```jsonc
    "tagOwners": {
      // keep the existing entries
-     "tag:mac-diag": ["autogroup:admin"]
+     "tag:mac-studio-diag": ["autogroup:admin"]
    },
    "nodeAttrs": [
      // keep the existing Funnel entries for tag:vault-mcp and tag:gmail-mcp
-     { "target": ["tag:mac-diag"], "attr": ["funnel"] }
+     { "target": ["tag:mac-studio-diag"], "attr": ["funnel"] }
    ],
    "tests": [
      // keep the existing tests; the diagnostics node reaches nothing
-     { "src": "tag:mac-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
+     { "src": "tag:mac-studio-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
    ]
    ```
 
-   The `grants` need no change: `tag:mac-diag` is in none.
+   The `grants` need no change: `tag:mac-studio-diag` is in none.
 
 3. **An auth key.** Settings, Keys, Generate auth key: tagged
-   `tag:mac-diag`, not reusable, not ephemeral, expiring in a day.
+   `tag:mac-studio-diag`, not reusable, not ephemeral, expiring in a day.
 
 4. **WorkOS.** In Connect, Configuration, add
-   `https://mac-diag.tail3df177.ts.net/mcp` as another Resource Indicator.
-   Leave the vault's as the default. Note the AuthKit domain and your
-   `user_...` id, as for `gmail-mcp`.
+   `https://mac-studio-diag.tail3df177.ts.net/mcp` as another Resource
+   Indicator. Leave the vault's as the default. Note the AuthKit domain and
+   your `user_...` id, as for `gmail-mcp`.
 
 5. **Log in on the mac studio.** This asks for the AuthKit domain, the user
    id and the auth key, writes the first two to
-   `/var/db/mac-diag/settings`, joins the tailnet as `mac-diag` and starts
-   the server. Run it again to change the settings; Enter at the key keeps
-   the node:
+   `/var/db/mac-diag/settings`, joins the tailnet as `mac-studio-diag` and
+   starts the server. Run it again to change the settings; Enter at the key
+   keeps the node:
 
    ```sh
    ssh -t ms sudo mac-diag login
    ```
 
-   If it says an old `mac-diag` node holds the name, remove that node in
-   the admin console and run it again with a new key: the certificate is
-   for the name. If it says the node is not `tag:mac-diag`, make the key
-   for that tag.
+   If it says an old `mac-studio-diag` node holds the name, remove that node
+   in the admin console and run it again with a new key: the certificate is
+   for the name. If it says the node is not `tag:mac-studio-diag`, make the
+   key for that tag.
 
 6. **Connect it.** In claude.ai, Settings, Connectors, Add custom
    connector, with the URL from step 4. Sign in as the owner when WorkOS
