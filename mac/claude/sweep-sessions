@@ -157,7 +157,9 @@
 # Nothing is dropped when git cannot list a checkout's worktrees, or the
 # script gives names of another form. A checkout outside those places is not
 # seen, so its database goes unless it is in use; sessions work in them. Each
-# drop is logged.
+# drop is logged. As with Colima's prune below, a Docker that does not answer
+# `docker info` in 20 seconds is left alone, and each Docker call is stopped
+# after 2 minutes; the first call stopped ends the drop for that run.
 #
 # Xcode's own DerivedData folder, ~/Library/Developer/Xcode/DerivedData, gets
 # a folder per project path from any build without -derivedDataPath, and
@@ -222,6 +224,9 @@ docker_cache_hours=$((7 * 24))
 docker_info_wait_seconds="${SWEEP_DOCKER_INFO_WAIT_SECONDS:-20}"
 docker_prune_wait_seconds=300
 fstrim_wait_seconds=900
+# Each Docker call of the drop of Cut's databases, for the same reason. The
+# tests set SWEEP_CUT_WAIT_SECONDS to try the limit quickly.
+cut_wait_seconds="${SWEEP_CUT_WAIT_SECONDS:-120}"
 # Pull request heads count only while ./sync-repos keeps them fresh: one
 # can be stale after a force-push until the next fetch.
 sync_fresh_minutes=15
@@ -783,9 +788,28 @@ cut_redis_prefix() {
   hex8 "${h%:}"
 }
 
+# Runs docker with arguments $@, stopped after $cut_wait_seconds, and prints
+# what it wrote to stdout, which run_for throws away. Returns 124 when
+# stopped.
+cut_docker() {
+  local out rc=0
+  out="$(mktemp "$state_dir/cut-docker.XXXXXX")" || return 1
+  # shellcheck disable=SC2016 # expanded by the inner bash.
+  run_for "$cut_wait_seconds" bash -c 'exec >"$1"; shift; exec docker "$@"' cut-docker "$out" "$@" || rc=$?
+  cat "$out"
+  rm -f "$out"
+  return "$rc"
+}
+
+# Reported when a Docker call of the drop had to be stopped: the rest of the
+# drop is skipped, rather than waiting out the limit on every call.
+cut_stuck() {
+  fail "Cut: Docker did not answer in $cut_wait_seconds seconds, so the sweep stopped dropping Cut's databases and Redis keys"
+}
+
 # The running container of Cut's service $1 (postgres or redis), if any.
 cut_container() {
-  docker ps -q --filter "label=com.docker.compose.project=$cut_project" \
+  cut_docker ps -q --filter "label=com.docker.compose.project=$cut_project" \
     --filter "label=com.docker.compose.service=$1" 2>/dev/null | head -n 1
 }
 
@@ -850,22 +874,22 @@ sweep_cut_services() {
   local derive="$code/cut/scripts/lib/derive-resources.sh" pg redis n db tp rp line
   local dbs="" found="" paths names own hash live_db=" " live_test=" " live_redis=" " conns deleted
   [ -f "$derive" ] && [ ! -L "$derive" ] || return 0
-  if ! docker info >/dev/null 2>&1; then
-    log "left Cut's databases alone: Docker is not answering"
+  if ! run_for "$docker_info_wait_seconds" docker info; then
+    log "left Cut's databases alone: Docker did not answer in $docker_info_wait_seconds seconds"
     return 0
   fi
   pg="$(cut_container postgres)"
   redis="$(cut_container redis)"
   if [ -n "$pg" ]; then
-    dbs="$(docker exec "$pg" psql -U postgres -tAc \
-      "SELECT datname FROM pg_database WHERE datname ~ '$cut_db_regex'" 2>/dev/null)" || {
+    dbs="$(cut_docker exec "$pg" psql -U postgres -tAc \
+      "SELECT datname FROM pg_database WHERE datname ~ '$cut_db_regex'")" || {
       fail "Cut: could not list Postgres's databases"
       return
     }
   fi
   if [ -n "$redis" ]; then
     for n in $cut_redis_dbs; do
-      line="$(docker exec "$redis" redis-cli -n "$n" eval "$cut_redis_prefixes" 0 2>/dev/null)" || {
+      line="$(cut_docker exec "$redis" redis-cli -n "$n" eval "$cut_redis_prefixes" 0)" || {
         fail "Cut: could not list the keys in Redis database $n"
         return
       }
@@ -925,8 +949,11 @@ sweep_cut_services() {
       case "$live_test" in *" $tp "*) continue ;; esac
       hash="${tp#tests_}"
     fi
-    conns="$(docker exec "$pg" psql -U postgres -tAc \
-      "SELECT count(*) FROM pg_stat_activity WHERE datname = '$db'" 2>/dev/null)" || conns=""
+    conns="$(cut_docker exec "$pg" psql -U postgres -tAc \
+      "SELECT count(*) FROM pg_stat_activity WHERE datname = '$db'")" || {
+      [ $? = 124 ] && { cut_stuck; return; }
+      conns=""
+    }
     # A database kept here keeps its checkout's Redis keys too: whatever
     # still uses the one may use the other.
     case "$conns" in
@@ -942,8 +969,11 @@ sweep_cut_services() {
         continue
         ;;
     esac
-    if docker exec "$pg" dropdb -U postgres --if-exists "$db" >/dev/null 2>&1; then
+    if cut_docker exec "$pg" dropdb -U postgres --if-exists "$db" >/dev/null; then
       log "dropped Cut database $db: no checkout has it"
+    elif [ $? = 124 ]; then
+      cut_stuck
+      return
     else
       fail "Cut: could not drop database $db"
     fi
@@ -953,7 +983,10 @@ sweep_cut_services() {
     [ -n "$rp" ] || continue
     cut_redis_prefix "$rp" || continue
     case "$live_redis" in *" $rp "*) continue ;; esac
-    deleted="$(docker exec "$redis" redis-cli -n "$n" eval "$cut_redis_unlink" 0 "${rp}*" 2>/dev/null)" || deleted=""
+    deleted="$(cut_docker exec "$redis" redis-cli -n "$n" eval "$cut_redis_unlink" 0 "${rp}*")" || {
+      [ $? = 124 ] && { cut_stuck; return; }
+      deleted=""
+    }
     case "$deleted" in
       '' | *[!0-9]*) fail "Cut: could not delete the keys under $rp in Redis database $n" ;;
       *) log "deleted $deleted Cut Redis keys under $rp in database $n: no checkout has them" ;;

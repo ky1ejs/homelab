@@ -476,7 +476,8 @@ case "$1" in
       pg1:psql) q="${!#}"
         case "$q" in
           "SELECT datname"*) cat "$d/dbs" ;;
-          *count*) db="$(printf %s "$q" | sed "s/.*datname = '"'"'\(.*\)'"'"'/\1/")"
+          *count*) [ -e "$d/hang" ] && exec '"$real_sleep"' 30
+            db="$(printf %s "$q" | sed "s/.*datname = '"'"'\(.*\)'"'"'/\1/")"
             cat "$d/conns-$db" 2>/dev/null || echo 0 ;;
           *) exit 1 ;;
         esac ;;
@@ -553,6 +554,17 @@ sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a Redis listing held an error"
 cut_failures | grep -q "gave 'ERR unknown command', not a key prefix" || fail "sweep: no failure for the error in the Redis listing"
 mv "$dk/redis.kept" "$dk/redis-$n_gone"
+
+# A Docker call that hangs is stopped, and the drop ends there: nothing
+# dropped, and a failure.
+touch "$dk/hang"
+started=$SECONDS
+SWEEP_CUT_WAIT_SECONDS=2 sweep3
+[ $((SECONDS - started)) -lt 25 ] || fail "sweep: waited $((SECONDS - started)) seconds on a Docker call that hangs"
+[ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a connection count hung"
+cut_failures | grep -q "did not answer in 2 seconds, so the sweep stopped dropping" \
+  || fail "sweep: no failure for the Docker call that hung"
+rm "$dk/hang"
 echo "ok   sweep drops only the Cut databases and Redis keys no checkout has"
 
 # --- the heartbeat's pings ---------------------------------------------------------

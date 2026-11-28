@@ -1114,7 +1114,10 @@ bootstrapped with. A database with a connection open stays, and so do its
 Redis keys. Nothing is dropped when git cannot list a checkout's worktrees
 or the script gives names of another form; the heartbeat reports that as a
 sweep failure. A checkout anywhere else is not seen, so its database goes
-unless it is in use. Each drop is a line in the sweep's log.
+unless it is in use. Each drop is a line in the sweep's log. As for Colima's
+trim below, the sweep leaves Docker alone when it does not answer `docker
+info` in 20 seconds, and stops each Docker call after 2 minutes. The first
+call stopped ends the drop for that sweep and is a sweep failure.
 
 **Periphery's cache is capped.** Periphery keeps a DerivedData folder per
 project path and Xcode version in
