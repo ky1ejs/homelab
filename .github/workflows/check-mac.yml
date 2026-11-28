@@ -24,10 +24,11 @@ on:
       - '.github/workflows/check-mac.yml'
   workflow_dispatch:
 
-# A newer push to a pull request stops the run it replaces. Runs on main
-# all finish, so each merge keeps its own result.
+# A newer push to a pull request stops the run it replaces. Every other
+# run gets a group of its own, so each merge to main keeps its own result:
+# a shared group would cancel a queued run when a newer one queued.
 concurrency:
-  group: check-mac-${{ github.ref }}
+  group: check-mac-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -48,13 +49,17 @@ jobs:
       # Nix's own cache of fetched flake inputs: the two nixpkgs tarballs,
       # unpacked, take about 30 seconds to fetch. Keyed on the lock file, so
       # a lock change fetches afresh. The evaluation cache stays out, so
-      # every run evaluates the config again. This job saves it; the other
-      # Nix jobs only restore it.
+      # every run evaluates the config again, and so does Nix's record of
+      # what cache.nixos.org holds. The paths list ~/.cache/nix's entries
+      # (/*): a bare ~/.cache/nix is archived whole and the exclusions match
+      # nothing. This job saves it; the other Nix jobs only restore it, with
+      # the same paths, or their restore misses.
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cache/nix
+            ~/.cache/nix/*
             !~/.cache/nix/eval-cache-*
+            !~/.cache/nix/binary-cache-*
           key: nix-fetch-${{ hashFiles('mac/flake.lock') }}
 
       # Before the eval: without --no-update-lock-file, `nix eval` on a local
@@ -132,8 +137,9 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cache/nix
+            ~/.cache/nix/*
             !~/.cache/nix/eval-cache-*
+            !~/.cache/nix/binary-cache-*
           key: nix-fetch-${{ hashFiles('mac/flake.lock') }}
 
       # Go's module and build caches. Compiling tailscale.com three times
@@ -178,8 +184,9 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cache/nix
+            ~/.cache/nix/*
             !~/.cache/nix/eval-cache-*
+            !~/.cache/nix/binary-cache-*
           key: nix-fetch-${{ hashFiles('mac/flake.lock') }}
 
       # The same server through Nix, which checks package.nix's vendorHash:
