@@ -129,6 +129,28 @@ header comments carry the rationale, not just the mechanics:
   the date it was read; update both together. It never stores command lines
   or transcript text, so a change that reads more needs a reason in its
   header. Run its tests with `python3 -m unittest discover -s mac/usage`
+- `mac/diag-mcp/` — the diagnostics connector: `mac-diag`, root collectors
+  (`run` every 5 minutes, `run-disk` for the slow disk scan) that write one
+  JSON snapshot under a lock, and a Go MCP server, run as `_macdiag`, that
+  reads it and serves fixed tools behind WorkOS sign-in through Funnel. The
+  server runs no command and takes no path; a new question is a new field in
+  the snapshot and a tool or key that serves it, never a tool that runs
+  something. The collector reuses `mac/usage`'s samples rather than copying
+  them, and its Cut database patterns copy `mac/claude/sweep-sessions`'s.
+  `diskscan.py`, which it loads as a module, is the disk scan, and
+  `ROUTINE.md` the standing instructions for the scheduled agent that turns
+  the figures into a PR here. The scan's categories and ROUTINE.md's table
+  are one list, and its tests fail when a category has no row. It names only
+  folders whose names are not session or branch names, so a new category
+  that lists children needs that check. Its `WORKTREE_REPOS` copies
+  `mac/claude/default.nix`'s `repos` (a test compares them). Names in the
+  snapshot pass a name filter. Root never follows a symlink into, or walks a
+  folder in, what `_macdiag` or `worker` own. `oauth.go` is
+  `gmail-mcp/oauth.go`'s, so a fix to one is a fix to both. `default.nix`
+  fills every `"@name@"` placeholder in `mac-diag`, and a test checks the
+  two lists match. Run its tests with
+  `python3 -m unittest discover -s mac/diag-mcp`, and the server's with
+  `go test -race ./...` from `mac/diag-mcp` under Go 1.27
 - `mac/app-store/` — `app-store`, which signs and ships the sessions' apps
   with an App Store Connect key in worker's home. The key and its IDs never
   go in this repo, which is public; the script holds only their path. Its

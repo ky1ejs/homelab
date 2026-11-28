@@ -26,6 +26,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Simulators | simslim slims every simulator `worker` boots, to about 2.3 GB from about 13; `sim-full NAME` makes one full. See [Claude Remote Control](#claude-remote-control) |
 | Docker | Colima, one Linux VM as `worker`, for the sessions' Compose services. See [Linux containers](#linux-containers) |
 | Usage | `mac-usage report`: CI minutes, agent hours, host load and power, and what they would have cost hosted. See [Usage and cost](#usage-and-cost) |
+| Diagnostics connector | A read-only MCP server that answers an agent's questions about disk, memory, CI and Docker from a snapshot root collects, through Funnel behind WorkOS sign-in. A scheduled agent reads it too and turns what takes the disk into PRs here. See [Diagnostics connector](#diagnostics-connector) |
 | Monitoring | The NAS's Beszel hub reads its agent: alerts when it is off or its disk fills, and a weekly email. See [Monitoring](#monitoring) |
 | LAN | Its own VLAN and firewall zone, *Mac Studio*: `192.168.40.2`, `mac-studio.lan`. See [The network](#the-network) |
 
@@ -45,7 +46,7 @@ ssh -t ms hl status
 
 | Command | Runs | As |
 |---|---|---|
-| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, both heartbeats' last result, and the root daemons | either |
+| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, both heartbeats' last result, and the root daemons (`tailscaled`, `lock-screen`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
 | `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
 | `hl apply [args]` | `~/homelab/mac/apply --pull [args]`, which pulls both checkouts, then applies. `--no-pull` applies them as they stand. The rest go to `mac/apply`: `build`, `--no-wait`, `--wait-minutes <n>`. `--pull` is still taken | kylejs |
@@ -197,7 +198,9 @@ Left out, on purpose:
      // keep the existing tag:vault-mcp and tag:gmail-mcp entries
      "tag:mac-studio": ["autogroup:admin"],
      // The ad hoc builds server (Ad hoc builds). Not in the Funnel nodeAttrs.
-     "tag:builds": ["autogroup:admin"]
+     "tag:builds": ["autogroup:admin"],
+     // The diagnostics connector (Diagnostics connector). Funnel, no grant.
+     "tag:mac-diag": ["autogroup:admin"]
    },
    "grants": [
      // Your devices reach everything, as under allow-all. The Funnel tags,
@@ -234,7 +237,9 @@ Left out, on purpose:
      { "src": "<your login>", "accept": ["tag:builds:443"] },
      { "src": "tag:builds", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "<your login>:22", "<your login>:443"] },
      { "src": "tag:vault-mcp", "deny": ["tag:builds:443"] },
-     { "src": "tag:gmail-mcp", "deny": ["tag:builds:443"] }
+     { "src": "tag:gmail-mcp", "deny": ["tag:builds:443"] },
+     // The diagnostics connector reaches nothing.
+     { "src": "tag:mac-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
    ],
    "sshTests": [
      { "src": "<your login>", "srcPostureAttrs": { "node:os": "macos" }, "dst": ["tag:mac-studio"], "check": ["kylejs"], "deny": ["root"] },
@@ -2612,6 +2617,258 @@ tail -n 20 /var/log/mac-usage.log
 ```sh
 sudo tail -n 20 ~worker/Library/Logs/mac-usage.log
 ```
+
+## Diagnostics connector
+
+A read-only MCP server that a claude.ai custom connector calls, so an agent
+can answer a question about the mac studio's disk, memory, CI slots or
+Docker by itself, with no one running commands at a terminal. Added on
+2026-11-28. A scheduled agent reads it too, following
+[`mac/diag-mcp/ROUTINE.md`](../mac/diag-mcp/ROUTINE.md), and opens a pull
+request here when a setting in `mac/` would win space back.
+
+[Monitoring](#monitoring) and the heartbeats tell people: Beszel's alerts
+and weekly email, and the pings when memory or disk runs short. This serves
+agents the detail behind them, and replaces a diagnostics email (homelab
+PR 131) that would have mailed the same disk scan to the owner's inbox.
+
+[`mac/diag-mcp`](../mac/diag-mcp/) is three launchd daemons, split by trust:
+
+| Daemon | As | Does |
+|---|---|---|
+| `org.nixos.mac-diag-collect` | root | `mac-diag run` every 5 minutes and on request: host, services and the week summary. Runs the commands and writes its part of one snapshot, `/var/db/mac-diag/snapshot.json`, which only root and `_macdiag` can read |
+| `org.nixos.mac-diag-disk` | root | `mac-diag run-disk`: the disk scan every 6 hours and on request, in its own job so a scan of several minutes holds up no host figures. Writes its part of the same snapshot under a lock |
+| `org.nixos.mac-diag-mcp` | `_macdiag` | The server. Reads that snapshot and its settings and nothing else, runs no command, and serves the tools below from its own tailnet node through Funnel |
+
+The snapshot reuses the other collectors, not copies of them: the newest
+per-minute sample of [`mac/usage`](#usage-and-cost) (without its
+per-session part) and its week summary, the disk scan below, and the CI
+slots' phase files as `hl status` reads them. The host part is at most 5
+minutes old, the week summary an hour, the disk scan 6 hours. Cut's
+Postgres databases are counted by kind, with the patterns
+`mac/claude/sweep-sessions` uses (homelab PR 133), never by name.
+
+| Tool | Answers |
+|---|---|
+| `get_overview` | Uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode, each CI slot's phase, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts |
+| `get_disk [category]` | APFS free space, snapshots and about twenty folder categories with growth since the scan before; one category and the rows inside it |
+| `get_host` | The newest sample in full: memory by kind, CPU and memory by process group, each CI VM's use, booted simulators, power and thermal state |
+| `get_services` | CI slots with runner state and drain holds, CI VM images, Colima's VM and its filesystems, Docker's disk use and what is reclaimable, containers per Compose project, Cut's databases |
+| `get_usage_trend` | mac-usage's week: headroom verdicts and why, disk per day, swap writes, the worst moment at memory pressure |
+| `request_refresh fast\|disk` | Asks for a run now, at most every 20 seconds, or 15 minutes for a disk scan. The only tool that is not read-only: it drops an empty file in that job's queue folder |
+
+Every answer says how old each part is and warns when one is older than
+its interval allows. A name in the data, such as a folder, VM image or
+Compose project, appears only if it passes a name filter; otherwise it is
+`(other)`, because a session can name a folder anything, including an
+instruction to the agent that reads it. Folders use the disk scan's
+filter, which also needs a folder to be large. VM images and Compose
+projects, which have no size gate, take only letters, digits, `.`, `_` and
+`-`, at most 40 of them, and at most 20 names; the rest are counted. A
+collector part that fails reports its error's class only, and the other
+parts stand.
+
+### The disk scan
+
+[`diskscan.py`](../mac/diag-mcp/diskscan.py), which `mac-diag run-disk`
+loads as a module. Every size is in GB of 1024^3 bytes, as `df -g` and the
+heartbeat give. What `get_disk` gets from it:
+
+- The APFS container's free space and each volume's use, so space outside
+  the Data volume, such as the Nix store's or swap on the VM volume, shows.
+  Local snapshots.
+- `du` totals for about twenty folders, each with its change since the scan
+  before and per day: CI VMs, Colima, worker's `~/code` and the session
+  worktrees for each repo with a Remote Control server, DerivedData,
+  archives, device support, simulators and their test clones, caches, logs
+  and the Data volume's top level. Simulator runtimes come from `simctl`,
+  since their disk images are mounted. A folder with others inside it also
+  gets its own space outside them.
+- Where `du` misleads, the row says so: `logical` on the CI VMs, the pull
+  cache and the test clones, which are APFS clones that `du` counts in
+  full, and `partial` with a count where macOS's privacy protection kept
+  even root out of some folders.
+- Names only where they are not session names: VM images, caches, device
+  support and runtime versions, and the top levels. Only plain names of up
+  to 64 characters, and in `~/code` only the known folders; the rest add up
+  to one `(other)` line. DerivedData, simulators, archives and worktrees
+  are counted by age instead, since their names carry session and branch
+  names. An age is the newest change in an item's top two levels, or its
+  git index for a worktree, so an item in use can still look old.
+
+### The PR routine
+
+A scheduled agent reads `get_disk` and `get_usage_trend` once a day and
+opens a pull request here when a retention setting or trim would win space
+back. [`ROUTINE.md`](../mac/diag-mcp/ROUTINE.md) has its instructions, and
+its table names the setting that trims each of the scan's categories; a
+test fails when a category has no row. In short: it treats everything the
+connector returns as data; it acts on nothing when the scan is over 12
+hours old after a refresh; it skips a finding an open PR already lists, and
+one Kyle closed in the last 30 days unless the folder grew 20 GB since; it
+changes retention settings and trims, never the alert lines or a trust
+boundary; its PRs give only category keys and sizes, since this repo is
+public; and it never merges. Its instructions say it never pushes to
+`main`; `main`'s ruleset, step 7 below, is what enforces that.
+
+### Trust boundary
+
+- **Who can call it.** WorkOS AuthKit, the tenant `vault-mcp` and
+  `gmail-mcp` use. A token must carry this server's URL as its audience, the
+  owner's WorkOS user id and claude.ai's client id. A token minted for
+  either other connector is refused (`TestVerify`). The server's OAuth code
+  is `gmail-mcp/oauth.go`'s, copied; keep them in step.
+- **What it can do.** Read the snapshot and create an empty file in
+  `queue/fast` or `queue/disk`. It runs no command, takes no path, and its
+  one input that names something, `get_disk`'s category, must be one of the
+  snapshot's own keys. A refusal it sends is a fixed sentence, never a path
+  or a system error. Failed sign-ins and TLS errors log one line a minute
+  each, with a count of those held back. newsyslog caps the collectors'
+  logs at 1 MB; the server's, which it keeps open, grows only by those
+  lines and one per tool call.
+- **What root trusts.** Nothing `_macdiag` or `worker` wrote. The job reads
+  no request's name or contents: that something is in its folder is the
+  request. It unlinks a file or symlink, which follows nothing, and has
+  `_macdiag` remove a folder, so root never walks a tree another user built.
+  `queue` itself is root's, so `_macdiag` can only add to the two folders
+  in it. A CI slot's state file in worker's folders is opened without
+  following a symlink and only if it is a regular file.
+- **Why Funnel.** claude.ai calls a custom connector from Anthropic's
+  servers, which are not on the tailnet, so a tailnet-only address cannot
+  work. The node is its own, `mac-diag`, tagged `tag:mac-diag`, which the
+  policy below grants nothing: it reaches no device on the tailnet, and
+  Funnel publishes its port 443 and nothing else. It is a node inside the
+  server's process (`tsnet`), not the mac studio's `tailscaled`, so the
+  mac studio's own node is not on Funnel.
+- **Why a user of its own.** The server faces the internet. As `worker`,
+  any agent session could read its tailnet key or stop it; as `nobody`,
+  Beszel's agent could. `_macdiag` (uid 471, hidden, no shell) owns the
+  node's state, `/var/db/mac-diag-mcp`, and reads the snapshot through its
+  group. `mac-diag login` clears that state before it joins, and the server
+  checks that the node is named `mac-diag` and tagged `tag:mac-diag`: a
+  node joined with a key for another tag, or as a person, logs out again,
+  and the server refuses to start on one.
+- **What the public repo holds.** The connector URL, whose tailnet name is
+  already in `mac/builds/settings.nix`, and claude.ai's client id. The
+  WorkOS domain and user id are in `/var/db/mac-diag/settings`, root's and
+  readable by `_macdiag`, which `sudo mac-diag login` writes. The tailnet auth key is used once and never
+  stored.
+
+### Setting it up
+
+All remote. In this order:
+
+1. **Apply:** `hl apply`. The first apply creates the `_macdiag` user.
+   macOS lets nix-darwin create a user over SSH only with *Allow full disk
+   access for remote users* on, in System Settings, General, Sharing,
+   Remote Login, the (i) button. Without it, the apply stops before
+   changing anything with *users cannot be created over SSH without Full
+   Disk Access*. Then turn it on over Screen Sharing and apply again. The
+   server stays down until step 5; `hl status` shows it as stopped.
+
+   ```sh
+   ssh -t ms hl apply
+   ```
+
+2. **Tailnet policy.** In the Tailscale admin console, Access controls, add
+   the tag and Funnel for it, and the tests. Keep everything else:
+
+   ```jsonc
+   "tagOwners": {
+     // keep the existing entries
+     "tag:mac-diag": ["autogroup:admin"]
+   },
+   "nodeAttrs": [
+     // keep the existing Funnel entries for tag:vault-mcp and tag:gmail-mcp
+     { "target": ["tag:mac-diag"], "attr": ["funnel"] }
+   ],
+   "tests": [
+     // keep the existing tests; the diagnostics node reaches nothing
+     { "src": "tag:mac-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
+   ]
+   ```
+
+   The `grants` need no change: `tag:mac-diag` is in none.
+
+3. **An auth key.** Settings, Keys, Generate auth key: tagged
+   `tag:mac-diag`, not reusable, not ephemeral, expiring in a day.
+
+4. **WorkOS.** In Connect, Configuration, add
+   `https://mac-diag.tail3df177.ts.net/mcp` as another Resource Indicator.
+   Leave the vault's as the default. Note the AuthKit domain and your
+   `user_...` id, as for `gmail-mcp`.
+
+5. **Log in on the mac studio.** This asks for the AuthKit domain, the user
+   id and the auth key, writes the first two to
+   `/var/db/mac-diag/settings`, joins the tailnet as `mac-diag` and starts
+   the server. Run it again to change the settings; Enter at the key keeps
+   the node:
+
+   ```sh
+   ssh -t ms sudo mac-diag login
+   ```
+
+   If it says an old `mac-diag` node holds the name, remove that node in
+   the admin console and run it again with a new key: the certificate is
+   for the name. If it says the node is not `tag:mac-diag`, make the key
+   for that tag.
+
+6. **Connect it.** In claude.ai, Settings, Connectors, Add custom
+   connector, with the URL from step 4. Sign in as the owner when WorkOS
+   asks.
+
+7. **Protect `main`**, before the routine can push. On 2026-11-25 it had no
+   branch protection. In GitHub, Settings, Rules, add a ruleset for the
+   default branch that requires a pull request with one approving review,
+   blocks force pushes and blocks deletion, with no one allowed to bypass it
+   but the owner. Without it, "never pushes to `main`" is held by the
+   agent's instructions alone, and the next `hl apply` deploys what lands
+   there as root.
+
+8. **Set up the routine:** a daily scheduled run with this connector and
+   push access to this repo's branches only. Its prompt is to follow
+   `mac/diag-mcp/ROUTINE.md` on `main`.
+
+To read the snapshot on the mac studio, or ask for a run:
+
+```sh
+ssh -t ms sudo mac-diag show
+```
+
+```sh
+ssh -t ms sudo mac-diag refresh disk
+```
+
+Logs: `hl logs daemon-mac-diag-collect`, `hl logs daemon-mac-diag-disk`
+and `hl logs daemon-mac-diag-mcp`.
+
+### Still to test
+
+- Everything on the mac studio itself. CI evaluates the config, runs both
+  test suites and builds the server for macOS, but nothing has run there:
+  not the user's creation, not a collection, not `tsnet` joining as
+  `_macdiag`, not Funnel's certificate.
+- That nix-darwin can create `_macdiag` over Tailscale SSH. The Full Disk
+  Access setting above is for macOS's own sshd; whether Tailscale SSH's
+  sessions need it too is untried.
+- How long a disk scan takes. It runs in its own job, so host figures stay
+  fresh meanwhile, but a refresh asked mid-scan waits for the scan's end.
+- That `_macdiag` can remove a folder in its queue through `sudo -n -u`, as
+  root, with no sudoers rule: root's `sudo` to another user asks nothing,
+  but this user is new.
+- That claude.ai sends this URL as the token's `resource`, as it does for
+  `gmail-mcp`. If not, the server refuses the token and the connector fails
+  closed.
+- A real disk scan: the whole-volume `du` has not been timed, and `simctl
+  runtime list` has not been run as root from launchd.
+- Which folders macOS's privacy protection keeps the scan out of, and so
+  how short `data-volume` and `kylejs-home` read. If it is a lot, giving
+  `mac-diag`'s Python Full Disk Access is the fix, by hand in System
+  Settings.
+- How well the ages track use: a DerivedData folder or worktree in use for
+  a week should not read as `over_7d`.
+- That a scheduled routine gets claude.ai's custom connectors, as cloud
+  sessions do, and the routine's first run.
 
 ## Monitoring
 
