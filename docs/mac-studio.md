@@ -2758,17 +2758,26 @@ public; and it never merges. Its instructions say it never pushes to
 
 All remote. In this order:
 
-1. **Apply:** `hl apply`. The first apply creates the `_macdiag` user.
-   macOS lets nix-darwin create a user over SSH only with *Allow full disk
-   access for remote users* on, in System Settings, General, Sharing,
-   Remote Login, the (i) button. Without it, the apply stops before
-   changing anything with *users cannot be created over SSH without Full
-   Disk Access*. Then turn it on over Screen Sharing and apply again. The
-   server stays down until step 5; `hl status` shows it as stopped.
+1. **Apply, once from a desktop session.** The first apply creates the
+   `_macdiag` user, and macOS lets nix-darwin create a user only from a
+   process with Full Disk Access. `ssh ms` is Tailscale SSH, whose sessions
+   don't have it, so `ssh -t ms hl apply` stops before changing anything
+   with *users cannot be created over SSH without Full Disk Access*.
+   Instead:
 
-   ```sh
-   ssh -t ms hl apply
-   ```
+   1. Open Screen Sharing to `vnc://mac-studio.tail3df177.ts.net` and log
+      in as kylejs, not into worker's screen.
+   2. In System Settings, Privacy & Security, Full Disk Access, turn it on
+      for Terminal, then quit and reopen Terminal.
+   3. Run `hl apply` in that Terminal.
+   4. Turn Terminal's Full Disk Access off again.
+
+   On 2026-11-28 the apply in Terminal without step 2 failed with
+   *permission denied when trying to create user _macdiag*: nix-darwin
+   resets Terminal's permission and expects an Allow dialog, which never
+   showed in the Screen Sharing session. Later applies only need this when
+   a user is added or removed, and run over SSH as usual. The server stays
+   down until step 5; `hl status` shows it as stopped.
 
 2. **Tailnet policy.** In the Tailscale admin console, Access controls, add
    the tag and Funnel for it, and the tests. Keep everything else:
@@ -2844,13 +2853,13 @@ and `hl logs daemon-mac-diag-mcp`.
 
 ### Still to test
 
-- Everything on the mac studio itself. CI evaluates the config, runs both
-  test suites and builds the server for macOS, but nothing has run there:
-  not the user's creation, not a collection, not `tsnet` joining as
-  `_macdiag`, not Funnel's certificate.
-- That nix-darwin can create `_macdiag` over Tailscale SSH. The Full Disk
-  Access setting above is for macOS's own sshd; whether Tailscale SSH's
-  sessions need it too is untried.
+- A collection on the mac studio. On 2026-11-28 the apply created
+  `_macdiag`, `tsnet` joined as `mac-studio-diag` and Funnel's certificate
+  arrived: claude.ai's first check timed out while the server fetched it,
+  and the second connected. No tool call has been made yet.
+- Whether *Allow full disk access for remote users*, in Remote Login's
+  settings, lets the first apply run over SSH instead. That setting is for
+  macOS's own sshd, not Tailscale SSH, so it may not.
 - How long a disk scan takes. It runs in its own job, so host figures stay
   fresh meanwhile, but a refresh asked mid-scan waits for the scan's end.
 - That `_macdiag` can remove a folder in its queue through `sudo -n -u`, as
