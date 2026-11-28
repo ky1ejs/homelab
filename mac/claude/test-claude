@@ -1,8 +1,9 @@
 #!/bin/bash
 # mac/claude/test-claude - checks, on Linux in CI, the parts of the session
 # scripts that act on their own: the sweep's stop of processes left in a
-# session folder (./sweep-sessions), which Healthchecks check the heartbeat
-# pings with what (./heartbeat), and what ./session-cleanup stops.
+# session folder (./sweep-sessions) and what it deletes, the pull request
+# heads ./sync-repos fetches, which Healthchecks check the heartbeat pings
+# with what (./heartbeat), and what ./session-cleanup stops.
 #
 # The sweep runs whole, against stand-ins for lsof and ps that report real
 # test processes as launchd's, over a day old. It sends real signals to those
@@ -135,6 +136,10 @@ case "$*" in
   *) exec '"$real_ps"' "$@" ;;
 esac'
 stub xcrun 'exit 1'
+# Docker and Colima note what they were asked to do. The runners have a real
+# Docker, which the sweep must not touch.
+stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
+stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
 stub sleep 'exec '"$real_sleep"' 0.1'
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
@@ -201,10 +206,26 @@ git -C "$code/cut" fetch -q origin
 wts="$code/cut/.claude/worktrees"
 # Each on its own branch at main, which origin has, unless changed below.
 for w in agent-pushed agent-local agent-dirty agent-recent agent-touched agent-locked \
-  agent-stale-lock agent-busy agent-server bridge-old bridge-young bridge-open; do
+  agent-stale-lock agent-busy agent-server bridge-old bridge-young bridge-open \
+  bridge-merged bridge-deleted; do
   git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"
 done
 git -C "$wts/agent-local" -c user.name=t -c user.email=t@t commit -q --allow-empty -m local
+# Squash-merged: its commit is on origin only as pull request 7's head, as
+# GitHub keeps it once the branch is deleted. Deleted with no pull request:
+# its commit is on no ref of origin's.
+git -C "$wts/bridge-merged" -c user.name=t -c user.email=t@t commit -q --allow-empty -m merged
+git -C "$wts/bridge-merged" push -q origin HEAD:refs/pull/7/head
+git -C "$wts/bridge-deleted" -c user.name=t -c user.email=t@t commit -q --allow-empty -m deleted
+git -C "$wts/bridge-deleted" push -q origin HEAD:refs/heads/bridge-deleted
+git -C "$code/cut" push -q origin :refs/heads/bridge-deleted
+# ./sync-repos fetches the pull request heads, and prunes bridge-deleted.
+"$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+[ "$(git -C "$code/cut" rev-parse refs/pull-heads/7)" = "$(git -C "$wts/bridge-merged" rev-parse HEAD)" ] \
+  || fail "sync-repos: did not fetch pull request 7's head into refs/pull-heads/7"
+git -C "$code/cut" show-ref --verify --quiet refs/remotes/origin/bridge-deleted \
+  && fail "sync-repos: did not prune the deleted branch"
+git -C "$code/cut" branch -r | grep -q pull && fail "sync-repos: pull request heads show in git branch -r"
 touch "$wts/agent-dirty/notes.txt"
 # The lock reasons Claude Code writes.
 git -C "$code/cut" worktree lock --reason "claude agent agent-a1b2c3 (pid $$ start 1795370848)" "$wts/agent-locked"
@@ -233,6 +254,8 @@ touch -d "30 minutes ago" "$wts/agent-touched/.gitignore"
 backdate "$wts/bridge-old" "5 days ago"
 backdate "$wts/bridge-young" "3 days ago"
 backdate "$wts/bridge-open" "5 days ago"
+backdate "$wts/bridge-merged" "5 days ago"
+backdate "$wts/bridge-deleted" "5 days ago"
 backdate "$code/any/sessions" "5 days ago"
 # Periphery: one being written now, one used within the day, and two older
 # ones, the newer of which is the newest once the others are new too.
@@ -242,6 +265,13 @@ backdate "$pc/DerivedData-busy" "50 hours ago"
 touch "$pc/DerivedData-busy/x"
 backdate "$pc/DerivedData-recent" "20 hours ago"
 backdate "$pc/DerivedData-old" "48 hours ago"
+# Xcode's DerivedData: one used within the week, one older, and the module
+# cache every build shares, older still.
+xd="$HOME/Library/Developer/Xcode/DerivedData"
+mkdir -p "$xd/Cut-recent/x" "$xd/Cut-old/x" "$xd/ModuleCache.noindex/x"
+backdate "$xd/Cut-recent" "3 days ago"
+backdate "$xd/Cut-old" "8 days ago"
+backdate "$xd/ModuleCache.noindex" "30 days ago"
 
 # Processes of worker's: one in no session folder, so lsof's output is not
 # empty; a command a session runs in agent-busy; a server left running in
@@ -264,6 +294,8 @@ kept "$wts/agent-busy"
 kept "$wts/agent-server"
 kept "$wts/bridge-young"
 kept "$wts/bridge-open"
+gone "$wts/bridge-merged"
+kept "$wts/bridge-deleted"
 [ -d "$wts/bridge-young/ios/.derivedData" ] && fail "sweep: bridge-young's DerivedData was not trimmed"
 gone "$code/any/sessions/s-clean"
 kept "$code/any/sessions/s-loose"
@@ -282,6 +314,15 @@ done
 kept "$pc/DerivedData-busy"
 kept "$pc/DerivedData-recent"
 gone "$pc/DerivedData-old"
+kept "$xd/Cut-recent"
+gone "$xd/Cut-old"
+kept "$xd/ModuleCache.noindex"
+# Docker: old build cache and untagged images, never volumes; then a trim.
+grep -qx "builder prune --force --filter until=168h" "$tmp/docker-calls" \
+  || fail "sweep: did not prune Docker's build cache: $(cat "$tmp/docker-calls")"
+grep -qx "image prune --force" "$tmp/docker-calls" || fail "sweep: did not prune untagged images"
+grep -q "volume\|system\|--all\|-a\b" "$tmp/docker-calls" && fail "sweep: pruned more than it should: $(cat "$tmp/docker-calls")"
+grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did not trim Colima's VM"
 
 # Alone and old, the newest entry stays, warm for the next scan.
 rm -rf "${pc:?}"/*
@@ -308,7 +349,20 @@ gone "$pc/DerivedData-c"
 if [ -f "$caches/sweep-failed" ] && grep -v '^simulators: ' "$caches/sweep-failed" | grep -q .; then
   fail "sweep: $(cat "$caches/sweep-failed")"
 fi
-echo "ok   sweep deletes idle folders with nothing to lose, and caps Periphery's cache"
+# The cap goes oldest first in Xcode's DerivedData too.
+rm -rf "${xd:?}"/*
+for e in a:200:1 b:600:3 c:100:4; do
+  IFS=: read -r name kb hours <<<"$e"
+  mkdir -p "$xd/Cut-$name"
+  dd if=/dev/zero of="$xd/Cut-$name/f" bs=1024 count="$kb" 2>/dev/null
+  backdate "$xd/Cut-$name" "$hours hours ago"
+done
+SWEEP_DERIVED_DATA_MAX_KB=700 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep2.log" || true
+kept "$xd/Cut-a"
+gone "$xd/Cut-b"
+gone "$xd/Cut-c"
+
+echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cache and Xcode's DerivedData, and trims Docker"
 
 # --- the heartbeat's pings ---------------------------------------------------------
 

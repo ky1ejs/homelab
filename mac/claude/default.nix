@@ -13,7 +13,8 @@
 #   which keeps its environment, and the app's star on it, across restarts
 #   (serverAgent);
 # - `sync`, every 5 minutes: clones each listed repo if it is missing and
-#   fetches it, so new worktrees branch from a recent main (./sync-repos);
+#   fetches it, with its pull requests' heads, so new worktrees branch from
+#   a recent main and the sweep knows merged work (./sync-repos);
 # - the "any repo" server in ~/code/any, for every other repo: each session
 #   starts in an empty folder of its own and clones what it needs
 #   (./any-session, ./any-AGENTS.md);
@@ -21,10 +22,13 @@
 #   if it holds nothing a remote does not (after an hour for a subagent's
 #   worktree, 4 days for any other); else, with nothing in it changed for 2
 #   hours, it loses its DerivedData, and after 14 days its unsaved work is
-#   saved to ~/code/salvage and it is deleted. Simulators test runs left
-#   behind go too, Periphery's cache is kept under 20 GB, and servers left
-#   running in kept folders are stopped once no session has worked there for
-#   4 days, or listed for the heartbeat until then (./sweep-sessions);
+#   saved to ~/code/salvage and it is deleted. A commit on a pull request's
+#   head counts as on a remote, so squash-merged worktrees go in 4 days.
+#   Simulators test runs left behind go too, Periphery's cache and Xcode's
+#   DerivedData are each kept under 20 GB, Colima's VM loses old build cache
+#   and untagged images, and servers left running in kept folders are
+#   stopped once no session has worked there for 4 days, or listed for the
+#   heartbeat until then (./sweep-sessions);
 # - settings for every session the servers start (sessionSettings): a
 #   SessionEnd hook and a permission rule for ./session-cleanup, which stops
 #   the processes and simulators a session started and nothing else, and
