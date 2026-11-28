@@ -4,6 +4,10 @@ name: check-mac
 # errors, unknown options and failed assertions, on a Linux runner. It cannot
 # build or apply it: that needs a Mac, and a macOS runner costs money on every
 # push. docs/mac-studio.md has how it is applied.
+#
+# The checks run as parallel jobs, each on its own runner, and the check
+# job at the end gates on all of them. Put a new step in the job that
+# already has what it needs: Nix, Docker or neither.
 on:
   push:
     branches: [main]
@@ -20,17 +24,38 @@ on:
       - '.github/workflows/check-mac.yml'
   workflow_dispatch:
 
+# A newer push to a pull request stops the run it replaces. Runs on main
+# all finish, so each merge keeps its own result.
+concurrency:
+  group: check-mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
-  check:
+  # The nix-darwin config itself, and the tmux test, which needs the
+  # nixpkgs this job has already fetched. The hub-key step stays last.
+  eval:
+    name: evaluate the config
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       # A third-party action, so pinned to a commit. v31.11.5.
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+
+      # Nix's own cache of fetched flake inputs: the two nixpkgs tarballs,
+      # unpacked, take about 30 seconds to fetch. Keyed on the lock file, so
+      # a lock change fetches afresh. The evaluation cache stays out, so
+      # every run evaluates the config again. This job saves it; the other
+      # Nix jobs only restore it.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/nix
+            !~/.cache/nix/eval-cache-*
+          key: nix-fetch-${{ hashFiles('mac/flake.lock') }}
 
       # Before the eval: without --no-update-lock-file, `nix eval` on a local
       # flake rewrites mac/flake.lock to match flake.nix, and this step would
@@ -48,15 +73,6 @@ jobs:
           nix eval --no-update-lock-file --raw ./mac#packages.aarch64-darwin.darwin-rebuild.drvPath
           echo
 
-      # Same pinned image as shellcheck-bin.yml.
-      - name: shellcheck the scripts in mac/
-        run: |
-          docker run --rm -v "$PWD:/mnt" -w /mnt \
-            koalaman/shellcheck:v0.11.0 \
-            --severity=style --shell=bash \
-            mac/apply mac/test-apply mac/bootstrap mac/lock-screen \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds
-
       # nix-darwin runs shellcheck on the generated activation script when it
       # builds the system, with these excludes, so a warning in an
       # activationScripts snippet stops the apply on the Mac. This catches it
@@ -70,18 +86,69 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --exclude=SC2016,SC1112 activate
 
-      # The usage collector's parsers and cost model (mac/usage). Python's
-      # standard library only, as on the Mac.
-      - name: test mac-usage
+      # The hub and the agent speak one protocol version: a hub upgraded
+      # without the agent, or the other way round, can stop reading it.
+      - name: the mac studio's Beszel agent matches the hub
         run: |
-          python3 -B -m unittest discover -s mac/usage -v
+          agent="$(nix eval --raw --file mac/beszel/release.nix version)"
+          hub="$(grep -oE 'image: henrygd/beszel:[0-9.]+' monitoring/docker-compose.yml | cut -d: -f3)"
+          if [ "$agent" != "$hub" ]; then
+            echo "::error::mac/beszel/release.nix pins ${agent}, monitoring/docker-compose.yml runs the hub at ${hub:-?}"
+            exit 1
+          fi
 
-      # The diagnostics connector's collector (mac/diag-mcp/mac-diag and its
-      # disk scan, diskscan.py): the parsers' privacy, when each part is due,
-      # the queue, the snapshot, and ROUTINE.md's table of categories.
-      - name: test mac-diag
+      # worker-shell's tmux settings: mouse events typed at a real tmux, the
+      # version mac/flake.lock pins, through a client in a pseudo-terminal.
+      - name: test worker-shell's tmux settings
         run: |
-          python3 -B -m unittest discover -s mac/diag-mcp -v
+          nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#tmux -c mac/claude/test-worker-tmux
+
+      # mac/beszel installs nothing until mac/keys/beszel-hub.pub holds the
+      # hub's key, so the checks above never saw its daemon or its activation
+      # lines. Last, because it writes a made-up key into the checkout.
+      - name: evaluate and shellcheck with a hub key
+        run: |
+          echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/beszel-hub.pub
+          nix eval --no-update-lock-file --raw ./mac#darwinConfigurations.mac-studio.config.system.build.toplevel.drvPath
+          echo
+          nix eval --no-update-lock-file --raw \
+            ./mac#darwinConfigurations.mac-studio.config.system.activationScripts.script.text \
+            > "$RUNNER_TEMP/activate"
+          grep -q 'install -d -m 700 -o nobody -g nobody /var/db/beszel-agent' "$RUNNER_TEMP/activate"
+          docker run --rm -v "$RUNNER_TEMP:/mnt" -w /mnt \
+            koalaman/shellcheck:v0.11.0 \
+            --exclude=SC2016,SC1112 activate
+
+  go:
+    name: the diagnostics connector in Go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A third-party action, so pinned to a commit. v31.11.5.
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+
+      # The fetched flake inputs the eval job saves; see there.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/nix
+            !~/.cache/nix/eval-cache-*
+          key: nix-fetch-${{ hashFiles('mac/flake.lock') }}
+
+      # Go's module and build caches. Compiling tailscale.com three times
+      # (vet, -race and darwin/arm64) is most of this job when they are cold.
+      # -count=1 still runs every test; the caches only skip recompiling
+      # packages whose inputs are unchanged. Keyed on the pinned Go (in the
+      # lock file) and go.sum, falling back to an older cache.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum') }}
+          restore-keys: |
+            go-
 
       # The diagnostics connector's server: formatting, vet and its tests
       # with the race detector, on the Go that mac/flake.lock pins, then a
@@ -98,11 +165,57 @@ jobs:
             GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
           '
 
+  nix-build:
+    name: the diagnostics connector built with Nix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A third-party action, so pinned to a commit. v31.11.5.
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+
+      # The fetched flake inputs the eval job saves; see there.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/nix
+            !~/.cache/nix/eval-cache-*
+          key: nix-fetch-${{ hashFiles('mac/flake.lock') }}
+
       # The same server through Nix, which checks package.nix's vendorHash:
       # the mac studio's apply would stop on a wrong one.
       - name: build the diagnostics connector with Nix
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-diag-mcp
+
+  # Lint and the tests that run against stand-ins: no Nix needed.
+  scripts:
+    name: scripts and their tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same pinned image as shellcheck-bin.yml.
+      - name: shellcheck the scripts in mac/
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt \
+            koalaman/shellcheck:v0.11.0 \
+            --severity=style --shell=bash \
+            mac/apply mac/test-apply mac/bootstrap mac/lock-screen \
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds
+
+      # The usage collector's parsers and cost model (mac/usage). Python's
+      # standard library only, as on the Mac.
+      - name: test mac-usage
+        run: |
+          python3 -B -m unittest discover -s mac/usage -v
+
+      # The diagnostics connector's collector (mac/diag-mcp/mac-diag and its
+      # disk scan, diskscan.py): the parsers' privacy, when each part is due,
+      # the queue, the snapshot, and ROUTINE.md's table of categories.
+      - name: test mac-diag
+        run: |
+          python3 -B -m unittest discover -s mac/diag-mcp -v
 
       # mac/apply's arguments and its pull, which runs the pulled copy of
       # itself, against stand-ins for uname, sudo and nix.
@@ -129,25 +242,6 @@ jobs:
         run: |
           mac/claude/test-github-token
 
-      # Again under bash 3.2, which the mac studio runs it with.
-      - name: test github-token under bash 3.2
-        run: |
-          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
-            sh -c 'apk add -q --no-cache git && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/claude/test-github-token'
-
-      # worker-shell's tmux settings: mouse events typed at a real tmux, the
-      # version mac/flake.lock pins, through a client in a pseudo-terminal.
-      - name: test worker-shell's tmux settings
-        run: |
-          nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#tmux -c mac/claude/test-worker-tmux
-
-      # Again with worker-session under bash 3.2, which the mac studio runs
-      # it with, and Alpine's tmux.
-      - name: test worker-shell's tmux settings under bash 3.2
-        run: |
-          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
-            sh -c 'apk add -q --no-cache python3 tmux && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && tmux -V && mac/claude/test-worker-tmux'
-
       # The app-store command's tokens, its key checks, and what it sends to
       # App Store Connect and xcodebuild, against stand-ins for both.
       - name: test app-store
@@ -168,29 +262,11 @@ jobs:
         run: |
           mac/builds/test-builds
 
-      # Again under bash 3.2, which the mac studio runs it with. No Docker in
-      # there, so this skips the nginx check.
-      - name: test builds under bash 3.2
-        run: |
-          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
-            sh -c 'apk add -q --no-cache jq util-linux-misc coreutils findutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/builds/test-builds'
-
       # -I skips binary files: mac/wallpaper's PNG is not text.
       - name: ascii only
         run: |
           if LC_ALL=C grep -rnI '[^ -~	]' mac; then
             echo "::error::mac/ contains non-ASCII characters (see lines above)"
-            exit 1
-          fi
-
-      # The hub and the agent speak one protocol version: a hub upgraded
-      # without the agent, or the other way round, can stop reading it.
-      - name: the mac studio's Beszel agent matches the hub
-        run: |
-          agent="$(nix eval --raw --file mac/beszel/release.nix version)"
-          hub="$(grep -oE 'image: henrygd/beszel:[0-9.]+' monitoring/docker-compose.yml | cut -d: -f3)"
-          if [ "$agent" != "$hub" ]; then
-            echo "::error::mac/beszel/release.nix pins ${agent}, monitoring/docker-compose.yml runs the hub at ${hub:-?}"
             exit 1
           fi
 
@@ -203,18 +279,47 @@ jobs:
             }
           done
 
-      # mac/beszel installs nothing until mac/keys/beszel-hub.pub holds the
-      # hub's key, so the checks above never saw its daemon or its activation
-      # lines. Last, because it writes a made-up key into the checkout.
-      - name: evaluate and shellcheck with a hub key
+  bash32:
+    name: tests under bash 3.2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test github-token under bash 3.2
         run: |
-          echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/beszel-hub.pub
-          nix eval --no-update-lock-file --raw ./mac#darwinConfigurations.mac-studio.config.system.build.toplevel.drvPath
-          echo
-          nix eval --no-update-lock-file --raw \
-            ./mac#darwinConfigurations.mac-studio.config.system.activationScripts.script.text \
-            > "$RUNNER_TEMP/activate"
-          grep -q 'install -d -m 700 -o nobody -g nobody /var/db/beszel-agent' "$RUNNER_TEMP/activate"
-          docker run --rm -v "$RUNNER_TEMP:/mnt" -w /mnt \
-            koalaman/shellcheck:v0.11.0 \
-            --exclude=SC2016,SC1112 activate
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache git && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/claude/test-github-token'
+
+      # Again with worker-session under bash 3.2, which the mac studio runs
+      # it with, and Alpine's tmux.
+      - name: test worker-shell's tmux settings under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache python3 tmux && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && tmux -V && mac/claude/test-worker-tmux'
+
+      # Again under bash 3.2, which the mac studio runs it with. No Docker in
+      # there, so this skips the nginx check.
+      - name: test builds under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq util-linux-misc coreutils findutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/builds/test-builds'
+
+  # One check that passes only when every job above passed, under the
+  # job name the workflow had when it was one job, so a required status
+  # check on it keeps working.
+  check:
+    if: always()
+    needs: [eval, go, nix-build, scripts, bash32]
+    runs-on: ubuntu-latest
+    steps:
+      - name: every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a check-mac job ended ${result}: ${RESULTS}"
+              exit 1
+            fi
+          done
