@@ -23,11 +23,11 @@
 # - host: the newest per-minute sample of mac/usage (load, CPU, memory and
 #   pressure, swap, free disk, process groups, VM count, booted simulators,
 #   console user, power and thermal), without its per-session part.
-# - disk: ./diskscan.py's scan, loaded from DISKSCAN as a module: its
-#   folder list, its name filter (SAFE_NAME_RE) and its age buckets. Slow: minutes, so at most every
-#   DISK_EVERY_H hours, or on request at most every DISK_MIN_GAP_MIN, in the
-#   run-disk job. The two jobs write their own sections of one file under
-#   LOCK.
+# - disk: ./diskscan.py's scan, loaded from DISKSCAN as a module: its folder
+#   list, its name filter (SAFE_NAME_RE) and its age buckets. Slow: minutes,
+#   so at most every DISK_EVERY_H hours, or on request at most every
+#   DISK_MIN_GAP_MIN, in the run-disk job. The two jobs write their own
+#   sections of one file under LOCK.
 # - usage: ./diskscan.py's subset of `mac-usage report --json` for the last
 #   week, every USAGE_EVERY_MIN.
 # - services: the CI slots' phase files (as `hl status` reads them), the CI
@@ -136,6 +136,9 @@ MAX_NAMES = 20
 
 
 def load_diskscan(path=DISKSCAN):
+    # DISKSCAN is in the Nix store, which holds only what Nix put there:
+    # never write its bytecode beside it.
+    sys.dont_write_bytecode = True
     loader = importlib.machinery.SourceFileLoader("diskscan", path)
     spec = importlib.util.spec_from_loader("diskscan", loader)
     mod = importlib.util.module_from_spec(spec)

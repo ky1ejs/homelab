@@ -260,8 +260,6 @@ class GrowthTests(unittest.TestCase):
         self.assertNotIn("growth_gb_per_day", cats[0])
 
 
-
-
 class UsageTests(unittest.TestCase):
     def test_pick_usage_drops_sessions(self):
         summary = {"headroom": {"memory": "tight", "memory_why": ["x"], "disk": "enough",

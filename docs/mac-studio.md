@@ -2651,7 +2651,7 @@ Postgres databases are counted by kind, with the patterns
 | Tool | Answers |
 |---|---|
 | `get_overview` | Uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode, each CI slot's phase, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts |
-| `get_disk [category]` | APFS free space, snapshots and about twenty-five folder categories with growth since the scan before; one category and the rows inside it |
+| `get_disk [category]` | APFS free space, snapshots and about twenty folder categories with growth since the scan before; one category and the rows inside it |
 | `get_host` | The newest sample in full: memory by kind, CPU and memory by process group, each CI VM's use, booted simulators, power and thermal state |
 | `get_services` | CI slots with runner state and drain holds, CI VM images, Colima's VM and its filesystems, Docker's disk use and what is reclaimable, containers per Compose project, Cut's databases |
 | `get_usage_trend` | mac-usage's week: headroom verdicts and why, disk per day, swap writes, the worst moment at memory pressure |

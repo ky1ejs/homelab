@@ -241,7 +241,7 @@ func (t *tools) server() *mcp.Server {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_disk",
-		Description: "Disk use: the APFS container's free space and each volume's use, local snapshots, and about twenty-five folder categories (CI VMs, Colima, worktrees, DerivedData, simulators, caches, logs and more) with size, growth since the scan before, own space outside the categories inside them, and their children by name or by age.",
+		Description: "Disk use: the APFS container's free space and each volume's use, local snapshots, and about twenty folder categories (CI VMs, Colima, worktrees, DerivedData, simulators, caches, logs and more) with size, growth since the scan before, own space outside the categories inside them, and their children by name or by age.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in diskInput) (*mcp.CallToolResult, any, error) {
 		if in.Category != "" && !categoryRE.MatchString(in.Category) {
