@@ -101,7 +101,7 @@ so in the run's summary.
 | `colima` | Colima's VM disk | `mac/colima/default.nix`, `vm.diskGiB` caps it |
 | `code` | worker's `~/code`: checkouts, `salvage`, `.builds` | `mac/claude/sweep-sessions` (`salvage_days`), `mac/builds/settings.nix` (`keepDays`) |
 | `worktrees` | Session worktrees, per repo | `mac/claude/sweep-sessions`: `subagent_done_minutes`, `session_idle_days`, `stale_days` |
-| `derived-data` | Xcode's DerivedData in worker's Library | `mac/claude/sweep-sessions` trims DerivedData inside session folders (`trim_minutes`); this folder has no trim yet |
+| `derived-data` | Xcode's DerivedData in worker's Library | `mac/claude/sweep-sessions` trims DerivedData inside session folders (`trim_minutes`), and caps this folder's project folders at 20 GB (`derived_data_max_kb`); its `.noindex` caches have no trim |
 | `archives` | Xcode archives | Nothing yet: a candidate for a new trim |
 | `device-support` | Symbols Xcode copies from each iOS version it has seen on a device | Nothing yet: Xcode copies them again when a device connects |
 | `sim-devices` | Simulator devices | `mac/claude/sweep-sessions` (`simulator_idle_minutes`); Xcode's own devices are left alone on purpose |
