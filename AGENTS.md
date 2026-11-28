@@ -129,28 +129,21 @@ header comments carry the rationale, not just the mechanics:
   the date it was read; update both together. It never stores command lines
   or transcript text, so a change that reads more needs a reason in its
   header. Run its tests with `python3 -m unittest discover -s mac/usage`
-- `mac/diagnose/` — `mac-diagnose`, the root daemon that mails what takes
-  the disk to the owner's inbox, and `ROUTINE.md`, the standing instructions
-  for the scheduled agent that turns each report into a PR here. Python
-  standard library only, like `mac/usage`. Its categories and ROUTINE.md's
-  table are one list, and its tests fail when a category has no row. It
-  names only folders whose names are not session or branch names, so a new
-  category that lists children needs that check. Its `LOW_FREE_GB` and
-  `CRITICAL_FREE_GB` copy the heartbeat's lines, and its `WORKTREE_REPOS`
-  copies `mac/claude/default.nix`'s `repos` (a test compares them). The
-  SMTP host is a constant, and the mail settings and signing key stay in a
-  root-only file outside this repo. Its daemon is in `mac/cli`'s daemon
-  list. Run its tests with
-  `python3 -m unittest discover -s mac/diagnose`
 - `mac/diag-mcp/` — the diagnostics connector: `mac-diag`, root collectors
   (`run` every 5 minutes, `run-disk` for the slow disk scan) that write one
   JSON snapshot under a lock, and a Go MCP server, run as `_macdiag`, that
   reads it and serves fixed tools behind WorkOS sign-in through Funnel. The
   server runs no command and takes no path; a new question is a new field in
   the snapshot and a tool or key that serves it, never a tool that runs
-  something. The collector reuses `mac/diagnose` (loaded as a module) and
-  `mac/usage`'s samples rather than copying them, and its Cut database
-  patterns copy `mac/claude/sweep-sessions`'s. Names in the snapshot pass
+  something. The collector reuses `mac/usage`'s samples rather than copying
+  them, and its Cut database patterns copy `mac/claude/sweep-sessions`'s.
+  `diskscan.py`, which it loads as a module, is the disk scan, and
+  `ROUTINE.md` the standing instructions for the scheduled agent that turns
+  the figures into a PR here. The scan's categories and ROUTINE.md's table
+  are one list, and its tests fail when a category has no row. It names
+  only folders whose names are not session or branch names, so a new
+  category that lists children needs that check. Its `WORKTREE_REPOS`
+  copies `mac/claude/default.nix`'s `repos` (a test compares them). Names in the snapshot pass
   a name filter. Root never follows a symlink into, or walks a folder in,
   what `_macdiag` or `worker` own. `oauth.go` is `gmail-mcp/oauth.go`'s, so a
   fix to one is a fix to both. `default.nix` fills every `"@name@"`

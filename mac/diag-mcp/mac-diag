@@ -23,13 +23,12 @@
 # - host: the newest per-minute sample of mac/usage (load, CPU, memory and
 #   pressure, swap, free disk, process groups, VM count, booted simulators,
 #   console user, power and thermal), without its per-session part.
-# - disk: mac/diagnose's scan, loaded from MAC_DIAGNOSE as a module, so its
-#   folder list, its name filter (SAFE_NAME_RE) and its age buckets are the
-#   ones the diagnostics email uses. Slow: minutes, so at most every
+# - disk: ./diskscan.py's scan, loaded from DISKSCAN as a module: its
+#   folder list, its name filter (SAFE_NAME_RE) and its age buckets. Slow: minutes, so at most every
 #   DISK_EVERY_H hours, or on request at most every DISK_MIN_GAP_MIN, in the
 #   run-disk job. The two jobs write their own sections of one file under
 #   LOCK.
-# - usage: mac/diagnose's subset of `mac-usage report --json` for the last
+# - usage: ./diskscan.py's subset of `mac-usage report --json` for the last
 #   week, every USAGE_EVERY_MIN.
 # - services: the CI slots' phase files (as `hl status` reads them), the CI
 #   VM images by name, Colima and Docker's disk use, and Cut's Postgres
@@ -37,11 +36,11 @@
 # - versions: macOS's and the selected Xcode's.
 #
 # What it never writes: command lines, session ids or names, branch names,
-# file names below the levels mac/diagnose lists, database names, or any
+# file names below the levels ./diskscan.py lists, database names, or any
 # text a command printed, apart from numbers and names that pass a filter.
 # A session can name a folder, a container or a VM anything, up to an
 # instruction to the model that reads this, so a name that fails the filter
-# becomes "(other)". Disk folders use mac/diagnose's SAFE_NAME_RE and its
+# becomes "(other)". Disk folders use ./diskscan.py's SAFE_NAME_RE and its
 # size gate; VM images and Compose projects, which have no size gate, use
 # the stricter NAME_RE and at most MAX_NAMES of them. Failures are fixed
 # strings.
@@ -51,7 +50,7 @@
 # every such file is opened without following a symlink and only if it is
 # a regular file, and root never walks a folder either of them made.
 #
-# Python 3 standard library only, like mac/usage and mac/diagnose.
+# Python 3 standard library only, like mac/usage.
 
 import argparse
 import datetime as dt
@@ -84,7 +83,7 @@ QUEUE = DIR + "/queue"
 # Held while a job rewrites SNAPSHOT, so each keeps the other's sections.
 LOCK = DIR + "/.lock"
 # Filled in by ./default.nix.
-MAC_DIAGNOSE = "@macDiagnose@"
+DISKSCAN = "@diskscan@"
 GROUP_GID = "@gid@"
 SW = "@sw@"
 # The connector: its binary, user, launchd label, tailnet node name and
@@ -136,9 +135,9 @@ NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 MAX_NAMES = 20
 
 
-def load_diagnose(path=MAC_DIAGNOSE):
-    loader = importlib.machinery.SourceFileLoader("mac_diagnose", path)
-    spec = importlib.util.spec_from_loader("mac_diagnose", loader)
+def load_diskscan(path=DISKSCAN):
+    loader = importlib.machinery.SourceFileLoader("diskscan", path)
+    spec = importlib.util.spec_from_loader("diskscan", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
@@ -681,7 +680,7 @@ def cmd_run(args, now=None, diag=None, update=None):
     if fast_due(snap, now, requested):
         new["fast"] = collect_fast(now, slots)
     if usage_due(snap, now):
-        new["usage"] = collect_usage(now, diag or load_diagnose())
+        new["usage"] = collect_usage(now, diag or load_diskscan())
     scan = snap.get("disk_scan") or {}
     stale = bool(scan) and not pid_alive(scan.get("pid"))
     if not new and not stale:
@@ -698,7 +697,7 @@ def cmd_run(args, now=None, diag=None, update=None):
 
 
 def cmd_run_disk(_args, now=None, diag=None, update=None):
-    """mac-diag-disk: mac/diagnose's scan when due."""
+    """mac-diag-disk: ./diskscan.py's scan when due."""
     now = now or utcnow()
     requested = drain_queue(os.path.join(QUEUE, "disk"))
     snap = read_snapshot(SNAPSHOT)
@@ -708,7 +707,7 @@ def cmd_run_disk(_args, now=None, diag=None, update=None):
             # This job's own marker, from a run that died: none runs now.
             update(lambda s: s.pop("disk_scan", None))
         return
-    diag = diag or load_diagnose()
+    diag = diag or load_diskscan()
     update(lambda s: s.__setitem__("disk_scan", {"running_since": iso(now), "requested": requested,
                                                   "pid": os.getpid()}))
     try:

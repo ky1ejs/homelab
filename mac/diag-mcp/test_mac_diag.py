@@ -23,9 +23,9 @@ def _load(name, path):
 
 
 mc = _load("mac_diag", os.path.join(HERE, "mac-diag"))
-# The real mac/diagnose, as default.nix substitutes its path: the collector
-# reuses its scan and names, so the tests do too.
-md = mc.load_diagnose(os.path.join(HERE, "..", "diagnose", "mac-diagnose"))
+# The real ./diskscan.py, as default.nix substitutes its path: the collector
+# uses its scan and names, so the tests do too.
+md = mc.load_diskscan(os.path.join(HERE, "diskscan.py"))
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 28, 15, 0, tzinfo=UTC)
@@ -304,7 +304,7 @@ class Snapshot(unittest.TestCase):
 
 
 class FakeDiag:
-    """mac/diagnose's names, with scan and usage_summary standing in."""
+    """./diskscan.py's names, with scan and usage_summary standing in."""
     SAFE_NAME_RE = md.SAFE_NAME_RE
     REPORT_DAYS = md.REPORT_DAYS
     cat_id = staticmethod(md.cat_id)

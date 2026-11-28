@@ -113,8 +113,8 @@ func loadConfig(getenv func(string) string, readFile func(string) (map[string]st
 }
 
 // readSettings reads KEY=VALUE lines from the file `mac-diag login` writes.
-// It must be root's and writable by no one else, as mac-diagnose's mail file
-// must: whoever can write it chooses who may call this server.
+// It must be root's and writable by no one else: whoever can write it
+// chooses who may call this server.
 func readSettings(path string) (map[string]string, error) {
 	return readSettingsWith(path, ownedByRoot)
 }

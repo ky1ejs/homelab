@@ -1,28 +1,23 @@
-"""Tests for mac-diagnose. Run: python3 -m unittest discover -s mac/diagnose"""
+"""Tests for diskscan.py. Run: python3 -m unittest discover -s mac/diag-mcp"""
 
 import datetime as dt
-import email
-import email.policy
 import importlib.machinery
-import io
 import importlib.util
 import json
 import os
 import plistlib
 import re
 import tempfile
-import time
 import unittest
 from unittest import mock
 
-_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mac-diagnose")
-_loader = importlib.machinery.SourceFileLoader("mac_diagnose", _path)
-_spec = importlib.util.spec_from_loader("mac_diagnose", _loader)
+HERE = os.path.dirname(os.path.abspath(__file__))
+_path = os.path.join(HERE, "diskscan.py")
+_loader = importlib.machinery.SourceFileLoader("diskscan", _path)
+_spec = importlib.util.spec_from_loader("diskscan", _loader)
 md = importlib.util.module_from_spec(_spec)
 _loader.exec_module(md)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-KEY = "ab" * 32
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 30, 18, 0, tzinfo=UTC)
 GB = 1024 * 1024  # KB in a GB
@@ -232,7 +227,7 @@ class ScanTests(unittest.TestCase):
     def test_every_category_has_a_routine_row(self):
         """ROUTINE.md's table names each category key, so the reader knows
         what trims it."""
-        with open(os.path.join(os.path.dirname(_path), "ROUTINE.md")) as f:
+        with open(os.path.join(HERE, "ROUTINE.md")) as f:
             text = f.read()
         for key in [c[0] for c in md.CATEGORIES] + ["worktrees", "sim-runtimes"]:
             self.assertIn("`%s`" % key, text, key)
@@ -265,164 +260,6 @@ class GrowthTests(unittest.TestCase):
         self.assertNotIn("growth_gb_per_day", cats[0])
 
 
-class DueTests(unittest.TestCase):
-    def setUp(self):
-        os.environ["TZ"] = "UTC"
-        if hasattr(__import__("time"), "tzset"):
-            __import__("time").tzset()
-
-    def test_weekly_once_per_week_after_the_hour(self):
-        monday_early = dt.datetime(2026, 11, 30, 3, 17, tzinfo=UTC)
-        self.assertIsNone(md.due({}, monday_early, 400))
-        monday = dt.datetime(2026, 11, 30, 9, 17, tzinfo=UTC)
-        self.assertEqual(md.due({}, monday, 400), "weekly")
-        state = md.record_sent({}, "weekly", md.report_id("weekly", monday), monday, [])
-        self.assertIsNone(md.due(state, monday + dt.timedelta(hours=6), 400))
-        self.assertIsNone(md.due(state, monday + dt.timedelta(days=6), 400))
-        self.assertEqual(md.due(state, monday + dt.timedelta(days=7), 400), "weekly")
-
-    def test_low_and_critical_repeat_limits(self):
-        state = md.record_sent({}, "weekly", md.report_id("weekly", NOW), NOW, [])
-        self.assertEqual(md.due(state, NOW, 140), "low")
-        state = md.record_sent(state, "low", "x", NOW, [])
-        self.assertIsNone(md.due(state, NOW + dt.timedelta(hours=71), 140))
-        self.assertEqual(md.due(state, NOW + dt.timedelta(hours=72), 140), "low")
-        # Critical isn't held back by a recent low report.
-        self.assertEqual(md.due(state, NOW + dt.timedelta(hours=1), 70), "critical")
-        state = md.record_sent(state, "critical", "y", NOW + dt.timedelta(hours=1), [])
-        self.assertIsNone(md.due(state, NOW + dt.timedelta(hours=20), 70))
-
-    def test_unknown_free_space_sends_only_weekly(self):
-        self.assertEqual(md.due({}, NOW, None), "weekly")
-
-    def test_report_ids(self):
-        self.assertEqual(md.report_id("weekly", NOW), "mac-studio-diag-2026-W49")
-        self.assertEqual(md.report_id("low", NOW), "mac-studio-diag-2026-11-30T1800-low")
-
-    def test_record_keeps_sizes_for_growth(self):
-        s = md.record_sent({"last_weekly_id": "w"}, "manual", "m", NOW,
-                           [{"key": "a", "gb": 1.0}, {"key": "worktrees", "repo": "cut", "gb": 2.0}, {"key": "b"}])
-        self.assertEqual(s["sizes_gb"], {"a": 1.0, "worktrees/cut": 2.0})
-        self.assertEqual(s["last_weekly_id"], "w")
-        self.assertEqual(s["last_sent_id"], "m")
-
-
-class MessageTests(unittest.TestCase):
-    def report(self):
-        return {"schema": 1, "report_id": "mac-studio-diag-2026-W49", "kind": "weekly", "host": "mac-studio",
-                "generated": "2026-11-30T18:00:00Z", "previous_report_id": None,
-                "apfs": {"free_gb": 447.0, "container_gb": 994.0,
-                         "volumes": [{"name": "Data", "roles": ["Data"], "gb": 450.0}]},
-                "snapshots": 2,
-                "categories": [{"key": "tart-vms", "label": "CI VM images", "path": "~worker/.tart/vms",
-                                "gb": 120.0, "growth_gb": 4.5, "n": 3, "parent": "worker-home", "logical": True}],
-                "usage": {"memory": "enough", "memory_why": ["no samples at warning"],
-                          "disk_gb_per_day": -18.5, "disk": "tight"}}
-
-    def test_headers_and_json_block_round_trip(self):
-        m = md.build_message("kyle@example.com", self.report(), KEY)
-        raw = m.as_bytes()
-        parsed = email.message_from_bytes(raw, policy=email.policy.default)
-        self.assertEqual(parsed["From"], "kyle@example.com")
-        self.assertEqual(parsed["To"], "kyle@example.com")
-        self.assertEqual(parsed["X-Homelab-Report-Id"], "mac-studio-diag-2026-W49")
-        self.assertIn("(mac-studio-diag-2026-W49)", parsed["Subject"])
-        self.assertTrue(parsed["Subject"].startswith("[homelab] mac studio diagnostics: weekly"))
-        body = parsed.get_content()
-        self.assertTrue(body.startswith("Report-Id: mac-studio-diag-2026-W49\nReport-Sig: hmac-sha256="))
-        self.assertEqual(parsed["X-Homelab-Report-Sig"], "hmac-sha256=" + md.report_sig(KEY, self.report()))
-        block = re.search(r"^BEGIN HOMELAB REPORT\n(.*)\nEND HOMELAB REPORT$", body, re.S | re.M).group(1)
-        self.assertEqual(json.loads(block), self.report())
-        self.assertIn("120.0 (+4.5)  CI VM images, ~worker/.tart/vms [du counts APFS clones in full]", body)
-
-    def body(self, key=KEY, report=None):
-        m = md.build_message("kyle@example.com", report or self.report(), key)
-        return email.message_from_bytes(m.as_bytes(), policy=email.policy.default).get_content()
-
-    def test_verify_accepts_a_signed_body(self):
-        body = self.body()
-        self.assertIsNone(md.verify_body(body, KEY))
-        # A reader that rewraps the JSON, or gets CRLF line ends, still
-        # matches: the signature is over the parsed report.
-        block = re.search(r"BEGIN HOMELAB REPORT\n(.*)\nEND HOMELAB REPORT", body, re.S).group(1)
-        compact = body.replace(block, json.dumps(json.loads(block)))
-        self.assertIsNone(md.verify_body(compact.replace("\n", "\r\n"), KEY))
-
-    def test_verify_rejects_changes_and_wrong_keys(self):
-        body = self.body()
-        self.assertIn("does not match", md.verify_body(body.replace('"gb": 120.0', '"gb": 1.0'), KEY))
-        self.assertIn("does not match", md.verify_body(body, "cd" * 32))
-        self.assertIn("no key", md.verify_body(body, ""))
-        self.assertIn("one Report-Sig", md.verify_body(self.body(key=None).replace("Report-Sig: none\n", ""), KEY))
-        self.assertIn("does not match", md.verify_body(self.body(key=None), KEY))
-        two = body + "\nBEGIN HOMELAB REPORT\n{}\nEND HOMELAB REPORT\n"
-        self.assertIn("one BEGIN", md.verify_body(two, KEY))
-
-    def test_verify_command_reads_stdin_and_env(self):
-        with mock.patch.dict(os.environ, {"HOMELAB_DIAG_KEY": KEY}), \
-                mock.patch("sys.stdin", io.StringIO(self.body())), \
-                mock.patch("sys.stdout", io.StringIO()) as out:
-            md.main(["verify"])
-        self.assertEqual(out.getvalue(), "ok\n")
-        with mock.patch.dict(os.environ, {"HOMELAB_DIAG_KEY": KEY}), \
-                mock.patch("sys.stdin", io.StringIO(self.body(key="cd" * 32))):
-            with self.assertRaises(SystemExit) as e:
-                md.main(["verify"])
-        self.assertIn("does not match", str(e.exception.code))
-
-    def test_body_is_plain_ascii_with_short_lines(self):
-        """So Gmail keeps it as sent: 7-bit, no line over 998 characters."""
-        m = md.build_message("kyle@example.com", self.report(), KEY)
-        self.assertEqual(m["Content-Transfer-Encoding"], "7bit")
-        self.assertTrue(all(len(line) < 998 for line in m.as_string().splitlines()))
-
-
-class MailFileTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.path = os.path.join(self.dir, "mail")
-
-    def write(self, text, mode=0o600):
-        with open(self.path, "w") as f:
-            f.write(text)
-        os.chmod(self.path, mode)
-
-    def test_reads_address_and_password(self):
-        self.write("address=kyle@example.com\npassword=abcd\nkey=%s\n" % KEY)
-        cfg, err = md.read_mail_file(self.path, require_root=False)
-        self.assertIsNone(err)
-        self.assertEqual(cfg["address"], "kyle@example.com")
-
-    def test_refuses_a_file_others_can_read(self):
-        self.write("address=kyle@example.com\npassword=abcd\nkey=%s\n" % KEY, 0o644)
-        cfg, err = md.read_mail_file(self.path, require_root=True)
-        self.assertIsNone(cfg)
-        self.assertIn("root", err)
-
-    def test_refuses_a_symlink(self):
-        self.write("address=kyle@example.com\npassword=abcd\nkey=%s\n" % KEY)
-        link = self.path + "-link"
-        os.symlink(self.path, link)
-        cfg, err = md.read_mail_file(link, require_root=False)
-        self.assertIsNone(cfg)
-        self.assertIn("regular", err)
-
-    def test_needs_both_lines(self):
-        self.write("address=not-an-address\npassword=abcd\nkey=%s\n" % KEY)
-        self.assertIsNone(md.read_mail_file(self.path, require_root=False)[0])
-        self.write("address=kyle@example.com\n")
-        self.assertIsNone(md.read_mail_file(self.path, require_root=False)[0])
-        self.write("address=kyle@example.com\npassword=abcd\nkey=short\n")
-        self.assertIsNone(md.read_mail_file(self.path, require_root=False)[0])
-
-    def test_missing_file_says_how_to_fix_it(self):
-        cfg, err = md.read_mail_file(os.path.join(self.dir, "none"), require_root=False)
-        self.assertIn("mac-diagnose login", err)
-
-    def test_smtp_host_is_fixed(self):
-        """The host is a constant, so the mail file can't redirect the
-        password."""
-        self.assertEqual((md.SMTP_HOST, md.SMTP_PORT), ("smtp.gmail.com", 587))
 
 
 class UsageTests(unittest.TestCase):

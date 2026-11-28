@@ -8,7 +8,7 @@
 #   the connector drops a request in queue/fast. It runs every command,
 #   reuses mac/usage's samples, and writes one JSON snapshot that only root
 #   and _macdiag can read.
-# - mac-diag-disk, root: ./mac-diag `run-disk`, mac/diagnose's disk scan
+# - mac-diag-disk, root: ./mac-diag `run-disk`, ./diskscan.py's disk scan
 #   every 6 hours and on request in queue/disk. Its own job, so a scan of
 #   several minutes holds up no host or CI figures.
 # - mac-diag-mcp, _macdiag: ./main.go. It reads that snapshot and nothing
@@ -64,7 +64,7 @@ let
     substituteInPlace $out/bin/mac-diag \
       --replace-fail '#!/usr/bin/env python3' '#!${pkgs.python3}/bin/python3' \
       --replace-fail '"@dir@"' ${q ''"${dir}"''} \
-      --replace-fail '"@macDiagnose@"' '"/run/current-system/sw/bin/mac-diagnose"' \
+      --replace-fail '"@diskscan@"' '"${./diskscan.py}"' \
       --replace-fail '"@gid@"' '"${toString id}"' \
       --replace-fail '"@sw@"' '"/run/current-system/sw/bin"' \
       --replace-fail '"@server@"' '"${server}/bin/mac-diag-mcp"' \
@@ -169,7 +169,7 @@ in
     StartInterval = 1800;
     QueueDirectories = [ "${dir}/queue/disk" ];
     RunAtLoad = true;
-    # It walks the Data volume with du, as mac/diagnose's does.
+    # It walks the Data volume with du, so it yields to other disk work.
     LowPriorityIO = true;
     Nice = 15;
     StandardOutPath = diskLog;
