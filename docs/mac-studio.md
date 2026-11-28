@@ -2759,25 +2759,35 @@ public; and it never merges. Its instructions say it never pushes to
 All remote. In this order:
 
 1. **Apply, once from a desktop session.** The first apply creates the
-   `_macdiag` user, and macOS lets nix-darwin create a user only from a
-   process with Full Disk Access. `ssh ms` is Tailscale SSH, whose sessions
-   don't have it, so `ssh -t ms hl apply` stops before changing anything
-   with *users cannot be created over SSH without Full Disk Access*.
+   `_macdiag` user, and nix-darwin creates a user only from a process that
+   macOS lets change user records, such as one with Full Disk Access. While
+   the laptop's Tailscale is connected, `ssh ms` is Tailscale SSH, whose
+   sessions can't, so `ssh -t ms hl apply` stops at activation with *users
+   cannot be created over SSH without Full Disk Access*. The new system is
+   built and set as the current generation by then, but not activated.
    Instead:
 
-   1. Open Screen Sharing to `vnc://mac-studio.tail3df177.ts.net` and log
-      in as kylejs, not into worker's screen.
+   1. Open Screen Sharing to `vnc://mac-studio.tail3df177.ts.net`. If it
+      asks, choose to log in as yourself, as kylejs, rather than to share
+      worker's screen.
    2. In System Settings, Privacy & Security, Full Disk Access, turn it on
-      for Terminal, then quit and reopen Terminal.
+      for Terminal, in Applications, Utilities. If Terminal isn't in the
+      list, add it with +. Then quit and reopen Terminal. Full Disk Access
+      is per app, so use Terminal for step 3, not Ghostty.
    3. Run `hl apply` in that Terminal.
    4. Turn Terminal's Full Disk Access off again.
 
    On 2026-11-28 the apply in Terminal without step 2 failed with
-   *permission denied when trying to create user _macdiag*: nix-darwin
-   resets Terminal's permission and expects an Allow dialog, which never
-   showed in the Screen Sharing session. Later applies only need this when
-   a user is added or removed, and run over SSH as usual. The server stays
-   down until step 5; `hl status` shows it as stopped.
+   *permission denied when trying to create user _macdiag*. Without Full
+   Disk Access, nix-darwin resets the "administer your computer" permission
+   for every app (`tccutil reset SystemPolicySysAdminFiles`), tries once
+   more, then stops and asks you to allow it and apply again. No dialog
+   showed in the Screen Sharing session. Later applies need this only when
+   one creates a user, and run over SSH as usual. nix-darwin never deletes
+   `_macdiag` (uid 471): it deletes only users above uid 501, so removing
+   this module leaves the account behind for `sudo dscl . -delete
+   /Users/_macdiag`. The server stays down until step 5; `hl status` shows
+   it as stopped.
 
 2. **Tailnet policy.** In the Tailscale admin console, Access controls, add
    the tag and Funnel for it, and the tests. Keep everything else:
@@ -2824,7 +2834,14 @@ All remote. In this order:
 
 6. **Connect it.** In claude.ai, Settings, Connectors, Add custom
    connector, with the URL from step 4. Sign in as the owner when WorkOS
-   asks.
+   asks. The first check may fail with *Couldn't check the server*: on
+   2026-11-28 the server's log showed a TLS handshake timeout, probably
+   while it fetched Funnel's certificate. Continue, or try again, and it
+   connects.
+
+   Done on 2026-11-28: a new chat's `get_overview` and `get_disk` returned
+   the mac studio's figures and the first disk scan, so the token's
+   audience check and both collection jobs work.
 
 7. **Protect `main`**, before the routine can push. On 2026-11-25 it had no
    branch protection. In GitHub, Settings, Rules, add a ruleset for the
@@ -2853,23 +2870,19 @@ and `hl logs daemon-mac-diag-mcp`.
 
 ### Still to test
 
-- A collection on the mac studio. On 2026-11-28 the apply created
-  `_macdiag`, `tsnet` joined as `mac-studio-diag` and Funnel's certificate
-  arrived: claude.ai's first check timed out while the server fetched it,
-  and the second connected. No tool call has been made yet.
 - Whether *Allow full disk access for remote users*, in Remote Login's
-  settings, lets the first apply run over SSH instead. That setting is for
-  macOS's own sshd, not Tailscale SSH, so it may not.
+  settings, lets the first apply run over SSH instead. It applies to
+  macOS's own sshd, which `ssh ms` reaches from the Trusted network with
+  the laptop's Tailscale off, not to Tailscale SSH. To try it, turn it on,
+  apply from there, and turn it off again: while on, it gives every LAN SSH
+  session Full Disk Access.
 - How long a disk scan takes. It runs in its own job, so host figures stay
   fresh meanwhile, but a refresh asked mid-scan waits for the scan's end.
+  The first scan, on 2026-11-28, finished at 18:39 UTC, with simulator
+  runtimes sized by `simctl`, but nobody timed it.
 - That `_macdiag` can remove a folder in its queue through `sudo -n -u`, as
   root, with no sudoers rule: root's `sudo` to another user asks nothing,
   but this user is new.
-- That claude.ai sends this URL as the token's `resource`, as it does for
-  `gmail-mcp`. If not, the server refuses the token and the connector fails
-  closed.
-- A real disk scan: the whole-volume `du` has not been timed, and `simctl
-  runtime list` has not been run as root from launchd.
 - Which folders macOS's privacy protection keeps the scan out of, and so
   how short `data-volume` and `kylejs-home` read. If it is a lot, giving
   `mac-diag`'s Python Full Disk Access is the fix, by hand in System
