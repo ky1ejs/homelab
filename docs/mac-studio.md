@@ -3105,8 +3105,11 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   later runs take the newer runtime. List them, then delete each by its
   identifier, as kylejs:
   `ssh -t ms xcrun simctl runtime list`, then `ssh -t ms xcrun simctl
-  runtime delete <identifier>`. On 2026-11-28, with Xcode 27.1, iOS 27.0
-  (7.5 GB) and tvOS 27.0 (3.4 GB) were left over. Whether the delete runs
+  runtime delete <identifier>`. Keep a tvOS runtime that matches the tvOS
+  SDK even when it is the only one: Cut's `ios/scripts/verify-app-build.sh`
+  stops before building without it, unless given `--skip-tvos`. On
+  2026-11-28, with Xcode 27.1, iOS 27.0 (7.5 GB) was left over;
+  tvOS 27.0 is the SDK's own runtime and stays. Whether the delete runs
   over SSH without an admin prompt has not been tried.
   The sweep leaves this to you, because the same command run at the wrong
   moment deletes the devices Cut's tests copy from.
