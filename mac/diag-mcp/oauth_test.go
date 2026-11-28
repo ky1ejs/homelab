@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const testResource = "https://mac-diag.example.ts.net/mcp"
+const testResource = "https://mac-studio-diag.example.ts.net/mcp"
 
 // testVerifier reaches the stand-in through the production egress client,
 // allowing only the stand-in's host, over the stand-in's TLS.

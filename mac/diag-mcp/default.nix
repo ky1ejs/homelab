@@ -17,8 +17,8 @@
 #
 # Why Funnel, when the builds server (mac/builds) is tailnet only: claude.ai
 # calls a custom connector from Anthropic's servers, which are not on the
-# tailnet. The node is tag:mac-diag, which the tailnet policy grants nothing,
-# so it reaches no other device; Funnel publishes this one port.
+# tailnet. The node is tag:mac-studio-diag, which the tailnet policy grants
+# nothing, so it reaches no other device; Funnel publishes this one port.
 #
 # Why a user of its own: the server faces the internet, so it should hold as
 # little as possible. As worker, every agent session could read its tailnet
@@ -38,7 +38,7 @@ let
   # Unused on macOS (which takes system accounts below 500) and checked
   # before the apply creates it, in preActivation below.
   id = 471;
-  hostname = "mac-diag";
+  hostname = "mac-studio-diag";
   resource = "https://${hostname}.${builds.tailnet}/mcp";
   # claude.ai's client id: its metadata document's URL (CIMD).
   client = "https://claude.ai/oauth/mcp-oauth-client-metadata";

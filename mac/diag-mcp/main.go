@@ -383,9 +383,9 @@ func main() {
 	}
 	// The connector URL is fixed in ./default.nix, and every token's
 	// audience must equal it. A node that came up under another name, such
-	// as mac-diag-1 beside a stale mac-diag, would serve an address no token
-	// is for; one without its tag could reach the tailnet. Say so and stay
-	// stopped until a login fixes it.
+	// as mac-studio-diag-1 beside a stale mac-studio-diag, would serve an
+	// address no token is for; one without its tag could reach the tailnet.
+	// Say so and stay stopped until a login fixes it.
 	if _, err := checkNode(st, cfg.hostname); err != nil {
 		log.Error("stopped", "reason", err.Error()+" (`sudo mac-diag login`)")
 		os.Exit(0)

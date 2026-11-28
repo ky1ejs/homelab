@@ -463,7 +463,7 @@ class Login(unittest.TestCase):
         key = "tskey-auth-abcdefgh12345"
         cases = [mock.Mock(side_effect=subprocess.TimeoutExpired("x", 180)),
                  mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", "")),
-                 mock.Mock(return_value=subprocess.CompletedProcess([], 1, "mac-diag-1.x\n", "wrong tag\n"))]
+                 mock.Mock(return_value=subprocess.CompletedProcess([], 1, "mac-studio-diag-1.x\n", "wrong tag\n"))]
         for join in cases:
             calls = []
             with mock.patch("os.geteuid", return_value=0), mock.patch.object(mc, "read_settings", return_value={}), \
