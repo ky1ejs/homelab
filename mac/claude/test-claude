@@ -469,7 +469,8 @@ mkdir -p "$dk"
 stub docker 'd='"$dk"'
 case "$1" in
   info) exit 0 ;;
-  ps) case "$*" in *service=postgres*) echo pg1 ;; *service=redis*) echo rd1 ;; esac ;;
+  ps) [ -e "$d/hang-ps" ] && exec '"$real_sleep"' 30
+    case "$*" in *service=postgres*) echo pg1 ;; *service=redis*) echo rd1 ;; esac ;;
   exec)
     c="$2"; shift 2
     case "$c:$1" in
@@ -565,6 +566,28 @@ SWEEP_CUT_WAIT_SECONDS=2 sweep3
 cut_failures | grep -q "did not answer in 2 seconds, so the sweep stopped dropping" \
   || fail "sweep: no failure for the Docker call that hung"
 rm "$dk/hang"
+# The same when the call that finds Cut's containers hangs: the drop ends at
+# the first.
+touch "$dk/hang-ps"
+started=$SECONDS
+SWEEP_CUT_WAIT_SECONDS=2 sweep3
+[ $((SECONDS - started)) -lt 12 ] || fail "sweep: waited $((SECONDS - started)) seconds on a docker ps that hangs"
+[ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though docker ps hung"
+cut_failures | grep -q "did not answer in 2 seconds, so the sweep stopped dropping" \
+  || fail "sweep: no failure for the docker ps that hung"
+rm "$dk/hang-ps"
+
+# A backend/.env that lacks a name: the others still count as that
+# checkout's, so sym's Redis keys stay.
+envf="$tmp/realwts/sym/backend/.env"
+cp "$envf" "$tmp/env.kept"
+grep -v '^CUT_TEST_DB_PREFIX=' "$tmp/env.kept" >"$envf"
+sweep3
+[ -z "$(cut_failures)" ] || fail "sweep: $(cut_failures)"
+[ "$(cat "$dk/unlinked" 2>/dev/null)" = "$n_gone wt:$h_gone:*" ] \
+  || fail "sweep: with a name missing from a .env, unlinked '$(cat "$dk/unlinked" 2>/dev/null)', not only gone's Redis keys"
+grep -qx "cut_wt_$h_sym" "$dk/dropped" && fail "sweep: dropped sym's database with a name missing from its .env"
+mv "$tmp/env.kept" "$envf"
 echo "ok   sweep drops only the Cut databases and Redis keys no checkout has"
 
 # --- the heartbeat's pings ---------------------------------------------------------

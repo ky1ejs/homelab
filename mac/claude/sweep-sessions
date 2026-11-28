@@ -748,6 +748,9 @@ teardown_checkout() {
 cut_project="cut"
 cut_redis_dbs="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
 cut_db_regex='^(cut_wt_[0-9a-f]{8}|tests_[0-9a-f]{8}_worker_[0-9]+)$'
+# Separates a checkout's three names. Not a tab: read collapses a run of
+# IFS whitespace, so an empty name would shift the next into its place.
+cut_sep=$'\037'
 # Each distinct "wt:<8 hex>:" prefix in a Redis database. The scan runs
 # inside Redis, as Cut's teardown does: keys hold raw search terms, with
 # quotes and spaces that a shell pipe would split.
@@ -808,9 +811,12 @@ cut_stuck() {
 }
 
 # The running container of Cut's service $1 (postgres or redis), if any.
+# Returns cut_docker's status, so a stopped call can end the drop.
 cut_container() {
-  cut_docker ps -q --filter "label=com.docker.compose.project=$cut_project" \
-    --filter "label=com.docker.compose.service=$1" 2>/dev/null | head -n 1
+  local ids
+  ids="$(cut_docker ps -q --filter "label=com.docker.compose.project=$cut_project" \
+    --filter "label=com.docker.compose.service=$1")" || return
+  printf '%s\n' "$ids" | head -n 1
 }
 
 # Every folder under ~/code that a Cut checkout could be bootstrapped in: each
@@ -837,12 +843,12 @@ checkout_paths() {
 # The names Cut gives a checkout at path $2: its database, its test
 # databases' prefix and its Redis key prefix, from $1, Cut's own
 # scripts/lib/derive-resources.sh, with the prefix scripts/bootstrap and
-# scripts/teardown pass it. Printed as "<db><tab><prefix><tab><prefix>".
+# scripts/teardown pass it. Printed as the three joined by $cut_sep.
 cut_names() {
   (
     # shellcheck disable=SC1090 # Cut's script, found at run time.
     . "$1" "$2" cut_wt >/dev/null 2>&1 || exit 1
-    printf '%s\t%s\t%s\n' "${DERIVED_DB_NAME:-}" "${DERIVED_TEST_DB_PREFIX:-}" "${DERIVED_REDIS_KEY_PREFIX:-}"
+    printf '%s\037%s\037%s\n' "${DERIVED_DB_NAME:-}" "${DERIVED_TEST_DB_PREFIX:-}" "${DERIVED_REDIS_KEY_PREFIX:-}"
   )
 }
 
@@ -862,7 +868,7 @@ cut_env_names() {
       REDIS_KEY_PREFIX) rp="$value" ;;
     esac
   done <"$1/backend/.env"
-  printf '%s\t%s\t%s\n' "$db" "$tp" "$rp"
+  printf '%s\037%s\037%s\n' "$db" "$tp" "$rp"
 }
 
 # Drops the Cut databases and Redis keys whose checkout is gone (see the
@@ -878,8 +884,16 @@ sweep_cut_services() {
     log "left Cut's databases alone: Docker did not answer in $docker_info_wait_seconds seconds"
     return 0
   fi
-  pg="$(cut_container postgres)"
-  redis="$(cut_container redis)"
+  # Both or neither: Redis keys go only after their database's connection
+  # check, which needs Postgres's container.
+  local rc=0
+  pg="$(cut_container postgres)" || rc=$?
+  [ "$rc" != 0 ] || redis="$(cut_container redis)" || rc=$?
+  case "$rc" in
+    0) ;;
+    124) cut_stuck; return ;;
+    *) fail "Cut: could not list Cut's containers"; return ;;
+  esac
   if [ -n "$pg" ]; then
     dbs="$(cut_docker exec "$pg" psql -U postgres -tAc \
       "SELECT datname FROM pg_database WHERE datname ~ '$cut_db_regex'")" || {
@@ -915,7 +929,7 @@ sweep_cut_services() {
       fail "Cut: scripts/lib/derive-resources.sh failed for $line, so no database or Redis key was dropped"
       return
     }
-    IFS=$'\t' read -r db tp rp <<<"$names"
+    IFS="$cut_sep" read -r db tp rp <<<"$names"
     if ! cut_db_name "$db" || ! cut_test_prefix "$tp" || ! cut_redis_prefix "$rp"; then
       fail "Cut: scripts/lib/derive-resources.sh no longer gives the names this sweep expects (it gave '$db', '$tp', '$rp'), so no database or Redis key was dropped"
       return
@@ -929,7 +943,7 @@ sweep_cut_services() {
       names="$names"$'\n'"$(cut_names "$own" "$line")"
     fi
     names="$names"$'\n'"$(cut_env_names "$line")"
-    while IFS=$'\t' read -r db tp rp; do
+    while IFS="$cut_sep" read -r db tp rp; do
       live_db="$live_db$db "
       live_test="$live_test$tp "
       live_redis="$live_redis$rp "
