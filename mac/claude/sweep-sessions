@@ -41,7 +41,10 @@
 # remote-tracking branch or a pull request's head has it: ./sync-repos fetches
 # every pull request's head into refs/pull-heads/ every 5 minutes, and GitHub
 # keeps those after a branch is merged and deleted. So a squash-merged
-# worktree goes after the 4 days too. A branch deleted on GitHub with no pull
+# worktree goes after the 4 days too. They count only while ./sync-repos has
+# fetched in the last 15 minutes with no failure: a force-push leaves the
+# local ref on the old commit until the next fetch (whose reflog keeps that
+# commit findable). A branch deleted on GitHub with no pull
 # request reads as commits no remote has, as ./sync-repos fetches with
 # --prune: it waits for the 14-day rule below, after its DerivedData has
 # gone.
@@ -140,15 +143,22 @@
 # a folder per project path from any build without -derivedDataPath, and
 # nothing deletes them: 26 GB in 14 on 2026-11-28, 8 GB of it unchanged for
 # a week. The same cap applies, with 7 days for 24 hours and 2 hours, as for
-# a session folder's DerivedData, for 10 minutes. ModuleCache.noindex and
-# SymbolCache.noindex are left alone: every build shares them.
+# a session folder's DerivedData, for 10 minutes. A folder a process of
+# worker's has a file open in is kept too, since a build that only reads its
+# folder changes nothing there. A build holding no file open in it at that
+# moment can still lose it, at the cost of that build. ModuleCache.noindex,
+# SymbolCache.noindex and any other *.noindex are left alone and not counted:
+# Xcode's caches, which builds without -derivedDataPath share. So the 20 GB is
+# for the project folders, not the whole folder.
 #
 # Colima's disk only grows (mac/colima): on 2026-11-28 it took 61 GB on the
 # host with 43 GB used inside. So each run deletes Docker's build cache
 # unused for 7 days and images no tag or container names, then asks the VM
 # to trim its file systems, which may give freed blocks back to the host.
-# Volumes are left alone: Cut's databases are in them. A VM that is down is
-# skipped.
+# Volumes are left alone: Cut's databases are in them. A VM that is down, or
+# does not answer `docker info` in 20 seconds, is skipped. Each call is
+# stopped after a limit, as a guest can hang with its host side up, and this
+# runs last, after disk-usage and sweep-last are written.
 #
 # Each run ends by writing the sizes of worker's biggest folders to
 # ~/Library/Caches/claude-rc/disk-usage, which the heartbeat quotes when the
@@ -166,10 +176,6 @@ salvage="$code/salvage"
 state_dir="$HOME/Library/Caches/claude-rc"
 periphery_cache="$HOME/Library/Caches/com.github.peripheryapp"
 stale_days=14
-# The refs whose commits are on GitHub: remote-tracking branches, and the
-# pull request heads ./sync-repos fetches. An any-repo clone has only the
-# first.
-on_remote=(--remotes --glob='refs/pull-heads/*')
 session_idle_days=4
 term_wait_seconds=10
 trim_minutes=120
@@ -189,6 +195,16 @@ derived_data_keep_hours=$((7 * 24))
 derived_data_max_kb="${SWEEP_DERIVED_DATA_MAX_KB:-$((20 * 1024 * 1024))}"
 derived_data_busy_minutes=120
 docker_cache_hours=$((7 * 24))
+# The VM's guest can hang with its host side up (mac/colima/start), and every
+# Docker or Colima call then blocks, so each gets a limit. The first fstrim
+# of a disk with much freed can take minutes. The tests set
+# SWEEP_DOCKER_INFO_WAIT_SECONDS to try the limit quickly.
+docker_info_wait_seconds="${SWEEP_DOCKER_INFO_WAIT_SECONDS:-20}"
+docker_prune_wait_seconds=300
+fstrim_wait_seconds=900
+# Pull request heads count only while ./sync-repos keeps them fresh: one
+# can be stale after a force-push until the next fetch.
+sync_fresh_minutes=15
 
 mkdir -p "$salvage" "$state_dir"
 failures=""
@@ -198,6 +214,18 @@ fail() {
   failures="${failures}$1"$'\n'
   log "$1"
 }
+
+# The refs whose commits are on GitHub: remote-tracking branches, and the
+# pull request heads ./sync-repos fetches, while it fetched them in the last
+# $sync_fresh_minutes minutes with no failure. An any-repo clone has only the
+# first.
+on_remote=(--remotes)
+if [ ! -e "$state_dir/sync-failed" ] \
+  && [ -n "$(find "$state_dir/sync-last" -mmin -"$sync_fresh_minutes" 2>/dev/null)" ]; then
+  on_remote+=(--glob='refs/pull-heads/*')
+else
+  log "pull request heads not counted: sync-repos has not fetched them in $sync_fresh_minutes minutes"
+fi
 
 # Every process of worker's and its working directory. lsof prints a
 # "p<pid>" line for each, then "c<command>", "R<parent pid>" and
@@ -226,6 +254,28 @@ folder_idle() {
 alive() {
   kill -0 "$1" 2>/dev/null || return 1
   case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 1 ;; esac
+}
+
+# run_for <seconds> <command>...: runs the command with no input or output,
+# and stops it after <seconds>: SIGTERM, then SIGKILL 5 seconds later.
+# Returns its status, or 124 when it was stopped. macOS has no timeout(1).
+run_for() {
+  local limit="$1" pid waited=0
+  shift
+  "$@" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  while alive "$pid"; do
+    if [ "$waited" -ge "$limit" ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+      sleep 5
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid"
 }
 
 # Stops process $1 and everything it started, after checking that it is still
@@ -434,17 +484,24 @@ newest_change() {
   find "$1" -type d -print0 2>/dev/null | xargs -0 stat "${mtime_args[@]}" 2>/dev/null | sort -n | tail -n 1
 }
 
-# cap_cache <folder> <label> <max KB> <keep hours> <busy minutes> [process]
+# cap_cache <folder> <label> <max KB> <keep hours> <busy minutes> [process | --open]
 # Caps a cache of one folder per project (see the header): keeps the newest
 # entry and any changed in the last <busy minutes>, then deletes those
 # unchanged for <keep hours> and, once the entries kept so far fill <max KB>,
 # every older one. Entries named *.noindex are left alone and not counted.
 # Nothing goes while a process named [process] of worker's runs: a Periphery
-# scan reading its index writes nothing, so its entry can look idle.
+# scan reading its index writes nothing, so its entry can look idle. With
+# --open, an entry a process of worker's has a file open in is kept as if
+# busy: a build that only reads its folder changes nothing in it either, and
+# some session is nearly always building, so a process name would keep all.
 cap_cache() {
   local dir="$1" label="$2" max_kb="$3" keep_hours="$4" busy_minutes="$5" process="${6:-}"
-  local entry t kb now list sorted age first=1 full=0 total_kb=0
+  local entry t kb now list sorted age first=1 full=0 total_kb=0 open_paths="" in_use
   [ -d "$dir" ] || return 0
+  if [ "$process" = --open ]; then
+    process=""
+    open_paths="$(lsof -w -u "$(id -u)" -Fn 2>/dev/null | sed -n 's/^n//p')"
+  fi
   if [ -n "$process" ] && pgrep -u "$(id -u)" -x "$process" >/dev/null 2>&1; then
     log "left $label alone: a $process process is running"
     return 0
@@ -464,11 +521,13 @@ cap_cache() {
     age=$((now - t))
     kb="$(du -xsk "$entry" 2>/dev/null | awk '{ print $1 }')"
     kb="${kb:-0}"
-    if [ "$first" = 0 ] && [ "$age" -ge $((busy_minutes * 60)) ] \
+    in_use=0
+    if [ -n "$open_paths" ] && grep -qF -- "$entry/" <<<"$open_paths"; then in_use=1; fi
+    if [ "$first" = 0 ] && [ "$in_use" = 0 ] && [ "$age" -ge $((busy_minutes * 60)) ] \
       && [ "$full" = 0 ] && [ $((total_kb + kb)) -gt "$max_kb" ]; then
       full=1
     fi
-    if [ "$first" = 1 ] || [ "$age" -lt $((busy_minutes * 60)) ] \
+    if [ "$first" = 1 ] || [ "$in_use" = 1 ] || [ "$age" -lt $((busy_minutes * 60)) ] \
       || { [ "$full" = 0 ] && [ "$age" -lt $((keep_hours * 60 * 60)) ]; }; then
       first=0
       total_kb=$((total_kb + kb))
@@ -483,15 +542,25 @@ cap_cache() {
 }
 
 # Trims Colima's VM (see the header). Docker errors are logged, not reported:
-# the heartbeat checks that Docker answers.
+# the heartbeat checks that Docker answers. It runs last, so a call that has
+# to be stopped holds up nothing else.
 trim_docker() {
+  local rc
   command -v docker >/dev/null 2>&1 || return 0
-  docker info >/dev/null 2>&1 || { log "left Docker alone: it does not answer"; return 0; }
-  docker builder prune --force --filter "until=${docker_cache_hours}h" >/dev/null 2>&1 \
-    || log "docker builder prune failed"
-  docker image prune --force >/dev/null 2>&1 || log "docker image prune failed"
+  rc=0
+  run_for "$docker_info_wait_seconds" docker info || rc=$?
+  case "$rc" in
+    0) ;;
+    124) log "left Docker alone: it did not answer in $docker_info_wait_seconds seconds"; return 0 ;;
+    *) log "left Docker alone: it does not answer"; return 0 ;;
+  esac
+  run_for "$docker_prune_wait_seconds" docker builder prune --force --filter "until=${docker_cache_hours}h" \
+    || log "docker builder prune failed or took over $docker_prune_wait_seconds seconds"
+  run_for "$docker_prune_wait_seconds" docker image prune --force \
+    || log "docker image prune failed or took over $docker_prune_wait_seconds seconds"
   if command -v colima >/dev/null 2>&1; then
-    colima ssh -- sudo fstrim --all >/dev/null 2>&1 || log "fstrim in Colima's VM failed"
+    run_for "$fstrim_wait_seconds" colima ssh -- sudo fstrim --all \
+      || log "fstrim in Colima's VM failed or took over $fstrim_wait_seconds seconds"
   fi
 }
 
@@ -796,8 +865,7 @@ sweep_simulators
 cap_cache "$periphery_cache" "Periphery's cache" "$periphery_max_kb" \
   "$periphery_keep_hours" "$periphery_busy_minutes" periphery
 cap_cache "$derived_data" "Xcode's DerivedData" "$derived_data_max_kb" \
-  "$derived_data_keep_hours" "$derived_data_busy_minutes"
-trim_docker
+  "$derived_data_keep_hours" "$derived_data_busy_minutes" --open
 
 find "$salvage" -mindepth 1 -maxdepth 1 -type d -mtime +"$salvage_days" -exec rm -rf {} + \
   || fail "could not delete salvage over $salvage_days days old"
@@ -820,3 +888,5 @@ for d in "$HOME/.tart" "$code" "$HOME/Library/Developer" "$HOME/Library/Caches" 
   [ -d "$d" ] && du -xsk "$d" 2>/dev/null
 done | sort -rn >"$state_dir/disk-usage.new"
 mv "$state_dir/disk-usage.new" "$state_dir/disk-usage"
+
+trim_docker

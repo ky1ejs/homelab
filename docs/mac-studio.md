@@ -1068,7 +1068,11 @@ waited for the 14-day rule below: on 2026-11-28, 107 held 175 GB, 94 of them
 1 to 7 days old. A branch deleted on GitHub with no pull request still waits
 14 days. The first fetch downloads every old pull request's commits, once.
 `git branch -r` does not list these refs; `git for-each-ref refs/pull-heads`
-does.
+does. The sweep counts them only while `sync-repos` has fetched in the last
+15 minutes with no failure, since a force-push leaves the local ref on the
+old commit until the next fetch. `sync-repos` turns on a reflog for every
+ref, so a commit a force-push replaced stays findable for 90 days with `git
+-C ~worker/code/cut reflog refs/pull-heads/<number>`.
 
 A folder with nothing in it changed for 2 hours has its DerivedData
 deleted: folders named `.derivedData` or `DerivedData`, at most three levels
@@ -1106,15 +1110,21 @@ gets a folder per project path from any build without `-derivedDataPath`,
 and nothing deleted them: 26 GB in 14 folders on 2026-11-28, 8 GB of it
 unchanged for a week. The same cap applies, with 7 days in place of 24 hours
 and 2 hours, as for a session folder's DerivedData, in place of 10 minutes.
-`ModuleCache.noindex` and `SymbolCache.noindex` stay: every build shares
-them.
+A folder a process of worker's has a file open in stays too, since a build
+that only reads its folder changes nothing there. A build with no file open
+in it at that moment can still lose it, and fails. `ModuleCache.noindex`,
+`SymbolCache.noindex` and any other `.noindex` folder stay and are not
+counted: they are Xcode's caches for builds without `-derivedDataPath`. So
+20 GB caps the project folders, not the whole folder.
 
 **Colima's VM is trimmed.** Its disk only grows: on 2026-11-28 it took 61 GB
 on the host with 43 GB used inside. Each sweep deletes Docker's build cache
 unused for 7 days and images no tag or container names, then runs `fstrim
 --all` in the VM, which may give the freed blocks back to the host. Volumes
 stay, since Cut's databases are in them, and the sweep skips a VM that is
-down. The connector's `get_services` shows Docker's disk use and what is
+down or does not answer `docker info` in 20 seconds. Each call is stopped
+after a limit (5 minutes for a prune, 15 for `fstrim`), since the guest can
+hang with its host side up, and the trim runs last in the sweep. The connector's `get_services` shows Docker's disk use and what is
 reclaimable.
 
 A server left running in a kept folder keeps the folder from ever being
@@ -1424,8 +1434,9 @@ Before 2026-11-21, the end of the return window:
   disk size, 61 GB on 2026-11-28, should drop toward what the VM uses.
   Apple's Virtualization framework may not pass the trim through, and then
   only the prunes inside the VM help;
-- that Xcode's DerivedData stays under 20 GB, by the connector's
-  DerivedData figure.
+- that Xcode's DerivedData's project folders stay under 20 GB. The
+  connector's DerivedData figure also counts the `.noindex` caches, which
+  nothing trims: if they grow large, they need a trim of their own.
 - slim simulators: on 2026-11-22 a `cut` session's new simulator was
   slimmed (157 of 173 services off in `simslim list`), `sim-full "<name>"`
   ended with *is full until it shuts down*, and `simslim doctor <udid>
@@ -3086,9 +3097,13 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   new version and moves the link. Remove the old one with `xcodes uninstall <version>`.
   Then, once the new Xcode has opened once, delete the simulators no installed
   runtime supports, as worker in `worker-shell`: `xcrun simctl delete unavailable`.
-  Delete the runtimes the new Xcode has newer ones for, too: Cut's
-  `ios/scripts/test-modules.sh` picks the newest runtime, so an older one is
-  never used. List them, then delete each by its identifier, as kylejs:
+  Delete the runtimes the new Xcode has newer ones for, too. Cut's
+  `ios/scripts/test-modules.sh` picks the newest tvOS runtime, but for iOS
+  the first available iPhone in `simctl`'s list, which can be on the older
+  runtime: a run going then uses it. So delete them only while no Cut test
+  run is going (`ssh -t ms pgrep -lu worker xcodebuild` prints nothing), and
+  later runs take the newer runtime. List them, then delete each by its
+  identifier, as kylejs:
   `ssh -t ms xcrun simctl runtime list`, then `ssh -t ms xcrun simctl
   runtime delete <identifier>`. On 2026-11-28, with Xcode 27.1, iOS 27.0
   (7.5 GB) and tvOS 27.0 (3.4 GB) were left over. Whether the delete runs

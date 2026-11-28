@@ -207,7 +207,7 @@ wts="$code/cut/.claude/worktrees"
 # Each on its own branch at main, which origin has, unless changed below.
 for w in agent-pushed agent-local agent-dirty agent-recent agent-touched agent-locked \
   agent-stale-lock agent-busy agent-server bridge-old bridge-young bridge-open \
-  bridge-merged bridge-deleted; do
+  bridge-merged bridge-deleted bridge-forced bridge-stale; do
   git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"
 done
 git -C "$wts/agent-local" -c user.name=t -c user.email=t@t commit -q --allow-empty -m local
@@ -219,8 +219,17 @@ git -C "$wts/bridge-merged" push -q origin HEAD:refs/pull/7/head
 git -C "$wts/bridge-deleted" -c user.name=t -c user.email=t@t commit -q --allow-empty -m deleted
 git -C "$wts/bridge-deleted" push -q origin HEAD:refs/heads/bridge-deleted
 git -C "$code/cut" push -q origin :refs/heads/bridge-deleted
+# Force-pushed: pull request 8's head was its commit, and is now another.
+git -C "$wts/bridge-forced" -c user.name=t -c user.email=t@t commit -q --allow-empty -m forced
+git -C "$wts/bridge-forced" push -q origin HEAD:refs/pull/8/head
 # ./sync-repos fetches the pull request heads, and prunes bridge-deleted.
 "$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+git -C "$code/cut" push -q -f origin main:refs/pull/8/head
+"$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+[ "$(git -C "$code/cut" rev-parse refs/pull-heads/8)" = "$(git -C "$code/cut" rev-parse main)" ] \
+  || fail "sync-repos: did not move pull request 8's head after its force-push"
+git -C "$code/cut" reflog refs/pull-heads/8 | grep -q forced \
+  || fail "sync-repos: the replaced pull request head is in no reflog"
 [ "$(git -C "$code/cut" rev-parse refs/pull-heads/7)" = "$(git -C "$wts/bridge-merged" rev-parse HEAD)" ] \
   || fail "sync-repos: did not fetch pull request 7's head into refs/pull-heads/7"
 git -C "$code/cut" show-ref --verify --quiet refs/remotes/origin/bridge-deleted \
@@ -256,6 +265,7 @@ backdate "$wts/bridge-young" "3 days ago"
 backdate "$wts/bridge-open" "5 days ago"
 backdate "$wts/bridge-merged" "5 days ago"
 backdate "$wts/bridge-deleted" "5 days ago"
+backdate "$wts/bridge-forced" "5 days ago"
 backdate "$code/any/sessions" "5 days ago"
 # Periphery: one being written now, one used within the day, and two older
 # ones, the newer of which is the newest once the others are new too.
@@ -296,6 +306,7 @@ kept "$wts/bridge-young"
 kept "$wts/bridge-open"
 gone "$wts/bridge-merged"
 kept "$wts/bridge-deleted"
+kept "$wts/bridge-forced"
 [ -d "$wts/bridge-young/ios/.derivedData" ] && fail "sweep: bridge-young's DerivedData was not trimmed"
 gone "$code/any/sessions/s-clean"
 kept "$code/any/sessions/s-loose"
@@ -324,6 +335,32 @@ grep -qx "image prune --force" "$tmp/docker-calls" || fail "sweep: did not prune
 grep -q "volume\|system\|--all\|-a\b" "$tmp/docker-calls" && fail "sweep: pruned more than it should: $(cat "$tmp/docker-calls")"
 grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did not trim Colima's VM"
 
+# A Docker that fails, or hangs, is left alone, and the run still ends.
+stub docker '[ "$1" = info ] && exit 1; printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
+rm -f "$tmp/docker-calls" "$tmp/colima-calls"
+PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+grep -q "left Docker alone: it does not answer" "$tmp/sweep3.log" || fail "sweep: did not skip a Docker that fails"
+stub docker '[ "$1" = info ] && exec '"$real_sleep"' 30; printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
+SWEEP_DOCKER_INFO_WAIT_SECONDS=2 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep3.log" || true
+grep -q "left Docker alone: it did not answer in 2 seconds" "$tmp/sweep3.log" \
+  || fail "sweep: did not stop a Docker that hangs: $(cat "$tmp/sweep3.log")"
+[ -f "$tmp/docker-calls" ] || [ -f "$tmp/colima-calls" ] \
+  && fail "sweep: pruned a Docker that does not answer: $(cat "$tmp/docker-calls" "$tmp/colima-calls" 2>/dev/null)"
+stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
+
+# Pull request heads count only while ./sync-repos is fresh.
+git -C "$wts/bridge-stale" -c user.name=t -c user.email=t@t commit -q --allow-empty -m stale
+git -C "$wts/bridge-stale" push -q origin HEAD:refs/pull/9/head
+"$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+backdate "$wts/bridge-stale" "5 days ago"
+touch -d "1 hour ago" "$caches/sync-last"
+PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+kept "$wts/bridge-stale"
+grep -q "pull request heads not counted" "$tmp/sweep3.log" || fail "sweep: counted pull request heads with sync-repos stale"
+touch "$caches/sync-last"
+PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+gone "$wts/bridge-stale"
+
 # Alone and old, the newest entry stays, warm for the next scan.
 rm -rf "${pc:?}"/*
 mkdir -p "$pc/DerivedData-last/x"
@@ -349,18 +386,23 @@ gone "$pc/DerivedData-c"
 if [ -f "$caches/sweep-failed" ] && grep -v '^simulators: ' "$caches/sweep-failed" | grep -q .; then
   fail "sweep: $(cat "$caches/sweep-failed")"
 fi
-# The cap goes oldest first in Xcode's DerivedData too.
+# The cap goes oldest first in Xcode's DerivedData too. d, 90 minutes old,
+# is past the cap but within the 2 hours a build may still use it; e, older,
+# has a file open by a process of worker's.
 rm -rf "${xd:?}"/*
-for e in a:200:1 b:600:3 c:100:4; do
-  IFS=: read -r name kb hours <<<"$e"
+for e in a:200:60 d:600:90 b:600:180 c:100:240 e:100:300; do
+  IFS=: read -r name kb minutes <<<"$e"
   mkdir -p "$xd/Cut-$name"
   dd if=/dev/zero of="$xd/Cut-$name/f" bs=1024 count="$kb" 2>/dev/null
-  backdate "$xd/Cut-$name" "$hours hours ago"
+  backdate "$xd/Cut-$name" "$minutes minutes ago"
 done
+printf 'p1\ncbash\nR0\nn/\np999996\ncxcodebuild\nR1\nn%s\n' "$xd/Cut-e/f" >"$tmp/lsof"
 SWEEP_DERIVED_DATA_MAX_KB=700 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep2.log" || true
 kept "$xd/Cut-a"
+kept "$xd/Cut-d"
 gone "$xd/Cut-b"
 gone "$xd/Cut-c"
+kept "$xd/Cut-e"
 
 echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cache and Xcode's DerivedData, and trims Docker"
 

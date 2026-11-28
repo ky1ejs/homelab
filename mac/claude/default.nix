@@ -24,11 +24,11 @@
 #   hours, it loses its DerivedData, and after 14 days its unsaved work is
 #   saved to ~/code/salvage and it is deleted. A commit on a pull request's
 #   head counts as on a remote, so squash-merged worktrees go in 4 days.
-#   Simulators test runs left behind go too, Periphery's cache and Xcode's
-#   DerivedData are each kept under 20 GB, Colima's VM loses old build cache
-#   and untagged images, and servers left running in kept folders are
-#   stopped once no session has worked there for 4 days, or listed for the
-#   heartbeat until then (./sweep-sessions);
+#   Simulators test runs left behind go too, Periphery's cache and the
+#   project folders in Xcode's DerivedData are each kept under 20 GB, Colima's
+#   VM loses old build cache and untagged images, and servers left running in
+#   kept folders are stopped once no session has worked there for 4 days, or
+#   listed for the heartbeat until then (./sweep-sessions);
 # - settings for every session the servers start (sessionSettings): a
 #   SessionEnd hook and a permission rule for ./session-cleanup, which stops
 #   the processes and simulators a session started and nothing else, and

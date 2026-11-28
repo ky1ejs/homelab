@@ -17,7 +17,8 @@
 #   does not. Cut squash-merges, so its merged branches' commits are on no
 #   branch: without these refs, each merged worktree waited 14 days, and on
 #   2026-11-28 107 worktrees held 175 GB. The first fetch downloads every old
-#   pull request's commits, once;
+#   pull request's commits, once. Each ref gets a reflog, and the sweep
+#   counts these refs only while this runs without failing;
 # - tries a failed clone or fetch once more 30 seconds later, since right
 #   after a restart worker's session can start before the network is up;
 # - fast-forwards the main checkout when it is on the default branch with no
@@ -72,7 +73,11 @@ sync_repo() {
   fi
 
   # Refspecs on the command line replace remote.origin.fetch, so the
-  # branches' own is given too. --prune applies to both.
+  # branches' own is given too. --prune applies to both. git keeps a reflog
+  # only for branches and remote-tracking refs unless told to: with one, a
+  # pull request head that a force-push moves keeps its old commit findable
+  # for 90 days, in case ./sweep-sessions went by it before this fetch.
+  git -C "$dir" config core.logAllRefUpdates always
   if ! git -C "$dir" fetch --prune --quiet origin \
     '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/pull-heads/*' 2>&1; then
     fail "$name: git fetch failed"
