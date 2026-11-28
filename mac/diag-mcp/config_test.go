@@ -77,7 +77,7 @@ func TestLoadConfigResource(t *testing.T) {
 		"https://mac-studio-diag.example.ts.net/",
 		"https://mac-studio-diag.example.ts.net/mcp/x",
 		"https://gmail-mcp.example.ts.net/mcp",
-		"https://mac-diagx.example.ts.net/mcp",
+		"https://mac-studio-diagx.example.ts.net/mcp",
 	} {
 		if _, err := loadConfig(testEnv(map[string]string{"OAUTH_RESOURCE": r}), testFile(nil)); err == nil {
 			t.Errorf("resource %q accepted", r)
@@ -163,7 +163,7 @@ func TestCheckNode(t *testing.T) {
 		ok   bool
 	}{
 		{"right", &ipnstate.PeerStatus{DNSName: "mac-studio-diag.tail0.ts.net.", Tags: &tags}, true},
-		{"renamed", &ipnstate.PeerStatus{DNSName: "mac-diag-1.tail0.ts.net.", Tags: &tags}, false},
+		{"renamed", &ipnstate.PeerStatus{DNSName: "mac-studio-diag-1.tail0.ts.net.", Tags: &tags}, false},
 		{"other tag", &ipnstate.PeerStatus{DNSName: "mac-studio-diag.tail0.ts.net.", Tags: &other}, false},
 		{"untagged", &ipnstate.PeerStatus{DNSName: "mac-studio-diag.tail0.ts.net."}, false},
 		{"no self", nil, false},
