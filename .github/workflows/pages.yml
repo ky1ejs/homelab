@@ -1,0 +1,53 @@
+name: pages
+
+# Publishes pages/ to GitHub Pages. Today that is one static page,
+# pages/obsidian/, which turns an https link into an obsidian:// one so a note
+# link can be tapped in apps that open only http(s) links. See its index.html.
+#
+# Static files only: nothing here builds, and nothing outside pages/ is
+# published. A pull request runs the packaging step, so a broken action pin
+# shows on the PR, but only main deploys. Pages must be set to "GitHub Actions"
+# as its source in the repo's settings once; the default token cannot change
+# that setting. configure-pages is left out: it only reports the site's base
+# URL, which a static page with relative paths does not need.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pages/**'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'pages/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: pages
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+  A tappable https link to a note in an Obsidian vault.
+
+  Why this page exists: chat apps, the Claude app among them, open only http(s)
+  links and ignore obsidian:// ones, so an agent cannot hand over a note link
+  that works when tapped. This page is the https link. It turns its fragment
+  into an obsidian:// URL and opens it.
+
+  Link format, for agents that give note links:
+
+    https://<pages host>/homelab/obsidian/#vault=<vault>&file=<path>
+
+  <path> is the note's vault path without ".md". Encode each value on its own
+  with encodeURIComponent or its equivalent. Looser encoding breaks real note
+  names: the fragment is parsed as a query string, so a raw "+" becomes a
+  space and a raw "&" ends the value. "3. Time/Q&A" in vault "Notes" is:
+
+    #vault=Notes&file=3.%20Time%2FQ%26A
+
+  Why the fragment, not a query string: browsers never send the fragment to the
+  server, so note paths stay out of GitHub's logs. The page holds no vault data
+  and needs no network after it loads; open.js is the whole of its behaviour.
+
+  Why a button as well as the automatic jump: some in-app browsers refuse to
+  leave for another app without a tap. A tap on a link always works.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>Open in Obsidian</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.4 -apple-system, system-ui, sans-serif; margin: 0; min-height: 100vh;
+         display: flex; flex-direction: column; align-items: center; justify-content: center;
+         gap: 16px; padding: 24px; box-sizing: border-box; text-align: center; }
+  #note { font-weight: 600; word-break: break-word; }
+  #open { display: inline-block; padding: 14px 28px; border-radius: 12px; background: #7c3aed;
+          color: #fff; text-decoration: none; font-weight: 600; }
+  #error { color: #b91c1c; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="note"></div>
+<a id="open" href="#" hidden>Open in Obsidian</a>
+<div id="error" hidden>This link is missing its vault or note.</div>
+<script src="open.js"></script>
+</body>
+</html>

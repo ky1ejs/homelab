@@ -20,6 +20,7 @@ independently — a change to one cannot rebuild or restart another.
 | [`daily-brief/`](daily-brief/) | A news brief each morning: written by a headless Claude Code session with web search and nothing private, read aloud by a local voice model with no network, uploaded to my own Spotify show and emailed with a link. Outbound only. |
 | [`dashboard/`](dashboard/) | One page saying what is running, what is out of date, and the buttons to deploy and restart it. Tailnet only. The one stack that can act through the Docker socket. |
 | [`monitoring/`](monitoring/) | How the host is doing: a Beszel dashboard with history, threshold alerts by email, a weekly report saying whether to upgrade or change approach, and an off-box dead-man's switch. Tailnet only. Reads the Docker socket through a four-route, GET-only proxy. |
+| [`pages/`](pages/) | Static pages on GitHub Pages. `pages/obsidian/` turns an `https` link into an `obsidian://` one, so an agent can give a note link that opens when tapped in apps that ignore `obsidian://`. Holds no vault data. |
 | `fishing/` | Fishing/weather data collection, writing derived notes into the vault. No directory here yet. |
 | [`mac/`](mac/) | The Mac Studio, the second host: a nix-darwin flake for its setup, applied on the Mac with `mac/apply`. Not a container stack: its own `homelab` command (`hl`), from `mac/cli`, runs it. |
 
