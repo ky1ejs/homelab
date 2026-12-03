@@ -220,6 +220,10 @@ header comments carry the rationale, not just the mechanics:
 - `bin/homelab` — the usage block at the top is parsed by `usage()` with
   `sed -n '3,26p'`, so adding a command means editing that block AND moving
   the range, which is easy to forget and silently truncates `--help`
+- `pages/obsidian/` — its `index.html` header is the documentation: why the
+  page exists, the link format, and why the values go in the fragment. Each
+  vault's AGENTS.md repeats the link format, so a change to it is a change
+  there too, and to anything that builds the links
 - `obsidian-vault/docker-compose.yml`, `Dockerfile` — comments justify mounts,
   pins, and the absence of published ports
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
