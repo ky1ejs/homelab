@@ -7,11 +7,16 @@
   that works when tapped. This page is the https link. It turns its fragment
   into an obsidian:// URL and opens it.
 
-  Link format, built by agents and documented in each vault's AGENTS.md:
+  Link format, for agents that give note links:
 
     https://<pages host>/homelab/obsidian/#vault=<vault>&file=<path>
 
-  Both values URL-encoded; <path> is the note's vault path without ".md".
+  <path> is the note's vault path without ".md". Encode each value on its own
+  with encodeURIComponent or its equivalent. Looser encoding breaks real note
+  names: the fragment is parsed as a query string, so a raw "+" becomes a
+  space and a raw "&" ends the value. "3. Time/Q&A" in vault "Notes" is:
+
+    #vault=Notes&file=3.%20Time%2FQ%26A
 
   Why the fragment, not a query string: browsers never send the fragment to the
   server, so note paths stay out of GitHub's logs. The page holds no vault data
