@@ -87,7 +87,7 @@ let
     # Where build-services-image reads the images to preload: main's copy,
     # from worker's clone of Cut (mac/claude).
     composeFile = "backend/docker-compose.yaml";
-    repo = "${home}/code/cut";
+    repo = "${home}/code/mac-studio-cut";
   };
 
   # The versions Cut's .github/actions/ios-setup and workflows use, baked into

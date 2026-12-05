@@ -705,7 +705,7 @@ list_logs() {
 }
 
 # A name to a log file: daemon-<name> to /var/log/<name>.log, otherwise
-# worker's <name>.log, claude-rc-<name>.log or ci-<name>.log, so `logs cut`
+# worker's <name>.log, claude-rc-<name>.log or ci-<name>.log, so `logs mac-studio-cut`
 # and `logs runner-1` work. Only regular files, not symlinks.
 resolve_log() {
   local name="$1" p n f

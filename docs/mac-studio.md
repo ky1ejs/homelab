@@ -19,7 +19,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Apply | `hl apply` on the Mac, which pulls `~/homelab` and the dotfiles, then runs `~/homelab/mac/apply`. See [The homelab command](#the-homelab-command) |
 | Access | Tailscale node `mac-studio.tail3df177.ts.net`, tagged `tag:mac-studio`. SSH over the tailnet is Tailscale SSH; SSH on the LAN takes keys only. Remote Management (Screen Sharing or Apple Remote Desktop) logs in with the account password |
 | Unlock | `ssh ms-unlock` after any restart but `fdesetup authrestart`, then log `worker` in with Screen Sharing. See [FileVault](#filevault) |
-| Remote Claude | `worker`'s Remote Control server for Cut, the `cut` environment. See [Claude Remote Control](#claude-remote-control) |
+| Remote Claude | `worker`'s Remote Control server for Cut, the `mac-studio-cut` environment. See [Claude Remote Control](#claude-remote-control) |
 | Shipping apps | `app-store`, which signs any app and uploads it to TestFlight with an App Store Connect key in worker's home. See [Building and shipping apps](#building-and-shipping-apps) |
 | Ad hoc builds | `app-store adhoc` builds any iOS app and prints a link that installs it on a registered iPhone, served to the tailnet only. See [Ad hoc builds](#ad-hoc-builds) |
 | iOS CI | Two Tart VM runners for Cut, as `worker`. See [iOS CI](#ios-ci) |
@@ -47,7 +47,7 @@ ssh -t ms hl status
 | Command | Runs | As |
 |---|---|---|
 | `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, both heartbeats' last result, and the root daemons (`tailscaled`, `lock-screen`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
-| `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
+| `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs mac-studio-cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
 | `hl apply [args]` | `~/homelab/mac/apply --pull [args]`, which pulls both checkouts, then applies. `--no-pull` applies them as they stand. The rest go to `mac/apply`: `build`, `--no-wait`, `--wait-minutes <n>`. `--pull` is still taken | kylejs |
 | `hl update` | `git pull --ff-only` in `~/homelab` and the dotfiles checkout, with no apply | kylejs |
@@ -613,10 +613,35 @@ claude.ai run on the Studio as `worker`, a standard user with no admin rights.
 any other repo, a job that keeps the listed repos current, a heartbeat and two
 commands for reaching worker's session over SSH. Cut is the only listed repo.
 
-| Environment, as the Claude app lists it (the repo's name, or the folder's without a remote) | Folder | Each session from the app gets | At once, standing session included |
+| Environment, as the Claude app lists it | Folder | Each session from the app gets | At once, standing session included |
 |---|---|---|---|
-| `cut` | `~worker/code/cut` | its own git worktree | 11, the standing session's process once it runs among them |
-| `any` | `~worker/code/any` | an empty folder, to clone into | 6, likewise |
+| `mac-studio-cut`, expected (see below) | `~worker/code/mac-studio-cut` | its own git worktree | 11, the standing session's process once it runs among them |
+| `mac-studio-any` | `~worker/code/mac-studio-any` | an empty folder, to clone into | 6, likewise |
+
+**The folder's name is the environment's name.** Registering a server sends
+the host name, folder, branch and repo URL, but no name of its own (Claude
+Code 2.1.337), and the environment list shows `mac-studio:<folder>:<4 hex>`.
+So each server's folder is named for how it should read in the app, and each
+key in `repos` is that folder's name, not the repo's. Whether the app shows a
+repo's GitHub name instead of a folder named otherwise was untested on
+2026-12-05: if `mac-studio-cut` still shows as `cut` after the move, it does.
+
+**Until 2026-12-05 the folders were `~worker/code/cut` and
+`~worker/code/any`.** The apply moves each to its new name once. It stops
+that server, the sweep and the repo sync, then any process a session left
+running in the old folder with no parent, such as a dev server started in the
+background, since after the move no transcript names that folder and the
+sweep would never stop it. It moves the folder, runs `git worktree repair` in
+each checkout the sweep walks (the main checkout, a session folder that is a
+clone, and a clone in one), and starts the new agents. If the folder cannot
+move, or the new name already exists, the apply stops with an error before it
+makes the new folder or starts anything: move what the old folder holds into
+the new one by hand, or delete the old one, then apply again. Until then the
+sweep and the sync stay stopped. A moved folder is a new environment in the app, and an untrusted folder to
+Claude Code, so after that apply: trust both folders again (step 7 of
+[Setting it up](#setting-it-up)), star the new environments, and archive the
+old two, which stay offline. The old servers' logs,
+`claude-rc-cut.log` and `claude-rc-any.log`, stay until deleted by hand.
 
 Claude Code 2.1.322 serves one folder per server, which is why there are two
 kinds. [Fresh main, and any repo](#fresh-main-and-any-repo) says what each
@@ -647,10 +672,10 @@ this: one would change how tools outside Nix verify certificates in the
 servers' sessions but not in worker-shell.
 
 **Restarts keep the environment.** Each server keeps one standing session in
-its own folder, titled `mac-studio cut main checkout` and
-`mac-studio any repo folder`. While it has one, Claude Code records the
+its own folder, titled `mac-studio-cut main checkout` and
+`mac-studio-any repo folder`. While it has one, Claude Code records the
 environment, keeps it when the server stops, and registers the same
-environment when it starts again, so a star on `cut` or `any` in the app
+environment when it starts again, so a star on `mac-studio-cut` or `mac-studio-any` in the app
 survives a restart. Without one (`--no-create-session-in-dir`, used until
 2026-11-15), every stop archived the server's sessions and deleted the
 environment, and every start made a new one.
@@ -673,11 +698,11 @@ in the app. Claude Code has a message for an environment the service
 cleaned up while its machine was offline, so the service may remove the
 environment itself in time; nothing documents when.
 
-The standing session works in the main checkout, or in `~/code/any`, not in a
+The standing session works in the main checkout, or in `~/code/mac-studio-any`, not in a
 worktree. Don't work in it: start a session from the app. worker's
 `~/.claude/CLAUDE.md`, from
 [`mac/claude/worker-CLAUDE.md`](../mac/claude/worker-CLAUDE.md), and
-`~/code/any/AGENTS.md` tell the standing sessions to change nothing there.
+`~/code/mac-studio-any/AGENTS.md` tell the standing sessions to change nothing there.
 A tracked change or a branch switch left in the main checkout would stop the
 [repo sync](#fresh-main-and-any-repo) fast-forwarding it; untracked and
 ignored files would not, but every new worktree's setup would not see them
@@ -920,7 +945,7 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
    ```
 
    The last line runs the [repo sync](#fresh-main-and-any-repo) now, which
-   clones Cut to `~/code/cut`; otherwise it does so within 5 minutes.
+   clones Cut to `~/code/mac-studio-cut`; otherwise it does so within 5 minutes.
 
    The token is a file, not a `gh auth login`, so the server's sessions read
    it without the keychain. The first `git config` line drops macOS's
@@ -936,14 +961,14 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
    server starts its own standing session, with its own title:
 
    ```sh
-   cd ~/code/cut && claude remote-control --spawn worktree --no-create-session-in-dir
-   launchctl kickstart -k "gui/$(id -u)/dev.kylejs.claude-rc.cut"
-   cd ~/code/any && claude remote-control --spawn worktree --no-create-session-in-dir
-   launchctl kickstart -k "gui/$(id -u)/dev.kylejs.claude-rc.any"
+   cd ~/code/mac-studio-cut && claude remote-control --spawn worktree --no-create-session-in-dir
+   launchctl kickstart -k "gui/$(id -u)/dev.kylejs.claude-rc.mac-studio-cut"
+   cd ~/code/mac-studio-any && claude remote-control --spawn worktree --no-create-session-in-dir
+   launchctl kickstart -k "gui/$(id -u)/dev.kylejs.claude-rc.mac-studio-any"
    ```
 
    Each `kickstart` restarts a server, which had exited untrusted. Trusting
-   `~/code/any` covers the session folders under it: Claude Code looks for
+   `~/code/mac-studio-any` covers the session folders under it: Claude Code looks for
    trust in a folder's parents, up to the root of the git repo it is in, or
    up to `/` outside one.
 8. **Point the heartbeat at Healthchecks.io.** Make two checks, each with a
@@ -974,7 +999,8 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
    Without `host-ping-url`, both groups ping the first check (see [The
    heartbeat](#the-heartbeat)). The URLs stay on the mac studio, outside the
    repo.
-9. **Done when** the Claude app lists the `cut` and `any` environments, a
+9. **Done when** the Claude app lists the `mac-studio-cut` (if it shows
+   `cut`, see [Claude Remote Control](#claude-remote-control)) and `mac-studio-any` environments, a
    session on each answers, the screensaver from a hot corner asks for worker's password,
    and after a restart, `ssh ms-unlock` and worker's Screen Sharing login it
    comes back with nothing else run.
@@ -1002,9 +1028,10 @@ add it to the `ky1ejs` token.
    tokens, the token, *Edit*; add the repo under *Repository access*, then
    *Update*. The token's value stays the same, so nothing changes on the
    Studio.
-4. Its sessions can use the `any` environment now. To give it a server of
-   its own, add it to `repos` in
-   [`mac/claude/default.nix`](../mac/claude/default.nix), apply, then trust
+4. Its sessions can use the `mac-studio-any` environment now. To give it a
+   server of its own, add it to `repos` in
+   [`mac/claude/default.nix`](../mac/claude/default.nix) under the name the
+   app should show, such as `mac-studio-<repo>`, apply, then trust
    `~worker/code/<name>` as in step 7 of [Setting it up](#setting-it-up). The
    repo sync clones it within 5 minutes.
 
@@ -1022,11 +1049,11 @@ also looks current in `worker-shell`. A failed clone or fetch is tried again
 30 seconds later, since right after a restart worker's session can start
 before the network is up, and the heartbeat reports a second failure.
 
-**Any repo.** The `any` environment runs in `~worker/code/any`, which is not a
+**Any repo.** The `mac-studio-any` environment runs in `~worker/code/mac-studio-any`, which is not a
 git repo. Claude Code calls a `WorktreeCreate` hook, if one is set, instead of
 `git worktree add`, so [`mac/claude/any-session`](../mac/claude/any-session),
-set as that hook in `~/code/any/.claude/settings.json`, gives each session an
-empty folder in `~/code/any/sessions`. `~/code/any/AGENTS.md`, from
+set as that hook in `~/code/mac-studio-any/.claude/settings.json`, gives each session an
+empty folder in `~/code/mac-studio-any/sessions`. `~/code/mac-studio-any/AGENTS.md`, from
 [`mac/claude/any-AGENTS.md`](../mac/claude/any-AGENTS.md), tells the session
 to clone the repo it is asked about there and push a branch before it ends.
 Each session clones afresh, so it starts from the latest main.
@@ -1072,7 +1099,7 @@ does. The sweep counts them only while `sync-repos` has fetched in the last
 15 minutes with no failure, since a force-push leaves the local ref on the
 old commit until the next fetch. `sync-repos` turns on a reflog for every
 ref, so a commit a force-push replaced stays findable for 90 days with `git
--C ~worker/code/cut reflog refs/pull-heads/<number>`.
+-C ~worker/code/mac-studio-cut reflog refs/pull-heads/<number>`.
 
 A folder with nothing in it changed for 2 hours has its DerivedData
 deleted: folders named `.derivedData` or `DerivedData`, at most three levels
@@ -1106,7 +1133,7 @@ session's worktree itself when the session ends with nothing unpushed, and
 nothing runs teardown then. So each sweep also lists those databases and
 keys, works out the names of every checkout with the main checkout's own
 `scripts/lib/derive-resources.sh`, and drops the rest. The checkouts it
-looks at are each `~worker/code/<repo>`, each `~worker/code/any/sessions/<id>`
+looks at are each `~worker/code/<repo>`, each `~worker/code/mac-studio-any/sessions/<id>`
 that is a clone and each clone in one, and every worktree git lists for
 them. A checkout's own copy of the script, and the names its `backend/.env`
 records, also count, so a worktree on an older branch keeps what it
@@ -1222,8 +1249,9 @@ the session asked Kyle to run them. Three things in
 - [`session-cleanup`](../mac/claude/session-cleanup), on worker's `PATH`,
   works out the session's folder from where it runs, then stops every process
   working in that folder and deletes every simulator whose name ends in
-  ` @<ID>`: ` @cut/X` for the worktree `~/code/cut/.claude/worktrees/X`,
-  ` @any/X` for `~/code/any/sessions/X`. With them go the `Cut Tests` devices
+  ` @<ID>`: ` @mac-studio-cut/X` for the worktree
+  `~/code/mac-studio-cut/.claude/worktrees/X`, ` @mac-studio-any/X` for
+  `~/code/mac-studio-any/sessions/X`. With them go the `Cut Tests` devices
   of the test runs it stopped. It leaves alone the session itself, its tools,
   such as MCP servers, and the rest of the command it runs in. Its tools are
   its children in its own process group. Claude Code runs each command in a
@@ -1377,7 +1405,7 @@ sign-in. It keeps each log to its newest 2,000 lines once it passes 10 MB.
 Logs, as `kylejs`:
 
 ```sh
-sudo tail -n 50 ~worker/Library/Logs/claude-rc-cut.log        # one server
+sudo tail -n 50 ~worker/Library/Logs/claude-rc-mac-studio-cut.log  # one server
 sudo tail -n 20 ~worker/Library/Logs/claude-rc-heartbeat.log  # "remote control:" and "host:", each "ok" or the problems
 sudo tail -n 20 ~worker/Library/Logs/claude-rc-sync.log       # clones and failures only
 sudo tail -n 20 ~worker/Library/Logs/claude-rc-sweep.log      # folders swept, trimmed or kept, simulators deleted
@@ -1404,32 +1432,37 @@ Before 2026-11-21, the end of the return window:
 - a Screen Sharing session as kylejs keeps the Studio's monitor on worker's
   lock screen ([The screen lock](#the-screen-lock), test 5);
 - a Cut session pushes a branch over HTTPS and runs a simulator test;
-- a new `cut` session's `git log -1 origin/main` matches GitHub's
+- the app lists Cut's server as `mac-studio-cut`, not `cut` (untested on
+  2026-12-05; see [Claude Remote Control](#claude-remote-control));
+- a new `mac-studio-cut` session's `git log -1 origin/main` matches GitHub's
   main, which shows the worktree branches from `origin/main` after the sync;
-- an `any` session started from the app starts in `~/code/any/sessions/<name>`,
-  reads `~/code/any/AGENTS.md`, and clones the repo it is asked about. This
+- a `mac-studio-any` session started from the app starts in
+  `~/code/mac-studio-any/sessions/<name>`, reads
+  `~/code/mac-studio-any/AGENTS.md`, and clones the repo it is asked about. This
   shows the server runs the `WorktreeCreate` hook from its folder's project
   settings;
 - archiving that session deletes its folder when the clone is pushed and
   clean, and keeps it otherwise.
-- `launchctl kickstart -k "gui/$(id -u)/dev.kylejs.claude-rc.cut"` in
-  `worker-shell` keeps the `cut` environment: the app shows one `cut`, with
-  its star. A `cut` session that only read a file, so its worktree is clean,
-  answers after the restart, and its `pwd` and `git status` show whether
-  its worktree is still there; the same with an `any` session whose clone
+- `launchctl kickstart -k "gui/$(id -u)/dev.kylejs.claude-rc.mac-studio-cut"`
+  in `worker-shell` keeps the `mac-studio-cut` environment: the app shows
+  one, with its star. A `mac-studio-cut` session that only read a file, so
+  its worktree is clean, answers after the restart, and its `pwd` and `git
+  status` show whether its worktree is still there; the same with a
+  `mac-studio-any` session whose clone
   is pushed. Record the result under [Sessions come back, but maybe not their
   folders](#claude-remote-control);
 - `sudo lsof -a -u worker -d cwd` while a session runs a command lists its
   folder, which is how the sweep tells a folder in use. On 2026-11-15 it
   listed no `claude` process in any folder, so an open session that is not
   running a command does not show;
-- in a `cut` session, `session-cleanup --dry-run` lists a backend it started
-  in the background and a simulator it named ` @cut/<folder>`, and not the
+- in a `mac-studio-cut` session, `session-cleanup --dry-run` lists a backend
+  it started in the background and a simulator it named
+  ` @mac-studio-cut/<folder>`, and not the
   standing session's or another session's; archiving the session stops the
   backend and deletes the simulator (the `SessionEnd` hook), as `ps` and
   `xcrun simctl list devices` show. Time the hook with a booted simulator:
   it has 120 seconds;
-- in a `cut` session with an MCP server, `ps -x -o pid,ppid,pgid,comm` shows
+- in a `mac-studio-cut` session with an MCP server, `ps -x -o pid,ppid,pgid,comm` shows
   the server in the session's process group and the session's command
   shells each in a group of their own. `session-cleanup --dry-run` lists a
   server the session started as a background task, including one started
@@ -1445,13 +1478,13 @@ Before 2026-11-21, the end of the return window:
 - the sweep deletes a pushed `agent-*` worktree an hour after its subagent
   finishes, runs Cut's `scripts/teardown` for it (its `cut_wt_<hash>`
   database goes), and leaves one Claude Code has locked for a running
-  process. `git -C ~/code/cut worktree list --porcelain` shows each lock's
+  process. `git -C ~/code/mac-studio-cut worktree list --porcelain` shows each lock's
   reason, which on 2026-11-22 read `claude agent <id> (pid <n> start <s>)`:
   if Claude Code's names no pid, the sweep cannot tell a live lock, and
   relies on the transcripts and the folder's times;
 - the sweep keeps Periphery's cache under 20 GB;
 - that a squash-merged Cut worktree goes 4 days after its last use:
-  `git -C ~worker/code/cut for-each-ref refs/pull-heads | wc -l` counts
+  `git -C ~worker/code/mac-studio-cut for-each-ref refs/pull-heads | wc -l` counts
   Cut's pull requests after the first `sync-repos` run, and the
   connector's worktree count and size fall over the next few days;
 - that `fstrim` in Colima's VM gives space back: the connector's Colima
@@ -1467,17 +1500,17 @@ Before 2026-11-21, the end of the return window:
   there. In `worker-shell`, `docker exec cut-postgres-1 psql -U postgres -tAc
   'SELECT datname FROM pg_database'` lists the databases, and this prints
   each worktree's database name:
-  `git -C ~/code/cut worktree list --porcelain | sed -n 's/^worktree //p' | while read -r p; do echo "$p cut_wt_$(printf %s "$p" | shasum -a 256 | cut -c1-8)"; done`;
+  `git -C ~/code/mac-studio-cut worktree list --porcelain | sed -n 's/^worktree //p' | while read -r p; do echo "$p cut_wt_$(printf %s "$p" | shasum -a 256 | cut -c1-8)"; done`;
 - slim simulators: on 2026-11-22 a `cut` session's new simulator was
   slimmed (157 of 173 services off in `simslim list`), `sim-full "<name>"`
   ended with *is full until it shuts down*, and `simslim doctor <udid>
   --requires push` passed. Still to see: after the apply that drops Claude
-  Code's Nix `top`, `type -a top` in a `cut` session lists `/usr/bin/top`
+  Code's Nix `top`, `type -a top` in a `mac-studio-cut` session lists `/usr/bin/top`
   first, and a simulator the session boots shows about 75 processes in
   `simslim measure <udid>`. Xcode's parallel-testing clones show `slimmed`
   events in `simslim-watch.jsonl` while a test run with parallel testing on
   goes.
-- after the apply that adds `NIX_SSL_CERT_FILE`, `cut` and `any` each start
+- after the apply that adds `NIX_SSL_CERT_FILE`, `mac-studio-cut` and `mac-studio-any` each start
   a new session from the app, and their logs show no *unable to get local
   issuer certificate*. The heartbeat's certificate check has run only against
   stand-ins ([`mac/claude/test-claude`](../mac/claude/test-claude)); its
@@ -2032,7 +2065,7 @@ the rest in `ssh -t ms worker-shell`.
    [`mac/ci/services-image-setup`](../mac/ci/services-image-setup) in a
    copy, which installs Docker and pulls the images Cut's
    `backend/docker-compose.yaml` names on main (read from worker's
-   `~/code/cut`). It flushes the disk, has the copy power itself off,
+   `~/code/mac-studio-cut`). It flushes the disk, has the copy power itself off,
    boots it again, checks that every service in the Compose file starts
    from the images on disk and becomes ready, and saves it as
    `cut-services`. If a service doesn't start, the old `cut-services`
@@ -2576,8 +2609,9 @@ How it prices them, all constants at the top of `mac/usage/mac-usage`:
   counts. The time between turns, which a hosted Mac would still bill,
   doesn't. A session is its worktree, with its subagent transcripts
   counted as part of it.
-  Sessions on the `any` server are left out, since its repos build on
-  Linux.
+  Sessions on the `mac-studio-any` server are left out, since its repos
+  build on Linux. Cut's server was `cut` until 2026-12-05, and both names
+  count.
 - **Four paybacks**, $2,909 net over the value per month less power: all
   the CI the Mac Studio ran, only the jobs GitHub's runners would have run
   anyway, and each of those with Cut's agent sessions added, as a range.

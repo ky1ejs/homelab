@@ -56,12 +56,12 @@ export HOME="$tmp/home"
 code="$HOME/code"
 projects="$HOME/.claude/projects"
 caches="$HOME/Library/Caches/claude-rc"
-mkdir -p "$code/any/sessions" "$projects"
-git -c init.defaultBranch=main init -q "$code/cut"
-git -C "$code/cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-wts="$code/cut/.claude/worktrees"
+mkdir -p "$code/mac-studio-any/sessions" "$projects"
+git -c init.defaultBranch=main init -q "$code/mac-studio-cut"
+git -C "$code/mac-studio-cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+wts="$code/mac-studio-cut/.claude/worktrees"
 for w in idle stubborn fresh unknown busy reused; do
-  git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"
+  git -C "$code/mac-studio-cut" worktree add -q "$wts/$w" -b "$w"
 done
 
 # transcript <folder name under ~/.claude/projects> <cwd> <touch -d date>
@@ -75,14 +75,14 @@ dashed() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 # Not used for 5 days, by a session that worked in the worktree itself and
 # one that started in the repo and moved in.
 transcript "$(dashed "$wts/idle")" "$wts/idle" "5 days ago"
-transcript "$(dashed "$code/cut")" "$wts/idle/ios" "6 days ago"
+transcript "$(dashed "$code/mac-studio-cut")" "$wts/idle/ios" "6 days ago"
 transcript "$(dashed "$wts/stubborn")" "$wts/stubborn" "5 days ago"
 transcript "$(dashed "$wts/reused")" "$wts/reused" "5 days ago"
 transcript "$(dashed "$wts/busy")" "$wts/busy" "5 days ago"
 # Its own folder is stale, but a session working there now keeps its
 # transcript under the repo's name.
 transcript "$(dashed "$wts/fresh")" "$wts/fresh" "9 days ago"
-transcript "$(dashed "$code/cut")-2" "$wts/fresh" "1 hour ago"
+transcript "$(dashed "$code/mac-studio-cut")-2" "$wts/fresh" "1 hour ago"
 # A folder whose name only starts the same does not count for "unknown".
 transcript "$(dashed "$wts/unknown2")" "${wts}/unknown2" "5 days ago"
 
@@ -144,7 +144,7 @@ stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
 stub sleep 'exec '"$real_sleep"' 0.1'
 
-PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
+PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>"$tmp/sweep.log" || true
 
 running() { kill -0 "$1" 2>/dev/null && ! "$real_ps" -o stat= -p "$1" | grep -q Z; }
 check_stopped() {
@@ -183,34 +183,34 @@ export HOME="$tmp/home2"
 code="$HOME/code"
 projects="$HOME/.claude/projects"
 caches="$HOME/Library/Caches/claude-rc"
-mkdir -p "$code/any/sessions" "$projects" "$HOME/.claude/sessions"
+mkdir -p "$code/mac-studio-any/sessions" "$projects" "$HOME/.claude/sessions"
 git -c init.defaultBranch=main init -q --bare "$tmp/origin.git"
-git -c init.defaultBranch=main init -q "$code/cut"
-printf 'ios/.derivedData/\n' >"$code/cut/.gitignore"
+git -c init.defaultBranch=main init -q "$code/mac-studio-cut"
+printf 'ios/.derivedData/\n' >"$code/mac-studio-cut/.gitignore"
 # A stand-in for Cut's scripts/teardown: it notes which folder it ran in.
-mkdir -p "$code/cut/scripts"
-printf '#!/bin/bash\ntouch "$HOME/teardown-$(basename "$PWD")"\n' >"$code/cut/scripts/teardown"
-chmod +x "$code/cut/scripts/teardown"
-git -C "$code/cut" add .gitignore scripts/teardown
-git -C "$code/cut" -c user.name=t -c user.email=t@t commit -q -m init
-git -C "$code/cut" remote add origin "$tmp/origin.git"
-git -C "$code/cut" push -q origin main
+mkdir -p "$code/mac-studio-cut/scripts"
+printf '#!/bin/bash\ntouch "$HOME/teardown-$(basename "$PWD")"\n' >"$code/mac-studio-cut/scripts/teardown"
+chmod +x "$code/mac-studio-cut/scripts/teardown"
+git -C "$code/mac-studio-cut" add .gitignore scripts/teardown
+git -C "$code/mac-studio-cut" -c user.name=t -c user.email=t@t commit -q -m init
+git -C "$code/mac-studio-cut" remote add origin "$tmp/origin.git"
+git -C "$code/mac-studio-cut" push -q origin main
 # A tag on a commit that no branch has, as when a branch is deleted after
 # tagging. Every clone of origin fetches it.
-git -C "$code/cut" checkout -q -b gone
-git -C "$code/cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m tagged
-git -C "$code/cut" tag v1
-git -C "$code/cut" push -q origin v1
-git -C "$code/cut" checkout -q main
-git -C "$code/cut" branch -q -D gone
-git -C "$code/cut" tag -d v1 >/dev/null
-git -C "$code/cut" fetch -q origin
-wts="$code/cut/.claude/worktrees"
+git -C "$code/mac-studio-cut" checkout -q -b gone
+git -C "$code/mac-studio-cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m tagged
+git -C "$code/mac-studio-cut" tag v1
+git -C "$code/mac-studio-cut" push -q origin v1
+git -C "$code/mac-studio-cut" checkout -q main
+git -C "$code/mac-studio-cut" branch -q -D gone
+git -C "$code/mac-studio-cut" tag -d v1 >/dev/null
+git -C "$code/mac-studio-cut" fetch -q origin
+wts="$code/mac-studio-cut/.claude/worktrees"
 # Each on its own branch at main, which origin has, unless changed below.
 for w in agent-pushed agent-local agent-dirty agent-recent agent-touched agent-locked \
   agent-stale-lock agent-busy agent-server bridge-old bridge-young bridge-open \
   bridge-merged bridge-deleted bridge-forced bridge-stale; do
-  git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"
+  git -C "$code/mac-studio-cut" worktree add -q "$wts/$w" -b "$w"
 done
 git -C "$wts/agent-local" -c user.name=t -c user.email=t@t commit -q --allow-empty -m local
 # Squash-merged: its commit is on origin only as pull request 7's head, as
@@ -220,27 +220,27 @@ git -C "$wts/bridge-merged" -c user.name=t -c user.email=t@t commit -q --allow-e
 git -C "$wts/bridge-merged" push -q origin HEAD:refs/pull/7/head
 git -C "$wts/bridge-deleted" -c user.name=t -c user.email=t@t commit -q --allow-empty -m deleted
 git -C "$wts/bridge-deleted" push -q origin HEAD:refs/heads/bridge-deleted
-git -C "$code/cut" push -q origin :refs/heads/bridge-deleted
+git -C "$code/mac-studio-cut" push -q origin :refs/heads/bridge-deleted
 # Force-pushed: pull request 8's head was its commit, and is now another.
 git -C "$wts/bridge-forced" -c user.name=t -c user.email=t@t commit -q --allow-empty -m forced
 git -C "$wts/bridge-forced" push -q origin HEAD:refs/pull/8/head
 # ./sync-repos fetches the pull request heads, and prunes bridge-deleted.
-"$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
-git -C "$code/cut" push -q -f origin main:refs/pull/8/head
-"$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
-[ "$(git -C "$code/cut" rev-parse refs/pull-heads/8)" = "$(git -C "$code/cut" rev-parse main)" ] \
+"$here/sync-repos" mac-studio-cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+git -C "$code/mac-studio-cut" push -q -f origin main:refs/pull/8/head
+"$here/sync-repos" mac-studio-cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+[ "$(git -C "$code/mac-studio-cut" rev-parse refs/pull-heads/8)" = "$(git -C "$code/mac-studio-cut" rev-parse main)" ] \
   || fail "sync-repos: did not move pull request 8's head after its force-push"
-git -C "$code/cut" reflog refs/pull-heads/8 | grep -q forced \
+git -C "$code/mac-studio-cut" reflog refs/pull-heads/8 | grep -q forced \
   || fail "sync-repos: the replaced pull request head is in no reflog"
-[ "$(git -C "$code/cut" rev-parse refs/pull-heads/7)" = "$(git -C "$wts/bridge-merged" rev-parse HEAD)" ] \
+[ "$(git -C "$code/mac-studio-cut" rev-parse refs/pull-heads/7)" = "$(git -C "$wts/bridge-merged" rev-parse HEAD)" ] \
   || fail "sync-repos: did not fetch pull request 7's head into refs/pull-heads/7"
-git -C "$code/cut" show-ref --verify --quiet refs/remotes/origin/bridge-deleted \
+git -C "$code/mac-studio-cut" show-ref --verify --quiet refs/remotes/origin/bridge-deleted \
   && fail "sync-repos: did not prune the deleted branch"
-git -C "$code/cut" branch -r | grep -q pull && fail "sync-repos: pull request heads show in git branch -r"
+git -C "$code/mac-studio-cut" branch -r | grep -q pull && fail "sync-repos: pull request heads show in git branch -r"
 touch "$wts/agent-dirty/notes.txt"
 # The lock reasons Claude Code writes.
-git -C "$code/cut" worktree lock --reason "claude agent agent-a1b2c3 (pid $$ start 1795370848)" "$wts/agent-locked"
-git -C "$code/cut" worktree lock --reason "claude agent agent-d4e5f6 (pid 4194300 start 1795370848)" "$wts/agent-stale-lock"
+git -C "$code/mac-studio-cut" worktree lock --reason "claude agent agent-a1b2c3 (pid $$ start 1795370848)" "$wts/agent-locked"
+git -C "$code/mac-studio-cut" worktree lock --reason "claude agent agent-d4e5f6 (pid 4194300 start 1795370848)" "$wts/agent-stale-lock"
 mkdir -p "$wts/bridge-young/ios/.derivedData/Build"
 transcript "$(dashed "$wts/agent-recent")" "$wts/agent-recent" "10 minutes ago"
 # An open session, waiting for a prompt: no recent transcript, but Claude
@@ -249,14 +249,14 @@ printf '{"pid":%s,"cwd":"%s"}\n' "$$" "$wts/bridge-open" >"$HOME/.claude/session
 # Any-repo folders: a pushed clone; a clone beside a loose file; one with a
 # stash only; one with an unpushed commit on a branch it is not on.
 for s in s-clean s-loose s-stash s-branch; do
-  git clone -q "$tmp/origin.git" "$code/any/sessions/$s/cut"
+  git clone -q "$tmp/origin.git" "$code/mac-studio-any/sessions/$s/cut"
 done
-touch "$code/any/sessions/s-loose/notes.txt"
-echo x >"$code/any/sessions/s-stash/cut/.gitignore"
-git -C "$code/any/sessions/s-stash/cut" -c user.name=t -c user.email=t@t stash -q
-git -C "$code/any/sessions/s-branch/cut" checkout -q -b side
-git -C "$code/any/sessions/s-branch/cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m side
-git -C "$code/any/sessions/s-branch/cut" checkout -q main
+touch "$code/mac-studio-any/sessions/s-loose/notes.txt"
+echo x >"$code/mac-studio-any/sessions/s-stash/cut/.gitignore"
+git -C "$code/mac-studio-any/sessions/s-stash/cut" -c user.name=t -c user.email=t@t stash -q
+git -C "$code/mac-studio-any/sessions/s-branch/cut" checkout -q -b side
+git -C "$code/mac-studio-any/sessions/s-branch/cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m side
+git -C "$code/mac-studio-any/sessions/s-branch/cut" checkout -q main
 backdate() { find "$1" -exec touch -h -d "$2" {} +; }
 for w in agent-pushed agent-local agent-dirty agent-recent agent-touched agent-locked agent-stale-lock agent-busy agent-server; do
   backdate "$wts/$w" "2 hours ago"
@@ -268,7 +268,7 @@ backdate "$wts/bridge-open" "5 days ago"
 backdate "$wts/bridge-merged" "5 days ago"
 backdate "$wts/bridge-deleted" "5 days ago"
 backdate "$wts/bridge-forced" "5 days ago"
-backdate "$code/any/sessions" "5 days ago"
+backdate "$code/mac-studio-any/sessions" "5 days ago"
 # Periphery: one being written now, one used within the day, and two older
 # ones, the newer of which is the newest once the others are new too.
 pc="$HOME/Library/Caches/com.github.peripheryapp"
@@ -290,7 +290,7 @@ backdate "$xd/ModuleCache.noindex" "30 days ago"
 # agent-server. Neither pid exists, so neither is stopped.
 printf 'p1\ncbash\nR0\nn/\np999997\nczsh\nR4242\nn%s\np999998\ncbun\nR1\nn%s\n' \
   "$wts/agent-busy" "$wts/agent-server" >"$tmp/lsof"
-PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep2.log" || true
+PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>"$tmp/sweep2.log" || true
 
 gone() { [ -d "$1" ] && fail "sweep: $1 was kept"; true; }
 kept() { [ -d "$1" ] || fail "sweep: $1 was deleted"; true; }
@@ -310,12 +310,12 @@ gone "$wts/bridge-merged"
 kept "$wts/bridge-deleted"
 kept "$wts/bridge-forced"
 [ -d "$wts/bridge-young/ios/.derivedData" ] && fail "sweep: bridge-young's DerivedData was not trimmed"
-gone "$code/any/sessions/s-clean"
-kept "$code/any/sessions/s-loose"
-kept "$code/any/sessions/s-stash"
-kept "$code/any/sessions/s-branch"
-git -C "$code/cut" show-ref --verify --quiet refs/heads/agent-pushed && fail "sweep: agent-pushed's branch was kept"
-git -C "$code/cut" show-ref --verify --quiet refs/heads/agent-local || fail "sweep: agent-local's branch was deleted"
+gone "$code/mac-studio-any/sessions/s-clean"
+kept "$code/mac-studio-any/sessions/s-loose"
+kept "$code/mac-studio-any/sessions/s-stash"
+kept "$code/mac-studio-any/sessions/s-branch"
+git -C "$code/mac-studio-cut" show-ref --verify --quiet refs/heads/agent-pushed && fail "sweep: agent-pushed's branch was kept"
+git -C "$code/mac-studio-cut" show-ref --verify --quiet refs/heads/agent-local || fail "sweep: agent-local's branch was deleted"
 # Teardown ran in what was swept, and not in what was kept.
 for f in agent-pushed bridge-old cut; do
   [ -f "$HOME/teardown-$f" ] || fail "sweep: scripts/teardown did not run for $f"
@@ -340,10 +340,10 @@ grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did n
 # A Docker that fails, or hangs, is left alone, and the run still ends.
 stub docker '[ "$1" = info ] && exit 1; printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 rm -f "$tmp/docker-calls" "$tmp/colima-calls"
-PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>"$tmp/sweep3.log" || true
 grep -q "left Docker alone: it does not answer" "$tmp/sweep3.log" || fail "sweep: did not skip a Docker that fails"
 stub docker '[ "$1" = info ] && exec '"$real_sleep"' 30; printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
-SWEEP_DOCKER_INFO_WAIT_SECONDS=2 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep3.log" || true
+SWEEP_DOCKER_INFO_WAIT_SECONDS=2 PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>>"$tmp/sweep3.log" || true
 grep -q "left Docker alone: it did not answer in 2 seconds" "$tmp/sweep3.log" \
   || fail "sweep: did not stop a Docker that hangs: $(cat "$tmp/sweep3.log")"
 [ -f "$tmp/docker-calls" ] || [ -f "$tmp/colima-calls" ] \
@@ -353,21 +353,21 @@ stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 # Pull request heads count only while ./sync-repos is fresh.
 git -C "$wts/bridge-stale" -c user.name=t -c user.email=t@t commit -q --allow-empty -m stale
 git -C "$wts/bridge-stale" push -q origin HEAD:refs/pull/9/head
-"$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
+"$here/sync-repos" mac-studio-cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
 backdate "$wts/bridge-stale" "5 days ago"
 touch -d "1 hour ago" "$caches/sync-last"
-PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>"$tmp/sweep3.log" || true
 kept "$wts/bridge-stale"
 grep -q "pull request heads not counted" "$tmp/sweep3.log" || fail "sweep: counted pull request heads with sync-repos stale"
 touch "$caches/sync-last"
-PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>"$tmp/sweep3.log" || true
 gone "$wts/bridge-stale"
 
 # Alone and old, the newest entry stays, warm for the next scan.
 rm -rf "${pc:?}"/*
 mkdir -p "$pc/DerivedData-last/x"
 backdate "$pc/DerivedData-last" "72 hours ago"
-PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep2.log" || true
+PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>>"$tmp/sweep2.log" || true
 kept "$pc/DerivedData-last"
 
 # The cap goes oldest first: once the entries kept so far fill it, every
@@ -379,7 +379,7 @@ for e in a:200:1 b:600:2 c:100:3; do
   dd if=/dev/zero of="$pc/DerivedData-$name/f" bs=1024 count="$kb" 2>/dev/null
   backdate "$pc/DerivedData-$name" "$hours hours ago"
 done
-SWEEP_PERIPHERY_MAX_KB=700 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep2.log" || true
+SWEEP_PERIPHERY_MAX_KB=700 PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>>"$tmp/sweep2.log" || true
 kept "$pc/DerivedData-a"
 gone "$pc/DerivedData-b"
 gone "$pc/DerivedData-c"
@@ -399,7 +399,7 @@ for e in a:200:60 d:600:90 b:600:180 c:100:240 e:100:300; do
   backdate "$xd/Cut-$name" "$minutes minutes ago"
 done
 printf 'p1\ncbash\nR0\nn/\np999996\ncxcodebuild\nR1\nn%s\n' "$xd/Cut-e/f" >"$tmp/lsof"
-SWEEP_DERIVED_DATA_MAX_KB=700 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep2.log" || true
+SWEEP_DERIVED_DATA_MAX_KB=700 PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>>"$tmp/sweep2.log" || true
 kept "$xd/Cut-a"
 kept "$xd/Cut-d"
 gone "$xd/Cut-b"
@@ -413,9 +413,9 @@ echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cac
 export HOME="$tmp/home3"
 code="$HOME/code"
 caches="$HOME/Library/Caches/claude-rc"
-mkdir -p "$code/any/sessions" "$HOME/.claude/projects"
-git -c init.defaultBranch=main init -q "$code/cut"
-derive="$code/cut/scripts/lib/derive-resources.sh"
+mkdir -p "$code/mac-studio-any/sessions" "$HOME/.claude/projects"
+git -c init.defaultBranch=main init -q "$code/mac-studio-cut"
+derive="$code/mac-studio-cut/scripts/lib/derive-resources.sh"
 mkdir -p "${derive%/*}"
 # A stand-in for Cut's scripts/lib/derive-resources.sh that gives the same
 # names.
@@ -426,29 +426,29 @@ DERIVED_TEST_DB_PREFIX="tests_${DERIVED_HASH}"
 DERIVED_REDIS_KEY_PREFIX="wt:${DERIVED_HASH}:"
 EOF
 cp "$derive" "$tmp/derive-resources.sh"
-git -C "$code/cut" add scripts
-git -C "$code/cut" -c user.name=t -c user.email=t@t commit -q -m init
-wts="$code/cut/.claude/worktrees"
-for w in live gone; do git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"; done
-git clone -q "$code/cut" "$code/any/sessions/s1/cut"
+git -C "$code/mac-studio-cut" add scripts
+git -C "$code/mac-studio-cut" -c user.name=t -c user.email=t@t commit -q -m init
+wts="$code/mac-studio-cut/.claude/worktrees"
+for w in live gone; do git -C "$code/mac-studio-cut" worktree add -q "$wts/$w" -b "$w"; done
+git clone -q "$code/mac-studio-cut" "$code/mac-studio-any/sessions/s1/cut"
 # A session folder that is itself a clone.
-git clone -q "$code/cut" "$code/any/sessions/s2"
+git clone -q "$code/mac-studio-cut" "$code/mac-studio-any/sessions/s2"
 # A worktree on an older branch, whose own copy of the script hashed a
 # different string.
-git -C "$code/cut" worktree add -q "$wts/old" -b old
+git -C "$code/mac-studio-cut" worktree add -q "$wts/old" -b old
 sed 's/echo -n "\$1"/echo -n "v1:$1"/' "$derive" >"$wts/old/scripts/lib/derive-resources.sh"
 # A worktree made through a symlink: git lists its real path, and
 # scripts/bootstrap hashed the symlinked one into its backend/.env.
 mkdir -p "$tmp/realwts"
 ln -s "$tmp/realwts" "$tmp/linkwts"
-git -C "$code/cut" worktree add -q "$tmp/linkwts/sym" -b sym
+git -C "$code/mac-studio-cut" worktree add -q "$tmp/linkwts/sym" -b sym
 # shellcheck disable=SC1091 # written above.
 hash_of() { (. "$tmp/derive-resources.sh" "$1" cut_wt && echo "$DERIVED_HASH"); }
-h_main="$(hash_of "$code/cut")"
+h_main="$(hash_of "$code/mac-studio-cut")"
 h_live="$(hash_of "$wts/live")"
-h_any="$(hash_of "$code/any/sessions/s1/cut")"
+h_any="$(hash_of "$code/mac-studio-any/sessions/s1/cut")"
 h_gone="$(hash_of "$wts/gone")"
-h_s2="$(hash_of "$code/any/sessions/s2")"
+h_s2="$(hash_of "$code/mac-studio-any/sessions/s2")"
 h_old="$(hash_of "v1:$wts/old")"
 h_sym="$(hash_of "$tmp/linkwts/sym")"
 mkdir -p "$tmp/realwts/sym/backend"
@@ -457,7 +457,7 @@ printf '%s\n' 'PORT="4011"' \
   "REDIS_KEY_PREFIX=\"wt:$h_sym:\"" "CUT_TEST_DB_PREFIX=\"tests_$h_sym\"" >"$tmp/realwts/sym/backend/.env"
 # A worktree gone too, whose database a process still has open.
 h_open="$(hash_of "$wts/open")"
-git -C "$code/cut" worktree remove "$wts/gone"
+git -C "$code/mac-studio-cut" worktree remove "$wts/gone"
 
 # A stand-in for docker: Cut's containers pg1 and rd1, the databases in
 # $dk/dbs, connection counts in $dk/conns-<db>, each Redis database's key
@@ -507,7 +507,7 @@ done
 
 sweep3() {
   rm -f "$dk/dropped" "$dk/unlinked" "$caches/sweep-failed"
-  PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep3.log" || true
+  PATH="$fake:$PATH" "$here/sweep-sessions" mac-studio-cut 2>>"$tmp/sweep3.log" || true
 }
 cut_failures() { grep '^Cut: ' "$caches/sweep-failed" 2>/dev/null || true; }
 
@@ -731,7 +731,7 @@ wait 2>/dev/null' >"$session"
 chmod +x "$session"
 
 for w in one two; do
-  git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"
+  git -C "$code/mac-studio-cut" worktree add -q "$wts/$w" -b "$w"
 done
 # Another session's server, in the other worktree.
 (cd "$wts/two" && exec "$real_sleep" 304) &
@@ -749,7 +749,7 @@ printf '#!/bin/bash\n%s\n' 'for p in /proc/[0-9]*; do
   printf "p%s\nc%s\nn%s\n" "${p#/proc/}" "$(cat "$p/comm")" "$c"
 done' >"$cleanup_bin/lsof"
 printf '#!/bin/bash\n%s\n' 'case "$2" in
-  list) echo "{\"devices\":{\"r\":[{\"udid\":\"U1\",\"state\":\"Booted\",\"name\":\"E2E @cut/one\"},{\"udid\":\"U2\",\"state\":\"Booted\",\"name\":\"E2E @cut/two\"}]}}" ;;
+  list) echo "{\"devices\":{\"r\":[{\"udid\":\"U1\",\"state\":\"Booted\",\"name\":\"E2E @mac-studio-cut/one\"},{\"udid\":\"U2\",\"state\":\"Booted\",\"name\":\"E2E @mac-studio-cut/two\"}]}}" ;;
   delete) echo "$3" >>'"$tmp"'/deleted ;;
 esac' >"$cleanup_bin/xcrun"
 chmod +x "$cleanup_bin/lsof" "$cleanup_bin/xcrun"
@@ -768,7 +768,7 @@ grep -qx 'exit 0' "$tmp/cleanup.log" || fail "session-cleanup: did not finish, o
 session_pid() { awk -v n="$1" '$1 == n { print $2 }' "$tmp/session-pids"; }
 # Only a `tail` it spared could write these.
 if ! grep -q "^session-cleanup: stopping sleep (pid $(session_pid execd))\$" "$tmp/cleanup.log" \
-  || ! grep -qxF 'session-cleanup: deleted simulator E2E @cut/one (U1)' "$tmp/cleanup.log"; then
+  || ! grep -qxF 'session-cleanup: deleted simulator E2E @mac-studio-cut/one (U1)' "$tmp/cleanup.log"; then
   fail "session-cleanup: stopped the rest of its own command: $(cat "$tmp/cleanup.log")"
 fi
 running "$(session_pid mcp)" || fail "session-cleanup: stopped the session's MCP server"
