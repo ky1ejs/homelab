@@ -215,7 +215,12 @@ func (p *publisher) send(ctx context.Context, st *dayState, raw []byte, kind str
 		return fmt.Errorf("not sending the %s, because the attempt could not be recorded: %w", kind, err)
 	}
 
-	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	// Longer than the relay's own limit on a Gmail send (sendTimeout, 2m in
+	// mail-relay/smtp.go), so the relay's 250 or 451 arrives before this
+	// gives up. Were this the shorter, a slow send that Gmail refused would
+	// reach here as no answer, an unknown outcome, and the day's brief would
+	// not be retried. Change the two together.
+	sctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	id, err := p.mailer.Send(sctx, raw)
 	if err != nil && definitelyNotSent(err) {

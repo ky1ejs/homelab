@@ -178,6 +178,9 @@ func cmdServe(ctx context.Context) error {
 	srv := newServer(cfg, newGmailSender(cfg.oauth(), cfg.store(), cfg.maxPerHour, cfg.maxPerDay), logger)
 	go func() {
 		<-ctx.Done()
+		// Shutdown first: idle sessions are told 421 and no new send
+		// starts, so Serve waits for at most the sends under way.
+		srv.Shutdown()
 		ln.Close()
 	}()
 	return srv.Serve(ln)

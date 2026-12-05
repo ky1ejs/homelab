@@ -196,9 +196,16 @@ func (g *googleOAuth) send(ctx context.Context, accessToken string, raw []byte) 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return "", notSent(errUnauthorized)
 	}
+	if resp.StatusCode >= 500 {
+		// A 500 or 503 can come from a front end after the backend sent the
+		// message, or from a backend that failed after sending it. Google's
+		// advice to retry them is general, not a promise that nothing went,
+		// and the daily brief must never go out twice. So a 5xx is an
+		// unknown outcome: the relay closes without a reply.
+		return "", fmt.Errorf("gmail send: status %d %s, so it may have been sent", resp.StatusCode, truncate(r.Error.Message, 200))
+	}
 	if resp.StatusCode != http.StatusOK {
-		// Gmail answered and refused it. Google asks clients to retry its
-		// 5xx answers too, which it would not if the message had gone.
+		// A 4xx (400, 403, 429): Gmail looked at the request and refused it.
 		return "", notSent(fmt.Errorf("gmail send: status %d %s", resp.StatusCode, truncate(r.Error.Message, 200)))
 	}
 	if r.ID == "" {

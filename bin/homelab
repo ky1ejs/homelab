@@ -836,6 +836,19 @@ status_monitoring_extra() {
     fi
     relay_network_row "homelab-mail-monitoring"
 
+    # Left over from before the mail relay: nothing reads these now
+    # (docker-compose.yml fixes the reporter's mail server to the relay), but
+    # SMTP_PASSWORD is a live Gmail app password until it is revoked.
+    old_keys=""
+    for key in SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD; do
+        if [ -n "$(env_get "${dir}/.env" "${key}")" ]; then
+            old_keys="${old_keys:+${old_keys} }${key}"
+        fi
+    done
+    if [ -n "${old_keys}" ]; then
+        row warn "old mail keys" "${old_keys} in .env - see monitoring/README.md#moving-to-the-mail-relay"
+    fi
+
     # Not a failure, but the one gap worth repeating: everything else here runs
     # on the box it watches, so without this nothing tells you the box is off.
     if [ -z "$(env_get "${dir}/.env" MON_HEARTBEAT_URL)" ]; then

@@ -28,10 +28,21 @@ import (
 // From must be the relay's own account. Gmail would send as the account
 // whatever From said, or refuse; refusing here gives the caller a clear
 // reason. The display name is kept, so Beszel's alerts still read "homelab
-// monitoring". Headers that would make a message look like it came from, or
-// should be answered to, someone else (Sender, Reply-To, Return-Path,
-// Resent-*) are refused rather than stripped: no caller sends them, so one
-// that appears is a mistake or a forgery, and either should be loud.
+// monitoring", unless it holds an @: many mail views show only the name, so
+// `"security@bank.example" <account>` would read as someone else. Headers
+// that would make a message look like it came from, or route its replies or
+// receipts to, someone else (Sender, Reply-To, Return-Path, Resent-*,
+// Mail-Reply-To, Mail-Followup-To, Disposition-Notification-To,
+// Return-Receipt-To) are refused rather than stripped: no caller sends them,
+// so one that appears is a mistake or a forgery, and either should be loud.
+
+// refusedHeaders route a reply, follow-up or read receipt somewhere the
+// recipient list never saw. Resent-* is matched by prefix below.
+var refusedHeaders = map[string]bool{
+	"sender": true, "reply-to": true, "return-path": true,
+	"mail-reply-to": true, "mail-followup-to": true,
+	"disposition-notification-to": true, "return-receipt-to": true,
+}
 
 // errNoBlankLine is a message with no end to its header. Every caller sends a
 // body, and guessing where the header ends is how two parsers disagree.
@@ -85,7 +96,7 @@ func rewrite(msg []byte, envelope []string, account string) ([]byte, error) {
 		key := strings.ToLower(f.name)
 		seen[key]++
 		switch {
-		case key == "sender", key == "reply-to", key == "return-path", strings.HasPrefix(key, "resent-"):
+		case refusedHeaders[key], strings.HasPrefix(key, "resent-"):
 			return nil, fmt.Errorf("the relay sets who a message is from: remove the %s header", f.name)
 		case key == "from":
 			if seen[key] > 1 {
@@ -97,6 +108,11 @@ func rewrite(msg []byte, envelope []string, account string) ([]byte, error) {
 			}
 			if !strings.EqualFold(addrs[0].Address, account) {
 				return nil, fmt.Errorf("From must be RELAY_ACCOUNT, the relay's account; it was an address at %s", domainOf(strings.ToLower(addrs[0].Address)))
+			}
+			// The name as Go decoded it, encoded words included, and the
+			// full-width and small at signs that render like one.
+			if strings.ContainsAny(addrs[0].Name, "@\uFF20\uFE6B") {
+				return nil, errors.New("the From display name must not contain an address (no @)")
 			}
 			out = append(out, "From: "+(&mail.Address{Name: addrs[0].Name, Address: account}).String())
 		case key == "to", key == "cc", key == "bcc":
@@ -165,9 +181,11 @@ func canonicalName(key string) string {
 
 // parseHeader splits a header block (LF line endings, no trailing blank line)
 // into fields. It is strict: a line that is neither a field nor a
-// continuation, a field name with a space or control character in it, and a
-// bare CR anywhere are all refused, because each is a place where the relay
-// and Gmail could read the header differently.
+// continuation, a continuation line that is only spaces or tabs (RFC 5322
+// forbids it, and some parsers end the header there, which would push the
+// relay's own Bcc line into the body), a field name with a space or control
+// character in it, and a bare CR anywhere are all refused, because each is a
+// place where the relay and Gmail could read the header differently.
 func parseHeader(head string) ([]headerField, error) {
 	if strings.ContainsRune(head, '\r') {
 		return nil, errors.New("header contains a bare CR")
@@ -177,6 +195,9 @@ func parseHeader(head string) ([]headerField, error) {
 		if line != "" && (line[0] == ' ' || line[0] == '\t') {
 			if len(fields) == 0 {
 				return nil, errors.New("header starts with a continuation line")
+			}
+			if strings.TrimLeft(line, " \t") == "" {
+				return nil, errors.New("header has a folded line that is only whitespace")
 			}
 			last := &fields[len(fields)-1]
 			last.lines = append(last.lines, line)

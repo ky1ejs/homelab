@@ -296,6 +296,90 @@ func TestSMTPConnectionLimit(t *testing.T) {
 	first.expect("QUIT", 221)
 }
 
+// blockingSender holds each send until release is closed, so a test can stop
+// the server while a message is with "Gmail".
+type blockingSender struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingSender) Send(ctx context.Context, _ []byte) (string, error) {
+	close(b.started)
+	select {
+	case <-b.release:
+		return "g-slow", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// On shutdown an idle client is told 421 at once, not left to cmdTimeout.
+func TestSMTPShutdownWakesIdleSession(t *testing.T) {
+	addr, _, srv := startServer(t, &fakeSender{})
+	c := dial(t, addr)
+	c.expect("EHLO x", 250)
+	start := time.Now()
+	srv.Shutdown()
+	c.expect("", 421)
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("idle session took %s to be told", time.Since(start))
+	}
+}
+
+// A send under way when the relay stops still gets Gmail's answer.
+func TestSMTPShutdownLetsSendFinish(t *testing.T) {
+	b := &blockingSender{started: make(chan struct{}), release: make(chan struct{})}
+	addr, _, srv := startServer(t, b)
+	c := dial(t, addr)
+	c.expect("EHLO x", 250)
+	c.expect("MAIL FROM:<you@example.com>", 250)
+	c.expect("RCPT TO:<ops@example.com>", 250)
+	c.expect("DATA", 354)
+	w := c.c.DotWriter()
+	_, _ = io.WriteString(w, weekly)
+	_ = w.Close()
+	<-b.started
+	srv.Shutdown()
+	close(b.release)
+	mustContain(t, c.expect("", 250), "id=g-slow")
+	// The next transaction is refused, not started.
+	c.expect("MAIL FROM:<you@example.com>", 421)
+}
+
+// A message that finishes arriving after shutdown is not sent, and the caller
+// is told so, so it can send it again later.
+func TestSMTPShutdownRefusesNewMessage(t *testing.T) {
+	f := &fakeSender{}
+	addr, logs, srv := startServer(t, f)
+	c := dial(t, addr)
+	c.expect("EHLO x", 250)
+	c.expect("MAIL FROM:<you@example.com>", 250)
+	c.expect("RCPT TO:<ops@example.com>", 250)
+	c.expect("DATA", 354)
+	srv.Shutdown()
+	w := c.c.DotWriter()
+	_, _ = io.WriteString(w, weekly)
+	_ = w.Close()
+	mustContain(t, c.expect("", 451), "shutting down")
+	if n := len(f.messages()); n != 0 {
+		t.Fatalf("%d messages sent after shutdown", n)
+	}
+	mustContain(t, logs.String(), "not sent: shutting down")
+}
+
+func TestSMTPShutdownRefusesNewConnection(t *testing.T) {
+	addr, _, srv := startServer(t, &fakeSender{})
+	srv.Shutdown()
+	c, err := textproto.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if code, _, _ := c.ReadResponse(0); code != 421 {
+		t.Fatalf("got %d, want 421", code)
+	}
+}
+
 func TestParsePath(t *testing.T) {
 	for _, tc := range []struct {
 		arg, addr string

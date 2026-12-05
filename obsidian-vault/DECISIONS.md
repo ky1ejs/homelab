@@ -3238,8 +3238,16 @@ callers get `451 not sent` until `login` runs again, and nothing else breaks.
   `monitoring/` or `daily-brief/` fails with "network ... not found" until it
   is up.
 - **A compromised caller can email the allowed recipients as the owner,** up
-  to the limits. It cannot reach anyone else, set another `From`, or read
-  mail. The limits are counted in memory, so a restart resets them.
+  to the limits, and the list is one list for every caller: the daily brief's
+  publisher can reach monitoring's alert recipients. A list per network was
+  more code than three senders to the owner's own addresses warranted. It
+  cannot reach anyone else, set another `From`, or read mail. The limits are
+  counted in memory, so a restart resets them.
+- **A Gmail 5xx counts as an unknown outcome,** not a refusal: the send may
+  have gone through behind the error, so the daily brief skips that day's
+  email rather than risk two, and the weekly report errors and is not resent
+  until next week. Google's 4xx refusals still come back as `451` and are
+  retried.
 - **A personal Google account's 7-day token expiry,** in an External app in
   Testing, now stops all homelab mail at once rather than one stack's.
 - **Untested against real services** at the time of writing. Gmail is a

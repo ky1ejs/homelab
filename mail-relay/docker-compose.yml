@@ -50,8 +50,11 @@ services:
       retries: 3
       start_period: 10s
     # Time for a message being handed to Gmail to get its answer before Docker
-    # kills the relay (server.Serve waits for open sessions).
-    stop_grace_period: 2m
+    # kills the relay. On SIGTERM the relay stops starting sends
+    # (server.Shutdown) and waits for the ones under way, each bounded by
+    # sendTimeout (2m in smtp.go); the extra minute covers the token refresh
+    # and reply around it. Keep this longer than sendTimeout.
+    stop_grace_period: 3m
     mem_limit: ${RELAY_MEM_LIMIT:-64m}
     logging:
       driver: json-file

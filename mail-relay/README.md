@@ -25,8 +25,11 @@ caller connects, says who the message is for, and sends it. The relay:
 1. refuses any recipient not in `RELAY_ALLOW_TO` (or `RELAY_ACCOUNT`), at the
    `RCPT` command, before any message is sent;
 2. checks the message: `From` must be `RELAY_ACCOUNT` (the display name is
-   kept), every address in `To`, `Cc` and `Bcc` must be one the caller gave at
-   `RCPT`, and `Sender`, `Reply-To`, `Return-Path` and `Resent-*` are refused;
+   kept, unless it holds an `@`), every address in `To`, `Cc` and `Bcc` must
+   be one the caller gave at `RCPT`, and headers that send replies or receipts
+   elsewhere (`Sender`, `Reply-To`, `Return-Path`, `Resent-*`,
+   `Mail-Reply-To`, `Mail-Followup-To`, `Disposition-Notification-To`,
+   `Return-Receipt-To`) are refused;
 3. rewrites `To`, `Cc` and `Bcc` from its own parse of them, and puts any
    recipient the headers leave out into `Bcc`, because Gmail's API takes
    recipients from the headers, not from the SMTP envelope;
@@ -38,9 +41,9 @@ The reply tells the caller what happened:
 | Reply | Means |
 |---|---|
 | `250 2.0.0 OK id=<gmail id>` | Gmail sent it. |
-| `451 4.3.0 not sent: <why>` | It was certainly not sent: try again later. Not signed in, a limit reached, Gmail refused it. |
+| `451 4.3.0 not sent: <why>` | It was certainly not sent: try again later. Not signed in, a limit reached, Gmail refused it with a 4xx. |
 | `550` / `552` | Refused: a recipient not on the list, a bad header, too big. Sending it again will not help. |
-| the connection closes with no reply | Gmail's answer was lost, so nobody knows whether it was sent. The relay's log says so. Look in the Sent folder. |
+| the connection closes with no reply | Gmail's answer was lost, or Gmail answered with a 5xx, so nobody knows whether it was sent. The relay's log says so. Look in the Sent folder. |
 
 The last row is deliberate. The daily brief must never send the same issue
 twice, so the relay passes an unknown outcome on as an unknown outcome rather
@@ -72,9 +75,11 @@ than guessing.
   gateway (`TRUSTED_PROXY_IPS` in `monitoring/docker-compose.yml`), so being
   on the relay's network does not let the relay sign in to it.
 - **What a compromised caller can do:** send mail as you to the addresses in
-  `RELAY_ALLOW_TO`, up to the limits. It cannot email anyone else, cannot set
-  another From or Reply-To, and cannot read the mailbox: the grant is
-  `gmail.send` only.
+  `RELAY_ALLOW_TO`, up to the limits. The list is one list for every caller,
+  so a caller can reach every other caller's recipients too. It cannot email
+  anyone else, cannot send from another address or put one in From's display
+  name, cannot route replies or read receipts elsewhere, and cannot read the
+  mailbox: the grant is `gmail.send` only.
 - **The limits** (20 an hour, 200 a day by default) are far above what the
   homelab sends and well under Gmail's own daily limit. Running into Gmail's
   limit would stop all sending from the account, the mail you send by hand

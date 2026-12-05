@@ -96,8 +96,9 @@ is kept away from the first.
   everything in the HTML. It holds no mail credential: it hands the email to
   the mail relay over the internal `homelab-mail-brief` network, whose only
   other member is the relay. The relay sends only from `RELAY_ACCOUNT` and
-  only to the addresses on its list, so a publisher made to misbehave could
-  email you, and nobody else.
+  only to the addresses on its `RELAY_ALLOW_TO`, so a publisher made to
+  misbehave could email those addresses, and nobody else. That list is shared
+  by every sender on the relay, so it holds monitoring's recipients too.
 
 ## Sending it
 

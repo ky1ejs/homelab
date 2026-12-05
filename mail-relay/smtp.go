@@ -60,6 +60,13 @@ type server struct {
 
 	conns chan struct{} // a semaphore: at most cap() sessions at once
 	wg    sync.WaitGroup
+
+	// Shutdown state. mu guards all three, and a session holds it while it
+	// marks itself idle and sets its read deadline, so Shutdown cannot miss
+	// a session that is about to wait for a command.
+	mu       sync.Mutex
+	stopping bool
+	sessions map[*session]struct{}
 }
 
 func newServer(cfg *config, sender Sender, logger *log.Logger) *server {
@@ -71,10 +78,14 @@ func newServer(cfg *config, sender Sender, logger *log.Logger) *server {
 		log:         logger,
 		cmdTimeout:  time.Minute,
 		dataTimeout: 5 * time.Minute,
+		// Shorter than daily-brief/publish.go's 3m deadline on the whole
+		// SMTP exchange, so the brief hears this relay's answer, and shorter
+		// than docker-compose.yml's stop_grace_period. Change them together.
 		sendTimeout: 2 * time.Minute,
 		sessionMax:  10 * time.Minute,
 		lookupName:  reverseName,
 		conns:       make(chan struct{}, 16),
+		sessions:    map[*session]struct{}{},
 	}
 }
 
@@ -90,7 +101,8 @@ func reverseName(ctx context.Context, ip string) string {
 
 // Serve accepts until ln is closed, then waits for open sessions to finish,
 // so a message being handed to Gmail when the container stops still gets its
-// answer (docker-compose.yml gives it the time).
+// answer. Call Shutdown first, or an idle client keeps its session open for
+// up to cmdTimeout and a busy one can start another send.
 func (s *server) Serve(ln net.Listener) error {
 	defer s.wg.Wait()
 	for {
@@ -120,6 +132,30 @@ func (s *server) Serve(ln net.Listener) error {
 	}
 }
 
+// Shutdown stops sessions from starting new work, so Serve's wait is bounded
+// by one send (sendTimeout) and not by what clients do next. A session
+// waiting for a command is woken and told 421. A session reading a message
+// finishes reading it and is told 451 without sending it: nothing has gone,
+// so the caller may try again. A send already under way runs to Gmail's
+// answer. docker-compose.yml's stop_grace_period is longer than sendTimeout
+// for that one send.
+func (s *server) Shutdown() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopping = true
+	for ss := range s.sessions {
+		if ss.idle {
+			_ = ss.conn.SetReadDeadline(time.Now())
+		}
+	}
+}
+
+func (s *server) isStopping() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopping
+}
+
 type session struct {
 	s    *server
 	conn net.Conn
@@ -128,6 +164,7 @@ type session struct {
 	end  time.Time // the session's hard deadline
 	peer string    // for the log
 
+	idle    bool // waiting for a command; guarded by s.mu
 	greeted bool
 	mail    bool // MAIL FROM given
 	rcpts   []string
@@ -150,11 +187,28 @@ func (s *server) session(conn net.Conn) {
 	if name := s.lookupName(context.Background(), ip); name != "" {
 		ss.peer = name + " (" + ip + ")"
 	}
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		_ = ss.reply(421, "4.3.2 shutting down, try again later")
+		return
+	}
+	s.sessions[ss] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.sessions, ss)
+		s.mu.Unlock()
+	}()
 	if err := ss.reply(220, s.hostname+" ESMTP homelab send-only relay"); err != nil {
 		return
 	}
 	for {
-		line, err := ss.readLine(s.cmdTimeout)
+		line, err := ss.nextCommand()
+		if errors.Is(err, errStopping) {
+			_ = ss.reply(421, "4.3.2 shutting down, try again later")
+			return
+		}
 		if err != nil {
 			if errors.Is(err, bufio.ErrBufferFull) {
 				_ = ss.reply(500, "5.5.2 line too long")
@@ -171,21 +225,49 @@ func (s *server) session(conn net.Conn) {
 	}
 }
 
+// errStopping ends a session because the relay is shutting down.
+var errStopping = errors.New("shutting down")
+
+// nextCommand waits for a command line, unless the relay is shutting down.
+// A command that arrives after Shutdown is refused too, QUIT aside, so no
+// new transaction starts.
+func (ss *session) nextCommand() (string, error) {
+	s := ss.s
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return "", errStopping
+	}
+	ss.idle = true
+	_ = ss.conn.SetReadDeadline(ss.deadline(s.cmdTimeout))
+	s.mu.Unlock()
+
+	b, err := ss.br.ReadSlice('\n')
+
+	s.mu.Lock()
+	ss.idle = false
+	stopping := s.stopping
+	s.mu.Unlock()
+	if err != nil {
+		var ne net.Error
+		if stopping && errors.As(err, &ne) && ne.Timeout() {
+			return "", errStopping
+		}
+		return "", err
+	}
+	line := strings.TrimRight(string(b), "\r\n")
+	if verb, _, _ := strings.Cut(line, " "); stopping && !strings.EqualFold(verb, "QUIT") {
+		return "", errStopping
+	}
+	return line, nil
+}
+
 func (ss *session) deadline(d time.Duration) time.Time {
 	t := time.Now().Add(d)
 	if t.After(ss.end) {
 		return ss.end
 	}
 	return t
-}
-
-func (ss *session) readLine(timeout time.Duration) (string, error) {
-	_ = ss.conn.SetReadDeadline(ss.deadline(timeout))
-	b, err := ss.br.ReadSlice('\n')
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
 // reply writes one reply; more than one text makes it multi-line.
@@ -348,6 +430,12 @@ func (ss *session) data() error {
 			return err
 		}
 		return ss.fail(552, "5.3.4 message is larger than this relay accepts")
+	}
+
+	if ss.s.isStopping() {
+		ss.s.log.Printf("%s: not sent: shutting down", ss.peer)
+		_ = ss.reply(451, "4.3.2 not sent: shutting down, try again later")
+		return errClose
 	}
 
 	raw, err := rewrite(buf.Bytes(), rcpts, ss.s.account)

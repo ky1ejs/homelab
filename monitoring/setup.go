@@ -445,7 +445,7 @@ func runSetup(ctx context.Context, c setupConfig, out io.Writer) error {
 
 	// smtp ----------------------------------------------------------------
 	if su.Token == "" {
-		log.Printf("smtp: not checked - this run signed in by your Tailscale login, and the mail settings need your password (homelab setup monitoring --password)")
+		log.Printf("smtp: not checked - this run signed in by your Tailscale login, and the mail settings need your password. A hub set up before the mail relay keeps sending through Gmail until you run: homelab setup monitoring --password")
 	} else if err := ensureSMTP(ctx, b, su.Token, c); err != nil {
 		return err
 	}

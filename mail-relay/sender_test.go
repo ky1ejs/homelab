@@ -112,6 +112,19 @@ func TestSenderGmailRefusalIsNotSent(t *testing.T) {
 	}
 }
 
+// A 5xx may come after Gmail sent the message, so it is never reported as
+// not sent: the brief must not go out twice.
+func TestSenderGmailServerErrorIsUnknown(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		s, g, store := newTestSender(t, 20, 200)
+		_ = store.Save("rt-1", "")
+		g.with(func(g *fakeGoogle) { g.sendStatus = status })
+		if _, err := s.Send(context.Background(), []byte("x")); err == nil || definitelyNotSent(err) {
+			t.Fatalf("%d: err = %v, want an unknown outcome", status, err)
+		}
+	}
+}
+
 func TestSenderLimits(t *testing.T) {
 	s, _, store := newTestSender(t, 2, 3)
 	_ = store.Save("rt-1", "")

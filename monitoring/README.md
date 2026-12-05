@@ -537,6 +537,36 @@ homelab logs monitoring weekly-report # when the Monday email did not arrive
 homelab deploy monitoring             # pulls all four images; verifies provenance of this repo's one
 ```
 
+<a id="moving-to-the-mail-relay"></a>**Moving a stack set up before the mail
+relay.** Until 2026-12-05 the reporter and the hub each held a Gmail app
+password. Once [the relay](../mail-relay/README.md#setting-up) is up and
+signed in:
+
+1. In `.env`, set `REPORT_FROM` to the relay's `RELAY_ACCOUNT`, and delete
+   `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME` and `SMTP_PASSWORD`. Nothing
+   reads them now, but `SMTP_PASSWORD` still works until you revoke it.
+2. Deploy:
+
+   ```sh
+   homelab deploy monitoring
+   ```
+
+3. Point the hub's alert emails at the relay. It needs your password: a run
+   without it skips the mail settings, and the hub keeps sending through
+   Gmail with its stored app password.
+
+   ```sh
+   homelab setup monitoring --password
+   ```
+
+4. Revoke both app passwords: Google Account -> Security -> App passwords.
+   Until then each still opens the whole mailbox.
+5. Check that `old mail keys` is gone:
+
+   ```sh
+   homelab status monitoring
+   ```
+
 **Upgrading Beszel is a compose-file change**, because its images are pinned
 by tag and digest. Move the hub and the agent together: they speak a protocol
 to each other, and upstream versions them as a pair. Read the
