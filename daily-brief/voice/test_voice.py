@@ -6,6 +6,7 @@ pinned one.
 """
 
 import datetime
+import fcntl
 import json
 import os
 import shutil
@@ -54,6 +55,11 @@ class Base(unittest.TestCase):
 
         voice.write_mp3 = fake_mp3
         self.addCleanup(setattr, voice, "write_mp3", real)
+        # tick() clears espeak-ng copies from the temp dir: keep it in root.
+        self.tmp = os.path.join(self.root, "tmp")
+        os.makedirs(self.tmp)
+        self.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
+        tempfile.tempdir = self.tmp
         self.addCleanup(shutil.rmtree, self.root)
 
     def publish(self, i, date=DATE, raw=None):
@@ -194,6 +200,23 @@ class TestTick(Base):
         self.assertTrue(os.path.exists(self.audio("2026-10-01", "timings.json")))
         self.assertTrue(os.path.exists(self.audio("2026-11-20", "episode.mp3")))
         self.assertTrue(os.path.exists(self.audio("notadate", "episode.mp3")))
+
+    def test_clears_leftover_espeak_copies(self):
+        for d, name in (("tmpdead", "libespeak-ng.so"), ("tmpother", "notes.txt")):
+            os.makedirs(os.path.join(self.tmp, d))
+            open(os.path.join(self.tmp, d, name), "w").close()
+        voice.tick(datetime.date(2026, 11, 28), fake_synth)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "tmpdead")))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "tmpother", "notes.txt")))
+
+    def test_locked_tick_keeps_espeak_copies(self):
+        os.makedirs(os.path.join(self.tmp, "tmplive"))
+        open(os.path.join(self.tmp, "tmplive", "libespeak-ng.so"), "w").close()
+        os.makedirs(voice.AUDIO_DIR)
+        with open(self.audio(".voice.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(voice.tick(datetime.date(2026, 11, 28), fake_synth), 0)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "tmplive", "libespeak-ng.so")))
 
 
 if __name__ == "__main__":

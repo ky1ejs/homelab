@@ -24,6 +24,7 @@ the environment can put a module ahead of the real ones.
 
 import datetime
 import fcntl
+import glob
 import json
 import os
 import re
@@ -297,6 +298,19 @@ def retention(today):
                 log(f"{name}: deleted the MP3 (older than {RETENTION_DAYS} days)")
 
 
+def clear_espeak_copies():
+    """Delete the espeak-ng copies that killed renders left behind.
+
+    phonemizer copies libespeak-ng.so into a fresh temp dir for each espeak
+    backend it creates and deletes the copy when the process exits. A render
+    the kernel kills for memory never gets there, and brief-voice's temp
+    mount is 16 MB and lasts as long as the container, so the copies would
+    pile up until every render fails. Called under the voice lock, before
+    the model loads, so no render of ours owns one."""
+    for lib in glob.glob(os.path.join(tempfile.gettempdir(), "tmp*", "libespeak-ng.so")):
+        shutil.rmtree(os.path.dirname(lib), ignore_errors=True)
+
+
 def tick(today, make_synth=kokoro_synth):
     os.makedirs(AUDIO_DIR, exist_ok=True)
     with open(os.path.join(AUDIO_DIR, ".voice.lock"), "w") as lock:
@@ -305,6 +319,7 @@ def tick(today, make_synth=kokoro_synth):
         except BlockingIOError:
             log("a render is still running; skipping this tick")
             return 0
+        clear_espeak_copies()
         failed = 0
         for back in range(LOOKBACK_DAYS - 1, -1, -1):
             date = (today - datetime.timedelta(days=back)).isoformat()
