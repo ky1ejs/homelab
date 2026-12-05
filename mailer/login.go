@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// `mail-relay login`: the one-time Google consent that produces the
-// refresh token, run by hand with `docker compose run --rm mail-relay login`.
+// `mailer login`: the one-time Google consent that produces the
+// refresh token, run by hand with `docker compose run --rm mailer login`.
 //
 // Moved from daily-brief/login.go with the rest of the Gmail client.
 //
@@ -92,7 +92,7 @@ func (l *login) pasted(line string) (string, error) {
 //
 // Every refusal after the exchange revokes the grant: by then Google has
 // issued it, and a grant nobody holds is still a live way to send as that
-// mailbox. This is safe only because the relay has a Google Cloud project of
+// mailbox. This is safe only because the mailer has a Google Cloud project of
 // its own; see google.go.
 func (l *login) finish(ctx context.Context, code string) error {
 	t, err := l.oauth.exchange(ctx, code, l.verifier, loginRedirect)
@@ -110,7 +110,7 @@ func (l *login) finish(ctx context.Context, code string) error {
 		return refuse(fmt.Sprintf("could not check which account signed in (%v)", err))
 	}
 	if !verified || !strings.EqualFold(email, l.account) {
-		return refuse(fmt.Sprintf("signed in as %q, but RELAY_ACCOUNT is %q", truncate(email, 80), l.account))
+		return refuse(fmt.Sprintf("signed in as %q, but MAILER_ACCOUNT is %q", truncate(email, 80), l.account))
 	}
 	granted := map[string]bool{}
 	for _, s := range strings.Fields(t.Scope) {
@@ -121,7 +121,7 @@ func (l *login) finish(ctx context.Context, code string) error {
 	}
 	for s := range granted {
 		if !allowedScope(s) {
-			return refuse(fmt.Sprintf("Google granted %s, which the relay never asks for; remove the app at myaccount.google.com/connections and run login again", truncate(s, 80)))
+			return refuse(fmt.Sprintf("Google granted %s, which the mailer never asks for; remove the app at myaccount.google.com/connections and run login again", truncate(s, 80)))
 		}
 	}
 	if t.RefreshToken == "" {

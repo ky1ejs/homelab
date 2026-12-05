@@ -24,18 +24,18 @@ import (
 
 // Gmail, from the client side only, and only to send.
 //
-// Moved here from daily-brief/gmail.go on 2026-12-05, when the relay became
-// the one holder of a Gmail send grant (DECISIONS.md, "One mail relay for
+// Moved here from daily-brief/gmail.go on 2026-12-05, when the mailer became
+// the one holder of a Gmail send grant (DECISIONS.md, "One mailer for
 // every sender"). It is still deliberately not shared with gmail-mcp: the two
 // keep separate Google Cloud projects, OAuth clients and grants. Google's
-// incremental authorization works per project, so a relay client in
+// incremental authorization works per project, so a mailer client in
 // gmail-mcp's project could be handed gmail-mcp's read and compose scopes
 // (which `login` would refuse), and revoking either one's token is reported
 // to revoke both.
 
 // The scopes `login` asks for, and the only ones. gmail.send can send mail and
 // nothing else: it cannot read, search, draft, label or delete, so the token
-// in /state is worth one thing to whoever takes it, and the relay never sees
+// in /state is worth one thing to whoever takes it, and the mailer never sees
 // the mailbox.
 var googleScopes = []string{
 	"openid",
@@ -51,7 +51,7 @@ const (
 	gmailSendURL      = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 )
 
-var errGoogleRevoked = errors.New("Google no longer accepts the stored token (revoked, expired or password changed): run `docker compose run --rm mail-relay login` in mail-relay/ again")
+var errGoogleRevoked = errors.New("Google no longer accepts the stored token (revoked, expired or password changed): run `docker compose run --rm mailer login` in mailer/ again")
 
 // errUnauthorized is Gmail refusing the access token itself. The message was
 // not sent, and a fresh access token may succeed where a cached one did not.
@@ -201,7 +201,7 @@ func (g *googleOAuth) send(ctx context.Context, accessToken string, raw []byte) 
 		// message, or from a backend that failed after sending it. Google's
 		// advice to retry them is general, not a promise that nothing went,
 		// and the daily brief must never go out twice. So a 5xx is an
-		// unknown outcome: the relay closes without a reply.
+		// unknown outcome: the mailer closes without a reply.
 		return "", fmt.Errorf("gmail send: status %d %s, so it may have been sent", resp.StatusCode, truncate(r.Error.Message, 200))
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -216,7 +216,7 @@ func (g *googleOAuth) send(ctx context.Context, accessToken string, raw []byte) 
 
 // notSentError marks a failure that came before Gmail could have accepted the
 // message, so sending again cannot deliver it twice. Every other send error
-// leaves the outcome unknown, and the relay then closes the SMTP connection
+// leaves the outcome unknown, and the mailer then closes the SMTP connection
 // without a reply rather than tell the caller anything it cannot know.
 type notSentError struct{ err error }
 
@@ -240,7 +240,7 @@ func beforeRequest(err error) bool {
 
 // The sealed refresh token, as gmail-mcp keeps its own.
 //
-// It is sealed with AES-256-GCM under RELAY_TOKEN_KEY, which lives in .env in
+// It is sealed with AES-256-GCM under MAILER_TOKEN_KEY, which lives in .env in
 // the checkout, while the file lives in /state. What the sealing buys is
 // narrow: a stray copy of the state directory, such as a backup, is not a
 // credential. It does not protect the file from code running in this
@@ -252,8 +252,8 @@ func beforeRequest(err error) bool {
 // for one mailbox cannot be presented as another's by editing the JSON.
 
 var (
-	errNoToken      = errors.New("not signed in to Google yet: run `docker compose run --rm mail-relay login` in mail-relay/")
-	errTokenAccount = errors.New("the stored Google token belongs to a different account than RELAY_ACCOUNT")
+	errNoToken      = errors.New("not signed in to Google yet: run `docker compose run --rm mailer login` in mailer/")
+	errTokenAccount = errors.New("the stored Google token belongs to a different account than MAILER_ACCOUNT")
 )
 
 type tokenFile struct {
@@ -273,7 +273,7 @@ type tokenStore struct {
 func parseKey(raw string) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, errors.New("RELAY_TOKEN_KEY is empty")
+		return nil, errors.New("MAILER_TOKEN_KEY is empty")
 	}
 	var key []byte
 	var err error
@@ -283,13 +283,13 @@ func parseKey(raw string) ([]byte, error) {
 		key, err = base64.StdEncoding.DecodeString(raw)
 	}
 	if err != nil || len(key) != 32 {
-		return nil, errors.New("RELAY_TOKEN_KEY must be 32 bytes, as base64 or hex (openssl rand -base64 32)")
+		return nil, errors.New("MAILER_TOKEN_KEY must be 32 bytes, as base64 or hex (openssl rand -base64 32)")
 	}
 	return key, nil
 }
 
 func (s *tokenStore) aad() []byte {
-	return []byte("mail-relay/google-refresh-token/v1/" + strings.ToLower(s.account))
+	return []byte("mailer/google-refresh-token/v1/" + strings.ToLower(s.account))
 }
 
 func (s *tokenStore) gcm() (cipher.AEAD, error) {
@@ -358,7 +358,7 @@ func (s *tokenStore) Load() (string, error) {
 	}
 	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], s.aad())
 	if err != nil {
-		return "", errors.New("cannot decrypt the Google token: wrong RELAY_TOKEN_KEY, or the file was altered")
+		return "", errors.New("cannot decrypt the Google token: wrong MAILER_TOKEN_KEY, or the file was altered")
 	}
 	return string(plain), nil
 }

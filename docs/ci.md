@@ -10,7 +10,7 @@ rebuild or republish another.
 | `build-gmail-mcp.yml` | `gmail-mcp/**` (excluding markdown) | `ghcr.io/<owner>/homelab/gmail-mcp` |
 | `build-dashboard.yml` | `dashboard/**` (excluding markdown) | `ghcr.io/<owner>/homelab/dashboard` |
 | `build-monitoring.yml` | `monitoring/**` (excluding markdown) | `ghcr.io/<owner>/homelab/monitoring` (the weekly reporter; Beszel's images are upstream, pinned by digest) |
-| `build-mail-relay.yml` | `mail-relay/**` (excluding markdown) | `ghcr.io/<owner>/homelab/mail-relay` (the send-only SMTP relay every stack mails through) |
+| `build-mailer.yml` | `mailer/**` (excluding markdown) | `ghcr.io/<owner>/homelab/mailer` (the send-only SMTP relay every stack mails through) |
 | `build-daily-brief.yml` | `daily-brief/**` (excluding markdown, except `agent-instructions.md`, which ships in the image) | `ghcr.io/<owner>/homelab/daily-brief` (the writer, the voice job and the publisher; the build runs the voice tests and reads one sentence aloud with the real model) |
 | `pages.yml` | `pages/**` | GitHub Pages, from `main` only (a pull request runs just the packaging step): the static files in `pages/`, nothing else. Today that is `pages/obsidian/`, which opens an `obsidian://` link from an `https` one so agents can give tappable note links (see its `index.html`). Needs Pages' source set to "GitHub Actions" once in the repo's settings |
 | `e2e-monitoring.yml` | `monitoring/**` (excluding markdown), `bin/homelab` | nothing — runs `homelab setup monitoring` against the pinned images and asserts the trust-boundary tables |

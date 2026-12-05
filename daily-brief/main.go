@@ -6,8 +6,8 @@
 //	daily-brief publish              one tick of the email job (brief-publisher)
 //	daily-brief version
 //
-// The email goes through the homelab's mail relay (mail-relay/), which holds
-// the only Gmail credential; this stack holds none (relay.go).
+// The email goes through the homelab's mailer (mailer/), which holds
+// the only Gmail credential; this stack holds none (mailer.go).
 //
 // Standard library only, like every stack here that holds a credential: the
 // CI job fails the build if go.mod gains a require.
@@ -40,7 +40,7 @@ type config struct {
 	issuesDir, stateDir, podcastDays string
 
 	from, to     string
-	relay        string
+	mailerAddr   string
 	podcasts     bool
 	podcastWait  time.Duration
 	lookbackDays int
@@ -72,14 +72,14 @@ func loadConfig(getenv func(string, string) string) (*config, error) {
 		}
 		return strings.ToLower(a.Address)
 	}
-	// The mail relay's RELAY_ACCOUNT: it refuses any other From.
+	// The mailer's MAILER_ACCOUNT: it refuses any other From.
 	c.from = addr("BRIEF_FROM")
 	c.to = addr("BRIEF_TO")
-	relay, err := relayAddr(getenv("MAIL_RELAY", "mail-relay:2525"))
+	ma, err := mailerAddr(getenv("MAILER_ADDR", "mailer:2525"))
 	if err != nil {
 		errs = append(errs, err)
 	}
-	c.relay = relay
+	c.mailerAddr = ma
 
 	// The publisher never talks to Spotify. A show id only says that the
 	// email should wait for the podcast job.
@@ -205,7 +205,7 @@ func cmdPublish(ctx context.Context) error {
 	}
 	p := &publisher{
 		cfg:    cfg,
-		mailer: newRelayMailer(cfg.relay, cfg.from, cfg.to),
+		mailer: newSMTPMailer(cfg.mailerAddr, cfg.from, cfg.to),
 		http:   newHTTPClient(),
 		now:    time.Now,
 		log:    log.New(os.Stderr, "", 0),

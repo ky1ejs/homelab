@@ -125,8 +125,8 @@ func (f *fakeSpotify) Delete(ctx context.Context, uri string) error {
 	return nil
 }
 
-// fakeMailer stands in for the mail relay. err fails the send with an outcome
-// unknown; notSentErr fails it before the relay could have sent it;
+// fakeMailer stands in for the mailer. err fails the send with an outcome
+// unknown; notSentErr fails it before the mailer could have sent it;
 // deliverThenErr delivers it and still fails, as a reply lost on the way back.
 type fakeMailer struct {
 	sent           []string

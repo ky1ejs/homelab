@@ -21,21 +21,21 @@ import (
 // (Go's net/smtp in the weekly report and the daily brief, and Beszel's mail
 // library, which is net/smtp underneath) to hand over one message at a time.
 //
-// NO TLS AND NO AUTH, on purpose. The relay listens only on internal Docker
+// NO TLS AND NO AUTH, on purpose. The mailer listens only on internal Docker
 // networks (docker-compose.yml), so a connection to it never leaves the NAS's
 // kernel, and who may connect is decided by which containers are attached to
 // those networks. TLS would protect nothing that crosses a wire, and Beszel
 // could not use it anyway: its library verifies the certificate against the
-// host name, which a private certificate for "mail-relay" fails. AUTH without
+// host name, which a private certificate for "mailer" fails. AUTH without
 // TLS is refused by Go's client for any host but localhost, so Beszel could
 // not send credentials either. What bounds a caller instead is the recipient
 // list, the From rule (message.go) and the send limits (sender.go).
 //
 // A message is accepted (250) only once Gmail has returned its id, and
 // refused (4xx or 5xx) only when it certainly was not sent. When Gmail's
-// answer is lost (a timeout or a reset mid-request), the relay cannot know,
+// answer is lost (a timeout or a reset mid-request), the mailer cannot know,
 // so it closes the connection without replying: the caller sees the same
-// unknown outcome the relay does, and the daily brief's at-most-once rule
+// unknown outcome the mailer does, and the daily brief's at-most-once rule
 // (daily-brief/publish.go) holds across the hop.
 
 const (
@@ -71,7 +71,7 @@ type server struct {
 
 func newServer(cfg *config, sender Sender, logger *log.Logger) *server {
 	return &server{
-		hostname:    "mail-relay",
+		hostname:    "mailer",
 		account:     cfg.account,
 		allow:       cfg.allow,
 		sender:      sender,
@@ -79,7 +79,7 @@ func newServer(cfg *config, sender Sender, logger *log.Logger) *server {
 		cmdTimeout:  time.Minute,
 		dataTimeout: 5 * time.Minute,
 		// Shorter than daily-brief/publish.go's 3m deadline on the whole
-		// SMTP exchange, so the brief hears this relay's answer, and shorter
+		// SMTP exchange, so the brief hears this mailer's answer, and shorter
 		// than docker-compose.yml's stop_grace_period. Change them together.
 		sendTimeout: 2 * time.Minute,
 		sessionMax:  10 * time.Minute,
@@ -225,10 +225,10 @@ func (s *server) session(conn net.Conn) {
 	}
 }
 
-// errStopping ends a session because the relay is shutting down.
+// errStopping ends a session because the mailer is shutting down.
 var errStopping = errors.New("shutting down")
 
-// nextCommand waits for a command line, unless the relay is shutting down.
+// nextCommand waits for a command line, unless the mailer is shutting down.
 // A command that arrives after Shutdown is refused too, QUIT aside, so no
 // new transaction starts.
 func (ss *session) nextCommand() (string, error) {
@@ -334,7 +334,7 @@ func (ss *session) command(line string) error {
 		_ = ss.reply(221, "2.0.0 bye")
 		return errClose
 	case "STARTTLS", "AUTH":
-		return ss.fail(502, "5.5.1 not offered: this relay is reached over internal Docker networks only")
+		return ss.fail(502, "5.5.1 not offered: this mailer is reached over internal Docker networks only")
 	default:
 		return ss.fail(500, "5.5.2 unknown command")
 	}
@@ -357,7 +357,7 @@ func (ss *session) mailFrom(arg string) error {
 			switch k {
 			case "SIZE":
 				if n, err := strconv.Atoi(v); err != nil || n > maxMessageBytes {
-					return ss.fail(552, "5.3.4 message is larger than this relay accepts")
+					return ss.fail(552, "5.3.4 message is larger than this mailer accepts")
 				}
 			case "BODY":
 				if v != "7BIT" && v != "8BITMIME" {
@@ -394,8 +394,8 @@ func (ss *session) rcptTo(arg string) error {
 	}
 	addr = strings.ToLower(addr)
 	if !ss.s.allow[addr] {
-		ss.s.log.Printf("%s: refused a recipient that is not in RELAY_ALLOW_TO (at %s)", ss.peer, domainOf(addr))
-		return ss.fail(550, "5.7.1 "+addr+" is not on this relay's recipient list (RELAY_ALLOW_TO in mail-relay/.env)")
+		ss.s.log.Printf("%s: refused a recipient that is not in MAILER_ALLOW_TO (at %s)", ss.peer, domainOf(addr))
+		return ss.fail(550, "5.7.1 "+addr+" is not on this mailer's recipient list (MAILER_ALLOW_TO in mailer/.env)")
 	}
 	for _, r := range ss.rcpts {
 		if r == addr {
@@ -429,7 +429,7 @@ func (ss *session) data() error {
 		if _, err := io.Copy(io.Discard, dot); err != nil {
 			return err
 		}
-		return ss.fail(552, "5.3.4 message is larger than this relay accepts")
+		return ss.fail(552, "5.3.4 message is larger than this mailer accepts")
 	}
 
 	if ss.s.isStopping() {

@@ -294,15 +294,15 @@ has the rejected alternative.
 
 **The reporter's credential is worth little.** It logs in as a Beszel user
 with the `readonly` role, and refuses to run as any other role. No mail
-credential is in `.env`: mail goes through [the mail relay](#mail). No Beszel
+credential is in `.env`: mail goes through [the mailer](#mail). No Beszel
 admin password is kept in `.env` at all ([setup](#setup)).
 
-<a id="mail"></a>**Mail goes through the homelab's mail relay.** The weekly
+<a id="mail"></a>**Mail goes through the homelab's mailer.** The weekly
 report and the hub's alert emails are handed to
-[`mail-relay`](../mail-relay/README.md) at `mail-relay:2525`, plain SMTP with
-no password, over the internal `homelab-mail-monitoring` network. The relay
+[`mailer`](../mailer/README.md) at `mailer:2525`, plain SMTP with
+no password, over the internal `homelab-mail-monitoring` network. The mailer
 holds the only Gmail credential, a grant that can only send, and sends only
-from `RELAY_ACCOUNT` to addresses in its `RELAY_ALLOW_TO`. The reporter
+from `MAILER_ACCOUNT` to addresses in its `MAILER_ALLOW_TO`. The reporter
 refuses to send to anything but a private address, so a mistyped
 `SMTP_HOST` cannot send the report out unencrypted. Until 2026-12-05 each
 held its own Gmail app password.
@@ -325,11 +325,11 @@ install and a restore are the same thing.
 
 **By hand, first:**
 
-1. **The mail relay**, up and signed in
-   ([`mail-relay/README.md`](../mail-relay/README.md#setting-up)). This stack
+1. **The mailer**, up and signed in
+   ([`mailer/README.md`](../mailer/README.md#setting-up)). This stack
    joins its `homelab-mail-monitoring` network and does not start until that
    network exists. Add `REPORT_TO` and any other alert recipient to the
-   relay's `RELAY_ALLOW_TO`.
+   mailer's `MAILER_ALLOW_TO`.
 
 2. **`.env`**, on the NAS, in the checkout:
 
@@ -337,7 +337,7 @@ install and a restore are the same thing.
    cd monitoring && cp .env.example .env && chmod 600 .env
    ```
 
-   Set `REPORT_FROM` (the relay's `RELAY_ACCOUNT`) and `REPORT_TO`. Check `MON_SUBNET` does not collide with an existing
+   Set `REPORT_FROM` (the mailer's `MAILER_ACCOUNT`) and `REPORT_TO`. Check `MON_SUBNET` does not collide with an existing
    Docker network (`docker network ls`, then `inspect`). Leave `MON_HUB_KEY`
    and `REPORT_BESZEL_*` blank: setup writes them.
 
@@ -382,7 +382,7 @@ install and a restore are the same thing.
    | The `kyles-nas` system, on `/beszel_socket/beszel.sock` | the hub |
    | The hub's public key | `MON_HUB_KEY` in `.env` |
    | <a id="the-reporters-account"></a>The reporter's account: `reporter@homelab.invalid`, role `readonly`, a generated password you never see | the hub, and `REPORT_BESZEL_*` in `.env` |
-   | The hub's mail settings: the relay at `mail-relay:2525`, no username or password, sent from `REPORT_FROM` | the hub |
+   | The hub's mail settings: the mailer at `mailer:2525`, no username or password, sent from `REPORT_FROM` | the hub |
    | Alert emails go to `REPORT_TO` | the hub |
    | The NAS's alerts in [`alerts.json`](alerts.json), exactly | the hub |
    | The `mac-studio` system at `MON_MAC_STUDIO_HOST`:45876, and its alerts; skipped if blank | the hub |
@@ -406,7 +406,7 @@ install and a restore are the same thing.
    settings. A token run skips the mail settings. If it meets any of the other
    three, it stops before its first write and asks for your password. To
    check the hub's mail settings, or move a hub that still sends through
-   Gmail onto the relay, ask for the password prompt yourself:
+   Gmail onto the mailer, ask for the password prompt yourself:
 
    ```sh
    homelab setup monitoring --password
@@ -537,12 +537,12 @@ homelab logs monitoring weekly-report # when the Monday email did not arrive
 homelab deploy monitoring             # pulls all four images; verifies provenance of this repo's one
 ```
 
-<a id="moving-to-the-mail-relay"></a>**Moving a stack set up before the mail
-relay.** Until 2026-12-05 the reporter and the hub each held a Gmail app
-password. Once [the relay](../mail-relay/README.md#setting-up) is up and
+<a id="moving-to-the-mailer"></a>**Moving a stack set up before the
+mailer.** Until 2026-12-05 the reporter and the hub each held a Gmail app
+password. Once [the mailer](../mailer/README.md#setting-up) is up and
 signed in:
 
-1. In `.env`, set `REPORT_FROM` to the relay's `RELAY_ACCOUNT`, and delete
+1. In `.env`, set `REPORT_FROM` to the mailer's `MAILER_ACCOUNT`, and delete
    `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME` and `SMTP_PASSWORD`. Nothing
    reads them now, but `SMTP_PASSWORD` still works until you revoke it.
 2. Deploy:
@@ -551,7 +551,7 @@ signed in:
    homelab deploy monitoring
    ```
 
-3. Point the hub's alert emails at the relay. It needs your password: a run
+3. Point the hub's alert emails at the mailer. It needs your password: a run
    without it skips the mail settings, and the hub keeps sending through
    Gmail with its stored app password.
 

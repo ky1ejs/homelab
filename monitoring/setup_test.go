@@ -257,10 +257,10 @@ func asMap(v any) map[string]any {
 	return m
 }
 
-// throughRelay reports whether the hub's mail goes to the relay with no
+// throughMailer reports whether the hub's mail goes to the mailer with no
 // credential of any kind.
-func (h *fakeSetupHub) throughRelay() bool {
-	return h.smtp["enabled"] == true && h.smtp["host"] == "mail-relay" &&
+func (h *fakeSetupHub) throughMailer() bool {
+	return h.smtp["enabled"] == true && h.smtp["host"] == "mailer" &&
 		fmt.Sprint(h.smtp["port"]) == "2525" && h.smtp["tls"] == false &&
 		h.smtp["username"] == "" && h.smtp["password"] == "" &&
 		h.meta["senderAddress"] == "nas@example.com"
@@ -270,7 +270,7 @@ func testSetupConfig(url string) setupConfig {
 	return setupConfig{
 		BeszelURL: url, System: "kyles-nas", Owner: "owner@example.com", Password: "pw",
 		ReporterEmail: defaultReporterEmail,
-		SMTPHost:      "mail-relay", SMTPPort: "2525",
+		SMTPHost:      "mailer", SMTPPort: "2525",
 		From: "nas@example.com", NotifyTo: []string{"ops@example.com"},
 	}
 }
@@ -309,7 +309,7 @@ func TestSetupFreshThenNothingChanges(t *testing.T) {
 	if got := mustJSON(h.settings["emails"]); got != `["ops@example.com"]` {
 		t.Errorf("alert emails = %s, want REPORT_TO - the create hook's owner address survived", got)
 	}
-	if len(h.alertsOf("kyles-nas")) != 8 || !h.throughRelay() {
+	if len(h.alertsOf("kyles-nas")) != 8 || !h.throughMailer() {
 		t.Errorf("alerts %d, smtp %v, meta %v", len(h.alertsOf("kyles-nas")), h.smtp, h.meta)
 	}
 
@@ -325,7 +325,7 @@ func TestSetupFreshThenNothingChanges(t *testing.T) {
 	if _, rotated := kv2["REPORT_BESZEL_PASSWORD"]; rotated {
 		t.Error("second run rotated the reporter's password")
 	}
-	if strings.Contains(logs, "WARNING") || !strings.Contains(logs, "smtp: hub mail already goes through the relay") {
+	if strings.Contains(logs, "WARNING") || !strings.Contains(logs, "smtp: hub mail already goes through the mailer") {
 		t.Errorf("second run's mail line:\n%s", logs)
 	}
 }
@@ -428,10 +428,10 @@ func TestSetupRejectsAMalformedKey(t *testing.T) {
 	}
 }
 
-// A hub set up before the relay sends through Gmail with an App Password.
-// Setup moves it to the relay and clears the username and the password, which
+// A hub set up before the mailer sends through Gmail with an App Password.
+// Setup moves it to the mailer and clears the username and the password, which
 // the hub would otherwise keep, try to AUTH with, and be refused.
-func TestSetupMovesAnAppPasswordHubToTheRelay(t *testing.T) {
+func TestSetupMovesAnAppPasswordHubToTheMailer(t *testing.T) {
 	h := newFakeSetupHub()
 	h.smtp = map[string]any{"enabled": true, "host": "smtp.gmail.com", "port": 587,
 		"username": "nas@example.com", "password": "app-password", "tls": false, "authMethod": "PLAIN"}
@@ -440,10 +440,10 @@ func TestSetupMovesAnAppPasswordHubToTheRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.throughRelay() {
+	if !h.throughMailer() {
 		t.Fatalf("smtp %v, meta %v", h.smtp, h.meta)
 	}
-	if !strings.Contains(logs, "smtp: hub mail set to go through the relay at mail-relay:2525") {
+	if !strings.Contains(logs, "smtp: hub mail set to go through the mailer at mailer:2525") {
 		t.Fatalf("logs:\n%s", logs)
 	}
 }

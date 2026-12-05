@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 #
-# mail-relay: the homelab's one way out for email. See main.go and README.md.
+# mailer: the homelab's one way out for email. See main.go and README.md.
 #
 # The build context is this directory. Build it by hand with:
-#   docker build mail-relay
+#   docker build mailer
 #
 # The builder is pinned to the same digest as monitoring/Dockerfile and
 # daily-brief/Dockerfile, so one `imagetools inspect` refreshes all three.
@@ -29,18 +29,18 @@ ARG VERSION=dev
 RUN go vet ./... && go test ./...
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/mail-relay .
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/mailer .
 
 # Scratch: the binary listens for SMTP on the internal networks and calls
 # Google over HTTPS. It needs nothing from an OS but the CA bundle for the
 # second. No shell, so there is nothing to exec into.
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=build /out/mail-relay /mail-relay
+COPY --from=build /out/mailer /mailer
 
 # Overridden by docker-compose.yml with APP_UID:APP_GID, like every other stack.
 # Set here too so the image is not root if run any other way.
 USER 65534:65534
 
-ENTRYPOINT ["/mail-relay"]
+ENTRYPOINT ["/mailer"]
 CMD ["serve"]

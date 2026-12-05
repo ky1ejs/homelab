@@ -79,7 +79,7 @@ for key in IMAGE CLAUDE_CODE_OAUTH_TOKEN BRIEF_FROM BRIEF_TO; do
     fi
 done
 
-# Left over from before the mail relay (until 2026-12-05 the publisher had its
+# Left over from before the mailer (until 2026-12-05 the publisher had its
 # own Gmail client). Harmless to the brief, which no longer reads them, but
 # the client is still a live way into the mailbox until it is deleted.
 for key in GMAIL_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET BRIEF_TOKEN_KEY; do
@@ -88,14 +88,14 @@ for key in GMAIL_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET BRIEF_TOKEN_KEY; do
     fi
 done
 
-# The publisher's only way to send. mail-relay/ creates this network, so its
+# The publisher's only way to send. mailer/ creates this network, so its
 # absence means that stack is not up yet, and `up -d` here would fail.
 if ! command -v docker >/dev/null 2>&1; then
-    note "docker not found - could not check for the mail relay's network"
+    note "docker not found - could not check for the mailer's network"
 elif docker network inspect homelab-mail-brief >/dev/null 2>&1; then
-    ok "mail relay network homelab-mail-brief exists"
+    ok "mailer network homelab-mail-brief exists"
 else
-    bad "network homelab-mail-brief not found - deploy mail-relay first  (../mail-relay/README.md#setting-up)"
+    bad "network homelab-mail-brief not found - deploy mailer first  (../mailer/README.md#setting-up)"
 fi
 
 # The same test parseShowID makes.
@@ -196,7 +196,7 @@ check_dir "${PODCAST}/home" "700" "podcast/home"
 check_dir "${STATE}"        "700" "state"
 
 if [ -f "${STATE}/google-token.json" ]; then
-    note "state/google-token.json is from before the mail relay - delete it and remove the grant in your Google Account (README.md#sending-it)"
+    note "state/google-token.json is from before the mailer - delete it and remove the grant in your Google Account (README.md#sending-it)"
 fi
 # Written by the Spotify sign-in, so on a fresh NAS its absence is expected.
 if [ -n "$(env_get SPOTIFY_SHOW_ID)" ]; then

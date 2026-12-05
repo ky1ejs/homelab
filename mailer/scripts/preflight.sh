@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
-# preflight.sh - assert the NAS is ready for mail-relay.
+# preflight.sh - assert the NAS is ready for mailer.
 #
 #   ./scripts/preflight.sh          # check only, change nothing
 #   ./scripts/preflight.sh --fix    # also create, chown and chmod what is wrong
 #
-# Or from anywhere: `homelab preflight mail-relay [--fix]`. `homelab deploy
-# mail-relay` runs the check first and stops if it fails.
+# Or from anywhere: `homelab preflight mailer [--fix]`. `homelab deploy
+# mailer` runs the check first and stops if it fails.
 #
-# Run it on the NAS, as root, from mail-relay/, before `login`: the container
+# Run it on the NAS, as root, from mailer/, before `login`: the container
 # runs as APP_UID:APP_GID, and a state directory that belongs to root fails
 # `login` only at the very end, after Google issued the grant.
 #
@@ -68,7 +68,7 @@ else
     bad ".env is 0${env_mode}, want 0600  (--fix)"
 fi
 
-for key in IMAGE RELAY_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET RELAY_TOKEN_KEY; do
+for key in IMAGE MAILER_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET MAILER_TOKEN_KEY; do
     if [ -n "$(env_get "${key}")" ]; then
         ok "${key} set"
     else
@@ -76,19 +76,19 @@ for key in IMAGE RELAY_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET RELAY_TOKEN_K
     fi
 done
 
-# The same test parseKey makes, so a key the relay will refuse is caught here.
-key="$(env_get RELAY_TOKEN_KEY)"
+# The same test parseKey makes, so a key the mailer will refuse is caught here.
+key="$(env_get MAILER_TOKEN_KEY)"
 if [ -n "${key}" ]; then
     if [[ "${key}" =~ ^[0-9a-fA-F]{64}$ ]] \
         || [ "$(printf '%s' "${key}" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
-        ok "RELAY_TOKEN_KEY is 32 bytes"
+        ok "MAILER_TOKEN_KEY is 32 bytes"
     else
-        bad "RELAY_TOKEN_KEY is not 32 bytes as hex or base64  (openssl rand -base64 32)"
+        bad "MAILER_TOKEN_KEY is not 32 bytes as hex or base64  (openssl rand -base64 32)"
     fi
 fi
 
-if [ -z "$(env_get RELAY_ALLOW_TO)" ]; then
-    note "RELAY_ALLOW_TO is blank - the relay will only send to RELAY_ACCOUNT"
+if [ -z "$(env_get MAILER_ALLOW_TO)" ]; then
+    note "MAILER_ALLOW_TO is blank - the mailer will only send to MAILER_ACCOUNT"
 fi
 
 # ---------------------------------------------------------------------------

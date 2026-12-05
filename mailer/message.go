@@ -7,12 +7,12 @@ import (
 	"strings"
 )
 
-// What the relay changes in a message, and what it refuses, before Gmail sees
+// What the mailer changes in a message, and what it refuses, before Gmail sees
 // it.
 //
 // Gmail's messages.send delivers to the addresses in the message's To, Cc and
 // Bcc headers. It has no envelope. SMTP callers, though, say who a message is
-// for in the envelope (RCPT TO), and the relay's recipient list is checked
+// for in the envelope (RCPT TO), and the mailer's recipient list is checked
 // there. So the headers are made to agree with the envelope:
 //
 //   - every address in To, Cc and Bcc must also be an envelope recipient,
@@ -25,7 +25,7 @@ import (
 //     did not (an unbalanced quote or a comment parsed two ways is the
 //     classic route past a recipient check).
 //
-// From must be the relay's own account. Gmail would send as the account
+// From must be the mailer's own account. Gmail would send as the account
 // whatever From said, or refuse; refusing here gives the caller a clear
 // reason. The display name is kept, so Beszel's alerts still read "homelab
 // monitoring", unless it holds an @: many mail views show only the name, so
@@ -97,7 +97,7 @@ func rewrite(msg []byte, envelope []string, account string) ([]byte, error) {
 		seen[key]++
 		switch {
 		case refusedHeaders[key], strings.HasPrefix(key, "resent-"):
-			return nil, fmt.Errorf("the relay sets who a message is from: remove the %s header", f.name)
+			return nil, fmt.Errorf("the mailer sets who a message is from: remove the %s header", f.name)
 		case key == "from":
 			if seen[key] > 1 {
 				return nil, errors.New("more than one From header")
@@ -107,7 +107,7 @@ func rewrite(msg []byte, envelope []string, account string) ([]byte, error) {
 				return nil, errors.New("From must be exactly one address")
 			}
 			if !strings.EqualFold(addrs[0].Address, account) {
-				return nil, fmt.Errorf("From must be RELAY_ACCOUNT, the relay's account; it was an address at %s", domainOf(strings.ToLower(addrs[0].Address)))
+				return nil, fmt.Errorf("From must be MAILER_ACCOUNT, the mailer's account; it was an address at %s", domainOf(strings.ToLower(addrs[0].Address)))
 			}
 			// The name as Go decoded it, encoded words included, and the
 			// full-width and small at signs that render like one.
@@ -183,9 +183,9 @@ func canonicalName(key string) string {
 // into fields. It is strict: a line that is neither a field nor a
 // continuation, a continuation line that is only spaces or tabs (RFC 5322
 // forbids it, and some parsers end the header there, which would push the
-// relay's own Bcc line into the body), a field name with a space or control
+// mailer's own Bcc line into the body), a field name with a space or control
 // character in it, and a bare CR anywhere are all refused, because each is a
-// place where the relay and Gmail could read the header differently.
+// place where the mailer and Gmail could read the header differently.
 func parseHeader(head string) ([]headerField, error) {
 	if strings.ContainsRune(head, '\r') {
 		return nil, errors.New("header contains a bare CR")

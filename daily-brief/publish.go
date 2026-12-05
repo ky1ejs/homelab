@@ -25,10 +25,10 @@ import (
 // episode or says why there is none. It reads the podcast job's progress from
 // /podcast/days/ and has no other contact with Spotify.
 //
-// AT MOST ONE EMAIL A DAY. The send is recorded as started before the mail
-// relay is called, and nothing is sent if that cannot be written. A send that
-// fails before it could have been sent (the relay unreachable, or any refusal
-// the relay answers with) clears the record and is retried next tick. Any
+// AT MOST ONE EMAIL A DAY. The send is recorded as started before the
+// mailer is called, and nothing is sent if that cannot be written. A send that
+// fails before it could have been sent (the mailer unreachable, or any refusal
+// the mailer answers with) clears the record and is retried next tick. Any
 // other failure (no answer after the message, or a disk too full to record the
 // message id) leaves the send's outcome unknown, and an unknown send is never
 // repeated: the tick logs it every time instead and does not ping
@@ -51,7 +51,7 @@ var writeState = writeFileAtomic
 type dayState struct {
 	Date string `json:"date"`
 
-	// SendStartedAt is set before the relay is called. With Emailed still false
+	// SendStartedAt is set before the mailer is called. With Emailed still false
 	// on a later tick, the send's outcome is unknown.
 	SendStartedAt time.Time `json:"send_started_at,omitzero"`
 	Kind          string    `json:"kind,omitempty"` // "brief" or "notice"
@@ -123,7 +123,7 @@ func (p *publisher) day(ctx context.Context, date string) error {
 		return nil
 	}
 	if !st.SendStartedAt.IsZero() {
-		return fmt.Errorf("the %s was handed to the mail relay at %s and it never confirmed it, so it may have gone out. "+
+		return fmt.Errorf("the %s was handed to the mailer at %s and it never confirmed it, so it may have gone out. "+
 			"It is not sent again. Check the Sent folder; to send it anyway, move %s aside",
 			st.Kind, st.SendStartedAt.Format(time.RFC3339), p.statePath(date))
 	}
@@ -215,8 +215,8 @@ func (p *publisher) send(ctx context.Context, st *dayState, raw []byte, kind str
 		return fmt.Errorf("not sending the %s, because the attempt could not be recorded: %w", kind, err)
 	}
 
-	// Longer than the relay's own limit on a Gmail send (sendTimeout, 2m in
-	// mail-relay/smtp.go), so the relay's 250 or 451 arrives before this
+	// Longer than the mailer's own limit on a Gmail send (sendTimeout, 2m in
+	// mailer/smtp.go), so the mailer's 250 or 451 arrives before this
 	// gives up. Were this the shorter, a slow send that Gmail refused would
 	// reach here as no answer, an unknown outcome, and the day's brief would
 	// not be retried. Change the two together.

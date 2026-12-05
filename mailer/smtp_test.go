@@ -223,11 +223,11 @@ func TestSMTPTooLarge(t *testing.T) {
 }
 
 func TestSMTPNotSent(t *testing.T) {
-	f := &fakeSender{err: notSent(errors.New("relay limit reached"))}
+	f := &fakeSender{err: notSent(errors.New("mailer limit reached"))}
 	addr, _, _ := startServer(t, f)
 	err := smtp.SendMail(addr, nil, "you@example.com", []string{"ops@example.com"}, []byte(weekly))
 	var tpErr *textproto.Error
-	if !errors.As(err, &tpErr) || tpErr.Code != 451 || !strings.Contains(tpErr.Msg, "relay limit reached") {
+	if !errors.As(err, &tpErr) || tpErr.Code != 451 || !strings.Contains(tpErr.Msg, "mailer limit reached") {
 		t.Fatalf("SendMail = %v, want a 451 naming the reason", err)
 	}
 }
@@ -326,7 +326,7 @@ func TestSMTPShutdownWakesIdleSession(t *testing.T) {
 	}
 }
 
-// A send under way when the relay stops still gets Gmail's answer.
+// A send under way when the mailer stops still gets Gmail's answer.
 func TestSMTPShutdownLetsSendFinish(t *testing.T) {
 	b := &blockingSender{started: make(chan struct{}), release: make(chan struct{})}
 	addr, _, srv := startServer(t, b)

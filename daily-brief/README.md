@@ -29,7 +29,7 @@ supercronic:
    and an in-player link per story to its source. It writes each day's
    progress to `podcast/days/<date>.json`.
 4. **brief-publisher** sends the email through the homelab's
-   [mail relay](../mail-relay/README.md): the brief as text and HTML, with a
+   [mailer](../mailer/README.md): the brief as text and HTML, with a
    "Listen on Spotify" link once `podcast/days/` has one.
 
 The email waits for the podcast up to `PODCAST_WAIT` (4 hours) after the
@@ -39,7 +39,7 @@ later is still uploaded.
 Each of the two steps that reach the outside happens at most once a day. The
 email and the upload are each recorded as started before they start, and
 nothing starts if that record cannot be written. A step that fails before
-it could have reached the mail relay or Spotify is retried. One whose outcome is
+it could have reached the mailer or Spotify is retried. One whose outcome is
 unknown, such as no answer after the message or a disk too full to record
 the reply, is not simply repeated. The podcast job lists the show and adopts
 the episode with the day's title if Spotify made it. The publisher never
@@ -67,7 +67,7 @@ is kept away from the first.
 | `brief-agent` | issues, `interests.md` | `issues/drafts/` only | yes | a model-only token |
 | `brief-voice` | issues | audio | **none** | nothing |
 | `brief-podcast` | issues, audio | podcast | yes | the Spotify login |
-| `brief-publisher` | issues, `podcast/days/`, state | state | the mail relay, Healthchecks.io | nothing |
+| `brief-publisher` | issues, `podcast/days/`, state | state | the mailer, Healthchecks.io | nothing |
 
 - **The agent** runs with `--restricted` and the tools Read, Glob, Grep, Write,
   Edit, WebSearch and WebFetch only: no Bash, no MCP servers, no subagents, and
@@ -94,25 +94,25 @@ is kept away from the first.
   itself, reads the podcast job's record with a strict schema and a checked
   episode id, puts only checked values into mail headers, and escapes
   everything in the HTML. It holds no mail credential: it hands the email to
-  the mail relay over the internal `homelab-mail-brief` network, whose only
-  other member is the relay. The relay sends only from `RELAY_ACCOUNT` and
-  only to the addresses on its `RELAY_ALLOW_TO`, so a publisher made to
+  the mailer over the internal `homelab-mail-brief` network, whose only
+  other member is the mailer. The mailer sends only from `MAILER_ACCOUNT` and
+  only to the addresses on its `MAILER_ALLOW_TO`, so a publisher made to
   misbehave could email those addresses, and nobody else. That list is shared
-  by every sender on the relay, so it holds monitoring's recipients too.
+  by every sender on the mailer, so it holds monitoring's recipients too.
 
 ## Sending it
 
-The mail relay (`mail-relay/`) holds the homelab's only Gmail credential and
+The mailer (`mailer/`) holds the homelab's only Gmail credential and
 sends for every stack, so this one has no Google Cloud project, OAuth client
 or sign-in of its own. It needs:
 
-- the relay up first, because it creates the `homelab-mail-brief` network;
-- `BRIEF_FROM` set to the relay's `RELAY_ACCOUNT`;
-- `BRIEF_TO` on the relay's `RELAY_ALLOW_TO`, unless it is `RELAY_ACCOUNT`.
+- the mailer up first, because it creates the `homelab-mail-brief` network;
+- `BRIEF_FROM` set to the mailer's `MAILER_ACCOUNT`;
+- `BRIEF_TO` on the mailer's `MAILER_ALLOW_TO`, unless it is `MAILER_ACCOUNT`.
 
 Until 2026-12-05 the publisher had its own OAuth client, a sealed token in
 `state/google-token.json` and a `gmail-login` command
-([DECISIONS.md](../obsidian-vault/DECISIONS.md#one-mail-relay-for-every-sender)).
+([DECISIONS.md](../obsidian-vault/DECISIONS.md#one-mailer-for-every-sender)).
 If you set that up, delete `GMAIL_ACCOUNT`, `GMAIL_CLIENT_ID`,
 `GMAIL_CLIENT_SECRET` and `BRIEF_TOKEN_KEY` from `.env`, delete
 `state/google-token.json`, and delete the OAuth client in its Google Cloud
@@ -120,10 +120,10 @@ project. `./scripts/preflight.sh` warns about each one it finds.
 
 ## Setting up
 
-### The mail relay
+### The mailer
 
-Set up [mail-relay](../mail-relay/README.md#setting-up) first, signed in, with
-`BRIEF_TO` on its `RELAY_ALLOW_TO` if it is not `RELAY_ACCOUNT`.
+Set up [mailer](../mailer/README.md#setting-up) first, signed in, with
+`BRIEF_TO` on its `MAILER_ALLOW_TO` if it is not `MAILER_ACCOUNT`.
 
 ### On the NAS
 
@@ -224,15 +224,15 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   `podcast/days/<date>.json` to upload it again, and `state/issues/<date>.json`
   to email it again. The last two upload a second episode and send a second
   email: delete the first episode on Spotify before redoing the upload.
-- **`handed to the mail relay at ... and it never confirmed it`** in the
+- **`handed to the mailer at ... and it never confirmed it`** in the
   publisher's log, every five minutes, means a send's outcome is unknown.
-  The relay's log says whether Gmail answered. Look in the Sent folder. If it
+  The mailer's log says whether Gmail answered. Look in the Sent folder. If it
   is not there, move `state/issues/<date>.json` aside to send it.
-- **`mail relay refused it`** in the publisher's log is retried every five
-  minutes. The reply says why: a `From` that is not `RELAY_ACCOUNT`, a
-  `BRIEF_TO` not on `RELAY_ALLOW_TO`, or the relay not signed in
-  ([mail-relay](../mail-relay/README.md#when-something-goes-wrong)).
-- **`mail relay ...: connection refused`** or `no such host`: the relay is
+- **`mailer refused it`** in the publisher's log is retried every five
+  minutes. The reply says why: a `From` that is not `MAILER_ACCOUNT`, a
+  `BRIEF_TO` not on `MAILER_ALLOW_TO`, or the mailer not signed in
+  ([mailer](../mailer/README.md#when-something-goes-wrong)).
+- **`mailer ...: connection refused`** or `no such host`: the mailer is
   down, or the publisher is not on `homelab-mail-brief`.
 
 ## What is not tested
@@ -246,8 +246,8 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   `--restricted`, `dontAsk` and the policy behave together is unverified.
   The first manual run is that test.
 - **No real email or Spotify call has been made.** Both are tested against
-  stand-ins: a fake mail relay, and a fake CLI that records what it is
-  asked. The relay's own Gmail side is tested against a fake Google server.
+  stand-ins: a fake mailer, and a fake CLI that records what it is
+  asked. The mailer's own Gmail side is tested against a fake Google server.
   Adopting an upload whose reply was lost assumes Spotify lists a new
   episode at once, under the title it was uploaded with. If it does not, that
   day can get a second episode.

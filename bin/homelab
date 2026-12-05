@@ -71,7 +71,7 @@ set -euo pipefail
 SELF="$(readlink -f "$0" 2>/dev/null)" || SELF=""
 if [ -z "${SELF}" ]; then SELF="$0"; fi
 REPO_ROOT="$(cd "$(dirname "${SELF}")/.." && pwd)"
-STACKS="obsidian-vault vault-mcp gmail-mcp dashboard mail-relay monitoring daily-brief"
+STACKS="obsidian-vault vault-mcp gmail-mcp dashboard mailer monitoring daily-brief"
 
 # --- presentation -----------------------------------------------------------
 
@@ -214,9 +214,9 @@ env_key_optional() {
         # Blank sends the email with no podcast, which .env.example documents
         # and `homelab status daily-brief` reports.
         daily-brief:SPOTIFY_SHOW_ID)      return 0 ;;
-        # Blank allows mail to RELAY_ACCOUNT only, which .env.example ships
-        # and the relay's preflight warns about.
-        mail-relay:RELAY_ALLOW_TO)        return 0 ;;
+        # Blank allows mail to MAILER_ACCOUNT only, which .env.example ships
+        # and the mailer's preflight warns about.
+        mailer:MAILER_ALLOW_TO)        return 0 ;;
         *)                            return 1 ;;
     esac
 }
@@ -384,7 +384,7 @@ status_one() {
         vault-mcp)      status_mcp_extra "${dir}" ;;
         gmail-mcp)      status_gmail_extra "${dir}" ;;
         dashboard)      status_dashboard_extra "${dir}" ;;
-        mail-relay)     status_relay_extra "${dir}" ;;
+        mailer)     status_mailer_extra "${dir}" ;;
         monitoring)     status_monitoring_extra "${dir}" ;;
         daily-brief)    status_brief_extra "${dir}" ;;
     esac
@@ -642,35 +642,35 @@ status_gmail_extra() {
     fi
 }
 
-# Whether the mail relay's network for a calling stack exists. The caller's
+# Whether the mailer's network for a calling stack exists. The caller's
 # compose file declares it external, so without it `up` refuses to start the
 # stack at all: "network ... not found".
-relay_network_row() {
+mailer_network_row() {
     if docker network inspect "$1" >/dev/null 2>&1; then
-        row ok "mail" "via mail-relay ($1)"
+        row ok "mail" "via mailer ($1)"
     else
-        row bad "mail" "network $1 missing - deploy mail-relay first"
+        row bad "mail" "network $1 missing - deploy mailer first"
     fi
 }
 
-# What `docker ps` cannot tell you about the mail relay: whether it is signed
+# What `docker ps` cannot tell you about the mailer: whether it is signed
 # in, and how many addresses it may send to. Like status_gmail_extra it never
 # prints a secret or an address.
-status_relay_extra() {
+status_mailer_extra() {
     local dir="$1" state allow n
     state="$(env_get "${dir}/.env" STATE_HOST_PATH)"
     if [ -n "${state}" ] && [ -f "${state}/google-token.json" ]; then
         row ok "google token" "sealed, present"
     else
-        row bad "google token" "missing - every send fails until: docker compose run --rm mail-relay login (mail-relay/README.md#signing-in)"
+        row bad "google token" "missing - every send fails until: docker compose run --rm mailer login (mailer/README.md#signing-in)"
     fi
-    allow="$(env_get "${dir}/.env" RELAY_ALLOW_TO | tr ',' ' ')"
+    allow="$(env_get "${dir}/.env" MAILER_ALLOW_TO | tr ',' ' ')"
     n=0
     for _ in ${allow}; do n=$(( n + 1 )); done
     if [ "${n}" -eq 0 ]; then
-        row warn "recipients" "RELAY_ALLOW_TO blank - mail can go to RELAY_ACCOUNT only"
+        row warn "recipients" "MAILER_ALLOW_TO blank - mail can go to MAILER_ACCOUNT only"
     else
-        row ok "recipients" "RELAY_ACCOUNT and ${n} more"
+        row ok "recipients" "MAILER_ACCOUNT and ${n} more"
     fi
 }
 
@@ -686,7 +686,7 @@ status_brief_extra() {
         row bad "claude token" "CLAUDE_CODE_OAUTH_TOKEN not set - see daily-brief/README.md#the-claude-code-token"
     fi
 
-    relay_network_row "homelab-mail-brief"
+    mailer_network_row "homelab-mail-brief"
 
     show="$(env_get "${dir}/.env" SPOTIFY_SHOW_ID)"
     podcast="$(env_get "${dir}/.env" PODCAST_HOST_PATH)"
@@ -824,7 +824,7 @@ status_monitoring_extra() {
 
     # The same keys the reporter refuses to start without (loadConfig and
     # mailConfig.validate), so "ok" here means it is not crash-looping. The
-    # mail server is not among them: docker-compose.yml fixes it to the relay.
+    # mail server is not among them: docker-compose.yml fixes it to the mailer.
     if [ -z "$(env_get "${dir}/.env" REPORT_BESZEL_EMAIL)" ] || [ -z "$(env_get "${dir}/.env" REPORT_BESZEL_PASSWORD)" ]; then
         row bad "report" "REPORT_BESZEL_* blank - run: homelab setup monitoring"
     elif [ -z "$(env_get "${dir}/.env" REPORT_FROM)" ] || [ -z "$(env_get "${dir}/.env" REPORT_TO)" ]; then
@@ -834,10 +834,10 @@ status_monitoring_extra() {
         sched="$(env_get "${dir}/.env" REPORT_SCHEDULE)"
         row ok "report" "${sched:-Mon 08:00} to ${to}"
     fi
-    relay_network_row "homelab-mail-monitoring"
+    mailer_network_row "homelab-mail-monitoring"
 
-    # Left over from before the mail relay: nothing reads these now
-    # (docker-compose.yml fixes the reporter's mail server to the relay), but
+    # Left over from before the mailer: nothing reads these now
+    # (docker-compose.yml fixes the reporter's mail server to the mailer), but
     # SMTP_PASSWORD is a live Gmail app password until it is revoked.
     old_keys=""
     for key in SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD; do
@@ -846,7 +846,7 @@ status_monitoring_extra() {
         fi
     done
     if [ -n "${old_keys}" ]; then
-        row warn "old mail keys" "${old_keys} in .env - see monitoring/README.md#moving-to-the-mail-relay"
+        row warn "old mail keys" "${old_keys} in .env - see monitoring/README.md#moving-to-the-mailer"
     fi
 
     # Not a failure, but the one gap worth repeating: everything else here runs
@@ -1073,7 +1073,7 @@ setup_run_hub() {
     local stack="$1" dir="$2" owner="$3" line key val
     rc=0
     # Line 2 is empty: it carried the hub's SMTP password before mail moved to
-    # the relay, and setup still reads and ignores it, so this script and an
+    # the mailer, and setup still reads and ignores it, so this script and an
     # image from either side of that change still agree on the token's line.
     out="$(printf '%s\n\n%s\n' "${pw}" "${token}" \
         | compose "${stack}" "${dir}" run --rm -T --no-deps \
@@ -1115,7 +1115,7 @@ EOF_SETUP
 # Secrets are typed, never written to .env and never put on a command line:
 # your Beszel password reaches the container on stdin, from bash's builtin
 # printf, so it appears in no process list and no container's config. The hub
-# holds no mail password at all: its mail goes through the relay.
+# holds no mail password at all: its mail goes through the mailer.
 # The values setup hands back (the hub's key, the reporter's generated password)
 # go straight into .env with env_set and are never printed.
 #

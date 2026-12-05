@@ -9,14 +9,14 @@
 #   brief-voice      reads each issue aloud with Kokoro. No network at all.
 #   brief-podcast    uploads the episode with Spotify's CLI. Holds the
 #                    Spotify login and nothing else.
-#   brief-publisher  sends the email through the homelab's mail relay. Holds
+#   brief-publisher  sends the email through the homelab's mailer. Holds
 #                    no mail credential, and reads the issue and the podcast
 #                    job's progress only through its own validator.
 #
 # Nothing is published to the host and nothing listens: every container only
 # makes outbound calls, on a schedule. No Funnel, no ports.
 #
-# ORDER MATTERS. mail-relay/ is up first: it creates the homelab-mail-brief
+# ORDER MATTERS. mailer/ is up first: it creates the homelab-mail-brief
 # network the publisher attaches to, and `up -d` here fails with "network ...
 # not found" until it does. Then `./scripts/preflight.sh --fix`, the Spotify
 # sign-in in README.md#setting-up, and `up -d`.
@@ -148,11 +148,11 @@ services:
     command: ["/usr/local/lib/daily-brief/cron.sh", "publisher"]
     environment:
       TZ: ${BRIEF_TZ:-Europe/London}
-      # From must be the relay's RELAY_ACCOUNT, and BRIEF_TO must be on its
-      # RELAY_ALLOW_TO, or the relay refuses the email.
+      # From must be the mailer's MAILER_ACCOUNT, and BRIEF_TO must be on its
+      # MAILER_ALLOW_TO, or the mailer refuses the email.
       BRIEF_FROM: ${BRIEF_FROM:-}
       BRIEF_TO: ${BRIEF_TO:-}
-      MAIL_RELAY: ${MAIL_RELAY:-mail-relay:2525}
+      MAILER_ADDR: ${MAILER_ADDR:-mailer:2525}
       # Only says that the email waits for the podcast. The publisher never
       # talks to Spotify.
       SPOTIFY_SHOW_ID: ${SPOTIFY_SHOW_ID:-}
@@ -174,7 +174,7 @@ services:
     networks:
       # Out to Healthchecks.io.
       default: {}
-      # To the mail relay, and nothing else: the relay is the only other
+      # To the mailer, and nothing else: the mailer is the only other
       # container on it, and it has no route out.
       mail: {}
     restart: unless-stopped
@@ -185,7 +185,7 @@ services:
 
 networks:
   default: {}
-  # Created by mail-relay/docker-compose.yml, which is deployed first.
+  # Created by mailer/docker-compose.yml, which is deployed first.
   mail:
     name: homelab-mail-brief
     external: true

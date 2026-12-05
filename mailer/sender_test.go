@@ -138,7 +138,7 @@ func TestSenderLimits(t *testing.T) {
 		}
 	}
 	err := send()
-	if !definitelyNotSent(err) || !strings.Contains(err.Error(), "RELAY_MAX_PER_HOUR") {
+	if !definitelyNotSent(err) || !strings.Contains(err.Error(), "MAILER_MAX_PER_HOUR") {
 		t.Fatalf("third send in an hour: %v", err)
 	}
 	now = now.Add(time.Hour)
@@ -147,7 +147,7 @@ func TestSenderLimits(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	err = send()
-	if !definitelyNotSent(err) || !strings.Contains(err.Error(), "RELAY_MAX_PER_DAY") {
+	if !definitelyNotSent(err) || !strings.Contains(err.Error(), "MAILER_MAX_PER_DAY") {
 		t.Fatalf("fourth send in a day: %v", err)
 	}
 	now = now.Add(23 * time.Hour)

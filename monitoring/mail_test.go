@@ -103,9 +103,9 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// The relay is spoken to as it expects: no STARTTLS and no AUTH, even when a
+// The mailer is spoken to as it expects: no STARTTLS and no AUTH, even when a
 // server offers both, and the message whole.
-func TestSendsPlainToTheRelay(t *testing.T) {
+func TestSendsPlainToTheMailer(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestSendsPlainToTheRelay(t *testing.T) {
 	got := strings.Join(lines, "\n")
 	for _, l := range lines {
 		if strings.HasPrefix(l, "STARTTLS") || strings.HasPrefix(l, "AUTH") {
-			t.Errorf("client sent %q to the relay", l)
+			t.Errorf("client sent %q to the mailer", l)
 		}
 	}
 	for _, want := range []string{"MAIL FROM:<nas@example.com>", "RCPT TO:<me@example.com>", "the report"} {
@@ -170,8 +170,8 @@ func TestSendsPlainToTheRelay(t *testing.T) {
 	}
 }
 
-// A refusal from the relay (here, "not sent") is a failed send.
-func TestRelayRefusalIsAFailedSend(t *testing.T) {
+// A refusal from the mailer (here, "not sent") is a failed send.
+func TestMailerRefusalIsAFailedSend(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestRelayRefusalIsAFailedSend(t *testing.T) {
 			case strings.HasPrefix(line, "EHLO"):
 				conn.Write([]byte("250 fake\r\n"))
 			case strings.HasPrefix(line, "RCPT"):
-				conn.Write([]byte("550 5.7.1 not on this relay's recipient list\r\n"))
+				conn.Write([]byte("550 5.7.1 not on this mailer's recipient list\r\n"))
 			default:
 				conn.Write([]byte("250 ok\r\n"))
 			}
@@ -205,7 +205,7 @@ func TestRelayRefusalIsAFailedSend(t *testing.T) {
 	_, c.Port, _ = net.SplitHostPort(ln.Addr().String())
 	err = sendMail(c, []byte("Subject: weekly\r\n\r\nthe report\r\n"))
 	if err == nil || !strings.Contains(err.Error(), "recipient list") {
-		t.Fatalf("want the relay's refusal, got %v", err)
+		t.Fatalf("want the mailer's refusal, got %v", err)
 	}
 }
 

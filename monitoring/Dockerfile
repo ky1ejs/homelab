@@ -35,7 +35,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/homelab-report .
 
 # Scratch: the binary makes three kinds of outbound connection (the hub and
-# the mail relay over compose networks, REPORT_PING_URL over HTTPS) and needs
+# the mailer over compose networks, REPORT_PING_URL over HTTPS) and needs
 # nothing from an OS but the CA bundle for the third. No shell, so there is nothing to exec into.
 #
 # No tzdata either: the local zone comes from the host's /etc/localtime,

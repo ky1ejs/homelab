@@ -27,7 +27,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.from != "you@example.com" || c.to != "you@example.com" || c.relay != "mail-relay:2525" || c.podcasts ||
+	if c.from != "you@example.com" || c.to != "you@example.com" || c.mailerAddr != "mailer:2525" || c.podcasts ||
 		c.podcastWait != 4*time.Hour || c.lookbackDays != 2 || c.stateDir != "/state" ||
 		c.podcastDays != "/podcast/days" {
 		t.Fatalf("%+v", c)
@@ -43,7 +43,7 @@ func TestLoadConfigRefuses(t *testing.T) {
 	for k, v := range map[string]string{
 		"BRIEF_FROM":      "You <you@example.com>",
 		"BRIEF_TO":        "a@b.co, c@d.co",
-		"MAIL_RELAY":      "mail-relay",
+		"MAILER_ADDR":     "mailer",
 		"SPOTIFY_SHOW_ID": "--new-show",
 		"PODCAST_WAIT":    "forever",
 		"LOOKBACK_DAYS":   "30",
@@ -55,11 +55,11 @@ func TestLoadConfigRefuses(t *testing.T) {
 			t.Errorf("%s=%q: got %v", k, v, err)
 		}
 	}
-	for _, v := range []string{"mail-relay:smtp", "mail-relay:0", "mail-relay:2525\r\nRSET", "user@mail-relay:2525", ":2525"} {
+	for _, v := range []string{"mailer:smtp", "mailer:0", "mailer:2525\r\nRSET", "user@mailer:2525", ":2525"} {
 		e := goodEnv()
-		e["MAIL_RELAY"] = v
-		if _, err := loadConfig(getenvFrom(e)); err == nil || !strings.Contains(err.Error(), "MAIL_RELAY") {
-			t.Errorf("MAIL_RELAY=%q: got %v", v, err)
+		e["MAILER_ADDR"] = v
+		if _, err := loadConfig(getenvFrom(e)); err == nil || !strings.Contains(err.Error(), "MAILER_ADDR") {
+			t.Errorf("MAILER_ADDR=%q: got %v", v, err)
 		}
 	}
 	e := goodEnv()

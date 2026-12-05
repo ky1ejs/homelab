@@ -19,11 +19,11 @@ func getenvFrom(m map[string]string) func(string, string) string {
 
 func validEnv() map[string]string {
 	return map[string]string{
-		"RELAY_ACCOUNT":       "You@Example.com",
-		"RELAY_ALLOW_TO":      "ops@example.com, Other@example.org third@example.net",
+		"MAILER_ACCOUNT":      "You@Example.com",
+		"MAILER_ALLOW_TO":     "ops@example.com, Other@example.org third@example.net",
 		"GMAIL_CLIENT_ID":     "id",
 		"GMAIL_CLIENT_SECRET": "secret",
-		"RELAY_TOKEN_KEY":     strings.Repeat("ab", 32),
+		"MAILER_TOKEN_KEY":    strings.Repeat("ab", 32),
 	}
 }
 
@@ -54,14 +54,14 @@ func TestLoadConfigErrors(t *testing.T) {
 	for name, tc := range map[string]struct {
 		key, value, want string
 	}{
-		"no account":          {"RELAY_ACCOUNT", "", "RELAY_ACCOUNT"},
-		"account with a name": {"RELAY_ACCOUNT", "Me <you@example.com>", "RELAY_ACCOUNT"},
-		"bad allow entry":     {"RELAY_ALLOW_TO", "ops@example.com, Me <x@example.com>", "RELAY_ALLOW_TO"},
+		"no account":          {"MAILER_ACCOUNT", "", "MAILER_ACCOUNT"},
+		"account with a name": {"MAILER_ACCOUNT", "Me <you@example.com>", "MAILER_ACCOUNT"},
+		"bad allow entry":     {"MAILER_ALLOW_TO", "ops@example.com, Me <x@example.com>", "MAILER_ALLOW_TO"},
 		"no client":           {"GMAIL_CLIENT_SECRET", "", "GMAIL_CLIENT_ID"},
-		"short key":           {"RELAY_TOKEN_KEY", "abcd", "RELAY_TOKEN_KEY"},
-		"hourly limit 0":      {"RELAY_MAX_PER_HOUR", "0", "RELAY_MAX_PER_HOUR"},
-		"daily limit too big": {"RELAY_MAX_PER_DAY", "5000", "RELAY_MAX_PER_DAY"},
-		"daily limit words":   {"RELAY_MAX_PER_DAY", "lots", "RELAY_MAX_PER_DAY"},
+		"short key":           {"MAILER_TOKEN_KEY", "abcd", "MAILER_TOKEN_KEY"},
+		"hourly limit 0":      {"MAILER_MAX_PER_HOUR", "0", "MAILER_MAX_PER_HOUR"},
+		"daily limit too big": {"MAILER_MAX_PER_DAY", "5000", "MAILER_MAX_PER_DAY"},
+		"daily limit words":   {"MAILER_MAX_PER_DAY", "lots", "MAILER_MAX_PER_DAY"},
 	} {
 		env := validEnv()
 		env[tc.key] = tc.value
@@ -75,7 +75,7 @@ func TestLoadConfigErrors(t *testing.T) {
 // The account is always a recipient, even with an empty allowlist.
 func TestLoadConfigAccountAlwaysAllowed(t *testing.T) {
 	env := validEnv()
-	delete(env, "RELAY_ALLOW_TO")
+	delete(env, "MAILER_ALLOW_TO")
 	c, err := loadConfig(getenvFrom(env))
 	if err != nil {
 		t.Fatal(err)

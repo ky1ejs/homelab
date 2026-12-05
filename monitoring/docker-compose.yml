@@ -27,9 +27,9 @@
 # reasoning is in obsidian-vault/DECISIONS.md#monitoring-beszel-behind-a-socket-proxy.
 #
 # NO MAIL CREDENTIAL. The hub's alerts and the weekly report are both sent
-# through the homelab's mail relay (mail-relay/), which holds the only Gmail
+# through the homelab's mailer (mailer/), which holds the only Gmail
 # credential. Both containers join its `homelab-mail-monitoring` network for
-# that, so mail-relay/ must be up before this stack starts.
+# that, so mailer/ must be up before this stack starts.
 #
 # NO env_file. Each service gets the variables it needs and no others, so the
 # reporter's Beszel password is not in the hub's environment and the agent key
@@ -93,8 +93,8 @@ services:
       # Its own network, for the published port above, the reporter and its
       # pulls from the mac studio. TRUSTED_PROXY_IPS names this one's gateway.
       default: {}
-      # Alert emails, to mail-relay:2525. That network is internal and holds
-      # only the relay and the reporter, and the hub trusts the identity header
+      # Alert emails, to mailer:2525. That network is internal and holds
+      # only the mailer and the reporter, and the hub trusts the identity header
       # from neither: only from the gateway above.
       mail: {}
     volumes:
@@ -234,10 +234,10 @@ services:
       REPORT_PING_URL: ${REPORT_PING_URL-}
       REPORT_FROM: ${REPORT_FROM-}
       REPORT_TO: ${REPORT_TO-}
-      # The mail relay, on the `mail` network below: plain SMTP, no password
+      # The mailer, on the `mail` network below: plain SMTP, no password
       # (mail.go says why). Also read by `homelab setup monitoring`, which
-      # points the hub's alert emails at the same relay.
-      SMTP_HOST: mail-relay
+      # points the hub's alert emails at the same mailer.
+      SMTP_HOST: mailer
       SMTP_PORT: "2525"
       # Read by `homelab setup monitoring`, which runs in this container, to
       # add the mac studio to the hub. The weekly run does not use it: it
@@ -257,7 +257,7 @@ services:
     networks:
       # The hub, and REPORT_PING_URL out to the internet.
       default: {}
-      # The weekly email, to mail-relay:2525.
+      # The weekly email, to mailer:2525.
       mail: {}
     depends_on:
       beszel:
@@ -282,7 +282,7 @@ networks:
       config:
         - subnet: ${MON_SUBNET:-172.31.91.0/28}
           gateway: ${MON_GATEWAY:-172.31.91.1}
-  # Created by mail-relay/docker-compose.yml, which must be up first: this
+  # Created by mailer/docker-compose.yml, which must be up first: this
   # stack fails to start with "network homelab-mail-monitoring not found"
   # until it is. Internal, so nothing on it has a route out.
   mail:

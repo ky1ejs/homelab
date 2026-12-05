@@ -65,7 +65,7 @@ func TestTokenStoreRoundTrip(t *testing.T) {
 	}
 	wrong := *s
 	wrong.key = make([]byte, 32)
-	if _, err := wrong.Load(); err == nil || !strings.Contains(err.Error(), "RELAY_TOKEN_KEY") {
+	if _, err := wrong.Load(); err == nil || !strings.Contains(err.Error(), "MAILER_TOKEN_KEY") {
 		t.Fatalf("wrong key: %v", err)
 	}
 	// Relabelling the account in the file does not move the token to it.

@@ -14,15 +14,15 @@ type Sender interface {
 	Send(ctx context.Context, raw []byte) (gmailID string, err error)
 }
 
-// gmailSender is the relay's one use of the grant.
+// gmailSender is the mailer's one use of the grant.
 //
 // It keeps the access token in memory until a minute before Google says it
 // expires, and reads the sealed refresh token from disk only to get a new
-// one, so a `login` run while the relay is up is picked up at the next
+// one, so a `login` run while the mailer is up is picked up at the next
 // refresh, or at once if Gmail refuses the old access token.
 //
-// The two limits are the relay's answer to "what if a caller is compromised,
-// or loops". Every caller can only reach the addresses in RELAY_ALLOW_TO, so
+// The two limits are the mailer's answer to "what if a caller is compromised,
+// or loops". Every caller can only reach the addresses in MAILER_ALLOW_TO, so
 // the worst a flood can do is fill those inboxes, and run the account into
 // Gmail's own daily sending limit, which stops ALL sending from that account
 // for up to a day, including the mail you send by hand. The defaults (20 an
@@ -101,7 +101,7 @@ func (s *gmailSender) reserve() (time.Time, error) {
 	now := s.now()
 	for _, w := range []*window{s.hour, s.day} {
 		if n := w.count(now); n >= w.limit {
-			return time.Time{}, fmt.Errorf("relay limit reached: %d messages in the last %s (RELAY_MAX_PER_%s)", n, w.label(), w.envSuffix())
+			return time.Time{}, fmt.Errorf("mailer limit reached: %d messages in the last %s (MAILER_MAX_PER_%s)", n, w.label(), w.envSuffix())
 		}
 	}
 	s.hour.add(now)

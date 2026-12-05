@@ -1,4 +1,4 @@
-name: build-mail-relay
+name: build-mailer
 
 # Path-filtered like every other stack: a change here must not rebuild or
 # republish another.
@@ -6,24 +6,24 @@ on:
   push:
     branches: [main]
     paths:
-      - 'mail-relay/**'
-      - '!mail-relay/**.md'
-      - '.github/workflows/build-mail-relay.yml'
+      - 'mailer/**'
+      - '!mailer/**.md'
+      - '.github/workflows/build-mailer.yml'
   pull_request:
     paths:
-      - 'mail-relay/**'
-      - '!mail-relay/**.md'
-      - '.github/workflows/build-mail-relay.yml'
+      - 'mailer/**'
+      - '!mailer/**.md'
+      - '.github/workflows/build-mailer.yml'
   workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
-  # -> ghcr.io/<owner>/homelab/mail-relay
-  IMAGE_NAME: ${{ github.repository }}/mail-relay
+  # -> ghcr.io/<owner>/homelab/mailer
+  IMAGE_NAME: ${{ github.repository }}/mailer
 
 jobs:
   # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
-  #   cd mail-relay && docker run --rm -v "$PWD:/mnt" -w /mnt \
+  #   cd mailer && docker run --rm -v "$PWD:/mnt" -w /mnt \
   #     koalaman/shellcheck:v0.11.0 --severity=style --shell=bash scripts/*.sh
   shellcheck:
     runs-on: ubuntu-latest
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: shellcheck
         run: |
-          cd mail-relay
+          cd mailer
           docker run --rm -v "$PWD:/mnt" -w /mnt \
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
@@ -46,21 +46,21 @@ jobs:
       # the directory, and a bare build followed by `git add -A` commits it.
       - name: no build artifacts committed
         run: |
-          big=$(git ls-tree -r --long HEAD -- mail-relay/ | awk '$4 > 1048576 {print $4" "$5}')
+          big=$(git ls-tree -r --long HEAD -- mailer/ | awk '$4 > 1048576 {print $4" "$5}')
           if [ -n "$big" ]; then
-            echo "::error::tracked file(s) over 1MB under mail-relay/ - build artifact committed?"
+            echo "::error::tracked file(s) over 1MB under mailer/ - build artifact committed?"
             echo "$big"
             exit 1
           fi
-          echo "no oversized tracked files under mail-relay/"
+          echo "no oversized tracked files under mailer/"
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: mail-relay/go.mod
+          go-version-file: mailer/go.mod
           # Stdlib only, so there is no go.sum to key a cache on.
 
       - name: gofmt
-        working-directory: mail-relay
+        working-directory: mailer
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -68,26 +68,26 @@ jobs:
           fi
 
       - name: no third-party dependencies
-        working-directory: mail-relay
+        working-directory: mailer
         # This binary holds the homelab's only Gmail send grant and takes mail
         # from every stack. It should be auditable by reading it. If this ever
         # needs to fail, that is a decision to record in DECISIONS.md, not a
         # line to delete.
         run: |
           if grep -q '^require' go.mod; then
-            echo "::error::mail-relay/go.mod gained a dependency - see DECISIONS.md#one-mail-relay-for-every-sender"
+            echo "::error::mailer/go.mod gained a dependency - see DECISIONS.md#one-mailer-for-every-sender"
             exit 1
           fi
           echo "stdlib only"
 
       - name: vet
-        working-directory: mail-relay
+        working-directory: mailer
         run: go vet ./...
 
       # -race because the SMTP server runs a goroutine per connection and the
       # sender's token cache and limits are shared between them.
       - name: test
-        working-directory: mail-relay
+        working-directory: mailer
         run: go test -race ./...
 
   build:
@@ -124,7 +124,7 @@ jobs:
       - id: push
         uses: docker/build-push-action@v6
         with:
-          context: ./mail-relay
+          context: ./mailer
           # Single platform: the NAS is a Celeron J4125, x86-64.
           platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}

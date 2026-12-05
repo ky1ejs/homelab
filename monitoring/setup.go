@@ -24,7 +24,7 @@ package main
 //	system      the NAS, on the agent's unix socket
 //	key         read the hub's public key, for MON_HUB_KEY
 //	reporter    the readonly account the weekly report logs in as
-//	smtp        the hub's own mail settings: through the mail relay
+//	smtp        the hub's own mail settings: through the mailer
 //	notify      where your alert emails go: REPORT_TO
 //	alerts      alerts.json, exactly: thresholds not in the file are removed
 //	mac studio  the mac studio at MON_MAC_STUDIO_HOST, and its alerts; skipped
@@ -32,7 +32,7 @@ package main
 //
 // Secrets arrive on stdin, one per line: your Beszel password, a line that is
 // ignored, then a sign-in token. The middle line was the hub's SMTP app
-// password until the hub's mail moved to the relay (mail-relay/); it stays so
+// password until the hub's mail moved to the mailer (mailer/); it stays so
 // a bin/homelab and an image from either side of that change still agree on
 // which line is which.
 // Not flags and not environment variables, because both are visible to
@@ -166,8 +166,8 @@ type setupConfig struct {
 	// setting, knows it is done.
 	LoginAlertsOff bool
 
-	// Where the hub sends its alert emails: the mail relay, as the compose
-	// file sets them. From is REPORT_FROM, which the relay requires to be its
+	// Where the hub sends its alert emails: the mailer, as the compose
+	// file sets them. From is REPORT_FROM, which the mailer requires to be its
 	// account.
 	SMTPHost, SMTPPort string
 	From               string
@@ -184,7 +184,7 @@ func loadSetupConfig(stdin io.Reader) (setupConfig, error) {
 		Owner:         env("SETUP_OWNER_EMAIL", ""),
 		ReporterEmail: env("REPORT_BESZEL_EMAIL", defaultReporterEmail),
 		ReporterPass:  env("REPORT_BESZEL_PASSWORD", ""),
-		SMTPHost:      env("SMTP_HOST", "mail-relay"),
+		SMTPHost:      env("SMTP_HOST", "mailer"),
 		SMTPPort:      env("SMTP_PORT", "2525"),
 		From:          env("REPORT_FROM", ""),
 		MacStudioHost: env("MON_MAC_STUDIO_HOST", ""),
@@ -445,7 +445,7 @@ func runSetup(ctx context.Context, c setupConfig, out io.Writer) error {
 
 	// smtp ----------------------------------------------------------------
 	if su.Token == "" {
-		log.Printf("smtp: not checked - this run signed in by your Tailscale login, and the mail settings need your password. A hub set up before the mail relay keeps sending through Gmail until you run: homelab setup monitoring --password")
+		log.Printf("smtp: not checked - this run signed in by your Tailscale login, and the mail settings need your password. A hub set up before the mailer keeps sending through Gmail until you run: homelab setup monitoring --password")
 	} else if err := ensureSMTP(ctx, b, su.Token, c); err != nil {
 		return err
 	}
@@ -707,19 +707,19 @@ func reporterWorks(ctx context.Context, b *beszel, c setupConfig) (bool, error) 
 	return true, nil
 }
 
-// ensureSMTP points the hub's alert emails at the mail relay, which holds the
+// ensureSMTP points the hub's alert emails at the mailer, which holds the
 // Gmail grant: plain SMTP to SMTP_HOST:SMTP_PORT with no username, password
-// or TLS (mail-relay/README.md#trust-boundary), from REPORT_FROM.
+// or TLS (mailer/README.md#trust-boundary), from REPORT_FROM.
 //
 // The username and password are written as empty strings, not left out:
 // the hub merges a settings PATCH over what it holds, so leaving them out would
-// keep the App Password a hub set up before the relay still holds, and the hub
-// tries AUTH whenever either is set, which the relay refuses. The hub never
+// keep the App Password a hub set up before the mailer still holds, and the hub
+// tries AUTH whenever either is set, which the mailer refuses. The hub never
 // returns the password, so a hub that already matches in everything it does
 // return is left alone.
 func ensureSMTP(ctx context.Context, b *beszel, suToken string, c setupConfig) error {
 	if c.From == "" {
-		log.Printf("smtp: WARNING - REPORT_FROM is blank, so the hub's mail settings were left as they are. Set it to the relay's account (RELAY_ACCOUNT) and run setup again")
+		log.Printf("smtp: WARNING - REPORT_FROM is blank, so the hub's mail settings were left as they are. Set it to the mailer's account (MAILER_ACCOUNT) and run setup again")
 		return nil
 	}
 	port, _ := strconv.Atoi(c.SMTPPort)  // validated in validate()
@@ -743,7 +743,7 @@ func ensureSMTP(ctx context.Context, b *beszel, suToken string, c setupConfig) e
 	if cur.SMTP.Enabled && cur.SMTP.Host == c.SMTPHost && cur.SMTP.Port == port &&
 		cur.SMTP.Username == "" && !cur.SMTP.TLS &&
 		cur.Meta.SenderAddress == from.Address && cur.Meta.SenderName == hubSenderName {
-		log.Printf("smtp: hub mail already goes through the relay at %s:%d", c.SMTPHost, port)
+		log.Printf("smtp: hub mail already goes through the mailer at %s:%d", c.SMTPHost, port)
 		return nil
 	}
 	body := map[string]any{
@@ -751,7 +751,7 @@ func ensureSMTP(ctx context.Context, b *beszel, suToken string, c setupConfig) e
 			"enabled": true, "host": c.SMTPHost, "port": port,
 			"username": "", "password": "",
 			// PocketBase: tls=true is implicit TLS. false negotiates STARTTLS
-			// only if the server offers it, which the relay does not.
+			// only if the server offers it, which the mailer does not.
 			"tls": false, "authMethod": "PLAIN",
 		},
 		"meta": map[string]any{"senderAddress": from.Address, "senderName": hubSenderName},
@@ -759,7 +759,7 @@ func ensureSMTP(ctx context.Context, b *beszel, suToken string, c setupConfig) e
 	if err := b.call(ctx, http.MethodPatch, "/api/settings", suToken, body, nil); err != nil {
 		return fmt.Errorf("smtp: %w", err)
 	}
-	log.Printf("smtp: hub mail set to go through the relay at %s:%d", c.SMTPHost, port)
+	log.Printf("smtp: hub mail set to go through the mailer at %s:%d", c.SMTPHost, port)
 	return nil
 }
 

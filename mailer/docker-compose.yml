@@ -1,8 +1,8 @@
-# The mail relay: the one container that holds a Gmail credential. Every stack
-# that sends mail hands it to this relay over SMTP, and the relay sends it with
+# The mailer: the one container that holds a Gmail credential. Every stack
+# that sends mail hands it to this mailer over SMTP, and the mailer sends it with
 # Gmail's API under a grant that can only send (gmail.send).
 #
-#   mail-relay   A send-only SMTP server on port 2525. No TLS and no AUTH:
+#   mailer   A send-only SMTP server on port 2525. No TLS and no AUTH:
 #                who may send is decided by which containers are attached to
 #                the two networks below. Nothing is published to the host or
 #                the LAN. README.md#trust-boundary has the reasoning.
@@ -10,24 +10,24 @@
 # ORDER MATTERS. This stack creates the networks the callers attach to, so it
 # is deployed first: `docker compose up -d` in monitoring/ or daily-brief/
 # fails with "network ... not found" until it is. Then the one-time
-# `docker compose run --rm mail-relay login` in README.md#setting-up.
+# `docker compose run --rm mailer login` in README.md#setting-up.
 
 services:
-  mail-relay:
+  mailer:
     image: ${IMAGE:?set IMAGE in .env}
-    container_name: mail-relay
-    hostname: nas-mail-relay
+    container_name: mailer
+    hostname: nas-mailer
     user: "${APP_UID:-1002}:${APP_GID:-100}"
     command: ["serve"]
     # Named one by one, not env_file, like the other stacks.
     environment:
-      RELAY_ACCOUNT: ${RELAY_ACCOUNT:-}
-      RELAY_ALLOW_TO: ${RELAY_ALLOW_TO:-}
+      MAILER_ACCOUNT: ${MAILER_ACCOUNT:-}
+      MAILER_ALLOW_TO: ${MAILER_ALLOW_TO:-}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
-      RELAY_TOKEN_KEY: ${RELAY_TOKEN_KEY:-}
-      RELAY_MAX_PER_HOUR: ${RELAY_MAX_PER_HOUR:-20}
-      RELAY_MAX_PER_DAY: ${RELAY_MAX_PER_DAY:-200}
+      MAILER_TOKEN_KEY: ${MAILER_TOKEN_KEY:-}
+      MAILER_MAX_PER_HOUR: ${MAILER_MAX_PER_HOUR:-20}
+      MAILER_MAX_PER_DAY: ${MAILER_MAX_PER_DAY:-200}
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -37,32 +37,32 @@ services:
     networks:
       # Out to Google. Nothing else is attached to this one.
       default: {}
-      # One network per group of callers, so a caller can reach the relay and
+      # One network per group of callers, so a caller can reach the mailer and
       # not the other group's containers: the daily brief's publisher has no
       # business reaching Beszel's hub.
       monitoring: {}
       brief: {}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/mail-relay", "health"]
+      test: ["CMD", "/mailer", "health"]
       interval: 120s
       timeout: 10s
       retries: 3
       start_period: 10s
     # Time for a message being handed to Gmail to get its answer before Docker
-    # kills the relay. On SIGTERM the relay stops starting sends
+    # kills the mailer. On SIGTERM the mailer stops starting sends
     # (server.Shutdown) and waits for the ones under way, each bounded by
     # sendTimeout (2m in smtp.go); the extra minute covers the token refresh
     # and reply around it. Keep this longer than sendTimeout.
     stop_grace_period: 3m
-    mem_limit: ${RELAY_MEM_LIMIT:-64m}
+    mem_limit: ${MAILER_MEM_LIMIT:-64m}
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
 networks:
   default: {}
-  # INTERNAL: no route out, so a container on one of these can reach the relay
+  # INTERNAL: no route out, so a container on one of these can reach the mailer
   # and nothing beyond it. Named outright so the callers' compose files can
   # find them (they declare them `external`). Adding a sender is adding its
   # container to one of these, or to a new one listed here.
