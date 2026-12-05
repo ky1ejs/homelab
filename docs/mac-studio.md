@@ -1432,6 +1432,8 @@ Before 2026-11-21, the end of the return window:
 - a Screen Sharing session as kylejs keeps the Studio's monitor on worker's
   lock screen ([The screen lock](#the-screen-lock), test 5);
 - a Cut session pushes a branch over HTTPS and runs a simulator test;
+- the app lists Cut's server as `mac-studio-cut`, not `cut` (untested on
+  2026-12-05; see [Claude Remote Control](#claude-remote-control));
 - a new `mac-studio-cut` session's `git log -1 origin/main` matches GitHub's
   main, which shows the worktree branches from `origin/main` after the sync;
 - a `mac-studio-any` session started from the app starts in
