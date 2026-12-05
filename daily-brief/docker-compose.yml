@@ -80,12 +80,23 @@ services:
       BRIEF_VOICE_SPEED: ${BRIEF_VOICE_SPEED:-1.0}
       LOOKBACK_DAYS: ${LOOKBACK_DAYS:-2}
       AUDIO_RETENTION_DAYS: ${AUDIO_RETENTION_DAYS:-30}
+      # phonemizer copies libespeak-ng.so into a fresh temp dir on every call
+      # and loads it from there, so each call gets its own copy of espeak's
+      # global state. Loading needs an exec mount, and Docker's tmpfs is
+      # noexec, so temp files go to the mount below instead of /tmp.
+      TMPDIR: /run/voice-tmp
     # No network: this container runs third-party ML code over text the open
     # web shaped, so it gets nothing worth taking and no way to send it. The
     # model ships in the image; nothing is downloaded at run time.
     network_mode: none
     read_only: true
-    tmpfs: [/tmp]
+    # /tmp keeps Docker's noexec default; only this container's own temp dir
+    # can hold code. The library is 650 KB and each copy is deleted after its
+    # call, so 16 MB leaves room for copies a killed render leaves behind.
+    # CI runs the voice self-test under these settings.
+    tmpfs:
+      - /tmp
+      - /run/voice-tmp:exec,size=16m,mode=0700,uid=${APP_UID:-1002},gid=${APP_GID:-100}
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:

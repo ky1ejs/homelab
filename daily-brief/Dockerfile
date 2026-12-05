@@ -164,6 +164,8 @@ WORKDIR /issues
 # sentence read aloud with the real model, invoked as cron.sh invokes the
 # voice job: a model, a wheel and espeak-ng that do not work together, or
 # that reach for the network, fail here rather than on the first morning.
+# A build cannot make the root read-only or /tmp noexec, so CI renders once
+# more through docker-compose.yml under brief-voice's own settings.
 # Last, each binary a role runs; claude gets a throwaway HOME, as write.sh
 # gives it, so nothing lands in /home/app.
 RUN --network=none set -e; \
