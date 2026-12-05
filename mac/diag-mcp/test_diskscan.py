@@ -172,9 +172,9 @@ class ScanTests(unittest.TestCase):
     def test_code_lists_only_known_names(self):
         path = os.path.join(self.tmp, "code")
         os.mkdir(path)
-        du = fake_du({path: {"cut": 20 * GB, "salvage": 5 * GB, "private-thing": 3 * GB}})
+        du = fake_du({path: {"mac-studio-cut": 20 * GB, "salvage": 5 * GB, "private-thing": 3 * GB}})
         row = md.scan_category("code", "~/code", path, "names", "worker-home", NOW, du=du)
-        self.assertEqual([t["name"] for t in row["top"]], ["cut", "salvage", "(other)"])
+        self.assertEqual([t["name"] for t in row["top"]], ["mac-studio-cut", "salvage", "(other)"])
 
     def test_partial_and_logical(self):
         path = os.path.join(self.tmp, "vms")
@@ -198,7 +198,7 @@ class ScanTests(unittest.TestCase):
 
     def test_worktrees_per_repo_without_names(self):
         code = os.path.join(self.tmp, "code")
-        wt = os.path.join(code, "cut", ".claude", "worktrees")
+        wt = os.path.join(code, "mac-studio-cut", ".claude", "worktrees")
         os.makedirs(wt)
         # A folder any session could make: never a row, since its name would
         # reach a public PR's finding key.
@@ -209,7 +209,7 @@ class ScanTests(unittest.TestCase):
                                                       stray: {"x": GB}}),
                                      age=fake_age({SECRET_NAMES[2]: 10}))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["repo"], "cut")
+        self.assertEqual(rows[0]["repo"], "mac-studio-cut")
         self.assertEqual(rows[0]["gb"], 6.0)
         self.assertEqual(rows[0]["ages"]["over_7d"], {"n": 1, "gb": 1.0})
         for s in SECRET_NAMES + ("secret-client",):

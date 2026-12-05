@@ -1,13 +1,13 @@
 #!/bin/bash
 # mac/claude/any-session - the WorktreeCreate and WorktreeRemove hooks of the
-# "any repo" Remote Control server, which runs in ~/code/any.
+# "any repo" Remote Control server, which runs in ~/code/mac-studio-any.
 #
 # In worktree mode Claude Code calls a WorktreeCreate hook, if one is set,
-# instead of `git worktree add`. ~/code/any is not a git repo, so this hook is
+# instead of `git worktree add`. ~/code/mac-studio-any is not a git repo, so this hook is
 # what gives each session somewhere of its own: an empty folder in
-# ~/code/any/sessions. The session clones the repo it is asked about into it
-# (~/code/any/AGENTS.md says how). The folder is outside any git repo, as
-# Claude Code requires of a hook's folder, and under ~/code/any, whose trust
+# ~/code/mac-studio-any/sessions. The session clones the repo it is asked about into it
+# (~/code/mac-studio-any/AGENTS.md says how). The folder is outside any git repo, as
+# Claude Code requires of a hook's folder, and under ~/code/mac-studio-any, whose trust
 # covers it.
 #
 #   any-session create   reads {"name": ...} on stdin, prints the folder
@@ -20,14 +20,14 @@
 # has. Otherwise it keeps the folder, says why on stderr and exits 1, and the
 # server logs "worktree removal failed, kept: <path>".
 #
-# The hooks are set in ~/code/any/.claude/settings.json, project settings,
+# The hooks are set in ~/code/mac-studio-any/.claude/settings.json, project settings,
 # so they apply only to that server: a session's own folder has no settings
 # of its own, and project settings are never read from a parent folder.
 #
 # bash 3.2: this runs under macOS's /bin/bash.
 set -euo pipefail
 
-sessions="$HOME/code/any/sessions"
+sessions="$HOME/code/mac-studio-any/sessions"
 # mac/claude/default.nix puts jq's store path here.
 jq="@jq@"
 

@@ -9,7 +9,7 @@
 # that exists nowhere else: uncommitted changes, untracked files, stashes or
 # commits no remote has. Claude Code does this for a repo server's git
 # worktrees (~/code/NAME/.claude/worktrees), and ./any-session for the any-repo
-# server's folders (~/code/any/sessions). A session cut off by a restart can
+# server's folders (~/code/mac-studio-any/sessions). A session cut off by a restart can
 # leave its folder too. Each kept folder holds a full checkout.
 #
 # Most kept folders hold nothing a remote does not: Claude Code keeps a
@@ -121,7 +121,7 @@
 # set, ~/Library/Developer/XCTestDevices; 12 GB on 2026-11-15) and the
 # "Cut Tests <pid>-<n>" devices Cut's ios/scripts/test-modules.sh makes,
 # and the "<name> @<ID>" devices that ./worker-CLAUDE.md has sessions make
-# (ID: NAME/X for a worktree of repo NAME, any/X for an any-repo folder). One
+# (ID: NAME/X for a worktree of repo NAME, mac-studio-any/X for an any-repo folder). One
 # whose session folder is gone goes whatever its state: its session ended without running ./session-cleanup, as when a
 # restart cut it off.
 # Xcode's own devices, which Cut's test script copies its device from, are
@@ -147,9 +147,9 @@
 # SHA-256 of the checkout's path (Cut's scripts/lib/derive-resources.sh). The
 # sweep above runs Cut's scripts/teardown for a checkout it deletes, but
 # Claude Code deletes a session's worktree itself when the session ends with
-# nothing unpushed, and nothing runs teardown then. So with cut among the
+# nothing unpushed, and nothing runs teardown then. So with mac-studio-cut among the
 # repos, each run lists those databases and keys, works out the names of
-# every checkout (each ~/code/<repo>, each ~/code/any/sessions/<id> that is a
+# every checkout (each ~/code/<repo>, each ~/code/mac-studio-any/sessions/<id> that is a
 # clone and each clone in one, and every worktree git lists for them) with the
 # main checkout's own scripts/lib/derive-resources.sh, and drops the rest. A
 # checkout's own copy of that script and its backend/.env also name what it
@@ -193,7 +193,7 @@
 set -uo pipefail
 
 code="$HOME/code"
-sessions="$code/any/sessions"
+sessions="$code/mac-studio-any/sessions"
 salvage="$code/salvage"
 state_dir="$HOME/Library/Caches/claude-rc"
 periphery_cache="$HOME/Library/Caches/com.github.peripheryapp"
@@ -627,11 +627,11 @@ simctl_in() {
   fi
 }
 
-# True when the session folder for ID $1 exists: any/X for an any-repo
+# True when the session folder for ID $1 exists: mac-studio-any/X for an any-repo
 # folder, NAME/X for a worktree of repo NAME.
 session_folder_exists() {
   case "$1" in
-    any/*) [ -d "$sessions/${1#any/}" ] ;;
+    mac-studio-any/*) [ -d "$sessions/${1#mac-studio-any/}" ] ;;
     *) [ -d "$code/${1%%/*}/.claude/worktrees/${1#*/}" ] ;;
   esac
 }
@@ -821,8 +821,8 @@ cut_container() {
 
 # Every folder under ~/code that a Cut checkout could be bootstrapped in: each
 # repo's main checkout (~/code/<repo>), each any-repo session folder that is
-# itself a clone (~/code/any/sessions/<id>) and each clone in one
-# (~/code/any/sessions/<id>/<repo>), and every worktree git lists for them,
+# itself a clone (~/code/mac-studio-any/sessions/<id>) and each clone in one
+# (~/code/mac-studio-any/sessions/<id>/<repo>), and every worktree git lists for them,
 # wherever it is. Each is printed as git lists it and with symlinks
 # resolved, since scripts/bootstrap hashes its working directory as the
 # shell gave it. Fails if git cannot list one's worktrees, since then a
@@ -877,7 +877,7 @@ cut_env_names() {
 # before a checkout's folder appeared cannot be its. Nothing is dropped when
 # any checkout's names cannot be worked out.
 sweep_cut_services() {
-  local derive="$code/cut/scripts/lib/derive-resources.sh" pg redis n db tp rp line
+  local derive="$code/mac-studio-cut/scripts/lib/derive-resources.sh" pg redis n db tp rp line
   local dbs="" found="" paths names own hash live_db=" " live_test=" " live_redis=" " conns deleted
   [ -f "$derive" ] && [ ! -L "$derive" ] || return 0
   if ! run_for "$docker_info_wait_seconds" docker info; then
@@ -1153,7 +1153,7 @@ else
   done
 fi
 
-case " $* " in *" cut "*) sweep_cut_services ;; esac
+case " $* " in *" mac-studio-cut "*) sweep_cut_services ;; esac
 sweep_simulators
 cap_cache "$periphery_cache" "Periphery's cache" "$periphery_max_kb" \
   "$periphery_keep_hours" "$periphery_busy_minutes" periphery

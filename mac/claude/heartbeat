@@ -378,7 +378,7 @@ if [ -d periphery ]; then add_tool "periphery" "a Periphery folder exists: ~/per
 # from the origin/main that sync-repos fetches, not the checkout, which may
 # be on another branch. The CI image is built from the same release.nix, so
 # this covers its copy too.
-cut_pin="$(git -C code/cut show origin/main:.github/workflows/ios-build.yaml 2>/dev/null |
+cut_pin="$(git -C code/mac-studio-cut show origin/main:.github/workflows/ios-build.yaml 2>/dev/null |
   sed -n "s/^[[:space:]]*PERIPHERY_VERSION:[[:space:]]*[\"']\{0,1\}\([^\"'[:space:]]*\)[\"']\{0,1\}.*/\1/p" | head -n 1 || true)"
 if [ -n "$cut_pin" ]; then
   have="$(periphery version 2>/dev/null || echo none)"

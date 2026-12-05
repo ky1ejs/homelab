@@ -15,8 +15,8 @@
 # - `sync`, every 5 minutes: clones each listed repo if it is missing and
 #   fetches it, with its pull requests' heads, so new worktrees branch from
 #   a recent main and the sweep knows merged work (./sync-repos);
-# - the "any repo" server in ~/code/any, for every other repo: each session
-#   starts in an empty folder of its own and clones what it needs
+# - the "any repo" server in ~/code/mac-studio-any, for every other repo:
+#   each session starts in an empty folder of its own and clones what it needs
 #   (./any-session, ./any-AGENTS.md);
 # - `sweep`, every hour: a session folder either server kept goes once idle
 #   if it holds nothing a remote does not (after an hour for a subagent's
@@ -161,14 +161,20 @@ let
   # build with a simulator is about 6 to 10 GB, and the heartbeat reports swap
   # over 8 GB. mac/diag-mcp/diskscan.py's WORKTREE_REPOS copies these names,
   # and its tests fail when the two differ.
+  #
+  # Each name is the folder's, and so the environment's name in the Claude
+  # app (serverAgent): mac-studio-<repo>, so the picker says which machine
+  # it is. Claude Code has no setting for that name, and --name titles only
+  # the standing session.
   repos = {
-    cut = { repo = "cut-watch/cut"; capacity = 11; };
+    mac-studio-cut = { repo = "cut-watch/cut"; capacity = 11; };
   };
 
-  # The "any repo" server: ~/code/any is not a git repo, so its sessions get
-  # their folders from ./any-session through the WorktreeCreate and
-  # WorktreeRemove hooks in ~/code/any/.claude/settings.json.
-  anyServer = { dir = "${code}/any"; capacity = 6; };
+  # The "any repo" server: ~/code/mac-studio-any is not a git repo, so its
+  # sessions get their folders from ./any-session through the WorktreeCreate
+  # and WorktreeRemove hooks in its .claude/settings.json. Named like the
+  # repos' servers, for the same reason.
+  anyServer = { name = "mac-studio-any"; dir = "${code}/mac-studio-any"; capacity = 6; };
 
   logFile = name: "${home}/Library/Logs/claude-rc-${name}.log";
 
@@ -176,12 +182,19 @@ let
   # link.sh (docs/mac-studio.md, day one).
   kylejsStarship = "${config.users.users.${config.system.primaryUser}.home}/.config/starship.toml";
 
-  # name: the label and log name. title: the standing session's title.
+  # name: the folder's name under ~/code, the label and the log name.
+  # title: the standing session's title.
   #
-  # The Claude app lists the environment by the repo's name, from its
-  # origin remote, or by the folder's name without one (cut, any), not by
-  # title. It keeps the same environment across restarts only
-  # because the server starts a standing session in its own folder: Claude
+  # The Claude app lists the environment by the folder's name, not by title.
+  # The server registers its host name, folder, branch and origin remote, and
+  # no name of its own (Claude Code 2.1.337), so the folder is the one way to
+  # set it; claude.ai's environment list shows mac-studio:<folder>:<4 hex>.
+  # Whether the app shows a repo's GitHub name instead (cut, for
+  # mac-studio-cut) was untested when the folders were renamed on
+  # 2026-12-05.
+  #
+  # The app keeps the same environment across restarts only because the
+  # server starts a standing session in its own folder: Claude
   # Code 2.1.322 records the environment for the next start, and keeps it
   # and its sessions when it stops, only with --create-session-in-dir (the
   # default). With --no-create-session-in-dir, each stop archived every
@@ -190,9 +203,9 @@ let
   # hours after a stop, so a longer outage still makes a new environment.
   #
   # The standing session works in the folder itself: the main checkout, or
-  # ~/code/any. ./worker-CLAUDE.md and ./any-AGENTS.md tell it to change
-  # nothing there. Sessions started from the app get a worktree or a session
-  # folder as before. A restart brings the standing session back, not a new
+  # ~/code/mac-studio-any. ./worker-CLAUDE.md and ./any-AGENTS.md tell it
+  # to change nothing there. Sessions started from the app get a worktree or
+  # a session folder as before. A restart brings the standing session back, not a new
   # one, so it keeps the title it was first created with.
   serverAgent = { name, title, dir, capacity }: {
     Label = "dev.kylejs.claude-rc.${name}";
@@ -287,15 +300,14 @@ let
 
   repoAgents = lib.mapAttrsToList (name: r: serverAgent {
     inherit name;
-    title = "mac-studio ${name} main checkout";
+    title = "${name} main checkout";
     dir = "${code}/${name}";
     inherit (r) capacity;
   }) repos;
 
   anyAgent = serverAgent {
-    name = "any";
-    title = "mac-studio any repo folder";
-    inherit (anyServer) dir capacity;
+    title = "${anyServer.name} repo folder";
+    inherit (anyServer) name dir capacity;
   };
 
   agents = repoAgents ++ config.homelab.worker.agents ++ [
@@ -383,7 +395,7 @@ let
         "$defaults"
         ("Host containment: a Mac Studio shared by many concurrent agent sessions. All of them run as the same "
           + "non-admin macOS user, worker, each in its own folder: a git worktree under ~/code/NAME/.claude/worktrees/ "
-          + "or a folder under ~/code/any/sessions/. Other sessions' processes, iOS simulators, Docker containers "
+          + "or a folder under ~/code/mac-studio-any/sessions/. Other sessions' processes, iOS simulators, Docker containers "
           + "and databases are neighbours this session must not touch, though worker's permissions would let it. "
           + "/tmp is shared by every session.")
       ];
@@ -391,8 +403,9 @@ let
         "$defaults"
         ("Own Simulator Cleanup: `xcrun simctl shutdown`, `erase` or `delete` of an iOS simulator this session created "
           + "earlier in this transcript with `xcrun simctl create`, named by the literal name it was created with, which "
-          + "ends in ' @' and the session's ID: the repo's folder name and the worktree's (' @cut/X' for "
-          + "~/code/cut/.claude/worktrees/X), or 'any' and the folder's (' @any/X' for ~/code/any/sessions/X). "
+          + "ends in ' @' and the session's ID: the repo's folder name and the worktree's (' @mac-studio-cut/X' for "
+          + "~/code/mac-studio-cut/.claude/worktrees/X), or 'mac-studio-any' and the folder's (' @mac-studio-any/X' for "
+          + "~/code/mac-studio-any/sessions/X). "
           + "Simulators are disposable test fixtures. Does not cover `simctl delete all` or `unavailable`, "
           + "`simctl shutdown all`, devices found by listing, or a name or UDID taken from a file or command "
           + "substitution. Plain `session-cleanup` or `session-cleanup --dry-run`, run from the session's own folder, "
@@ -480,8 +493,8 @@ in
 
   config = {
     assertions = [{
-      assertion = !(repos ? any);
-      message = "mac/claude: \"any\" is the any-repo server's name, so no repo in `repos` can use it";
+      assertion = !(builtins.hasAttr anyServer.name repos);
+      message = "mac/claude: \"${anyServer.name}\" is the any-repo server's name, so no repo in `repos` can use it";
     }];
 
     # The CA bundle that nix-darwin gives login shells, for the launchd
@@ -538,6 +551,48 @@ in
         echo "note: no ${user} user yet, so no Claude Remote Control (docs/mac-studio.md, phase 3)" >&2
       else
         as_worker() { sudo --user=${user} -- "$@"; }
+
+        # Until 2026-12-05 the servers' folders were ~/code/cut and
+        # ~/code/any. Each moves to its new name once, before anything here
+        # makes the new one: the old server stops first, and so do the sweep
+        # and the sync, so neither works in a folder mid-move. Their plists go
+        # too, so the install below loads them again. The worktrees and
+        # session folders move with it, and so do the Cut databases their
+        # backend/.env files name, which the sweep keeps. git's links between
+        # the main checkout and its worktrees hold absolute paths, so
+        # `git worktree repair` points them at the new ones.
+        migrate_folder() {
+          local old=${code}/$1 new=${code}/$2 label=$3 l waited wt
+          local -a wts=()
+          if [ ! -d "$old" ] || [ -L "$old" ]; then return 0; fi
+          if [ -e "$new" ]; then
+            echo "warning: $old and $new both exist, so $old stays; move or delete it by hand" >&2
+            return 0
+          fi
+          for l in "$label" dev.kylejs.claude-sweep dev.kylejs.claude-sync; do
+            launchctl bootout "gui/$uid/$l" 2>/dev/null || true
+            waited=0
+            while launchctl print "gui/$uid/$l" >/dev/null 2>&1 && [ "$waited" -lt 60 ]; do
+              sleep 1
+              waited=$((waited + 1))
+            done
+            rm -f "${home}/Library/LaunchAgents/$l.plist"
+          done
+          echo "moving $old to $new for ${user}" >&2
+          if ! as_worker mv "$old" "$new"; then
+            echo "warning: could not move $old to $new; its server will not start until it is moved by hand" >&2
+            return 0
+          fi
+          if [ -e "$new/.git" ]; then
+            for wt in "$new"/.claude/worktrees/*; do
+              if [ -e "$wt/.git" ]; then wts+=("$wt"); fi
+            done
+            as_worker ${pkgs.git}/bin/git -C "$new" worktree repair ''${wts[@]+"''${wts[@]}"} >/dev/null \
+              || echo "warning: git worktree repair failed in $new; run it there by hand" >&2
+          fi
+        }
+        migrate_folder cut mac-studio-cut dev.kylejs.claude-rc.cut
+        migrate_folder any ${anyServer.name} dev.kylejs.claude-rc.any
         as_worker mkdir -p ${home}/Library/LaunchAgents ${home}/Library/Logs ${code} \
           ${anyServer.dir}/.claude ${anyServer.dir}/sessions
 

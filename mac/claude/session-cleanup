@@ -9,7 +9,7 @@
 #                               stdin. The permission rule does not cover it
 #
 # A session's folder is its git worktree, ~/code/NAME/.claude/worktrees/X,
-# or its any-repo folder, ~/code/any/sessions/X. Its ID is NAME/X, or any/X.
+# or its any-repo folder, ~/code/mac-studio-any/sessions/X. Its ID is NAME/X, or mac-studio-any/X.
 # Anywhere else, such as a standing session's main checkout, this does
 # nothing: it exits 1, or 0 with --hook.
 #
@@ -79,9 +79,9 @@ case "$dir/" in
   "$rel/" | */./* | */../* | *//*) ;;
   *)
     case "$rel" in
-      any/sessions/*)
-        base="$code/any/sessions"
-        server=any
+      mac-studio-any/sessions/*)
+        base="$code/mac-studio-any/sessions"
+        server=mac-studio-any
         ;;
       [!/]*/.claude/worktrees/*)
         server="${rel%%/*}"
@@ -108,7 +108,7 @@ fi
 
 if [ -z "$folder" ]; then
   if [ "$mode" = hook ]; then exit 0; fi
-  echo "session-cleanup: $dir is not in a session's folder (~/code/NAME/.claude/worktrees/X or ~/code/any/sessions/X), so there is nothing of a session's to stop" >&2
+  echo "session-cleanup: $dir is not in a session's folder (~/code/NAME/.claude/worktrees/X or ~/code/mac-studio-any/sessions/X), so there is nothing of a session's to stop" >&2
   exit 1
 fi
 

@@ -98,9 +98,9 @@ WORKTREES = (WORKER + "/code", ".claude/worktrees")
 # default.nix's `repos`, which a test checks. Only these get a worktrees
 # row, because a repo's name goes into a public PR's finding key, and any
 # session can make a folder under ~/code.
-WORKTREE_REPOS = ("cut",)
+WORKTREE_REPOS = ("mac-studio-cut",)
 # ~/code's children the scan may name; the rest are one "(other)" line.
-CODE_NAMES = WORKTREE_REPOS + ("any", "salvage", ".builds", ".builds-config")
+CODE_NAMES = WORKTREE_REPOS + ("mac-studio-any", "salvage", ".builds", ".builds-config")
 # Names the scan passes on at all. A session can name a folder anything,
 # up to an instruction to the agent that reads the snapshot, so anything
 # else is folded into "(other)".
