@@ -25,11 +25,11 @@ import (
 // episode or says why there is none. It reads the podcast job's progress from
 // /podcast/days/ and has no other contact with Spotify.
 //
-// AT MOST ONE EMAIL A DAY. The send is recorded as started before Gmail is
-// called, and nothing is sent if that cannot be written. A send that fails
-// before Gmail could have accepted it (no network, a refused token, an error
-// status from Gmail) clears the record and is retried next tick. Any other
-// failure (a timeout or reset mid-request, or a disk too full to record the
+// AT MOST ONE EMAIL A DAY. The send is recorded as started before the
+// mailer is called, and nothing is sent if that cannot be written. A send that
+// fails before it could have been sent (the mailer unreachable, or any refusal
+// the mailer answers with) clears the record and is retried next tick. Any
+// other failure (no answer after the message, or a disk too full to record the
 // message id) leaves the send's outcome unknown, and an unknown send is never
 // repeated: the tick logs it every time instead and does not ping
 // HC_PING_URL, so the dead-man check raises it. A crash in that window skips
@@ -51,7 +51,7 @@ var writeState = writeFileAtomic
 type dayState struct {
 	Date string `json:"date"`
 
-	// SendStartedAt is set before Gmail is called. With Emailed still false
+	// SendStartedAt is set before the mailer is called. With Emailed still false
 	// on a later tick, the send's outcome is unknown.
 	SendStartedAt time.Time `json:"send_started_at,omitzero"`
 	Kind          string    `json:"kind,omitempty"` // "brief" or "notice"
@@ -123,7 +123,7 @@ func (p *publisher) day(ctx context.Context, date string) error {
 		return nil
 	}
 	if !st.SendStartedAt.IsZero() {
-		return fmt.Errorf("the %s was handed to Gmail at %s and Gmail never confirmed it, so it may have gone out. "+
+		return fmt.Errorf("the %s was handed to the mailer at %s and it never confirmed it, so it may have gone out. "+
 			"It is not sent again. Check the Sent folder; to send it anyway, move %s aside",
 			st.Kind, st.SendStartedAt.Format(time.RFC3339), p.statePath(date))
 	}
@@ -215,7 +215,12 @@ func (p *publisher) send(ctx context.Context, st *dayState, raw []byte, kind str
 		return fmt.Errorf("not sending the %s, because the attempt could not be recorded: %w", kind, err)
 	}
 
-	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	// Longer than the mailer's own limit on a Gmail send (sendTimeout, 2m in
+	// mailer/smtp.go), so the mailer's 250 or 451 arrives before this
+	// gives up. Were this the shorter, a slow send that Gmail refused would
+	// reach here as no answer, an unknown outcome, and the day's brief would
+	// not be retried. Change the two together.
+	sctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	id, err := p.mailer.Send(sctx, raw)
 	if err != nil && definitelyNotSent(err) {
@@ -226,7 +231,7 @@ func (p *publisher) send(ctx context.Context, st *dayState, raw []byte, kind str
 		return fmt.Errorf("send (retried next tick): %w", err)
 	}
 	if err != nil {
-		return fmt.Errorf("send: Gmail may or may not have sent the %s, so it is not sent again: %w", kind, err)
+		return fmt.Errorf("send: the %s may or may not have been sent, so it is not sent again: %w", kind, err)
 	}
 
 	st.Emailed, st.EmailedAt, st.MessageID = true, p.now(), id
@@ -273,4 +278,33 @@ func readFailed(path string) (string, bool) {
 	defer f.Close()
 	b, _ := io.ReadAll(io.LimitReader(f, 2048))
 	return string(b), true
+}
+
+// writeFileAtomic is the repo's temp-then-rename rule, for every state file.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

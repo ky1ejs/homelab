@@ -5,11 +5,14 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"testing"
 	"time"
 )
+
+func qpReader(r io.Reader) io.Reader { return quotedprintable.NewReader(r) }
 
 // parts parses a built message the way a mail client would and returns its
 // decoded subject and its parts by content type.

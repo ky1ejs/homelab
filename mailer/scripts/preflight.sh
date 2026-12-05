@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+#
+# preflight.sh - assert the NAS is ready for mailer.
+#
+#   ./scripts/preflight.sh          # check only, change nothing
+#   ./scripts/preflight.sh --fix    # also create, chown and chmod what is wrong
+#
+# Or from anywhere: `homelab preflight mailer [--fix]`. `homelab deploy
+# mailer` runs the check first and stops if it fails.
+#
+# Run it on the NAS, as root, from mailer/, before `login`: the container
+# runs as APP_UID:APP_GID, and a state directory that belongs to root fails
+# `login` only at the very end, after Google issued the grant.
+#
+# Same shape as daily-brief/scripts/preflight.sh, and like it, it reads .env
+# rather than hardcoding paths, so it and docker-compose.yml cannot disagree.
+#
+# Exit codes: 0 all good, 1 problems remain, 2 could not run the checks.
+
+set -euo pipefail
+
+ENV_FILE="${ENV_FILE:-./.env}"
+FIX=0
+[ "${1:-}" = "--fix" ] && FIX=1 || true   # `|| true` is load-bearing under set -e
+
+fail=0
+warn=0
+
+ok()    { printf '  \033[32mok\033[0m    %s\n' "$*"; }
+bad()   { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail + 1)); }
+note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
+did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
+head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# One key out of .env, parsed rather than sourced, as the other stacks' do.
+env_get() {
+    local key="$1" line value
+    line="$(grep -E "^[[:space:]]*${key}=" "${ENV_FILE}" 2>/dev/null | tail -n1)" || true
+    if [ -z "${line}" ]; then
+        printf ''
+        return 0
+    fi
+    value="${line#*=}"
+    value="${value%%[[:space:]]#*}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    printf '%s' "${value}"
+}
+
+# ---------------------------------------------------------------------------
+
+head_ "Config"
+
+if [ ! -f "${ENV_FILE}" ]; then
+    bad "${ENV_FILE} not found - copy .env.example to .env first"
+    printf '\nCannot continue without .env.\n'
+    exit 2
+fi
+ok ".env present"
+
+env_mode="$(stat -c '%a' "${ENV_FILE}" 2>/dev/null || printf '???')"
+if [ "${env_mode}" = "600" ]; then
+    ok ".env is 0600"
+elif [ "${FIX}" = "1" ]; then
+    chmod 600 "${ENV_FILE}"
+    did ".env 0${env_mode} -> 0600"
+else
+    bad ".env is 0${env_mode}, want 0600  (--fix)"
+fi
+
+for key in IMAGE MAILER_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET MAILER_TOKEN_KEY; do
+    if [ -n "$(env_get "${key}")" ]; then
+        ok "${key} set"
+    else
+        bad "${key} is blank in .env  (README.md#setting-up)"
+    fi
+done
+
+# The same test parseKey makes, so a key the mailer will refuse is caught here.
+key="$(env_get MAILER_TOKEN_KEY)"
+if [ -n "${key}" ]; then
+    if [[ "${key}" =~ ^[0-9a-fA-F]{64}$ ]] \
+        || [ "$(printf '%s' "${key}" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
+        ok "MAILER_TOKEN_KEY is 32 bytes"
+    else
+        bad "MAILER_TOKEN_KEY is not 32 bytes as hex or base64  (openssl rand -base64 32)"
+    fi
+fi
+
+if [ -z "$(env_get MAILER_ALLOW_TO)" ]; then
+    note "MAILER_ALLOW_TO is blank - the mailer will only send to MAILER_ACCOUNT"
+fi
+
+# ---------------------------------------------------------------------------
+
+APP_UID="$(env_get APP_UID)"; APP_UID="${APP_UID:-1002}"
+APP_GID="$(env_get APP_GID)"; APP_GID="${APP_GID:-100}"
+STATE="$(env_get STATE_HOST_PATH)"
+
+if [ -z "${STATE}" ]; then
+    bad "STATE_HOST_PATH must be set in .env"
+    printf '\nCannot check directories without it.\n'
+    exit 2
+fi
+
+head_ "Directories (owner ${APP_UID}:${APP_GID})"
+
+if [ -L "${STATE}" ]; then
+    bad "state: ${STATE} is a symlink; replace it with a directory"
+else
+    if [ ! -d "${STATE}" ]; then
+        if [ "${FIX}" = "1" ]; then
+            mkdir -p "${STATE}"
+            did "created ${STATE}"
+        else
+            bad "state: ${STATE} does not exist  (--fix creates it)"
+        fi
+    fi
+    if [ -d "${STATE}" ]; then
+        owner="$(stat -c '%u:%g' "${STATE}")"
+        if [ "${owner}" = "${APP_UID}:${APP_GID}" ]; then
+            ok "state: owned ${APP_UID}:${APP_GID}"
+        elif [ "${FIX}" = "1" ]; then
+            chown -R "${APP_UID}:${APP_GID}" "${STATE}"
+            did "state: ${owner} -> ${APP_UID}:${APP_GID}"
+        else
+            bad "state: owned ${owner}, want ${APP_UID}:${APP_GID}  (--fix)"
+        fi
+        mode="$(stat -c '%a' "${STATE}")"
+        if [ "${mode}" = "700" ]; then
+            ok "state: mode 0700"
+        elif [ "${FIX}" = "1" ]; then
+            chmod 700 "${STATE}"
+            did "state: 0${mode} -> 0700"
+        else
+            bad "state: mode 0${mode}, want 0700  (--fix)"
+        fi
+        # Written by `login`, so on a fresh NAS its absence is expected.
+        if [ -f "${STATE}/google-token.json" ]; then
+            ok "sealed Google token present"
+        else
+            note "no Google token yet - run login next (README.md#setting-up)"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+
+printf '\n'
+if [ "${fail}" -gt 0 ]; then
+    printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"
+    [ "${FIX}" = "1" ] || printf 'Directory problems are repairable: re-run with --fix\n'
+    exit 1
+fi
+printf '\033[32mAll checks passed\033[0m (%d warning(s)).\n' "${warn}"
+exit 0

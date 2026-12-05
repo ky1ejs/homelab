@@ -59,7 +59,8 @@ jobs:
 
       - name: no third-party dependencies
         working-directory: monitoring
-        # This process holds an SMTP password. Same rule and same reasoning as
+        # This process holds the hub's readonly login and, during setup, your
+        # Beszel password. Same rule and same reasoning as
         # dashboard/: if this ever needs to fail, record why in DECISIONS.md.
         run: |
           if grep -q '^require' go.mod; then

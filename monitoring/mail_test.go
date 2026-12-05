@@ -14,7 +14,7 @@ import (
 )
 
 func testMail() mailConfig {
-	return mailConfig{Host: "127.0.0.1", Port: "587", From: "NAS <nas@example.com>", To: []string{"me@example.com"}}
+	return mailConfig{Host: "127.0.0.1", Port: "2525", From: "NAS <nas@example.com>", To: []string{"me@example.com"}}
 }
 
 func TestBuildMessage(t *testing.T) {
@@ -103,9 +103,9 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// A server that never offers STARTTLS must get nothing past EHLO: no AUTH, no
-// MAIL FROM, and above all not the report.
-func TestRefusesToSendWithoutTLS(t *testing.T) {
+// The mailer is spoken to as it expects: no STARTTLS and no AUTH, even when a
+// server offers both, and the message whole.
+func TestSendsPlainToTheMailer(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +122,7 @@ func TestRefusesToSendWithoutTLS(t *testing.T) {
 		var lines []string
 		r := bufio.NewReader(conn)
 		conn.Write([]byte("220 fake ESMTP\r\n"))
+		inData := false
 		for {
 			line, err := r.ReadString('\n')
 			if err != nil {
@@ -129,8 +130,16 @@ func TestRefusesToSendWithoutTLS(t *testing.T) {
 			}
 			lines = append(lines, strings.TrimSpace(line))
 			switch {
+			case inData:
+				if line == ".\r\n" {
+					inData = false
+					conn.Write([]byte("250 2.0.0 OK id=g-1\r\n"))
+				}
 			case strings.HasPrefix(line, "EHLO"):
-				conn.Write([]byte("250-fake\r\n250 AUTH PLAIN\r\n"))
+				conn.Write([]byte("250-fake\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n"))
+			case strings.HasPrefix(line, "DATA"):
+				inData = true
+				conn.Write([]byte("354 go on\r\n"))
 			case strings.HasPrefix(line, "QUIT"):
 				conn.Write([]byte("221 bye\r\n"))
 				seen <- lines
@@ -144,14 +153,80 @@ func TestRefusesToSendWithoutTLS(t *testing.T) {
 
 	c := testMail()
 	_, c.Port, _ = net.SplitHostPort(ln.Addr().String())
-	c.Username, c.Password = "u", "p"
-	err = sendMail(c, []byte("Subject: secret\r\n\r\nthe report\r\n"))
-	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
-		t.Fatalf("want a STARTTLS refusal, got %v", err)
+	if err := sendMail(c, []byte("Subject: weekly\r\n\r\nthe report\r\n")); err != nil {
+		t.Fatal(err)
 	}
-	for _, l := range <-seen {
-		if !strings.HasPrefix(l, "EHLO") && !strings.HasPrefix(l, "QUIT") {
-			t.Errorf("client sent %q to a server without TLS", l)
+	lines := <-seen
+	got := strings.Join(lines, "\n")
+	for _, l := range lines {
+		if strings.HasPrefix(l, "STARTTLS") || strings.HasPrefix(l, "AUTH") {
+			t.Errorf("client sent %q to the mailer", l)
+		}
+	}
+	for _, want := range []string{"MAIL FROM:<nas@example.com>", "RCPT TO:<me@example.com>", "the report"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+// A refusal from the mailer (here, "not sent") is a failed send.
+func TestMailerRefusalIsAFailedSend(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		r := bufio.NewReader(conn)
+		conn.Write([]byte("220 fake ESMTP\r\n"))
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch {
+			case strings.HasPrefix(line, "EHLO"):
+				conn.Write([]byte("250 fake\r\n"))
+			case strings.HasPrefix(line, "RCPT"):
+				conn.Write([]byte("550 5.7.1 not on this mailer's recipient list\r\n"))
+			default:
+				conn.Write([]byte("250 ok\r\n"))
+			}
+		}
+	}()
+	c := testMail()
+	_, c.Port, _ = net.SplitHostPort(ln.Addr().String())
+	err = sendMail(c, []byte("Subject: weekly\r\n\r\nthe report\r\n"))
+	if err == nil || !strings.Contains(err.Error(), "recipient list") {
+		t.Fatalf("want the mailer's refusal, got %v", err)
+	}
+}
+
+func TestPrivateAddr(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1:2525":    true,
+		"172.31.91.3:2525":  true,
+		"10.0.0.5:2525":     true,
+		"192.168.40.2:2525": true,
+		"[::1]:2525":        true,
+		"[fd00::1]:2525":    true,
+		"142.250.0.1:587":   false,
+		"8.8.8.8:25":        false,
+		"[2001:db8::1]:25":  false,
+	} {
+		a, err := net.ResolveTCPAddr("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := privateAddr(a); got != want {
+			t.Errorf("privateAddr(%s) = %v, want %v", addr, got, want)
 		}
 	}
 }

@@ -15,8 +15,10 @@ import (
 	"time"
 )
 
-// `daily-brief gmail-login`: the one-time Google consent that produces the
-// refresh token, run by hand with `docker compose run`.
+// `mailer login`: the one-time Google consent that produces the
+// refresh token, run by hand with `docker compose run --rm mailer login`.
+//
+// Moved from daily-brief/login.go with the rest of the Gmail client.
 //
 // Paste-back only. The redirect goes to a loopback address that nothing
 // listens on; the browser shows a page that cannot load, and its address
@@ -90,8 +92,8 @@ func (l *login) pasted(line string) (string, error) {
 //
 // Every refusal after the exchange revokes the grant: by then Google has
 // issued it, and a grant nobody holds is still a live way to send as that
-// mailbox. This is safe only because this stack has a Google Cloud project of
-// its own; see gmail.go.
+// mailbox. This is safe only because the mailer has a Google Cloud project of
+// its own; see google.go.
 func (l *login) finish(ctx context.Context, code string) error {
 	t, err := l.oauth.exchange(ctx, code, l.verifier, loginRedirect)
 	if err != nil {
@@ -108,22 +110,22 @@ func (l *login) finish(ctx context.Context, code string) error {
 		return refuse(fmt.Sprintf("could not check which account signed in (%v)", err))
 	}
 	if !verified || !strings.EqualFold(email, l.account) {
-		return refuse(fmt.Sprintf("signed in as %q, but GMAIL_ACCOUNT is %q", truncate(email, 80), l.account))
+		return refuse(fmt.Sprintf("signed in as %q, but MAILER_ACCOUNT is %q", truncate(email, 80), l.account))
 	}
 	granted := map[string]bool{}
 	for _, s := range strings.Fields(t.Scope) {
 		granted[s] = true
 	}
 	if !granted["https://www.googleapis.com/auth/gmail.send"] {
-		return refuse("consent did not include sending mail; run gmail-login again and leave the box ticked")
+		return refuse("consent did not include sending mail; run login again and leave the box ticked")
 	}
 	for s := range granted {
 		if !allowedScope(s) {
-			return refuse(fmt.Sprintf("Google granted %s, which this stack never asks for; remove the app at myaccount.google.com/connections and run gmail-login again", truncate(s, 80)))
+			return refuse(fmt.Sprintf("Google granted %s, which the mailer never asks for; remove the app at myaccount.google.com/connections and run login again", truncate(s, 80)))
 		}
 	}
 	if t.RefreshToken == "" {
-		return refuse("google returned no refresh token; remove the app at myaccount.google.com/connections and run gmail-login again")
+		return refuse("google returned no refresh token; remove the app at myaccount.google.com/connections and run login again")
 	}
 	if err := l.store.Save(t.RefreshToken, t.Scope); err != nil {
 		return refuse(fmt.Sprintf("could not save the token (%v)", err))
@@ -156,7 +158,7 @@ func firstNonEmpty(s ...string) string {
 
 func runLogin(account string, oauth *googleOAuth, store *tokenStore, stdin io.Reader, out io.Writer) error {
 	l := newLogin(oauth, store, account)
-	fmt.Fprintf(out, "Signing in %s to send the daily brief.\n\nOpen this in a browser:\n\n  %s\n\n", account, l.authURL())
+	fmt.Fprintf(out, "Signing in %s to send the homelab's email.\n\nOpen this in a browser:\n\n  %s\n\n", account, l.authURL())
 	fmt.Fprintf(out, "After consent the browser goes to %s and shows a page that cannot load.\n", loginRedirect)
 	fmt.Fprintln(out, "Paste that page's full address here:")
 

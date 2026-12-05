@@ -1,0 +1,3 @@
+# go build output (anchored: only the binary at this directory's top). See
+# vault-mcp/.gitignore for the 13 MB of history that taught this.
+/mailer

@@ -9,12 +9,10 @@ package main
 //
 // IDEMPOTENT, and that is the point: the same command is the first install and
 // the restore. Every step looks before it writes, and a second run against a
-// configured hub changes nothing and says so -- with one deliberate exception:
-// typing the hub's SMTP password re-applies the mail settings, because the hub
-// never returns the password to compare against, so typing one means "set it".
+// configured hub changes nothing and says so.
 //
 // EVERYTHING IS VALIDATED BEFORE THE FIRST WRITE. A run that would fail on a
-// blank SMTP_USERNAME must fail before it has claimed the hub or rotated the
+// malformed REPORT_TO must fail before it has claimed the hub or rotated the
 // reporter's password, not after -- otherwise the hub holds values .env never
 // received.
 //
@@ -26,14 +24,17 @@ package main
 //	system      the NAS, on the agent's unix socket
 //	key         read the hub's public key, for MON_HUB_KEY
 //	reporter    the readonly account the weekly report logs in as
-//	smtp        the hub's own mail settings, only when a password is given
+//	smtp        the hub's own mail settings: through the mailer
 //	notify      where your alert emails go: REPORT_TO
 //	alerts      alerts.json, exactly: thresholds not in the file are removed
 //	mac studio  the mac studio at MON_MAC_STUDIO_HOST, and its alerts; skipped
 //	            when that is blank
 //
-// Secrets arrive on stdin, one per line: your Beszel password, the hub's SMTP
-// app password (blank to leave mail settings alone), then a sign-in token.
+// Secrets arrive on stdin, one per line: your Beszel password, a line that is
+// ignored, then a sign-in token. The middle line was the hub's SMTP app
+// password until the hub's mail moved to the mailer (mailer/); it stays so
+// a bin/homelab and an image from either side of that change still agree on
+// which line is which.
 // Not flags and not environment variables, because both are visible to
 // anything that can list processes or inspect containers. Values for .env go
 // to stdout as KEY=VALUE lines for bin/homelab to write; everything else is a
@@ -151,12 +152,11 @@ const (
 )
 
 type setupConfig struct {
-	BeszelURL   string
-	System      string
-	Owner       string // your Beszel email: your Tailscale login
-	Password    string
-	HubSMTPPass string
-	Token       string // your account's sign-in token, used when Password is blank
+	BeszelURL string
+	System    string
+	Owner     string // your Beszel email: your Tailscale login
+	Password  string
+	Token     string // your account's sign-in token, used when Password is blank
 
 	ReporterEmail string
 	ReporterPass  string // the current one from .env, possibly blank
@@ -166,9 +166,12 @@ type setupConfig struct {
 	// setting, knows it is done.
 	LoginAlertsOff bool
 
-	SMTPHost, SMTPPort, SMTPUser string
-	From                         string
-	NotifyTo                     []string
+	// Where the hub sends its alert emails: the mailer, as the compose
+	// file sets them. From is REPORT_FROM, which the mailer requires to be its
+	// account.
+	SMTPHost, SMTPPort string
+	From               string
+	NotifyTo           []string
 
 	// The mac studio's LAN address; blank leaves it out of the hub.
 	MacStudioHost string
@@ -181,9 +184,8 @@ func loadSetupConfig(stdin io.Reader) (setupConfig, error) {
 		Owner:         env("SETUP_OWNER_EMAIL", ""),
 		ReporterEmail: env("REPORT_BESZEL_EMAIL", defaultReporterEmail),
 		ReporterPass:  env("REPORT_BESZEL_PASSWORD", ""),
-		SMTPHost:      env("SMTP_HOST", ""),
-		SMTPPort:      env("SMTP_PORT", "587"),
-		SMTPUser:      env("SMTP_USERNAME", ""),
+		SMTPHost:      env("SMTP_HOST", "mailer"),
+		SMTPPort:      env("SMTP_PORT", "2525"),
 		From:          env("REPORT_FROM", ""),
 		MacStudioHost: env("MON_MAC_STUDIO_HOST", ""),
 
@@ -200,7 +202,7 @@ func loadSetupConfig(stdin io.Reader) (setupConfig, error) {
 		return strings.TrimRight(s, "\r\n")
 	}
 	c.Password = line()
-	c.HubSMTPPass = line()
+	_ = line() // was the hub's SMTP password; see the comment at the top
 	c.Token = line()
 
 	if c.Owner == "" {
@@ -234,16 +236,13 @@ func (c setupConfig) validate() error {
 	if c.MacStudioHost != "" && net.ParseIP(c.MacStudioHost) == nil && !hostnameShape.MatchString(c.MacStudioHost) {
 		return fmt.Errorf("MON_MAC_STUDIO_HOST %q is not an IP address or a host name", c.MacStudioHost)
 	}
-	if c.HubSMTPPass != "" {
-		if c.Password == "" {
-			return errNeedsPassword("setting the hub's mail")
-		}
-		if c.SMTPHost == "" || c.SMTPUser == "" || c.From == "" {
-			return errors.New("an SMTP password was given, so SMTP_HOST, SMTP_USERNAME and REPORT_FROM must be set in .env")
-		}
-		if _, err := strconv.Atoi(c.SMTPPort); err != nil {
-			return fmt.Errorf("SMTP_PORT %q is not a number", c.SMTPPort)
-		}
+	if c.SMTPHost == "" || !hostnameShape.MatchString(c.SMTPHost) {
+		return fmt.Errorf("SMTP_HOST %q is not a host name", c.SMTPHost)
+	}
+	if _, err := strconv.Atoi(c.SMTPPort); err != nil {
+		return fmt.Errorf("SMTP_PORT %q is not a number", c.SMTPPort)
+	}
+	if c.From != "" {
 		if _, err := mail.ParseAddress(c.From); err != nil {
 			return fmt.Errorf("REPORT_FROM %q is not an email address", c.From)
 		}
@@ -446,7 +445,7 @@ func runSetup(ctx context.Context, c setupConfig, out io.Writer) error {
 
 	// smtp ----------------------------------------------------------------
 	if su.Token == "" {
-		log.Printf("smtp: not checked - this run signed in by your Tailscale login, and the mail settings need your password (homelab setup monitoring --password)")
+		log.Printf("smtp: not checked - this run signed in by your Tailscale login, and the mail settings need your password. A hub set up before the mailer keeps sending through Gmail until you run: homelab setup monitoring --password")
 	} else if err := ensureSMTP(ctx, b, su.Token, c); err != nil {
 		return err
 	}
@@ -708,44 +707,64 @@ func reporterWorks(ctx context.Context, b *beszel, c setupConfig) (bool, error) 
 	return true, nil
 }
 
-// ensureSMTP applies the hub's mail settings when a password was typed. When
-// none was, it leaves them alone but says loudly if mail is OFF: on a restore
-// the hub's SMTP password is gone with its database, and alerts from a hub with
-// no mail go nowhere, silently.
+// ensureSMTP points the hub's alert emails at the mailer, which holds the
+// Gmail grant: plain SMTP to SMTP_HOST:SMTP_PORT with no username, password
+// or TLS (mailer/README.md#trust-boundary), from REPORT_FROM.
+//
+// The username and password are written as empty strings, not left out:
+// the hub merges a settings PATCH over what it holds, so leaving them out would
+// keep the App Password a hub set up before the mailer still holds, and the hub
+// tries AUTH whenever either is set, which the mailer refuses. The hub never
+// returns the password, so a hub that already matches in everything it does
+// return is left alone.
 func ensureSMTP(ctx context.Context, b *beszel, suToken string, c setupConfig) error {
-	if c.HubSMTPPass == "" {
-		var cur struct {
-			SMTP struct {
-				Enabled bool `json:"enabled"`
-			} `json:"smtp"`
-		}
-		if err := b.call(ctx, http.MethodGet, "/api/settings", suToken, nil, &cur); err != nil {
-			return fmt.Errorf("smtp: reading settings: %w", err)
-		}
-		if cur.SMTP.Enabled {
-			log.Printf("smtp: no hub password given, mail settings left as they are (enabled)")
-		} else {
-			log.Printf("smtp: WARNING - the hub's mail is OFF, so alert emails will not send. Run setup again and give the hub's SMTP app password")
-		}
+	if c.From == "" {
+		log.Printf("smtp: WARNING - REPORT_FROM is blank, so the hub's mail settings were left as they are. Set it to the mailer's account (MAILER_ACCOUNT) and run setup again")
 		return nil
 	}
 	port, _ := strconv.Atoi(c.SMTPPort)  // validated in validate()
 	from, _ := mail.ParseAddress(c.From) // likewise
-	// PocketBase: tls=true is implicit TLS (465); false negotiates STARTTLS.
+	var cur struct {
+		SMTP struct {
+			Enabled  bool   `json:"enabled"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			Username string `json:"username"`
+			TLS      bool   `json:"tls"`
+		} `json:"smtp"`
+		Meta struct {
+			SenderAddress string `json:"senderAddress"`
+			SenderName    string `json:"senderName"`
+		} `json:"meta"`
+	}
+	if err := b.call(ctx, http.MethodGet, "/api/settings", suToken, nil, &cur); err != nil {
+		return fmt.Errorf("smtp: reading settings: %w", err)
+	}
+	if cur.SMTP.Enabled && cur.SMTP.Host == c.SMTPHost && cur.SMTP.Port == port &&
+		cur.SMTP.Username == "" && !cur.SMTP.TLS &&
+		cur.Meta.SenderAddress == from.Address && cur.Meta.SenderName == hubSenderName {
+		log.Printf("smtp: hub mail already goes through the mailer at %s:%d", c.SMTPHost, port)
+		return nil
+	}
 	body := map[string]any{
 		"smtp": map[string]any{
 			"enabled": true, "host": c.SMTPHost, "port": port,
-			"username": c.SMTPUser, "password": c.HubSMTPPass,
-			"tls": port == 465, "authMethod": "PLAIN",
+			"username": "", "password": "",
+			// PocketBase: tls=true is implicit TLS. false negotiates STARTTLS
+			// only if the server offers it, which the mailer does not.
+			"tls": false, "authMethod": "PLAIN",
 		},
-		"meta": map[string]any{"senderAddress": from.Address, "senderName": "homelab monitoring"},
+		"meta": map[string]any{"senderAddress": from.Address, "senderName": hubSenderName},
 	}
 	if err := b.call(ctx, http.MethodPatch, "/api/settings", suToken, body, nil); err != nil {
 		return fmt.Errorf("smtp: %w", err)
 	}
-	log.Printf("smtp: hub mail set to %s:%d as %s (password applied)", c.SMTPHost, port, c.SMTPUser)
+	log.Printf("smtp: hub mail set to go through the mailer at %s:%d", c.SMTPHost, port)
 	return nil
 }
+
+// hubSenderName is the name alert emails come from.
+const hubSenderName = "homelab monitoring"
 
 type userSettingsRecord struct {
 	ID       string         `json:"id"`

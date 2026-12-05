@@ -26,7 +26,8 @@ type fakeSetupHub struct {
 	alerts   map[string]map[string]alertSpec // by system id, then name
 	settings map[string]any                  // user_settings.settings, one owner
 	settID   string
-	smtp     map[string]any
+	smtp     map[string]any // the hub's mail settings, password included
+	meta     map[string]any
 	key      string
 	writes   []string // method + path of every write, for "changed nothing" checks
 	nextID   int
@@ -46,6 +47,7 @@ func newFakeSetupHub() *fakeSetupHub {
 		systems: map[string]map[string]any{},
 		alerts:  map[string]map[string]alertSpec{},
 		smtp:    map[string]any{"enabled": false},
+		meta:    map[string]any{},
 		authAlert: map[string]any{"enabled": true,
 			"emailTemplate": map[string]any{"subject": "Login from a new location"}},
 		key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w",
@@ -186,10 +188,17 @@ func (h *fakeSetupHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u.Password, u.Role = str("password"), str("role")
 		reply(map[string]string{"id": u.ID})
 	case path == "/api/settings" && r.Method == http.MethodGet:
-		reply(map[string]any{"smtp": h.smtp})
+		reply(map[string]any{"smtp": h.shownSMTP(), "meta": h.meta})
 	case path == "/api/settings" && r.Method == http.MethodPatch:
-		h.smtp, _ = body["smtp"].(map[string]any)
-		reply(map[string]any{"smtp": h.smtp})
+		// Merged over what is held, as the real hub does: a key left out
+		// keeps its old value.
+		for k, v := range asMap(body["smtp"]) {
+			h.smtp[k] = v
+		}
+		for k, v := range asMap(body["meta"]) {
+			h.meta[k] = v
+		}
+		reply(map[string]any{"smtp": h.shownSMTP(), "meta": h.meta})
 	case path == "/api/collections/user_settings/records" && r.Method == http.MethodGet:
 		if h.settID == "" {
 			reply(map[string]any{"items": []any{}})
@@ -232,11 +241,36 @@ func (h *fakeSetupHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// shownSMTP is the mail settings as the hub returns them: never the password.
+func (h *fakeSetupHub) shownSMTP() map[string]any {
+	out := map[string]any{}
+	for k, v := range h.smtp {
+		if k != "password" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func asMap(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
+// throughMailer reports whether the hub's mail goes to the mailer with no
+// credential of any kind.
+func (h *fakeSetupHub) throughMailer() bool {
+	return h.smtp["enabled"] == true && h.smtp["host"] == "mailer" &&
+		fmt.Sprint(h.smtp["port"]) == "2525" && h.smtp["tls"] == false &&
+		h.smtp["username"] == "" && h.smtp["password"] == "" &&
+		h.meta["senderAddress"] == "nas@example.com"
+}
+
 func testSetupConfig(url string) setupConfig {
 	return setupConfig{
 		BeszelURL: url, System: "kyles-nas", Owner: "owner@example.com", Password: "pw",
 		ReporterEmail: defaultReporterEmail,
-		SMTPHost:      "smtp.example.com", SMTPPort: "587", SMTPUser: "nas@example.com",
+		SMTPHost:      "mailer", SMTPPort: "2525",
 		From: "nas@example.com", NotifyTo: []string{"ops@example.com"},
 	}
 }
@@ -261,11 +295,10 @@ func runFake(t *testing.T, h *fakeSetupHub, c setupConfig) (map[string]string, s
 }
 
 // The first run builds everything; the second, with the values the first
-// handed back and no SMTP password, must not write anything at all.
+// handed back, must not write anything at all.
 func TestSetupFreshThenNothingChanges(t *testing.T) {
 	h := newFakeSetupHub()
 	c := testSetupConfig("")
-	c.HubSMTPPass = "app-password"
 	kv, _, err := runFake(t, h, c)
 	if err != nil {
 		t.Fatal(err)
@@ -276,12 +309,11 @@ func TestSetupFreshThenNothingChanges(t *testing.T) {
 	if got := mustJSON(h.settings["emails"]); got != `["ops@example.com"]` {
 		t.Errorf("alert emails = %s, want REPORT_TO - the create hook's owner address survived", got)
 	}
-	if len(h.alertsOf("kyles-nas")) != 8 || h.smtp["enabled"] != true {
-		t.Errorf("alerts %d, smtp %v", len(h.alertsOf("kyles-nas")), h.smtp)
+	if len(h.alertsOf("kyles-nas")) != 8 || !h.throughMailer() {
+		t.Errorf("alerts %d, smtp %v, meta %v", len(h.alertsOf("kyles-nas")), h.smtp, h.meta)
 	}
 
 	h.writes = nil
-	c.HubSMTPPass = ""
 	c.ReporterPass = kv["REPORT_BESZEL_PASSWORD"]
 	kv2, logs, err := runFake(t, h, c)
 	if err != nil {
@@ -293,8 +325,8 @@ func TestSetupFreshThenNothingChanges(t *testing.T) {
 	if _, rotated := kv2["REPORT_BESZEL_PASSWORD"]; rotated {
 		t.Error("second run rotated the reporter's password")
 	}
-	if strings.Contains(logs, "WARNING") {
-		t.Errorf("warned with mail enabled:\n%s", logs)
+	if strings.Contains(logs, "WARNING") || !strings.Contains(logs, "smtp: hub mail already goes through the mailer") {
+		t.Errorf("second run's mail line:\n%s", logs)
 	}
 }
 
@@ -323,10 +355,14 @@ func TestSetupRefusesOwnerAsReporter(t *testing.T) {
 // failing run leaves the hub as it found it.
 func TestSetupValidatesBeforeWriting(t *testing.T) {
 	c := testSetupConfig("")
-	c.HubSMTPPass = "app-password"
-	c.SMTPUser = ""
+	c.SMTPPort = "submission"
 	if err := c.validate(); err == nil {
-		t.Fatal("SMTP password with no SMTP_USERNAME accepted")
+		t.Fatal("non-numeric SMTP_PORT accepted")
+	}
+	c = testSetupConfig("")
+	c.From = "not an address"
+	if err := c.validate(); err == nil {
+		t.Fatal("bad REPORT_FROM accepted")
 	}
 	c = testSetupConfig("")
 	c.NotifyTo = []string{"not an address"}
@@ -392,14 +428,36 @@ func TestSetupRejectsAMalformedKey(t *testing.T) {
 	}
 }
 
-func TestSetupWarnsWhenHubMailIsOff(t *testing.T) {
+// A hub set up before the mailer sends through Gmail with an App Password.
+// Setup moves it to the mailer and clears the username and the password, which
+// the hub would otherwise keep, try to AUTH with, and be refused.
+func TestSetupMovesAnAppPasswordHubToTheMailer(t *testing.T) {
 	h := newFakeSetupHub()
-	_, logs, err := runFake(t, h, testSetupConfig("")) // no SMTP password, mail off
+	h.smtp = map[string]any{"enabled": true, "host": "smtp.gmail.com", "port": 587,
+		"username": "nas@example.com", "password": "app-password", "tls": false, "authMethod": "PLAIN"}
+	h.meta = map[string]any{"senderAddress": "nas@example.com", "senderName": hubSenderName}
+	_, logs, err := runFake(t, h, testSetupConfig(""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs, "WARNING - the hub's mail is OFF") {
-		t.Fatalf("no warning:\n%s", logs)
+	if !h.throughMailer() {
+		t.Fatalf("smtp %v, meta %v", h.smtp, h.meta)
+	}
+	if !strings.Contains(logs, "smtp: hub mail set to go through the mailer at mailer:2525") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+}
+
+func TestSetupLeavesHubMailAloneWithoutAFrom(t *testing.T) {
+	h := newFakeSetupHub()
+	c := testSetupConfig("")
+	c.From = ""
+	_, logs, err := runFake(t, h, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.smtp["enabled"] != false || !strings.Contains(logs, "WARNING - REPORT_FROM is blank") {
+		t.Fatalf("smtp %v, logs:\n%s", h.smtp, logs)
 	}
 }
 
@@ -493,13 +551,12 @@ func configuredHub(t *testing.T) (*fakeSetupHub, setupConfig) {
 	t.Helper()
 	h := newFakeSetupHub()
 	c := testSetupConfig("")
-	c.HubSMTPPass = "app-password"
 	kv, _, err := runFake(t, h, c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.writes = nil
-	c.HubSMTPPass, c.Password = "", ""
+	c.Password = ""
 	c.ReporterPass = kv["REPORT_BESZEL_PASSWORD"]
 	c.LoginAlertsOff = kv["MON_HUB_LOGIN_ALERTS"] == "off"
 	for _, u := range h.users {
@@ -583,11 +640,6 @@ func TestSetupByTokenNeedsAPasswordForTheSuperusersSteps(t *testing.T) {
 				}
 			}
 		})
-	}
-	c := testSetupConfig("")
-	c.Password, c.Token, c.HubSMTPPass = "", "u:x", "app-password"
-	if err := c.validate(); !errors.As(err, new(needsPassword)) {
-		t.Fatalf("SMTP password with no Beszel password: want needsPassword, got %v", err)
 	}
 }
 

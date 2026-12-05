@@ -4,8 +4,10 @@
 //	daily-brief validate FILE DATE   check an issue; exit 1 with the problems
 //	daily-brief podcast              one tick of the upload job (brief-podcast)
 //	daily-brief publish              one tick of the email job (brief-publisher)
-//	daily-brief gmail-login          the one-time Google consent
 //	daily-brief version
+//
+// The email goes through the homelab's mailer (mailer/), which holds
+// the only Gmail credential; this stack holds none (mailer.go).
 //
 // Standard library only, like every stack here that holds a credential: the
 // CI job fails the build if go.mod gains a require.
@@ -37,13 +39,12 @@ var version = "dev"
 type config struct {
 	issuesDir, stateDir, podcastDays string
 
-	account, from, to      string
-	clientID, clientSecret string
-	tokenKey               []byte
-	podcasts               bool
-	podcastWait            time.Duration
-	lookbackDays           int
-	hcPingURL              string
+	from, to     string
+	mailerAddr   string
+	podcasts     bool
+	podcastWait  time.Duration
+	lookbackDays int
+	hcPingURL    string
 }
 
 func env(k, def string) string {
@@ -71,19 +72,14 @@ func loadConfig(getenv func(string, string) string) (*config, error) {
 		}
 		return strings.ToLower(a.Address)
 	}
-	c.account = addr("GMAIL_ACCOUNT")
-	c.from = c.account
+	// The mailer's MAILER_ACCOUNT: it refuses any other From.
+	c.from = addr("BRIEF_FROM")
 	c.to = addr("BRIEF_TO")
-	c.clientID = getenv("GMAIL_CLIENT_ID", "")
-	c.clientSecret = getenv("GMAIL_CLIENT_SECRET", "")
-	if c.clientID == "" || c.clientSecret == "" {
-		errs = append(errs, errors.New("GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET are required"))
-	}
-	key, err := parseKey(getenv("BRIEF_TOKEN_KEY", ""))
+	ma, err := mailerAddr(getenv("MAILER_ADDR", "mailer:2525"))
 	if err != nil {
 		errs = append(errs, err)
 	}
-	c.tokenKey = key
+	c.mailerAddr = ma
 
 	// The publisher never talks to Spotify. A show id only says that the
 	// email should wait for the podcast job.
@@ -109,7 +105,7 @@ func loadConfig(getenv func(string, string) string) (*config, error) {
 	return c, nil
 }
 
-// loadPodConfig reads the podcast job's environment. It holds no Gmail
+// loadPodConfig reads the podcast job's environment. It holds no mail
 // setting, and the podcast container is given none.
 func loadPodConfig(getenv func(string, string) string) (*podConfig, error) {
 	c := &podConfig{
@@ -165,8 +161,6 @@ func main() {
 		err = cmdPodcast(ctx)
 	case "publish":
 		err = cmdPublish(ctx)
-	case "gmail-login":
-		err = cmdLogin()
 	case "version":
 		fmt.Println(version)
 	default:
@@ -180,7 +174,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | podcast | publish | gmail-login | version")
+	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | podcast | publish | version")
 }
 
 // cmdValidate prints the problems one per line on failure, which is what
@@ -209,11 +203,10 @@ func cmdPublish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	hc := newHTTPClient()
 	p := &publisher{
 		cfg:    cfg,
-		mailer: &gmailMailer{oauth: newGoogleOAuth(cfg.clientID, cfg.clientSecret, hc), store: tokenStoreFor(cfg)},
-		http:   hc,
+		mailer: newSMTPMailer(cfg.mailerAddr, cfg.from, cfg.to),
+		http:   newHTTPClient(),
 		now:    time.Now,
 		log:    log.New(os.Stderr, "", 0),
 	}
@@ -235,16 +228,4 @@ func cmdPodcast(ctx context.Context) error {
 		log:     log.New(os.Stderr, "", 0),
 	}
 	return p.Tick(ctx)
-}
-
-func cmdLogin() error {
-	cfg, err := loadConfig(env)
-	if err != nil {
-		return err
-	}
-	return runLogin(cfg.account, newGoogleOAuth(cfg.clientID, cfg.clientSecret, newHTTPClient()), tokenStoreFor(cfg), os.Stdin, os.Stdout)
-}
-
-func tokenStoreFor(cfg *config) *tokenStore {
-	return &tokenStore{path: cfg.stateDir + "/google-token.json", key: cfg.tokenKey, account: cfg.account}
 }

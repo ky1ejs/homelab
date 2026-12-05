@@ -9,15 +9,17 @@
 #   brief-voice      reads each issue aloud with Kokoro. No network at all.
 #   brief-podcast    uploads the episode with Spotify's CLI. Holds the
 #                    Spotify login and nothing else.
-#   brief-publisher  sends the email. Holds the Gmail grant, and reads the
-#                    issue and the podcast job's progress only through its
-#                    own validator.
+#   brief-publisher  sends the email through the homelab's mailer. Holds
+#                    no mail credential, and reads the issue and the podcast
+#                    job's progress only through its own validator.
 #
 # Nothing is published to the host and nothing listens: every container only
 # makes outbound calls, on a schedule. No Funnel, no ports.
 #
-# ORDER MATTERS. `./scripts/preflight.sh --fix` first, then the one-time
-# sign-ins in README.md#setting-up, then `up -d`.
+# ORDER MATTERS. mailer/ is up first: it creates the homelab-mail-brief
+# network the publisher attaches to, and `up -d` here fails with "network ...
+# not found" until it does. Then `./scripts/preflight.sh --fix`, the Spotify
+# sign-in in README.md#setting-up, and `up -d`.
 
 services:
   brief-agent:
@@ -26,8 +28,8 @@ services:
     hostname: nas-brief-agent
     user: "${APP_UID:-1002}:${APP_GID:-100}"
     command: ["/usr/local/lib/daily-brief/cron.sh", "agent"]
-    # Named one by one, not env_file: .env also holds the Gmail client and the
-    # key that opens its token, and this is the container that reads the web.
+    # Named one by one, not env_file: .env also holds the other containers'
+    # settings, and this is the container that reads the web.
     environment:
       TZ: ${BRIEF_TZ:-Europe/London}
       BRIEF_SCHEDULE: ${BRIEF_SCHEDULE:-30 5 * * *}
@@ -107,7 +109,7 @@ services:
     # Spotify's CLI is a third-party binary with network access, checked by
     # sha256 but not read line by line. A child process can read its
     # parent's environment from /proc, so this container is given nothing
-    # but the Spotify login: no Gmail variable reaches it.
+    # but the Spotify login: no other container's variable reaches it.
     environment:
       TZ: ${BRIEF_TZ:-Europe/London}
       SPOTIFY_SHOW_ID: ${SPOTIFY_SHOW_ID:-}
@@ -146,11 +148,11 @@ services:
     command: ["/usr/local/lib/daily-brief/cron.sh", "publisher"]
     environment:
       TZ: ${BRIEF_TZ:-Europe/London}
-      GMAIL_ACCOUNT: ${GMAIL_ACCOUNT:-}
+      # From must be the mailer's MAILER_ACCOUNT, and BRIEF_TO must be on its
+      # MAILER_ALLOW_TO, or the mailer refuses the email.
+      BRIEF_FROM: ${BRIEF_FROM:-}
       BRIEF_TO: ${BRIEF_TO:-}
-      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
-      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
-      BRIEF_TOKEN_KEY: ${BRIEF_TOKEN_KEY:-}
+      MAILER_ADDR: ${MAILER_ADDR:-mailer:2525}
       # Only says that the email waits for the podcast. The publisher never
       # talks to Spotify.
       SPOTIFY_SHOW_ID: ${SPOTIFY_SHOW_ID:-}
@@ -166,11 +168,24 @@ services:
       # The podcast job's progress, and none of the rest of /podcast: not
       # the Spotify login.
       - ${PODCAST_HOST_PATH:?set PODCAST_HOST_PATH in .env}/days:/podcast/days:ro
-      # The sealed Gmail token and each day's email.
+      # Each day's email and what became of it.
       - ${STATE_HOST_PATH:?set STATE_HOST_PATH in .env}:/state
       # DELIBERATELY ABSENT: the audio volume. Only the podcast job reads it.
+    networks:
+      # Out to Healthchecks.io.
+      default: {}
+      # To the mailer, and nothing else: the mailer is the only other
+      # container on it, and it has no route out.
+      mail: {}
     restart: unless-stopped
     mem_limit: ${PUBLISHER_MEM_LIMIT:-256m}
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+networks:
+  default: {}
+  # Created by mailer/docker-compose.yml, which is deployed first.
+  mail:
+    name: homelab-mail-brief
+    external: true

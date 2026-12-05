@@ -20,7 +20,7 @@ FROM ${GO_IMAGE} AS build
 WORKDIR /src
 
 # Standard library only, so there is no go.sum and nothing to download. CI
-# fails if go.mod gains a require: this binary holds the Gmail grant.
+# fails if go.mod gains a require: this binary decides what is emailed.
 COPY go.mod ./
 COPY *.go ./
 COPY testdata/ ./testdata/

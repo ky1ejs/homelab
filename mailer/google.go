@@ -19,21 +19,24 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Gmail, from the client side only, and only to send.
 //
-// The same shape as gmail-mcp's google.go and store.go, cut down to what one
-// daily send needs, and deliberately not shared with it: the two stacks keep
-// separate Google Cloud projects, OAuth clients and grants, so revoking one
-// cannot cut the other off. Two clients in one project share the user's grant
-// for that project, and revoking either one's token is reported to revoke
-// both (DECISIONS.md, "A daily brief by email and podcast").
+// Moved here from daily-brief/gmail.go on 2026-12-05, when the mailer became
+// the one holder of a Gmail send grant (DECISIONS.md, "One mailer for
+// every sender"). It is still deliberately not shared with gmail-mcp: the two
+// keep separate Google Cloud projects, OAuth clients and grants. Google's
+// incremental authorization works per project, so a mailer client in
+// gmail-mcp's project could be handed gmail-mcp's read and compose scopes
+// (which `login` would refuse), and revoking either one's token is reported
+// to revoke both.
 
-// The scopes gmail-login asks for, and the only ones. gmail.send can send mail
-// and nothing else: it cannot read, search, draft, label or delete, so the
-// token in /state is worth one thing to whoever takes it, and the publisher
-// never sees the mailbox.
+// The scopes `login` asks for, and the only ones. gmail.send can send mail and
+// nothing else: it cannot read, search, draft, label or delete, so the token
+// in /state is worth one thing to whoever takes it, and the mailer never sees
+// the mailbox.
 var googleScopes = []string{
 	"openid",
 	"email",
@@ -48,7 +51,11 @@ const (
 	gmailSendURL      = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 )
 
-var errGoogleRevoked = errors.New("Google no longer accepts the stored token (revoked, expired or password changed): run `daily-brief gmail-login` again")
+var errGoogleRevoked = errors.New("Google no longer accepts the stored token (revoked, expired or password changed): run `docker compose run --rm mailer login` in mailer/ again")
+
+// errUnauthorized is Gmail refusing the access token itself. The message was
+// not sent, and a fresh access token may succeed where a cached one did not.
+var errUnauthorized = errors.New("gmail send: status 401, the access token was refused")
 
 type googleToken struct {
 	AccessToken  string `json:"access_token"`
@@ -156,15 +163,18 @@ func (g *googleOAuth) revoke(ctx context.Context, token string) error {
 	return nil
 }
 
-// send posts one RFC 5322 message to messages.send and returns its id.
+// send posts one RFC 5322 message to messages.send and returns its id. Gmail
+// takes the recipients from the message's To, Cc and Bcc headers, not from
+// anything else in the request, which is why message.go rewrites those
+// headers from the SMTP envelope before a message gets here.
 func (g *googleOAuth) send(ctx context.Context, accessToken string, raw []byte) (string, error) {
 	body, err := json.Marshal(map[string]string{"raw": base64.URLEncoding.EncodeToString(raw)})
 	if err != nil {
-		return "", err
+		return "", notSent(err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.sendURL, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", notSent(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -183,9 +193,19 @@ func (g *googleOAuth) send(ctx context.Context, accessToken string, raw []byte) 
 		} `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&r)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", notSent(errUnauthorized)
+	}
+	if resp.StatusCode >= 500 {
+		// A 500 or 503 can come from a front end after the backend sent the
+		// message, or from a backend that failed after sending it. Google's
+		// advice to retry them is general, not a promise that nothing went,
+		// and the daily brief must never go out twice. So a 5xx is an
+		// unknown outcome: the mailer closes without a reply.
+		return "", fmt.Errorf("gmail send: status %d %s, so it may have been sent", resp.StatusCode, truncate(r.Error.Message, 200))
+	}
 	if resp.StatusCode != http.StatusOK {
-		// Gmail answered and refused it. Google asks clients to retry its
-		// 5xx answers too, which it would not if the message had gone.
+		// A 4xx (400, 403, 429): Gmail looked at the request and refused it.
 		return "", notSent(fmt.Errorf("gmail send: status %d %s", resp.StatusCode, truncate(r.Error.Message, 200)))
 	}
 	if r.ID == "" {
@@ -196,7 +216,8 @@ func (g *googleOAuth) send(ctx context.Context, accessToken string, raw []byte) 
 
 // notSentError marks a failure that came before Gmail could have accepted the
 // message, so sending again cannot deliver it twice. Every other send error
-// leaves the outcome unknown, and publish does not repeat an unknown send.
+// leaves the outcome unknown, and the mailer then closes the SMTP connection
+// without a reply rather than tell the caller anything it cannot know.
 type notSentError struct{ err error }
 
 func (e *notSentError) Error() string { return e.err.Error() }
@@ -217,48 +238,22 @@ func beforeRequest(err error) bool {
 	return errors.As(err, &dns) || (errors.As(err, &op) && op.Op == "dial")
 }
 
-// Mailer sends one message. An interface so publish's tests need no Google.
-type Mailer interface {
-	Send(ctx context.Context, raw []byte) (messageID string, err error)
-}
-
-// gmailMailer refreshes on every send. That is one or two token requests a
-// day, so nothing is cached in memory or on disk beyond the refresh token.
-type gmailMailer struct {
-	oauth *googleOAuth
-	store *tokenStore
-}
-
-func (m *gmailMailer) Send(ctx context.Context, raw []byte) (string, error) {
-	refresh, err := m.store.Load()
-	if err != nil {
-		return "", notSent(err)
-	}
-	// Nothing has been sent while the access token is being fetched.
-	t, err := m.oauth.refresh(ctx, refresh)
-	if err != nil {
-		return "", notSent(err)
-	}
-	return m.oauth.send(ctx, t.AccessToken, raw)
-}
-
 // The sealed refresh token, as gmail-mcp keeps its own.
 //
-// It is sealed with AES-256-GCM under BRIEF_TOKEN_KEY, which lives in .env in
+// It is sealed with AES-256-GCM under MAILER_TOKEN_KEY, which lives in .env in
 // the checkout, while the file lives in /state. What the sealing buys is
 // narrow: a stray copy of the state directory, such as a backup, is not a
 // credential. It does not protect the file from code running in this
-// container, which can read the key from /proc; that is why the only
-// third-party binary in the image, save-to-spotify, runs in brief-podcast and
-// never here. Against someone who owns the NAS it is nothing, and is not
-// claimed to be.
+// container, which can read the key from /proc; that is why the image holds
+// this binary and nothing else. Against someone who owns the NAS it is
+// nothing, and is not claimed to be.
 //
 // The account is bound in as additional authenticated data, so a token sealed
 // for one mailbox cannot be presented as another's by editing the JSON.
 
 var (
-	errNoToken      = errors.New("no Google token yet: run `daily-brief gmail-login` once")
-	errTokenAccount = errors.New("the stored Google token belongs to a different account than GMAIL_ACCOUNT")
+	errNoToken      = errors.New("not signed in to Google yet: run `docker compose run --rm mailer login` in mailer/")
+	errTokenAccount = errors.New("the stored Google token belongs to a different account than MAILER_ACCOUNT")
 )
 
 type tokenFile struct {
@@ -278,7 +273,7 @@ type tokenStore struct {
 func parseKey(raw string) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, errors.New("BRIEF_TOKEN_KEY is empty")
+		return nil, errors.New("MAILER_TOKEN_KEY is empty")
 	}
 	var key []byte
 	var err error
@@ -288,13 +283,16 @@ func parseKey(raw string) ([]byte, error) {
 		key, err = base64.StdEncoding.DecodeString(raw)
 	}
 	if err != nil || len(key) != 32 {
-		return nil, errors.New("BRIEF_TOKEN_KEY must be 32 bytes, as base64 or hex (openssl rand -base64 32)")
+		return nil, errors.New("MAILER_TOKEN_KEY must be 32 bytes, as base64 or hex (openssl rand -base64 32)")
 	}
 	return key, nil
 }
 
+// aad is a format identifier sealed into every token file, not the service's
+// name: changing it makes every stored token unreadable and needs a new
+// login. Leave it alone if the service is renamed again.
 func (s *tokenStore) aad() []byte {
-	return []byte("daily-brief/google-refresh-token/v1/" + strings.ToLower(s.account))
+	return []byte("mailer/google-refresh-token/v1/" + strings.ToLower(s.account))
 }
 
 func (s *tokenStore) gcm() (cipher.AEAD, error) {
@@ -306,7 +304,9 @@ func (s *tokenStore) gcm() (cipher.AEAD, error) {
 }
 
 // Save writes temp-then-rename, mode 0600: a crash mid-write leaves the old
-// token, never half of a new one.
+// token, never half of a new one. `serve` reads the file again whenever it
+// needs a new access token, so a login while it runs takes effect without a
+// restart.
 func (s *tokenStore) Save(refreshToken, scope string) error {
 	aead, err := s.gcm()
 	if err != nil {
@@ -361,13 +361,12 @@ func (s *tokenStore) Load() (string, error) {
 	}
 	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], s.aad())
 	if err != nil {
-		return "", errors.New("cannot decrypt the Google token: wrong BRIEF_TOKEN_KEY, or the file was altered")
+		return "", errors.New("cannot decrypt the Google token: wrong MAILER_TOKEN_KEY, or the file was altered")
 	}
 	return string(plain), nil
 }
 
-// writeFileAtomic is the repo's temp-then-rename rule, for the token and for
-// every state file.
+// writeFileAtomic is the repo's temp-then-rename rule.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -394,4 +393,12 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// truncate shortens text from Google or a client for an error message.
+func truncate(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "..."
 }

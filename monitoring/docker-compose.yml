@@ -26,11 +26,14 @@
 # write are refused at the proxy -- not merely unused by the agent. The
 # reasoning is in obsidian-vault/DECISIONS.md#monitoring-beszel-behind-a-socket-proxy.
 #
+# NO MAIL CREDENTIAL. The hub's alerts and the weekly report are both sent
+# through the homelab's mailer (mailer/), which holds the only Gmail
+# credential. Both containers join its `homelab-mail-monitoring` network for
+# that, so mailer/ must be up before this stack starts.
+#
 # NO env_file. Each service gets the variables it needs and no others, so the
-# SMTP password is not in the hub's environment and the agent key is not in the
-# reporter's. (The hub does hold an SMTP password for alert emails, typed into
-# its settings page -- `homelab setup monitoring` gives it its own, separately
-# revocable.)
+# reporter's Beszel password is not in the hub's environment and the agent key
+# is not in the reporter's.
 # The other stacks pass all of .env to every service; this one has four
 # services from three different authors, which is where that stops being fine.
 
@@ -86,6 +89,14 @@ services:
       # only intended client. Publishing on 0.0.0.0 would hand the hub's admin
       # login to the LAN without a password.
       - "127.0.0.1:${MON_PORT:-8091}:8090"
+    networks:
+      # Its own network, for the published port above, the reporter and its
+      # pulls from the mac studio. TRUSTED_PROXY_IPS names this one's gateway.
+      default: {}
+      # Alert emails, to mailer:2525. That network is internal and holds
+      # only the mailer and the reporter, and the hub trusts the identity header
+      # from neither: only from the gateway above.
+      mail: {}
     volumes:
       # Also holds the hub's SSH keypair, which MON_HUB_KEY is the public half
       # of: lose this directory and the agent must be given the new key.
@@ -223,10 +234,11 @@ services:
       REPORT_PING_URL: ${REPORT_PING_URL-}
       REPORT_FROM: ${REPORT_FROM-}
       REPORT_TO: ${REPORT_TO-}
-      SMTP_HOST: ${SMTP_HOST-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USERNAME: ${SMTP_USERNAME-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD-}
+      # The mailer, on the `mail` network below: plain SMTP, no password
+      # (mail.go says why). Also read by `homelab setup monitoring`, which
+      # points the hub's alert emails at the same mailer.
+      SMTP_HOST: mailer
+      SMTP_PORT: "2525"
       # Read by `homelab setup monitoring`, which runs in this container, to
       # add the mac studio to the hub. The weekly run does not use it: it
       # reports on the mac studio whenever the hub has it.
@@ -242,6 +254,11 @@ services:
     # hub until its scheduled run, which retries, so waiting for the hub's
     # health would only make `homelab deploy` slower and able to fail on a
     # hub that is still migrating.
+    networks:
+      # The hub, and REPORT_PING_URL out to the internet.
+      default: {}
+      # The weekly email, to mailer:2525.
+      mail: {}
     depends_on:
       beszel:
         condition: service_started
@@ -265,6 +282,12 @@ networks:
       config:
         - subnet: ${MON_SUBNET:-172.31.91.0/28}
           gateway: ${MON_GATEWAY:-172.31.91.1}
+  # Created by mailer/docker-compose.yml, which must be up first: this
+  # stack fails to start with "network homelab-mail-monitoring not found"
+  # until it is. Internal, so nothing on it has a route out.
+  mail:
+    name: homelab-mail-monitoring
+    external: true
 
 volumes:
   # Holds only the filtered socket. A named volume rather than a host path so

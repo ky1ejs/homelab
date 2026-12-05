@@ -48,7 +48,7 @@ func TestSpotifyEnvironmentIsFiltered(t *testing.T) {
 	bin, record := fakeCLI(t, `{"episode_uri":"spotify:episode:ABCDEFGHIJ12"}`, 0)
 	environ := []string{
 		"PATH=/usr/bin:/bin", "HOME=/home/app", "TZ=Europe/London", "XDG_CONFIG_HOME=/state/config",
-		"BRIEF_TOKEN_KEY=secret-key", "GMAIL_CLIENT_SECRET=secret-client", "GMAIL_CLIENT_ID=cid",
+		"HC_PING_URL=https://hc-ping.com/secret-ping", "BRIEF_TO=secret-to@example.com",
 		"CLAUDE_CODE_OAUTH_TOKEN=nope", "SAVE_TO_SPOTIFY_AUTH_TOKEN=injected",
 	}
 	s := newSpotifyCLI(bin, environ)
@@ -62,7 +62,7 @@ func TestSpotifyEnvironmentIsFiltered(t *testing.T) {
 		t.Fatalf("args = %q", args)
 	}
 	joined := strings.Join(env, "\n")
-	for _, secret := range []string{"secret-key", "secret-client", "nope", "injected", "GMAIL_CLIENT_ID"} {
+	for _, secret := range []string{"secret-ping", "secret-to", "nope", "injected", "BRIEF_TO"} {
 		if strings.Contains(joined, secret) {
 			t.Fatalf("the CLI saw %q:\n%s", secret, joined)
 		}
