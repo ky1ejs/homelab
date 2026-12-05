@@ -19,6 +19,7 @@ a document still describes the old behaviour.
 | File | Carries |
 |---|---|
 | `README.md` (root) | The landing page: what the homelab is, what each stack is for, and where every other document lives. Deliberately short, and deliberately silent on deploy state — see DECISIONS.md. Operational detail belongs in `docs/`, not here |
+| `docs/system-diagram.md` | The one-page Mermaid map of both hosts, every stack, the ways in and the outside services. See [Keep the system diagram current](#keep-the-system-diagram-current) |
 | `docs/host.md` | The NAS itself: Tailscale, the QPKG upgrade chore, the `PATH`, login-profile and volume traps. Every line was checked against the host — correct it only against the host |
 | `docs/shared-contract.md` | The rules every stack honours. Cited by name from `vault-mcp/vault.go`, `vault-mcp/stamp.go`, `obsidian-vault/scripts/hook-stamp.sh` and `bin/homelab`, so a row and its implementations change together |
 | `docs/operating.md` | `bin/homelab`'s command set, `homelab autorun` and what it leaves untested, and the initial clone onto a NAS with no host `git` |
@@ -237,6 +238,29 @@ header comments carry the rationale, not just the mechanics:
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
   to this repo's usual posture: the Docker socket, and the checkout bound at its
   own host path
+
+### Keep the system diagram current
+
+`docs/system-diagram.md` is the map of the whole homelab, so it goes stale
+from changes far from it. Update it in the same commit when a change:
+
+- adds, removes or renames a stack, or a service on the Mac Studio;
+- adds or removes a way in: a Funnel, a `tailscale serve`, a published port,
+  a Remote Control server;
+- gives a stack a new outside service, or takes one away;
+- changes who touches the Docker socket, holds a credential the diagram
+  names, or sends mail through `mailer`;
+- moves a host to another VLAN, address or tailnet name.
+
+A change inside one stack that none of those describe, such as a new
+container that talks to nothing new, leaves the diagram alone. Its boxes are
+stacks, not containers.
+
+After editing, render it and look at it. GitHub draws the Mermaid block in
+the file's preview. Locally, `npx -p @mermaid-js/mermaid-cli mmdc` draws it
+to a PNG. Keep the left-to-right order (me, ways in, hosts, outside
+services) and reuse the existing colour classes; the "Reading it" table
+says what each means, so a new class is a new row there.
 
 ### What to check for
 
