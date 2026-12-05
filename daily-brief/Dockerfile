@@ -158,28 +158,33 @@ USER app
 WORKDIR /issues
 
 # The checks run as app, the account every role runs as, because root reads
-# through a mode that locks app out. First, everything the roles read must be
-# readable and every directory on the way enterable. Then one sentence read
-# aloud with the real model, invoked exactly as cron.sh invokes the voice job:
-# a model, a wheel and espeak-ng that do not work together fail here rather
-# than on the first morning. Last, each binary a role runs; claude gets a
-# throwaway HOME, as write.sh gives it, so nothing lands in /home/app.
-RUN unreadable=$(find /usr/local/lib/daily-brief /opt/kokoro /opt/venv \
-        \( -type d \( ! -readable -o ! -executable \) -o ! -type d ! -readable \) -print) \
- && if [ -n "${unreadable}" ]; then \
+# through a mode that locks app out, and with no network, as brief-voice runs.
+# First, everything the roles read must be readable and every directory on
+# the way enterable; a new install path belongs in this find. Then one
+# sentence read aloud with the real model, invoked as cron.sh invokes the
+# voice job: a model, a wheel and espeak-ng that do not work together, or
+# that reach for the network, fail here rather than on the first morning.
+# Last, each binary a role runs; claude gets a throwaway HOME, as write.sh
+# gives it, so nothing lands in /home/app.
+RUN --network=none set -e; \
+    unreadable=$(find /usr/local/lib/daily-brief /opt/kokoro /opt/venv \
+        /usr/local/lib/node_modules/@anthropic-ai/claude-code \
+        \( -type d \( ! -readable -o ! -executable \) -o ! -type d ! -readable \) \
+        -print 2>&1) || true; \
+    if [ -n "${unreadable}" ]; then \
       printf 'not readable by app:\n%s\n' "${unreadable}" >&2; exit 1; \
-    fi \
- && for bin in /usr/local/lib/daily-brief/*.sh /usr/local/bin/daily-brief \
+    fi; \
+    for bin in /usr/local/lib/daily-brief/*.sh /usr/local/bin/daily-brief \
         /usr/local/bin/save-to-spotify /usr/local/bin/supercronic /opt/venv/bin/python; do \
       [ -x "${bin}" ] || { echo "not executable by app: ${bin}" >&2; exit 1; }; \
-    done \
- && /opt/venv/bin/python -I /usr/local/lib/daily-brief/voice/voice.py --self-test \
- && daily-brief version \
- && save-to-spotify --version \
- && tmp_home=$(mktemp -d) \
- && HOME="${tmp_home}" claude --version \
- && rm -rf "${tmp_home}" \
- && jq -e 'del(._comment) | .permissions' /usr/local/lib/daily-brief/agent-settings.json >/dev/null
+    done; \
+    /opt/venv/bin/python -I /usr/local/lib/daily-brief/voice/voice.py --self-test; \
+    daily-brief version; \
+    save-to-spotify --version; \
+    tmp_home=$(mktemp -d); \
+    HOME="${tmp_home}" claude --version; \
+    rm -rf "${tmp_home}"; \
+    jq -e 'del(._comment) | .permissions' /usr/local/lib/daily-brief/agent-settings.json >/dev/null
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/lib/daily-brief/cron.sh", "publisher"]
