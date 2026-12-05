@@ -9,8 +9,8 @@
 # daily-brief` runs the check first and stops if it fails.
 #
 # Run it on the NAS, as root, from daily-brief/, before the first sign-in:
-# the containers run as APP_UID:APP_GID, and a state directory that belongs to
-# root fails gmail-login only at the very end, after Google issued the grant.
+# the containers run as APP_UID:APP_GID, and a directory that belongs to root
+# fails the first write into it, hours after `up -d`.
 #
 # Same shape as gmail-mcp/scripts/preflight.sh, and like it, it reads .env
 # rather than hardcoding paths, so it and docker-compose.yml cannot disagree.
@@ -71,7 +71,7 @@ fi
 
 # Each blank one stops a container or the first send. Named, not counted, so
 # the line says what to fill in.
-for key in IMAGE CLAUDE_CODE_OAUTH_TOKEN GMAIL_ACCOUNT BRIEF_TO GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET BRIEF_TOKEN_KEY; do
+for key in IMAGE CLAUDE_CODE_OAUTH_TOKEN BRIEF_FROM BRIEF_TO; do
     if [ -n "$(env_get "${key}")" ]; then
         ok "${key} set"
     else
@@ -79,16 +79,23 @@ for key in IMAGE CLAUDE_CODE_OAUTH_TOKEN GMAIL_ACCOUNT BRIEF_TO GMAIL_CLIENT_ID 
     fi
 done
 
-# The same test parseKey makes, so a key the publisher will refuse is caught
-# here rather than at 05:30.
-key="$(env_get BRIEF_TOKEN_KEY)"
-if [ -n "${key}" ]; then
-    if [[ "${key}" =~ ^[0-9a-fA-F]{64}$ ]] \
-        || [ "$(printf '%s' "${key}" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
-        ok "BRIEF_TOKEN_KEY is 32 bytes"
-    else
-        bad "BRIEF_TOKEN_KEY is not 32 bytes as hex or base64  (openssl rand -base64 32)"
+# Left over from before the mail relay (until 2026-12-05 the publisher had its
+# own Gmail client). Harmless to the brief, which no longer reads them, but
+# the client is still a live way into the mailbox until it is deleted.
+for key in GMAIL_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET BRIEF_TOKEN_KEY; do
+    if [ -n "$(env_get "${key}")" ]; then
+        note "${key} is set but no longer used - remove it (README.md#sending-it)"
     fi
+done
+
+# The publisher's only way to send. mail-relay/ creates this network, so its
+# absence means that stack is not up yet, and `up -d` here would fail.
+if ! command -v docker >/dev/null 2>&1; then
+    note "docker not found - could not check for the mail relay's network"
+elif docker network inspect homelab-mail-brief >/dev/null 2>&1; then
+    ok "mail relay network homelab-mail-brief exists"
+else
+    bad "network homelab-mail-brief not found - deploy mail-relay first  (../mail-relay/README.md#setting-up)"
 fi
 
 # The same test parseShowID makes.
@@ -178,8 +185,8 @@ check_dir() {
 }
 
 # Four directories, not one, because each container may see only its own:
-# the agent reads the web, so it must never see /state, where the Gmail grant
-# lives, or /podcast, where the Spotify login does. 0700 on all of them: one
+# the agent reads the web, so it must never see /state, where each day's
+# email is kept, or /podcast, where the Spotify login is. 0700 on all of them: one
 # account reads them all.
 check_dir "${ISSUES}"       "700" "issues"
 check_dir "${AUDIO}"        "700" "audio"
@@ -188,12 +195,10 @@ check_dir "${PODCAST}/days" "700" "podcast/days"
 check_dir "${PODCAST}/home" "700" "podcast/home"
 check_dir "${STATE}"        "700" "state"
 
-# Written by the sign-ins, so on a fresh NAS their absence is expected.
 if [ -f "${STATE}/google-token.json" ]; then
-    ok "sealed Google token present"
-else
-    note "no Google token yet - run gmail-login next (README.md#setting-up)"
+    note "state/google-token.json is from before the mail relay - delete it and remove the grant in your Google Account (README.md#sending-it)"
 fi
+# Written by the Spotify sign-in, so on a fresh NAS its absence is expected.
 if [ -n "$(env_get SPOTIFY_SHOW_ID)" ]; then
     if [ -n "$(ls -A "${PODCAST}/home/.config/save-to-spotify" 2>/dev/null)" ]; then
         ok "Spotify sign-in present"

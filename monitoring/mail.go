@@ -1,20 +1,23 @@
 package main
 
-// Sending the report. Plain SMTP submission with the stdlib client, because a
-// weekly email to one address does not justify a mail library in a module that
-// is otherwise dependency-free. The MIME it needs is one multipart/alternative
+// Sending the report. Plain SMTP with the stdlib client, because a weekly
+// email to one address does not justify a mail library in a module that is
+// otherwise dependency-free. The MIME it needs is one multipart/alternative
 // with two parts, which is a few lines here.
 //
-// TLS IS NOT OPTIONAL. Port 465 is implicit TLS; anything else must offer
-// STARTTLS or the send is refused before credentials are written. net/smtp's
-// PlainAuth refuses an unencrypted connection to anything but localhost too,
-// but that is a second line, not the first: the check here also covers an
-// unauthenticated relay, where no AUTH happens at all and the report would
-// otherwise cross the network in clear.
+// IT GOES TO THE HOMELAB'S MAIL RELAY, not to Gmail. The relay (mail-relay/)
+// holds the only Gmail credential and sends with Gmail's API; this container
+// holds none. The relay is reached over the internal Docker network
+// homelab-mail-monitoring, so the connection never leaves the NAS: no TLS and
+// no AUTH, by design (mail-relay/README.md#trust-boundary). Until 2026-12-05
+// this sent to smtp.gmail.com with an App Password and insisted on TLS.
+//
+// PRIVATE ADDRESSES ONLY. So that "plain" can never become "plain across the
+// internet" if SMTP_HOST is pointed somewhere else, the send is refused before
+// a byte is written unless the far end is a loopback or private address.
 
 import (
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,12 +32,10 @@ import (
 )
 
 type mailConfig struct {
-	Host     string
-	Port     string
-	Username string
-	Password string
-	From     string
-	To       []string
+	Host string
+	Port string
+	From string
+	To   []string
 }
 
 func (c mailConfig) validate() error {
@@ -136,22 +137,18 @@ func crlf(s string) string {
 
 func sendMail(c mailConfig, msg []byte) error {
 	addr := net.JoinHostPort(c.Host, c.Port)
-	dialer := &net.Dialer{Timeout: 30 * time.Second}
-	tlsConf := &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
-
-	var conn net.Conn
-	var err error
-	if c.Port == "465" {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConf)
-	} else {
-		conn, err = dialer.Dial("tcp", addr)
-	}
+	conn, err := (&net.Dialer{Timeout: 30 * time.Second}).Dial("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("smtp dial %s: %w", addr, err)
 	}
+	if !privateAddr(conn.RemoteAddr()) {
+		conn.Close()
+		return fmt.Errorf("%s is %s, not a private address: the report is sent in clear, so only to the relay on the NAS (SMTP_HOST=mail-relay)", addr, conn.RemoteAddr())
+	}
 	// One deadline for the whole exchange: a server that accepts the
-	// connection and then stalls would otherwise hold the send forever.
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	// connection and then stalls would otherwise hold the send forever. The
+	// relay answers only once Gmail has, which it gives two minutes.
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Minute))
 
 	client, err := smtp.NewClient(conn, c.Host)
 	if err != nil {
@@ -160,19 +157,6 @@ func sendMail(c mailConfig, msg []byte) error {
 	}
 	defer client.Close()
 
-	if c.Port != "465" {
-		if ok, _ := client.Extension("STARTTLS"); !ok {
-			return fmt.Errorf("%s does not offer STARTTLS - refusing to send in clear", addr)
-		}
-		if err := client.StartTLS(tlsConf); err != nil {
-			return fmt.Errorf("starttls: %w", err)
-		}
-	}
-	if c.Username != "" {
-		if err := client.Auth(smtp.PlainAuth("", c.Username, c.Password, c.Host)); err != nil {
-			return fmt.Errorf("smtp auth: %w", err)
-		}
-	}
 	from, _ := mail.ParseAddress(c.From)
 	if err := client.Mail(from.Address); err != nil {
 		return fmt.Errorf("smtp MAIL FROM: %w", err)
@@ -193,13 +177,21 @@ func sendMail(c mailConfig, msg []byte) error {
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("smtp end of data: %w", err)
 	}
-	// The server accepted the message at end of DATA. A failed QUIT after that
-	// is not a failed send, and reporting it as one would skip the ping and
-	// set off the dead-man's switch for a report that arrived.
+	// The relay accepted the message at end of DATA, which it does only once
+	// Gmail has. A failed QUIT after that is not a failed send, and reporting
+	// it as one would skip the ping and set off the dead-man's switch for a
+	// report that arrived.
 	if err := client.Quit(); err != nil {
 		log.Printf("smtp QUIT after a delivered message: %v", err)
 	}
 	return nil
+}
+
+// privateAddr reports whether a connection's far end is loopback or a private
+// (RFC 1918 or ULA) address, which a container on a Docker network always is.
+func privateAddr(a net.Addr) bool {
+	tcp, ok := a.(*net.TCPAddr)
+	return ok && (tcp.IP.IsLoopback() || tcp.IP.IsPrivate())
 }
 
 func isASCII(s string) bool {

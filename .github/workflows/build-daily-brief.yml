@@ -80,8 +80,8 @@ jobs:
 
       - name: no third-party dependencies
         working-directory: daily-brief
-        # This binary holds the Gmail grant and reads what a web-reading agent
-        # wrote. It should be auditable by reading it. If this ever needs to
+        # This binary decides what is emailed, and reads what a web-reading
+        # agent wrote. It should be auditable by reading it. If this ever needs to
         # fail, that is a decision to record in DECISIONS.md, not a line to
         # delete.
         run: |
@@ -126,8 +126,8 @@ jobs:
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          # The only secret CI holds. The Claude token, the Google client and
-          # the token key live in .env on the NAS and never enter GitHub Actions.
+          # The only secret CI holds. The Claude token lives in .env on the
+          # NAS and never enters GitHub Actions.
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta

@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,8 +13,6 @@ import (
 	"sync"
 	"testing"
 )
-
-func qpReader(r io.Reader) io.Reader { return quotedprintable.NewReader(r) }
 
 func testKey() []byte {
 	k := make([]byte, 32)
@@ -70,7 +65,7 @@ func TestTokenStoreRoundTrip(t *testing.T) {
 	}
 	wrong := *s
 	wrong.key = make([]byte, 32)
-	if _, err := wrong.Load(); err == nil || !strings.Contains(err.Error(), "BRIEF_TOKEN_KEY") {
+	if _, err := wrong.Load(); err == nil || !strings.Contains(err.Error(), "RELAY_TOKEN_KEY") {
 		t.Fatalf("wrong key: %v", err)
 	}
 	// Relabelling the account in the file does not move the token to it.
@@ -94,12 +89,17 @@ type fakeGoogle struct {
 	refresh  string
 	invalid  bool
 	revoked  []string
-	sent     [][]byte
-	forms    []url.Values
+	// accessToken is what /token hands out and /send accepts. Changing it
+	// after a refresh makes the cached token stale, as Google rotating it does.
+	accessToken string
+	sendStatus  int // non-zero: /send answers this instead
+	refreshes   int
+	sent        [][]byte
+	forms       []url.Values
 }
 
 func newFakeGoogle(t *testing.T) *fakeGoogle {
-	g := &fakeGoogle{scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send", email: "you@example.com", verified: true, refresh: "rt-1"}
+	g := &fakeGoogle{accessToken: "at-1", scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send", email: "you@example.com", verified: true, refresh: "rt-1"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -111,7 +111,10 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(googleToken{AccessToken: "at-1", ExpiresIn: 3600, RefreshToken: g.refresh, Scope: g.scope})
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			g.refreshes++
+		}
+		_ = json.NewEncoder(w).Encode(googleToken{AccessToken: g.accessToken, ExpiresIn: 3600, RefreshToken: g.refresh, Scope: g.scope})
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -125,8 +128,19 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 		g.mu.Unlock()
 	})
 	mux.HandleFunc("/send", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer at-1" {
+		g.mu.Lock()
+		want := g.accessToken
+		g.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+want {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		g.mu.Lock()
+		status := g.sendStatus
+		g.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"message":"refused"}}`))
 			return
 		}
 		var body struct{ Raw string }
@@ -158,28 +172,4 @@ func (g *fakeGoogle) oauth() *googleOAuth {
 	o := newGoogleOAuth("cid", "secret", g.srv.Client())
 	o.tokenURL, o.userinfoURL, o.revokeURL, o.sendURL = g.srv.URL+"/token", g.srv.URL+"/userinfo", g.srv.URL+"/revoke", g.srv.URL+"/send"
 	return o
-}
-
-func TestGmailMailerSends(t *testing.T) {
-	g := newFakeGoogle(t)
-	store := &tokenStore{path: filepath.Join(t.TempDir(), "t.json"), key: testKey(), account: "you@example.com"}
-	if err := store.Save("rt-1", ""); err != nil {
-		t.Fatal(err)
-	}
-	m := &gmailMailer{oauth: g.oauth(), store: store}
-	id, err := m.Send(context.Background(), []byte("Subject: hi\r\n\r\nbody"))
-	if err != nil || id != "m-1" {
-		t.Fatalf("Send = %q, %v", id, err)
-	}
-	if string(g.sent[0]) != "Subject: hi\r\n\r\nbody" {
-		t.Fatalf("sent %q", g.sent[0])
-	}
-	if f := g.forms[0]; f.Get("grant_type") != "refresh_token" || f.Get("refresh_token") != "rt-1" {
-		t.Fatalf("token form %v", f)
-	}
-
-	g.with(func(g *fakeGoogle) { g.invalid = true })
-	if _, err := m.Send(context.Background(), []byte("x")); !errors.Is(err, errGoogleRevoked) {
-		t.Fatalf("revoked token: %v", err)
-	}
 }

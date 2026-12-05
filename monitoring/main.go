@@ -3,7 +3,8 @@
 // whether any of it says to upgrade or change approach.
 //
 // It reads Beszel's hub over the compose network as a readonly user, and mails
-// a summary over SMTP, as HTML with a plain-text fallback. It serves nothing,
+// a summary through the homelab's mail relay (mail-relay/), as HTML with a
+// plain-text fallback. It serves nothing,
 // holds no socket and mounts nothing but /etc/localtime. Beszel is the
 // dashboard and the alerting; this is only the part Beszel does not do, which
 // is a digest you did not have to go and look at. See README.md.
@@ -71,12 +72,10 @@ func loadConfig() (config, error) {
 		DashboardURL: env("REPORT_DASHBOARD_URL", ""),
 		PingURL:      env("REPORT_PING_URL", ""),
 		Mail: mailConfig{
-			Host:     env("SMTP_HOST", ""),
-			Port:     env("SMTP_PORT", "587"),
-			Username: env("SMTP_USERNAME", ""),
-			Password: os.Getenv("SMTP_PASSWORD"),
-			From:     env("REPORT_FROM", ""),
-			To:       to,
+			Host: env("SMTP_HOST", "mail-relay"),
+			Port: env("SMTP_PORT", "2525"),
+			From: env("REPORT_FROM", ""),
+			To:   to,
 		},
 	}
 	if c.Email == "" || c.Password == "" {
@@ -138,7 +137,7 @@ func main() {
 		cfg.Only = *only
 	}
 	// A dry run needs no mail settings: it is how you check the numbers
-	// before you have set up an app password.
+	// before the mail relay is up.
 	if !*dryRun {
 		if err := cfg.Mail.validate(); err != nil {
 			log.Fatal(err)
@@ -313,7 +312,7 @@ func runScheduled(ctx context.Context, cfg config, at time.Time, mail mailer) {
 
 func deliverOne(mail mailer, m email) bool {
 	if err := mail.send(m); err != nil {
-		// No retry loop around the mail itself: if SMTP is down the next
+		// No retry loop around the mail itself: if the relay is down the next
 		// attempt is next week, and REPORT_PING_URL is what notices.
 		log.Printf("send failed for %q: %v", m.Subject, err)
 		return false

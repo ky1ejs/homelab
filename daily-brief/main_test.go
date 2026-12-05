@@ -8,11 +8,8 @@ import (
 
 func goodEnv() map[string]string {
 	return map[string]string{
-		"GMAIL_ACCOUNT":       "You@Example.com",
-		"BRIEF_TO":            "you@example.com",
-		"GMAIL_CLIENT_ID":     "cid",
-		"GMAIL_CLIENT_SECRET": "secret",
-		"BRIEF_TOKEN_KEY":     strings.Repeat("ab", 32),
+		"BRIEF_FROM": "You@Example.com",
+		"BRIEF_TO":   "you@example.com",
 	}
 }
 
@@ -30,7 +27,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.account != "you@example.com" || c.from != c.account || c.podcasts ||
+	if c.from != "you@example.com" || c.to != "you@example.com" || c.relay != "mail-relay:2525" || c.podcasts ||
 		c.podcastWait != 4*time.Hour || c.lookbackDays != 2 || c.stateDir != "/state" ||
 		c.podcastDays != "/podcast/days" {
 		t.Fatalf("%+v", c)
@@ -44,9 +41,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 
 func TestLoadConfigRefuses(t *testing.T) {
 	for k, v := range map[string]string{
-		"GMAIL_ACCOUNT":   "You <you@example.com>",
+		"BRIEF_FROM":      "You <you@example.com>",
 		"BRIEF_TO":        "a@b.co, c@d.co",
-		"BRIEF_TOKEN_KEY": "short",
+		"MAIL_RELAY":      "mail-relay",
 		"SPOTIFY_SHOW_ID": "--new-show",
 		"PODCAST_WAIT":    "forever",
 		"LOOKBACK_DAYS":   "30",
@@ -56,6 +53,13 @@ func TestLoadConfigRefuses(t *testing.T) {
 		e[k] = v
 		if _, err := loadConfig(getenvFrom(e)); err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("%s=%q: got %v", k, v, err)
+		}
+	}
+	for _, v := range []string{"mail-relay:smtp", "mail-relay:0", "mail-relay:2525\r\nRSET", "user@mail-relay:2525", ":2525"} {
+		e := goodEnv()
+		e["MAIL_RELAY"] = v
+		if _, err := loadConfig(getenvFrom(e)); err == nil || !strings.Contains(err.Error(), "MAIL_RELAY") {
+			t.Errorf("MAIL_RELAY=%q: got %v", v, err)
 		}
 	}
 	e := goodEnv()
@@ -74,7 +78,7 @@ func TestLoadPodConfig(t *testing.T) {
 		c.podcastDir != "/podcast" || c.audioDir != "/audio" {
 		t.Fatalf("%+v", c)
 	}
-	// The podcast job reads no Gmail setting, so none is required.
+	// The podcast job reads no mail setting, so none is required.
 	for k, v := range map[string]string{
 		"SPOTIFY_SHOW_ID": "--new-show",
 		"RETENTION_DAYS":  "-1",

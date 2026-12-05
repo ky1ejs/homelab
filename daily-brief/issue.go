@@ -25,7 +25,7 @@ import (
 // all morning, so anything in it may have been put there by a page it read.
 // Every reader checks it again rather than trusting the copy step: write.sh
 // before publishing, voice.py in its box with no network, and `publish`, which
-// holds the Gmail and Spotify credentials. What validation buys is a bound, not
+// decides what is emailed. What validation buys is a bound, not
 // trust: plain text of a known size, and links that are https and nothing else.
 // It cannot tell a true sentence from a false one, and nothing here claims to.
 //

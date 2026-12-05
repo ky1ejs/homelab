@@ -17,9 +17,9 @@
 # that must change nothing; a third with no password, signed in by the
 # identity header, that must change nothing either, and that stops, writing
 # nothing to .env, when a step needs the superuser; the agent connecting; the
-# identity-header and socket-proxy tables; the reporter; no new-login email for
-# the reporter's sign-ins, with the superuser's as the control; and a restore
-# from an empty hub.
+# identity-header and socket-proxy tables, including the mail relay's network;
+# the reporter; no new-login email for the reporter's sign-ins, with the
+# superuser's as the control; and a restore from an empty hub.
 #
 # `tailscale` is a fake on PATH that records calls, so Serve's ordering is
 # checked without a tailnet.
@@ -30,6 +30,13 @@
 # 8091 is taken: bin/homelab pins that project name and the containers have
 # fixed names, so a stopped real stack would be recreated and then deleted by
 # this script's cleanup.
+#
+# The mail relay is not run. The stack joins its `homelab-mail-monitoring`
+# network, which this script creates (internal, like the relay's) if the host
+# has none and removes again afterwards. Nothing answers at mail-relay:2525,
+# so every email the hub tries fails, which the new-login check counts. On a
+# host where the real relay is up, the network is reused, and the relay
+# refuses every message here: they are from nas@example.com, not its account.
 #
 # Needs: docker with compose, curl, python3, and permission to chown a
 # directory to 1002:100 (root, or passwordless sudo, as on a CI runner).
@@ -64,14 +71,23 @@ if (exec 3<>/dev/tcp/127.0.0.1/8091) 2>/dev/null; then
     die "something is listening on 127.0.0.1:8091 - not starting a second hub"
 fi
 
+MAIL_NET="homelab-mail-monitoring"
+made_mail_net=0
 WORK="$(mktemp -d)"
 DATA="${WORK}/data"
 REPO="${WORK}/repo"
 cleanup() {
     ( cd "${REPO}/monitoring" 2>/dev/null && docker compose -p monitoring down -v >/dev/null 2>&1 ) || true
+    # Only a network this run made: on a NAS it is the real relay's.
+    if [ "${made_mail_net}" = "1" ]; then docker network rm "${MAIL_NET}" >/dev/null 2>&1 || true; fi
     as_root rm -rf "${WORK}"
 }
 trap cleanup EXIT
+
+if ! docker network inspect "${MAIL_NET}" >/dev/null 2>&1; then
+    docker network create --internal "${MAIL_NET}" >/dev/null
+    made_mail_net=1
+fi
 
 # The copy: everything bin/homelab and the stack read, nothing of git's.
 mkdir -p "${REPO}"
@@ -111,8 +127,6 @@ over = {
     "MON_APP_URL": "https://e2e.ts.net:8443",
     "REPORT_FROM": "nas@example.com",
     "REPORT_TO": notify,
-    "SMTP_HOST": "smtp.example.com",
-    "SMTP_USERNAME": "nas@example.com",
     # TEST-NET-1: never routed, so the hub adds the mac studio and its alerts
     # and then cannot reach it, which is what a real hub sees while the mac
     # studio is off.
@@ -126,9 +140,9 @@ lines += [f"{k}={v}\n" for k, v in over.items()]
 open(".env", "w").writelines(lines)
 EOF
 
-# setup <smtp password> -- the Beszel password is always the same one.
+# setup, with the Beszel password, which is always the same one.
 run_setup() {
-    printf '%s\n%s\n' "${PASSWORD}" "$1" \
+    printf '%s\n' "${PASSWORD}" \
         | SETUP_OWNER_EMAIL="${OWNER}" "${REPO}/bin/homelab" setup monitoring 2>&1
 }
 set_env() { python3 - "$1" "$2" <<'EOF'
@@ -140,7 +154,7 @@ EOF
 }
 refused() {
     local what="$1" want="$2" got
-    if got="$(run_setup hub-smtp-e2e)"; then bad "${what}: setup succeeded"; return; fi
+    if got="$(run_setup)"; then bad "${what}: setup succeeded"; return; fi
     has "${what}" "${got}" "${want}"
 }
 
@@ -166,9 +180,9 @@ else
 fi
 
 printf '\nsetup, first run\n'
-first="$(run_setup hub-smtp-e2e)" || { printf '%s\n' "${first}"; die "first setup run failed"; }
+first="$(run_setup)" || { printf '%s\n' "${first}"; die "first setup run failed"; }
 for want in "claim: created" "logins: new-login emails turned off" "set MON_HUB_LOGIN_ALERTS in .env" \
-            "system: added kyles-nas" "reporter: created" "smtp: hub mail set" \
+            "system: added kyles-nas" "reporter: created" "smtp: hub mail set to go through the relay at mail-relay:2525" \
             "notify: alerts now go to ${NOTIFY}" "set MON_HUB_KEY in .env" "serve: https port 8443" \
             "system: added mac-studio on 192.0.2.10" "alerts: mac-studio: Disk set to 90"; do
     has "first run" "${first}" "${want}"
@@ -181,13 +195,13 @@ else
     bad "Serve was not after the claim (claim line ${claim_at:-?}, serve line ${serve_at:-?})"
 fi
 
-printf '\nsetup, second run, SMTP left blank: must change nothing\n'
-second="$(run_setup "")" || { printf '%s\n' "${second}"; die "second setup run failed"; }
+printf '\nsetup, second run, with the password: must change nothing\n'
+second="$(run_setup)" || { printf '%s\n' "${second}"; die "second setup run failed"; }
 for want in "claim: hub already has an account" "logins: new-login emails already off" \
             "system: kyles-nas already present" \
             "system: mac-studio already present" "alerts: mac-studio: all" \
             "reporter: reporter@homelab.invalid already works" "notify: alerts already go to ${NOTIFY}" \
-            "smtp: no hub password given, mail settings left as they are (enabled)" \
+            "smtp: hub mail already goes through the relay at mail-relay:2525" \
             "alerts: kyles-nas: all" ".env already matched the hub"; do
     has "second run" "${second}" "${want}"
 done
@@ -249,6 +263,18 @@ expect 401 "header with an unknown email" \
 expect 401 "header from a container on monitoring_default" \
     "$(docker run --rm --network monitoring_default "${CURL_IMAGE}" -sS -o /dev/null -w '%{http_code}' \
         -H "Tailscale-User-Login: ${OWNER}" http://beszel:8090/api/beszel/info)"
+# The relay's network: the relay, the reporter and the hub. Anything on it
+# (the relay included) reaches the hub, and must not be signed in by the header.
+expect 401 "header from a container on ${MAIL_NET}" \
+    "$(docker run --rm --network "${MAIL_NET}" "${CURL_IMAGE}" -sS -o /dev/null -w '%{http_code}' \
+        -H "Tailscale-User-Login: ${OWNER}" http://beszel:8090/api/beszel/info)"
+for c in beszel weekly-report; do
+    if docker inspect "${c}" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | grep -qw "${MAIL_NET}"; then
+        pass "${c} is on ${MAIL_NET}"
+    else
+        bad "${c} is not on ${MAIL_NET}"
+    fi
+done
 
 printf '\nsocket proxy allowlist: README.md#trust-boundary\n'
 cid="$(docker inspect beszel --format '{{.Id}}' | cut -c1-12)"
@@ -286,9 +312,10 @@ printf '\nnew-login emails: README.md#login-emails\n'
 # PocketBase emails "Login from a new location" on a password sign-in from an
 # address and user agent the account has not used. The reporter's address
 # cannot exist, so on a real hub each one bounces to you. Each sign-in below
-# uses its own user agent, so it is a new location; the hub's mail is
-# smtp.example.com, which fails, so every attempt leaves a warning in the
-# hub's log, and counting those counts the emails it tried to send.
+# uses its own user agent, so it is a new location; the hub's mail goes to
+# mail-relay:2525, where this test runs no relay, so every attempt fails and
+# leaves a warning in the hub's log, and counting those counts the emails it
+# tried to send.
 hub() { curl -sS "$@" 2>/dev/null; }
 sign_in() { # <collection> <identity> <password> <user agent>
     hub -A "$4" -H 'Content-Type: application/json' \
@@ -355,8 +382,8 @@ printf '\nrestore: lose the hub directory, run setup again\n'
 old_key="$(grep '^MON_HUB_KEY=' .env | cut -d= -f2-)"
 docker compose -p monitoring stop beszel >/dev/null 2>&1
 as_root find "${DATA}/hub" -mindepth 1 -delete
-restore="$(run_setup hub-smtp-e2e)" || { printf '%s\n' "${restore}"; die "restore setup run failed"; }
-for want in "claim: created" "logins: new-login emails turned off" "reporter: created" "notify: alerts now go to ${NOTIFY}" "set MON_HUB_KEY in .env" "set REPORT_BESZEL_PASSWORD in .env"; do
+restore="$(run_setup)" || { printf '%s\n' "${restore}"; die "restore setup run failed"; }
+for want in "claim: created" "logins: new-login emails turned off" "reporter: created" "smtp: hub mail set to go through the relay" "notify: alerts now go to ${NOTIFY}" "set MON_HUB_KEY in .env" "set REPORT_BESZEL_PASSWORD in .env"; do
     has "restore" "${restore}" "${want}"
 done
 if [ "$(grep '^MON_HUB_KEY=' .env | cut -d= -f2-)" != "${old_key}" ]; then pass "restore: MON_HUB_KEY replaced"; else bad "restore: MON_HUB_KEY unchanged"; fi

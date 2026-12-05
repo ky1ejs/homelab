@@ -35,7 +35,7 @@ func newRig(t *testing.T, podcasts bool) *rig {
 	cfg := &config{
 		issuesDir: filepath.Join(root, "issues"), stateDir: filepath.Join(root, "state"),
 		podcastDays: filepath.Join(root, "podcast", "days"),
-		account:     "you@example.com", from: "you@example.com", to: "you@example.com",
+		from:        "you@example.com", to: "you@example.com",
 		podcasts: podcasts, podcastWait: 4 * time.Hour, lookbackDays: 2,
 		hcPingURL: hc.URL,
 	}

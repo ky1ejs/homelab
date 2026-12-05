@@ -2090,7 +2090,9 @@ the other Go stacks.
   WAL-mode database from a second container. The API needs only a login.
 - **A `readonly` account, enforced by the reporter.** It refuses any other
   role, so the reporter's password is worth one dashboard view. The costlier
-  secret in the same `.env` is the SMTP app password.
+  secret in the same `.env` is the SMTP app password. (Until 2026-12-05: the
+  reporter and the hub now send through the mail relay and hold no mail
+  credential. See [One mail relay for every sender](#one-mail-relay-for-every-sender).)
 - **Thresholds are constants**, for the reason in `report.go`: a threshold
   raised quietly in an untracked file is a report that stops saying the thing
   it exists to say.
@@ -2113,7 +2115,9 @@ from a README that may by then be a Beszel upgrade behind.
 
 `homelab setup monitoring` does all seven, plus the data directories and the
 Serve proxy, and is re-runnable: a configured hub is left untouched (unless
-you run it with `--password` and type an SMTP password, which re-applies it),
+you run it with `--password` and type an SMTP password, which re-applies it;
+since 2026-12-05 `--password` points the hub at the mail relay instead, and no
+SMTP password is asked for),
 and an empty one is rebuilt. The pieces, and why each is shaped as it is:
 
 - **The hub half is Go, in the reporter's image** (`homelab-report -setup`,
@@ -2151,7 +2155,9 @@ and an empty one is rebuilt. The pieces, and why each is shaped as it is:
   SMTP app password are typed, piped from a shell builtin, and discarded; the
   hub keeps its own copy of the SMTP password in its database, which is the
   point of typing it. A flag or an environment variable would show in a
-  process list or in `docker inspect`. The reporter's password is generated and goes straight to
+  process list or in `docker inspect`. Since 2026-12-05 there is no SMTP
+  password to type: the hub sends through the mail relay, and setup writes its
+  username and password as empty so an old App Password is cleared. The reporter's password is generated and goes straight to
   `.env`; nobody needs to know it.
 - **Alerts are a file, applied exactly.** `monitoring/alerts.json` is embedded
   in the binary. Setup removes any alert not in it, so a threshold changed in
@@ -2186,7 +2192,8 @@ What it does not do, and why:
 - **Healthchecks.io.** It has an API, but scripting it would mean keeping a
   Healthchecks API key in `.env` for a once-per-install step.
 - **QTS Notification Center.** A GUI, with no API this repo should depend on.
-- **Creating the Gmail app passwords.** Google offers no way to.
+- **Creating the Gmail app passwords.** Google offers no way to. (Moot since
+  2026-12-05: there are none. Revoke the two that existed.)
 
 The cost is more coupling to Beszel's internals. Setup uses its first-run,
 alert and settings endpoints, on top of the stats format the report already
@@ -2967,6 +2974,12 @@ with web search and web fetch. [Kokoro](https://huggingface.co/hexgrad/Kokoro-82
 reads it, locally. Spotify's [`save-to-spotify`](https://github.com/spotify/save-to-spotify)
 CLI uploads it, and the Gmail API sends it. The runbook is the stack's README.
 
+**Changed 2026-12-05:** the publisher hands the email to the homelab's mail
+relay and holds no Google client, token or key. The sections below keep the
+original reasoning, and [One mail relay for every sender](#one-mail-relay-for-every-sender)
+says what moved and why. The at-most-once rule did not change: the relay
+reports an unknown outcome as one.
+
 ### Four containers, because the writer reads the open web
 
 Prompt injection needs private data, untrusted content and a way out together.
@@ -3069,7 +3082,8 @@ reach. A leaked token costs usage, not data.
 
 ### Its own Google Cloud project
 
-Not gmail-mcp's. A [forum report](https://discuss.google.dev/t/multiple-oauth-clients-in-the-same-google-cloud-project-revoking-each-others-token/293608)
+**Moved to the mail relay 2026-12-05,** with the same reasoning: the relay's
+project is its own, and the brief has none. Not gmail-mcp's. A [forum report](https://discuss.google.dev/t/multiple-oauth-clients-in-the-same-google-cloud-project-revoking-each-others-token/293608)
 says revoking one OAuth client's token can revoke the grant for every client
 in the same project. Google's docs do not say so either way, and
 `gmail-login` revokes on every refusal, so sharing a project would let a
@@ -3078,7 +3092,8 @@ disk under `BRIEF_TOKEN_KEY` as gmail-mcp's is.
 
 ### No third-party Go modules
 
-The publisher holds the Gmail grant and reads what a web-reading agent wrote,
+The publisher held the Gmail grant until 2026-12-05, and decides what is
+emailed still, and reads what a web-reading agent wrote,
 so it should be auditable by reading it. It is standard library only, and CI
 fails if `go.mod` gains a `require`. The Spotify CLI is the one outside binary
 in the image: pinned by version and checksum in the Dockerfile, and run only
@@ -3109,6 +3124,7 @@ by `brief-podcast`, which has no Gmail variable to leak.
 - **Subscription usage** every morning, up to three sessions on a bad day.
 - **Another Google Cloud project to keep alive**, and on a personal account an
   External app in Testing, whose refresh tokens Google expires after 7 days.
+  Since 2026-12-05 that project is the mail relay's, shared by every sender.
 - **Spotify's free tier keeps 30 episodes per show**, so episodes older than
   `RETENTION_DAYS` (21) are deleted.
 - **The Spotify login sits in plain text** in the CLI's own `token.json`, in a
@@ -3125,6 +3141,111 @@ by `brief-podcast`, which has no Gmail variable to leak.
 - **Untested against the real services** at the time of writing. No
   container has run on the NAS, no real Gmail or Spotify call has been made,
   and render time on the Celeron is unknown.
+
+## One mail relay for every sender
+
+**2026-12-05.** [`mail-relay`](../mail-relay/) is a send-only SMTP server on
+the NAS, and every homelab email goes through it: the daily brief, the weekly
+report and Beszel's alerts. It holds the homelab's only Gmail credential, a
+`gmail.send` grant from a Google Cloud project of its own, and sends with
+Gmail's API. The runbook is its README.
+
+Before it there were three credentials for three senders: a Gmail App Password
+in monitoring's `.env` for the weekly report, a second typed into Beszel's hub
+for alerts, and an OAuth client the daily brief needed the owner to create. The
+owner asked why the brief needed OAuth when the others used App Passwords, and
+then whether one service could send for all of them, so that a new sender
+stops meaning a new Google client.
+
+### SMTP in, Gmail's API out
+
+- **SMTP in,** because every sender already speaks it. Beszel's alert mail is
+  PocketBase's SMTP client and nothing else; the weekly report used Go's
+  `net/smtp`. An HTTP endpoint would have needed Beszel changed.
+- **Gmail's API out, not Gmail's SMTP.** Gmail's SMTP takes an App Password,
+  which opens the whole mailbox over IMAP and SMTP, or an OAuth token with the
+  full `mail.google.com` scope. `gmail.send` can send and do nothing else, so a
+  stolen token cannot read a single email. This is the reason the brief chose
+  OAuth on 2026-11-28, and the owner kept it on 2026-12-05 when asked.
+- **A small server written for this,** standard library only, like the other
+  Go stacks. It refuses recipients not on `RELAY_ALLOW_TO` at `RCPT`, refuses
+  a `From` other than `RELAY_ACCOUNT` and any `Sender`, `Reply-To`,
+  `Return-Path` or `Resent-*`, rewrites `To`/`Cc`/`Bcc` from its own parse
+  (Gmail's API takes recipients from the headers, not the envelope), and caps
+  sends per hour and per day.
+
+### Reached over internal networks, with no TLS and no AUTH
+
+- **Two `internal: true` Docker networks,** `homelab-mail-monitoring` (Beszel
+  and the reporter) and `homelab-mail-brief` (the publisher), so a caller
+  reaches the relay and not the other group: the publisher has no business
+  reaching Beszel's hub. Nothing is published on the host, the LAN or the
+  tailnet. Who may send is which containers are attached, which only root on
+  the NAS can change.
+- **No TLS,** because nothing crosses a wire: the traffic stays in the NAS's
+  kernel. Beszel's client would also check a certificate against the name
+  `mail-relay`, which no public CA signs, so TLS would mean adding a private
+  CA to an upstream image and keeping it there through every upgrade.
+- **No AUTH,** because Go's client, and so the reporter's and the brief's,
+  refuses to send a password without TLS to anything but localhost. A
+  password per caller would also add a secret per caller, which is what this
+  removes.
+- **Beszel's identity header stays trusted only from its own network's
+  gateway,** so the relay sharing a network with the hub cannot sign in to it.
+  `monitoring/scripts/e2e.sh` checks that a request from the mail network gets
+  401.
+
+### No queue, and the unknown outcome
+
+The relay answers the end of `DATA` only after Gmail answers, and keeps
+nothing on disk. `451` means certainly not sent, so the caller retries; a lost
+Gmail answer closes the connection with no reply at all. The daily brief must
+never send an issue twice, and it treats no reply as an unknown outcome and
+never resends, as it did when it called Gmail itself. A queue would have to
+guess, and a guess that retries is a duplicate email.
+
+### The last OAuth client
+
+The relay needs exactly one Desktop OAuth client, and it is the last one a
+homelab sender needs. Its project is not gmail-mcp's, for the brief's two
+reasons: Google's incremental authorization works per project, so a grant to
+one client can carry into another's token, and revoking one client's token
+can revoke every client's in the project. Revoking the relay's grant stops every homelab email at once;
+callers get `451 not sent` until `login` runs again, and nothing else breaks.
+
+### Rejected
+
+- **App Passwords everywhere.** No Google Cloud project at all, and what
+  monitoring already did. Rejected for the mailbox-wide access above.
+- **An off-the-shelf relay (Postfix, msmtp, a "Gmail relay" image).** Each
+  queues and retries, which breaks the brief's at-most-once rule, and each
+  sends through Gmail's SMTP, so it needs an App Password or the full-mailbox
+  OAuth scope. Postfix is also a large configuration to audit for one job.
+- **The relay on the mac studio.** Every sender is on the NAS, and the mac
+  studio is on its own VLAN. Mail would cross the network, which brings TLS
+  and AUTH back.
+- **One network for every caller.** Simpler, but it puts the brief's
+  publisher next to Beszel's hub.
+- **The brief keeping its own client.** One client per sender is what this
+  removes.
+
+### What it costs
+
+- **One stack every email depends on.** If the relay is down, Beszel's alerts
+  do not go out either. The off-box Healthchecks.io heartbeat does not use
+  it, so the NAS going quiet is still reported.
+- **Deploy order.** The relay creates the networks, so `up -d` in
+  `monitoring/` or `daily-brief/` fails with "network ... not found" until it
+  is up.
+- **A compromised caller can email the allowed recipients as the owner,** up
+  to the limits. It cannot reach anyone else, set another `From`, or read
+  mail. The limits are counted in memory, so a restart resets them.
+- **A personal Google account's 7-day token expiry,** in an External app in
+  Testing, now stops all homelab mail at once rather than one stack's.
+- **Untested against real services** at the time of writing. Gmail is a
+  stand-in in the tests, and Beszel's mail through the relay is checked only
+  as far as the hub's settings. The first real alert, or the hub's test email
+  button, is that test.
 
 ## Open questions
 

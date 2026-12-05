@@ -293,10 +293,19 @@ none.
 has the rejected alternative.
 
 **The reporter's credential is worth little.** It logs in as a Beszel user
-with the `readonly` role, and refuses to run as any other role. The costly
-secret in `.env` is the SMTP app password, which can read the mailbox it
-belongs to; use a dedicated sending account if that matters. No Beszel admin
-password is kept in `.env` at all ([setup](#setup)).
+with the `readonly` role, and refuses to run as any other role. No mail
+credential is in `.env`: mail goes through [the mail relay](#mail). No Beszel
+admin password is kept in `.env` at all ([setup](#setup)).
+
+<a id="mail"></a>**Mail goes through the homelab's mail relay.** The weekly
+report and the hub's alert emails are handed to
+[`mail-relay`](../mail-relay/README.md) at `mail-relay:2525`, plain SMTP with
+no password, over the internal `homelab-mail-monitoring` network. The relay
+holds the only Gmail credential, a grant that can only send, and sends only
+from `RELAY_ACCOUNT` to addresses in its `RELAY_ALLOW_TO`. The reporter
+refuses to send to anything but a private address, so a mistyped
+`SMTP_HOST` cannot send the report out unencrypted. Until 2026-12-05 each
+held its own Gmail app password.
 
 **The hub reaches out to one LAN address.** For the
 [mac studio](#the-mac-studio) it opens a connection to `MON_MAC_STUDIO_HOST`
@@ -306,10 +315,8 @@ checks its key.
 
 **No `env_file`.** The other stacks pass all of `.env` to every service. This one
 has four services from three authors, so each is handed only the variables it
-names: the SMTP password is not in the hub's environment and the agent key is
-not in the reporter's. The hub does hold an SMTP password for alert emails, in
-its database; [setup](#setup) gives it its own app password so the two can be revoked
-separately.
+names: the reporter's Beszel password is not in the hub's environment and the
+agent key is not in the reporter's.
 
 ## Setup
 
@@ -318,12 +325,11 @@ install and a restore are the same thing.
 
 **By hand, first:**
 
-1. **Two Gmail app passwords**
-   ([app passwords](https://myaccount.google.com/apppasswords)), both for the
-   sending account. One is for the weekly report and goes in `.env`. The other
-   is for the hub's alert emails; you type it when setup asks, and it is stored
-   only in the hub's database. Two rather than one means either can be revoked
-   without breaking the other.
+1. **The mail relay**, up and signed in
+   ([`mail-relay/README.md`](../mail-relay/README.md#setting-up)). This stack
+   joins its `homelab-mail-monitoring` network and does not start until that
+   network exists. Add `REPORT_TO` and any other alert recipient to the
+   relay's `RELAY_ALLOW_TO`.
 
 2. **`.env`**, on the NAS, in the checkout:
 
@@ -331,8 +337,7 @@ install and a restore are the same thing.
    cd monitoring && cp .env.example .env && chmod 600 .env
    ```
 
-   Set `REPORT_FROM`, `REPORT_TO`, `SMTP_USERNAME` and `SMTP_PASSWORD` (the
-   first app password). Check `MON_SUBNET` does not collide with an existing
+   Set `REPORT_FROM` (the relay's `RELAY_ACCOUNT`) and `REPORT_TO`. Check `MON_SUBNET` does not collide with an existing
    Docker network (`docker network ls`, then `inspect`). Leave `MON_HUB_KEY`
    and `REPORT_BESZEL_*` blank: setup writes them.
 
@@ -362,10 +367,9 @@ install and a restore are the same thing.
    port already serving something else; a Funnel on the node; the reporter
    image not pulled yet. On a first install (an empty `hub/` directory) it
    then asks for your Tailscale login (defaulting to `DASH_ALLOWED_LOGINS`),
-   your Beszel password twice (choose one and keep it in 1Password), and the
-   hub's SMTP app password. **Do not leave that last one blank on a first
-   install or a restore**: a hub with no mail settings sends no alerts, and
-   setup will warn you that mail is off. On a hub that is already there it
+   and your Beszel password twice (choose one and keep it in 1Password). If
+   `REPORT_FROM` is blank, setup leaves the hub's mail settings alone and
+   warns: a hub with no mail settings sends no alerts. On a hub that is already there it
    asks only for your Tailscale login, with the default filled in, and no
    password (see [re-runs](#re-runs-need-no-password)). Then it does,
    looking before each write:
@@ -378,7 +382,7 @@ install and a restore are the same thing.
    | The `kyles-nas` system, on `/beszel_socket/beszel.sock` | the hub |
    | The hub's public key | `MON_HUB_KEY` in `.env` |
    | <a id="the-reporters-account"></a>The reporter's account: `reporter@homelab.invalid`, role `readonly`, a generated password you never see | the hub, and `REPORT_BESZEL_*` in `.env` |
-   | The hub's SMTP settings, from `.env` plus the password you typed | the hub |
+   | The hub's mail settings: the relay at `mail-relay:2525`, no username or password, sent from `REPORT_FROM` | the hub |
    | Alert emails go to `REPORT_TO` | the hub |
    | The NAS's alerts in [`alerts.json`](alerts.json), exactly | the hub |
    | The `mac-studio` system at `MON_MAC_STUDIO_HOST`:45876, and its alerts; skipped if blank | the hub |
@@ -400,8 +404,9 @@ install and a restore are the same thing.
    [new-login emails](#login-emails), repair a reporter whose
    `REPORT_BESZEL_*` no longer signs in, and read or write the hub's mail
    settings. A token run skips the mail settings. If it meets any of the other
-   three, it stops before its first write and asks for your password. To set a new hub SMTP
-   app password, ask for the password prompts yourself:
+   three, it stops before its first write and asks for your password. To
+   check the hub's mail settings, or move a hub that still sends through
+   Gmail onto the relay, ask for the password prompt yourself:
 
    ```sh
    homelab setup monitoring --password
@@ -444,8 +449,7 @@ install and a restore are the same thing.
    compose network; Serve is the last step. A run interrupted at a prompt
    leaves an unclaimed hub that only the NAS itself can reach.
 
-   No secret is written to `.env` or appears on a command line; the hub
-   keeps its SMTP password in its own database. Your password, or the token,
+   No secret is written to `.env` or appears on a command line. Your password, or the token,
    reaches the reporter's container on stdin, and setup talks to the hub from
    there, over the compose network. Only the token is fetched through the
    identity header, on the NAS itself. Setup runs only from an image `homelab
@@ -574,10 +578,8 @@ docker buildx imagetools inspect henrygd/beszel-agent:<version>
   holds 30 days of samples, and it is not in the off-site backup. Everything
   else in it is reproducible: lose the directory and `homelab setup
   monitoring` restores the account, system, reporter, mail settings and
-  alerts, and gives the agent the new hub's key. It needs two things from
-  you: your Beszel password, and the hub's SMTP app password, since that one
-  lived only in the lost database (revoke the old one and make a new one if
-  you no longer have it). CI runs this restore on every change: it empties
+  alerts, and gives the agent the new hub's key. It needs one thing from
+  you: your Beszel password. CI runs this restore on every change: it empties
   the hub directory, reruns setup, and checks that the key is replaced, the
   agent reconnects and the reporter's new password works. A restored hub has
   a new key, so the mac studio needs it too: replace the key line in

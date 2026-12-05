@@ -71,7 +71,7 @@ set -euo pipefail
 SELF="$(readlink -f "$0" 2>/dev/null)" || SELF=""
 if [ -z "${SELF}" ]; then SELF="$0"; fi
 REPO_ROOT="$(cd "$(dirname "${SELF}")/.." && pwd)"
-STACKS="obsidian-vault vault-mcp gmail-mcp dashboard monitoring daily-brief"
+STACKS="obsidian-vault vault-mcp gmail-mcp dashboard mail-relay monitoring daily-brief"
 
 # --- presentation -----------------------------------------------------------
 
@@ -214,6 +214,9 @@ env_key_optional() {
         # Blank sends the email with no podcast, which .env.example documents
         # and `homelab status daily-brief` reports.
         daily-brief:SPOTIFY_SHOW_ID)      return 0 ;;
+        # Blank allows mail to RELAY_ACCOUNT only, which .env.example ships
+        # and the relay's preflight warns about.
+        mail-relay:RELAY_ALLOW_TO)        return 0 ;;
         *)                            return 1 ;;
     esac
 }
@@ -381,6 +384,7 @@ status_one() {
         vault-mcp)      status_mcp_extra "${dir}" ;;
         gmail-mcp)      status_gmail_extra "${dir}" ;;
         dashboard)      status_dashboard_extra "${dir}" ;;
+        mail-relay)     status_relay_extra "${dir}" ;;
         monitoring)     status_monitoring_extra "${dir}" ;;
         daily-brief)    status_brief_extra "${dir}" ;;
     esac
@@ -638,24 +642,51 @@ status_gmail_extra() {
     fi
 }
 
+# Whether the mail relay's network for a calling stack exists. The caller's
+# compose file declares it external, so without it `up` refuses to start the
+# stack at all: "network ... not found".
+relay_network_row() {
+    if docker network inspect "$1" >/dev/null 2>&1; then
+        row ok "mail" "via mail-relay ($1)"
+    else
+        row bad "mail" "network $1 missing - deploy mail-relay first"
+    fi
+}
+
+# What `docker ps` cannot tell you about the mail relay: whether it is signed
+# in, and how many addresses it may send to. Like status_gmail_extra it never
+# prints a secret or an address.
+status_relay_extra() {
+    local dir="$1" state allow n
+    state="$(env_get "${dir}/.env" STATE_HOST_PATH)"
+    if [ -n "${state}" ] && [ -f "${state}/google-token.json" ]; then
+        row ok "google token" "sealed, present"
+    else
+        row bad "google token" "missing - every send fails until: docker compose run --rm mail-relay login (mail-relay/README.md#signing-in)"
+    fi
+    allow="$(env_get "${dir}/.env" RELAY_ALLOW_TO | tr ',' ' ')"
+    n=0
+    for _ in ${allow}; do n=$(( n + 1 )); done
+    if [ "${n}" -eq 0 ]; then
+        row warn "recipients" "RELAY_ALLOW_TO blank - mail can go to RELAY_ACCOUNT only"
+    else
+        row ok "recipients" "RELAY_ACCOUNT and ${n} more"
+    fi
+}
+
 # What `docker ps` cannot tell you about the daily brief: whether each sign-in
 # is in place, whether the podcast is on, and how the latest day went. Like
 # status_gmail_extra it never prints a secret, an address or the show id, and
 # it reads no issue's content: only which files exist.
 status_brief_extra() {
-    local dir="$1" issues state podcast show latest day
+    local dir="$1" issues podcast show latest day
     if [ -n "$(env_get "${dir}/.env" CLAUDE_CODE_OAUTH_TOKEN)" ]; then
         row ok "claude token" "set"
     else
         row bad "claude token" "CLAUDE_CODE_OAUTH_TOKEN not set - see daily-brief/README.md#the-claude-code-token"
     fi
 
-    state="$(env_get "${dir}/.env" STATE_HOST_PATH)"
-    if [ -n "${state}" ] && [ -f "${state}/google-token.json" ]; then
-        row ok "google token" "sealed, present"
-    else
-        row bad "google token" "missing - see daily-brief/README.md#gmail"
-    fi
+    relay_network_row "homelab-mail-brief"
 
     show="$(env_get "${dir}/.env" SPOTIFY_SHOW_ID)"
     podcast="$(env_get "${dir}/.env" PODCAST_HOST_PATH)"
@@ -792,20 +823,18 @@ status_monitoring_extra() {
     fi
 
     # The same keys the reporter refuses to start without (loadConfig and
-    # mailConfig.validate), so "ok" here means it is not crash-looping. An
-    # SMTP password is not among them: a relay may need none. It is a warning.
+    # mailConfig.validate), so "ok" here means it is not crash-looping. The
+    # mail server is not among them: docker-compose.yml fixes it to the relay.
     if [ -z "$(env_get "${dir}/.env" REPORT_BESZEL_EMAIL)" ] || [ -z "$(env_get "${dir}/.env" REPORT_BESZEL_PASSWORD)" ]; then
         row bad "report" "REPORT_BESZEL_* blank - run: homelab setup monitoring"
-    elif [ -z "$(env_get "${dir}/.env" SMTP_HOST)" ] || [ -z "$(env_get "${dir}/.env" REPORT_FROM)" ] || [ -z "$(env_get "${dir}/.env" REPORT_TO)" ]; then
-        row bad "report" "SMTP_HOST, REPORT_FROM or REPORT_TO blank in .env"
+    elif [ -z "$(env_get "${dir}/.env" REPORT_FROM)" ] || [ -z "$(env_get "${dir}/.env" REPORT_TO)" ]; then
+        row bad "report" "REPORT_FROM or REPORT_TO blank in .env"
     else
         to="$(env_get "${dir}/.env" REPORT_TO)"
         sched="$(env_get "${dir}/.env" REPORT_SCHEDULE)"
         row ok "report" "${sched:-Mon 08:00} to ${to}"
-        if [ -z "$(env_get "${dir}/.env" SMTP_PASSWORD)" ]; then
-            row warn "smtp auth" "SMTP_PASSWORD blank - fine for a relay, not for Gmail"
-        fi
     fi
+    relay_network_row "homelab-mail-monitoring"
 
     # Not a failure, but the one gap worth repeating: everything else here runs
     # on the box it watches, so without this nothing tells you the box is off.
@@ -981,7 +1010,7 @@ cmd_preflight() {
     ( cd "${dir}" && ./scripts/preflight.sh "$@" )
 }
 
-# The secrets for setup, into cmd_setup's pw and smtp_pw. $1 is 1 on a hub
+# The secret for setup, into cmd_setup's pw. $1 is 1 on a hub
 # with no account yet, where the password is new and is typed twice.
 setup_ask_password() {
     local again=""
@@ -992,7 +1021,6 @@ setup_ask_password() {
     else
         IFS= read -r -s -p "Your Beszel password: " pw; printf '\n' >&2
     fi
-    IFS= read -r -s -p "Hub SMTP app password (Enter to leave mail settings as they are): " smtp_pw; printf '\n' >&2
 }
 
 # Prints 1 if the hub on 127.0.0.1:$1 has no account yet, else 0.
@@ -1031,7 +1059,10 @@ setup_hub_token() {
 setup_run_hub() {
     local stack="$1" dir="$2" owner="$3" line key val
     rc=0
-    out="$(printf '%s\n%s\n%s\n' "${pw}" "${smtp_pw}" "${token}" \
+    # Line 2 is empty: it carried the hub's SMTP password before mail moved to
+    # the relay, and setup still reads and ignores it, so this script and an
+    # image from either side of that change still agree on the token's line.
+    out="$(printf '%s\n\n%s\n' "${pw}" "${token}" \
         | compose "${stack}" "${dir}" run --rm -T --no-deps \
             -e SETUP_OWNER_EMAIL="${owner}" weekly-report -setup)" || rc=$?
     while IFS= read -r line; do
@@ -1059,8 +1090,7 @@ EOF_SETUP
 #
 # RE-RUNNABLE, and that is the point: the first install and the restore after
 # losing the hub's data directory are the same command, and running it on a
-# configured stack changes nothing (unless you give --password and type the
-# hub's SMTP password, which re-applies it).
+# configured stack changes nothing.
 #
 # THE ORDER IS THE SECURITY. Until the hub has an account, anyone who can reach
 # its first-run page can claim it as admin. So nothing puts the hub on the
@@ -1070,9 +1100,9 @@ EOF_SETUP
 # unclaimed hub on loopback, never on the tailnet.
 #
 # Secrets are typed, never written to .env and never put on a command line:
-# your Beszel password and the hub's SMTP app password reach the container on
-# stdin, from bash's builtin printf, so they appear in no process list and no
-# container's config. The hub keeps its SMTP password in its own database.
+# your Beszel password reaches the container on stdin, from bash's builtin
+# printf, so it appears in no process list and no container's config. The hub
+# holds no mail password at all: its mail goes through the relay.
 # The values setup hands back (the hub's key, the reporter's generated password)
 # go straight into .env with env_set and are never printed.
 #
@@ -1082,13 +1112,13 @@ EOF_SETUP
 # send (monitoring/README.md#trust-boundary). The token it gets back goes to
 # the container on stdin like a password. Your password is asked for only on
 # an empty hub directory (the first install, a restore), with --password (to
-# set the hub's SMTP app password), when the header does not sign you in, or
+# check the hub's mail settings), when the header does not sign you in, or
 # when setup reports a step only the /_/ superuser can take.
 #
 # Only for monitoring. The other stacks' setup is judgement -- volumes, Sync
 # logins, pairing a phone -- and stays in their READMEs.
 cmd_setup() {
-    local stack dir data uid gid sub owner_ids port app_url https_port ts serve served owner pw smtp_pw token image out rc line changed dash
+    local stack dir data uid gid sub owner_ids port app_url https_port ts serve served owner pw token image out rc line changed dash
     local ask_pw=0 hub_exists=0 tty=0
     stack="${1:-}"
     if [ "$#" -gt 0 ]; then shift; fi
@@ -1163,7 +1193,7 @@ cmd_setup() {
     if [ -n "$(ls -A "${data}/hub" 2>/dev/null)" ]; then hub_exists=1; fi
     if [ "${hub_exists}" = "0" ]; then ask_pw=1; fi
     if [ -t 0 ]; then tty=1; fi
-    pw=""; smtp_pw=""; token=""
+    pw=""; token=""
     if [ "${tty}" = "1" ]; then
         IFS= read -r -p "Your Tailscale login email [${owner}]: " line
         owner="${line:-${owner}}"
@@ -1171,10 +1201,9 @@ cmd_setup() {
             setup_ask_password "$(( 1 - hub_exists ))"
         fi
     else
-        # Not a terminal: CI, or a pipe. Same two secrets, one per line; a
-        # blank password on a configured hub means sign in by the header.
+        # Not a terminal: CI, or a pipe. The password on the first line; a
+        # blank one on a configured hub means sign in by the header.
         IFS= read -r pw || pw=""
-        IFS= read -r smtp_pw || smtp_pw=""
     fi
     if [ -z "${owner}" ]; then die "no email given"; fi
     if [ -z "${pw}" ] && [ "${ask_pw}" = "1" ]; then die "no password given"; fi
@@ -1229,7 +1258,7 @@ cmd_setup() {
         token=""
         setup_run_hub "${stack}" "${dir}" "${owner}"
     fi
-    pw=""; smtp_pw=""; token=""
+    pw=""; token=""
     if [ "${rc}" != "0" ]; then
         die "hub setup failed - see the lines above. If one says 'flag provided but not defined: -setup' or 'no password on stdin', the image is older than this script: homelab deploy monitoring"
     fi

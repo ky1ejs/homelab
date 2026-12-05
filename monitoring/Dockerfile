@@ -26,17 +26,17 @@ COPY testdata ./testdata
 
 ARG VERSION=dev
 
-# The tests cover the refusals that matter -- a non-readonly account, SMTP
-# without TLS, a header with a newline in it -- so an image that skipped them
-# does not reach the NAS even past a red CI run.
+# The tests cover the refusals that matter -- a non-readonly account, mail to
+# anything but a private address, a header with a newline in it -- so an image
+# that skipped them does not reach the NAS even past a red CI run.
 RUN go vet ./... && go test ./...
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/homelab-report .
 
-# Scratch: the binary makes two kinds of outbound connection (the hub over the
-# compose network, SMTP over the internet) and needs nothing from an OS but the
-# CA bundle for the second. No shell, so there is nothing to exec into.
+# Scratch: the binary makes three kinds of outbound connection (the hub and
+# the mail relay over compose networks, REPORT_PING_URL over HTTPS) and needs
+# nothing from an OS but the CA bundle for the third. No shell, so there is nothing to exec into.
 #
 # No tzdata either: the local zone comes from the host's /etc/localtime,
 # mounted read-only by docker-compose.yml, which Go reads directly.

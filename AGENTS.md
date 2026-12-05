@@ -33,6 +33,8 @@ a document still describes the old behaviour.
 | `obsidian-vault/research-CLAUDE.md` | The research agent's standing instructions, installed into the scratch volume |
 | `vault-mcp/README.md` | MCP server behaviour, auth flow, tool surface |
 | `gmail-mcp/README.md` | Gmail connector: tools, the send-as rule, auth, the `-login` flow |
+| `mail-relay/README.md` | Mail relay: the reply contract callers depend on (an unknown outcome is a closed connection, never a guess), its trust boundary, the one Google client, adding a sender |
+| `mail-relay/.env.example` | The relay's account, recipient list, Google client and send limits. A new sender's From must be `RELAY_ACCOUNT` and its recipients on `RELAY_ALLOW_TO` |
 | `daily-brief/README.md` | Daily brief: the four containers and their trust boundary table, the setup steps, what is not tested |
 | `daily-brief/.env.example` | Every daily-brief tunable. Like monitoring's, its compose file names each variable per service, and the writer's service must never be given a publisher one |
 | `daily-brief/agent-instructions.md` | The writing agent's standing instructions, shipped in the image. Its JSON schema and rules must match the validator in `daily-brief/issue.go` |
@@ -65,6 +67,12 @@ header comments carry the rationale, not just the mechanics:
 - `daily-brief/issue.go` — the validator both the writer and the publisher
   run. A rule added here is a rule `agent-instructions.md` must state, or the
   agent learns it only from a refused draft
+- `mail-relay/*.go` — its replies are a contract: `250` sent, `451` certainly
+  not sent, `550`/`552` refused, and a closed connection with no reply when
+  Gmail's answer was lost. `daily-brief/relay.go` maps those onto sent, retry
+  and never-resend, so a change to when the relay replies is a change to both,
+  and to `mail-relay/README.md`'s reply table. A new sender is a container on
+  one of the relay's internal networks, never a new credential
 - `monitoring/hosts.go` — each machine's threshold constants and advice are
   the report's judgement, and `monitoring/README.md` repeats them in tables
   (the NAS's, then the mac studio's). Change one, change both.
