@@ -288,6 +288,9 @@ func parseKey(raw string) ([]byte, error) {
 	return key, nil
 }
 
+// aad is a format identifier sealed into every token file, not the service's
+// name: changing it makes every stored token unreadable and needs a new
+// login. Leave it alone if the service is renamed again.
 func (s *tokenStore) aad() []byte {
 	return []byte("mailer/google-refresh-token/v1/" + strings.ToLower(s.account))
 }

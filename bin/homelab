@@ -216,7 +216,7 @@ env_key_optional() {
         daily-brief:SPOTIFY_SHOW_ID)      return 0 ;;
         # Blank allows mail to MAILER_ACCOUNT only, which .env.example ships
         # and the mailer's preflight warns about.
-        mailer:MAILER_ALLOW_TO)        return 0 ;;
+        mailer:MAILER_ALLOW_TO)           return 0 ;;
         *)                            return 1 ;;
     esac
 }
@@ -384,7 +384,7 @@ status_one() {
         vault-mcp)      status_mcp_extra "${dir}" ;;
         gmail-mcp)      status_gmail_extra "${dir}" ;;
         dashboard)      status_dashboard_extra "${dir}" ;;
-        mailer)     status_mailer_extra "${dir}" ;;
+        mailer)         status_mailer_extra "${dir}" ;;
         monitoring)     status_monitoring_extra "${dir}" ;;
         daily-brief)    status_brief_extra "${dir}" ;;
     esac

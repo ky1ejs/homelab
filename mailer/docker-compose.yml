@@ -1,11 +1,11 @@
 # The mailer: the one container that holds a Gmail credential. Every stack
-# that sends mail hands it to this mailer over SMTP, and the mailer sends it with
+# that sends mail hands it to the mailer over SMTP, and the mailer sends it with
 # Gmail's API under a grant that can only send (gmail.send).
 #
 #   mailer   A send-only SMTP server on port 2525. No TLS and no AUTH:
-#                who may send is decided by which containers are attached to
-#                the two networks below. Nothing is published to the host or
-#                the LAN. README.md#trust-boundary has the reasoning.
+#            who may send is decided by which containers are attached to
+#            the two networks below. Nothing is published to the host or
+#            the LAN. README.md#trust-boundary has the reasoning.
 #
 # ORDER MATTERS. This stack creates the networks the callers attach to, so it
 # is deployed first: `docker compose up -d` in monitoring/ or daily-brief/

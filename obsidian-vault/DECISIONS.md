@@ -3217,7 +3217,7 @@ callers get `451 not sent` until `login` runs again, and nothing else breaks.
 
 - **App Passwords everywhere.** No Google Cloud project at all, and what
   monitoring already did. Rejected for the mailbox-wide access above.
-- **An off-the-shelf relay (Postfix, msmtp, a "Gmailer" image).** Each
+- **An off-the-shelf relay (Postfix, msmtp, a "Gmail relay" image).** Each
   queues and retries, which breaks the brief's at-most-once rule, and each
   sends through Gmail's SMTP, so it needs an App Password or the full-mailbox
   OAuth scope. Postfix is also a large configuration to audit for one job.
