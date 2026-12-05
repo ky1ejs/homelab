@@ -615,7 +615,7 @@ commands for reaching worker's session over SSH. Cut is the only listed repo.
 
 | Environment, as the Claude app lists it | Folder | Each session from the app gets | At once, standing session included |
 |---|---|---|---|
-| `mac-studio-cut` | `~worker/code/mac-studio-cut` | its own git worktree | 11, the standing session's process once it runs among them |
+| `mac-studio-cut`, expected (see below) | `~worker/code/mac-studio-cut` | its own git worktree | 11, the standing session's process once it runs among them |
 | `mac-studio-any` | `~worker/code/mac-studio-any` | an empty folder, to clone into | 6, likewise |
 
 **The folder's name is the environment's name.** Registering a server sends
@@ -627,11 +627,17 @@ repo's GitHub name instead of a folder named otherwise was untested on
 2026-12-05: if `mac-studio-cut` still shows as `cut` after the move, it does.
 
 **Until 2026-12-05 the folders were `~worker/code/cut` and
-`~worker/code/any`.** The apply moves each to its new name once: it stops
-that server, the sweep and the repo sync, moves the folder, runs `git
-worktree repair` for a git checkout's worktrees, and starts the new agents.
-A folder is left where it is if the new one already exists, with a warning.
-A moved folder is a new environment in the app, and an untrusted folder to
+`~worker/code/any`.** The apply moves each to its new name once. It stops
+that server, the sweep and the repo sync, then any process a session left
+running in the old folder with no parent, such as a dev server started in the
+background, since after the move no transcript names that folder and the
+sweep would never stop it. It moves the folder, runs `git worktree repair` in
+each checkout the sweep walks (the main checkout, a session folder that is a
+clone, and a clone in one), and starts the new agents. If the folder cannot
+move, or the new name already exists, the apply stops with an error before it
+makes the new folder or starts anything: move what the old folder holds into
+the new one by hand, or delete the old one, then apply again. Until then the
+sweep and the sync stay stopped. A moved folder is a new environment in the app, and an untrusted folder to
 Claude Code, so after that apply: trust both folders again (step 7 of
 [Setting it up](#setting-it-up)), star the new environments, and archive the
 old two, which stay offline. The old servers' logs,
@@ -993,7 +999,8 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
    Without `host-ping-url`, both groups ping the first check (see [The
    heartbeat](#the-heartbeat)). The URLs stay on the mac studio, outside the
    repo.
-9. **Done when** the Claude app lists the `mac-studio-cut` and `mac-studio-any` environments, a
+9. **Done when** the Claude app lists the `mac-studio-cut` (if it shows
+   `cut`, see [Claude Remote Control](#claude-remote-control)) and `mac-studio-any` environments, a
    session on each answers, the screensaver from a hot corner asks for worker's password,
    and after a restart, `ssh ms-unlock` and worker's Screen Sharing login it
    comes back with nothing else run.

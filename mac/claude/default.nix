@@ -558,16 +558,20 @@ in
         # and the sync, so neither works in a folder mid-move. Their plists go
         # too, so the install below loads them again. The worktrees and
         # session folders move with it, and so do the Cut databases their
-        # backend/.env files name, which the sweep keeps. git's links between
-        # the main checkout and its worktrees hold absolute paths, so
-        # `git worktree repair` points them at the new ones.
+        # backend/.env files name, which the sweep keeps.
+        #
+        # The activation stops if the folder cannot move, or if both names
+        # exist: the mkdir and the sync below would otherwise start the new
+        # server in a new, empty folder, and leave the old one where the
+        # sweep never looks. The sweep and the sync stay stopped until an
+        # apply gets past this.
         migrate_folder() {
-          local old=${code}/$1 new=${code}/$2 label=$3 l waited wt
-          local -a wts=()
+          local old=${code}/$1 new=${code}/$2 label=$3 l waited pass pid ppid d repo wt
+          local -a pids wts
           if [ ! -d "$old" ] || [ -L "$old" ]; then return 0; fi
           if [ -e "$new" ]; then
-            echo "warning: $old and $new both exist, so $old stays; move or delete it by hand" >&2
-            return 0
+            echo "error: $old and $new both exist. Move what $old holds into $new by hand, or delete $old, then apply again" >&2
+            exit 1
           fi
           for l in "$label" dev.kylejs.claude-sweep dev.kylejs.claude-sync; do
             launchctl bootout "gui/$uid/$l" 2>/dev/null || true
@@ -578,18 +582,50 @@ in
             done
             rm -f "${home}/Library/LaunchAgents/$l.plist"
           done
+          # A server a session started in the background has no parent once
+          # the session ends, and keeps running in the folder. The sweep stops
+          # one only when no transcript names its folder for 4 days, and every
+          # transcript names the old path, so after the move nothing would.
+          # Its session ended with the server above, so it stops now: TERM,
+          # and KILL for what is left after three tries. Each pass looks
+          # again, for children that lost their parent in the last.
+          for pass in 1 2 3 4; do
+            pids=()
+            while IFS=$'\t' read -r pid ppid d; do
+              case "$d/" in "$old"/*) if [ "$ppid" = 1 ]; then pids+=("$pid"); fi ;; esac
+            done < <(lsof -a -u ${user} -d cwd -FpRn 2>/dev/null \
+              | awk '/^p/ { p = substr($0, 2) } /^R/ { r = substr($0, 2) } /^n/ { print p "\t" r "\t" substr($0, 2) }')
+            if [ "''${#pids[@]}" -eq 0 ]; then break; fi
+            if [ "$pass" -lt 4 ]; then
+              echo "stopping what sessions left running in $old: ''${pids[*]}" >&2
+              kill -TERM "''${pids[@]}" 2>/dev/null || true
+              sleep 2
+            else
+              echo "killing what is still running in $old: ''${pids[*]}" >&2
+              kill -KILL "''${pids[@]}" 2>/dev/null || true
+            fi
+          done
           echo "moving $old to $new for ${user}" >&2
           if ! as_worker mv "$old" "$new"; then
-            echo "warning: could not move $old to $new; its server will not start until it is moved by hand" >&2
-            return 0
+            echo "error: could not move $old to $new. Fix that, then apply again" >&2
+            exit 1
           fi
-          if [ -e "$new/.git" ]; then
-            for wt in "$new"/.claude/worktrees/*; do
+          # git keeps each linked worktree's absolute path in both its main
+          # checkout and its own .git file. So each checkout the sweep walks
+          # (the main checkout, or each session folder that is a clone and
+          # each clone in one) lists its worktrees, and repair gets each one
+          # that moved at its new path. Repair also rewrites the .git file of
+          # a worktree that did not move.
+          for repo in "$new" "$new"/sessions/* "$new"/sessions/*/*; do
+            if [ ! -d "$repo/.git" ] || [ -L "$repo" ]; then continue; fi
+            wts=()
+            while IFS= read -r wt; do
+              case "$wt" in "$old"/*) wt="$new/''${wt#"$old"/}" ;; *) continue ;; esac
               if [ -e "$wt/.git" ]; then wts+=("$wt"); fi
-            done
-            as_worker ${pkgs.git}/bin/git -C "$new" worktree repair ''${wts[@]+"''${wts[@]}"} >/dev/null \
-              || echo "warning: git worktree repair failed in $new; run it there by hand" >&2
-          fi
+            done < <(as_worker ${pkgs.git}/bin/git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+            as_worker ${pkgs.git}/bin/git -C "$repo" worktree repair ''${wts[@]+"''${wts[@]}"} >/dev/null \
+              || echo "warning: git worktree repair failed in $repo; run it there by hand" >&2
+          done
         }
         migrate_folder cut mac-studio-cut dev.kylejs.claude-rc.cut
         migrate_folder any ${anyServer.name} dev.kylejs.claude-rc.any
