@@ -98,6 +98,26 @@ else
     bad "network homelab-mail-brief not found - deploy mailer first  (../mailer/README.md#setting-up)"
 fi
 
+# brief-personal reads mail through gmail-mcp's read listener, on a network
+# gmail-mcp creates. compose needs it whether the section is on or not.
+personal="$(env_get BRIEF_PERSONAL)"
+case "$(printf '%s' "${personal:-off}" | tr '[:upper:]' '[:lower:]')" in
+    on) ok "BRIEF_PERSONAL is on - your day leads the brief" ;;
+    off) ok "BRIEF_PERSONAL is off - the brief is the news alone" ;;
+    *) bad "BRIEF_PERSONAL must be on or off, not '${personal}'  (README.md#your-day)" ;;
+esac
+label="$(env_get PERSONAL_DIGEST_LABEL)"
+if [ -n "${label}" ] && ! [[ "${label}" =~ ^[A-Za-z0-9\ _/.-]{1,64}$ ]]; then
+    bad "PERSONAL_DIGEST_LABEL must be 1 to 64 letters, digits, spaces or _ / . -"
+fi
+if ! command -v docker >/dev/null 2>&1; then
+    note "docker not found - could not check for gmail-mcp's read network"
+elif docker network inspect homelab-gmail-read >/dev/null 2>&1; then
+    ok "gmail-mcp network homelab-gmail-read exists"
+else
+    bad "network homelab-gmail-read not found - update and redeploy gmail-mcp first  (README.md#your-day)"
+fi
+
 # The same test parseShowID makes.
 show="$(env_get SPOTIFY_SHOW_ID)"
 if [ -z "${show}" ]; then
@@ -134,9 +154,10 @@ ISSUES="$(env_get ISSUES_HOST_PATH)"
 AUDIO="$(env_get AUDIO_HOST_PATH)"
 PODCAST="$(env_get PODCAST_HOST_PATH)"
 STATE="$(env_get STATE_HOST_PATH)"
+PERSONAL="$(env_get PERSONAL_HOST_PATH)"
 
-if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ]; then
-    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH and STATE_HOST_PATH must all be set in .env"
+if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ] || [ -z "${PERSONAL}" ]; then
+    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH, STATE_HOST_PATH and PERSONAL_HOST_PATH must all be set in .env"
     printf '\nCannot check directories without them.\n'
     exit 2
 fi
@@ -184,16 +205,48 @@ check_dir() {
     fi
 }
 
-# Four directories, not one, because each container may see only its own:
+# Five directories, not one, because each container may see only its own:
 # the agent reads the web, so it must never see /state, where each day's
-# email is kept, or /podcast, where the Spotify login is. 0700 on all of them: one
-# account reads them all.
+# email is kept, /podcast, where the Spotify login is, or /personal, where
+# what your mail said is. 0700 on all of them: one account reads them all.
 check_dir "${ISSUES}"       "700" "issues"
 check_dir "${AUDIO}"        "700" "audio"
 check_dir "${PODCAST}"      "700" "podcast"
 check_dir "${PODCAST}/days" "700" "podcast/days"
 check_dir "${PODCAST}/home" "700" "podcast/home"
 check_dir "${STATE}"        "700" "state"
+check_dir "${PERSONAL}"     "700" "personal"
+
+# The personal volume must not be inside the issues one, or brief-agent, which
+# has web access, could read what your mail said.
+# QTS has busybox, whose realpath has no -m: resolve a folder that exists with
+# cd and pwd -P, and leave a missing one as written.
+canonical() {
+    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
+}
+case "$(canonical "${PERSONAL}")/" in
+    "$(canonical "${ISSUES}")/"*) bad "PERSONAL_HOST_PATH is inside ISSUES_HOST_PATH, which brief-agent reads - move it out" ;;
+esac
+
+# One folder of the vault, read-only, or none. personal.sh reads only the
+# *.md files directly in it, and refuses more than 16 KiB of them.
+NOTES="$(env_get PERSONAL_NOTES_HOST_PATH)"
+if [ -z "${NOTES}" ]; then
+    note "PERSONAL_NOTES_HOST_PATH is blank - the digest has no notes to go by  (README.md#your-day)"
+elif [ -L "${NOTES}" ] || [ ! -d "${NOTES}" ]; then
+    bad "PERSONAL_NOTES_HOST_PATH: ${NOTES} is not a directory"
+elif [ -d "${NOTES}/.obsidian" ]; then
+    bad "PERSONAL_NOTES_HOST_PATH is the whole vault - point it at one folder inside it"
+else
+    notes_bytes="$(find "${NOTES}" -mindepth 1 -maxdepth 1 -type f -name '*.md' -exec stat -c %s {} + | awk '{s+=$1} END {print s+0}')"
+    if [ "${notes_bytes}" -gt 16384 ]; then
+        bad "PERSONAL_NOTES_HOST_PATH holds ${notes_bytes} bytes of notes; personal.sh refuses over 16384"
+    elif [ "${notes_bytes}" -eq 0 ]; then
+        note "PERSONAL_NOTES_HOST_PATH has no .md notes in it yet"
+    else
+        ok "PERSONAL_NOTES_HOST_PATH: ${notes_bytes} bytes of notes"
+    fi
+fi
 
 if [ -f "${STATE}/google-token.json" ]; then
     note "state/google-token.json is from before the mailer - delete it and remove the grant in your Google Account (README.md#sending-it)"

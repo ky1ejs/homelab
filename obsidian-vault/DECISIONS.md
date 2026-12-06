@@ -3255,6 +3255,71 @@ callers get `451 not sent` until `login` runs again, and nothing else breaks.
   as far as the hub's settings. The first real alert, or the hub's test email
   button, is that test.
 
+## Your day, the digest and the sweep
+
+**2026-12-06.** The daily brief opens with "your day", written from the
+owner's own mail, and a digest of the newsletters and offers their Gmail
+filters moved out of the inbox. gmail-mcp can trash that digest mail after 30
+days. The runbooks are [daily-brief](../daily-brief/README.md#your-day) and
+[gmail-mcp](../gmail-mcp/README.md#the-digest-sweep).
+
+The owner listened to the first episode and expected more of their own
+information in it, then said the point of the brief was to consume less mail
+and news: clear out the newsletters and marketing, keep an overview of what
+they follow, and maybe draw on Obsidian.
+
+### A second writer, not more for the first
+
+- **brief-agent reads the web, so it never sees private data.** A prompt
+  injection needs private data, untrusted content and a way out together;
+  brief-agent has the last two. The personal section is a second Claude Code
+  run, brief-personal, with read-only Gmail and no web tools, and its output
+  lives in its own volume that brief-agent cannot read.
+- **Read-only Gmail through gmail-mcp's local listener,** on an internal
+  Docker network, with two tools: search and read. Same token, no new OAuth
+  client: the owner said on 2026-12-05 they did not want to keep making them.
+- **Output checked harder than the news:** no addresses, links, domains,
+  long numbers or codes, because mail is written by strangers and the section
+  is emailed and read aloud.
+- **Calendar left out,** because it needs a new Google scope.
+
+### Clearing the inbox
+
+- **Filters the owner writes decide what is cleared,** into one label. The
+  model never labels, archives or deletes: a planted email cannot hide real
+  mail, because nothing a model reads can move mail.
+- **One Obsidian folder, read-only,** carries what the owner follows. A
+  folder, because Obsidian saves by replacing the file and a single-file bind
+  mount keeps the old one. The rest of the vault is not mounted.
+
+### Reversed: gmail-mcp's token can now trash mail
+
+gmail-mcp was built so that its token could not trash, label or delete
+(see its main.go header and README). With `SWEEP_LABEL` set, `-login` now asks
+for `gmail.modify` as well, on the same client, and plain code on a 24-hour
+timer moves mail that carries that label, is older than 30 days, and is not
+starred, in the inbox, sent or a draft, to Gmail's Trash. It re-reads each
+message before trashing it and takes at most 500 a run. No MCP tool on either
+listener reaches it. What changed the answer: the owner chose "Build the
+sweep" over filters alone, so that digested mail does not pile up.
+
+What it costs: gmail-mcp is reachable from the internet, and a stolen token
+from it can now trash and relabel mail, where before it could read, draft and
+send. It still cannot delete outright, or change filters and forwarding. With
+`SWEEP_LABEL` blank the scope is not asked for, and a token that holds it is
+refused at the next `-login`.
+
+### Rejected
+
+- **The model archives or deletes.** One planted email could then make real
+  mail disappear.
+- **Filters only, nothing deleted.** Safe, and the fallback: leave
+  `SWEEP_LABEL` blank.
+- **A separate client for the sweep.** Another OAuth client, which the owner
+  ruled out.
+- **The whole vault mounted.** The digest needs one note's worth of
+  interests.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"

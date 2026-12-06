@@ -130,7 +130,8 @@ COPY --from=build /out/save-to-spotify /usr/local/bin/save-to-spotify
 # enter it, and the voice job failed with "Permission denied" on every run.
 RUN install -d -m 0755 /usr/local/lib/daily-brief /usr/local/lib/daily-brief/voice
 COPY --chmod=0755 scripts/ /usr/local/lib/daily-brief/
-COPY --chmod=0644 agent-instructions.md agent-settings.json /usr/local/lib/daily-brief/
+COPY --chmod=0644 agent-instructions.md agent-settings.json \
+     personal-instructions.md personal-settings.json /usr/local/lib/daily-brief/
 COPY --chmod=0644 voice/voice.py /usr/local/lib/daily-brief/voice/voice.py
 
 # The voice job's unit tests, against the pinned numpy. The tests are not
@@ -141,10 +142,10 @@ RUN cp /usr/local/lib/daily-brief/voice/voice.py /tmp/voice-test/ \
  && /opt/venv/bin/python -m unittest -v test_voice \
  && cd / && rm -rf /tmp/voice-test
 
-# One layout for all four roles. write.sh's tripwire tells a real mount from
-# these by device number.
-RUN mkdir -p /issues /audio /state /podcast /config \
- && chown "${APP_UID}:${APP_GID}" /issues /audio /state /podcast
+# One layout for all five roles. write.sh's and personal.sh's tripwires tell
+# a real mount from these by device number.
+RUN mkdir -p /issues /audio /state /podcast /config /personal /notes \
+ && chown "${APP_UID}:${APP_GID}" /issues /audio /state /podcast /personal
 
 ENV ISSUES_DIR=/issues \
     AUDIO_DIR=/audio \
@@ -186,7 +187,9 @@ RUN --network=none set -e; \
     tmp_home=$(mktemp -d); \
     HOME="${tmp_home}" claude --version; \
     rm -rf "${tmp_home}"; \
-    jq -e 'del(._comment) | .permissions' /usr/local/lib/daily-brief/agent-settings.json >/dev/null
+    for settings in agent-settings.json personal-settings.json; do \
+      jq -e 'del(._comment) | .permissions' "/usr/local/lib/daily-brief/${settings}" >/dev/null; \
+    done
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/lib/daily-brief/cron.sh", "publisher"]

@@ -181,7 +181,9 @@ func exactKeys(raw []byte) []string {
 
 // jsonProblem keeps encoding/json's message for the structural errors, which
 // name a field or an offset, and drops the rest. A syntax error's text holds
-// no input; an unknown-field error names the field, which the agent needs.
+// no input. An unknown field is not named: issueKeys and personalKeys name a
+// wrong key's place before decoding, and personal.json's keys are written by
+// a session that read strangers' mail.
 func jsonProblem(err error) string {
 	var se *json.SyntaxError
 	var te *json.UnmarshalTypeError
@@ -191,7 +193,9 @@ func jsonProblem(err error) string {
 	case errors.As(err, &te):
 		return fmt.Sprintf("%s should be %s", te.Field, te.Type)
 	case strings.HasPrefix(err.Error(), "json: unknown field "):
-		return "unknown field " + truncate(strings.TrimPrefix(err.Error(), "json: unknown field "), 40)
+		// Not the field's name: it is the writer's text, and validate-personal
+		// shares this.
+		return "an unknown field"
 	default:
 		return "unreadable"
 	}

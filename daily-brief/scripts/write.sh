@@ -44,12 +44,13 @@ log() { printf '[write] %s\n' "$*" >&2; }
 # A hard stop, as in obsidian-vault/scripts/research.sh and for the same
 # reason: this session reads the open web and can send what it reads anywhere
 # a URL goes. /state holds each day's email, /podcast the Spotify login, /audio
-# is the voice job's, and the last four are the vault stack's. The Dockerfile
+# is the voice job's, /personal holds what the reader's mail said (brief-
+# personal's), and the last four are the vault stack's. The Dockerfile
 # creates /state, /podcast and /audio so all four roles share one layout, so a
 # plain -d test would always fire; a bind mount shows as a different device
 # number, and the non-empty test backs that up where it does not.
 root_dev="$(stat -c %d / 2>/dev/null || echo 0)"
-for forbidden in /state /podcast /audio /vault /snapshots /backups /scratch; do
+for forbidden in /state /podcast /audio /personal /vault /snapshots /backups /scratch; do
     [ -d "${forbidden}" ] || continue
     mounted=0
     dev="$(stat -c %d "${forbidden}" 2>/dev/null || echo "${root_dev}")"
