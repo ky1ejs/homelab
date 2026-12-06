@@ -1,11 +1,14 @@
 # The daily brief: a news brief written each morning by Claude Code, read
 # aloud offline, uploaded to your own Spotify show and emailed to you.
 #
-# Four containers from one image, split by what each may see. The split is
-# the security design, not tidiness; README.md#trust-boundary has the table.
+# Five containers from one image, split by what each may see. The split is
+# the security design, not tidiness; README.md#trust-boundary has the
+# table.
 #
 #   brief-agent      reads the open web and writes the issue. Sees only
 #                    the issues volume and your interests file.
+#   brief-personal   reads your mail (read-only, through gmail-mcp) and writes
+#                    "your day". No web. Idle unless BRIEF_PERSONAL=on.
 #   brief-voice      reads each issue aloud with Kokoro. No network at all.
 #   brief-podcast    uploads the episode with Spotify's CLI. Holds the
 #                    Spotify login and nothing else.
@@ -16,9 +19,10 @@
 # Nothing is published to the host and nothing listens: every container only
 # makes outbound calls, on a schedule. No Funnel, no ports.
 #
-# ORDER MATTERS. mailer/ is up first: it creates the homelab-mail-brief
-# network the publisher attaches to, and `up -d` here fails with "network ...
-# not found" until it does. Then `./scripts/preflight.sh --fix`, the Spotify
+# ORDER MATTERS. mailer/ and gmail-mcp/ are up first: they create the
+# homelab-mail-brief and homelab-gmail-read networks the publisher and
+# brief-personal attach to, and `up -d` here fails with "network ... not
+# found" until they do. Then `./scripts/preflight.sh --fix`, the Spotify
 # sign-in in README.md#setting-up, and `up -d`.
 
 services:
@@ -59,11 +63,61 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      # DELIBERATELY ABSENT: the audio, podcast and state volumes, and every
-      # other stack's. write.sh refuses to start if /state, /podcast or
-      # /audio is mounted.
+      # DELIBERATELY ABSENT: the audio, podcast, state and personal volumes,
+      # and every other stack's. write.sh refuses to start if /state,
+      # /podcast, /audio or /personal is mounted. /personal above all: it
+      # holds what your mail said, and this container can send anything it
+      # reads to any URL.
     restart: unless-stopped
     mem_limit: ${AGENT_MEM_LIMIT:-1g}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # The mirror image of brief-agent: private data and untrusted content (mail
+  # from strangers), and no way out. No web tools, no Bash, one MCP server
+  # (gmail-mcp's read listener: search_threads and read_thread), and an output
+  # that `daily-brief validate-personal` checks for addresses, links and long
+  # numbers before anything else reads it. It still needs the default network:
+  # Claude Code talks to Anthropic's API.
+  brief-personal:
+    image: ${IMAGE:?set IMAGE in .env}
+    container_name: brief-personal
+    hostname: nas-brief-personal
+    user: "${APP_UID:-1002}:${APP_GID:-100}"
+    command: ["/usr/local/lib/daily-brief/cron.sh", "personal"]
+    environment:
+      TZ: ${BRIEF_TZ:-Europe/London}
+      BRIEF_PERSONAL: ${BRIEF_PERSONAL:-off}
+      PERSONAL_SCHEDULE: ${PERSONAL_SCHEDULE:-0 5 * * *}
+      # `-`, not `:-`: set to blank in .env, it means no retry.
+      PERSONAL_RETRY: ${PERSONAL_RETRY-30 6 * * *}
+      PERSONAL_TIMEOUT: ${PERSONAL_TIMEOUT:-20m}
+      PERSONAL_DIGEST_LABEL: ${PERSONAL_DIGEST_LABEL:-Digest}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      BRIEF_MODEL: ${BRIEF_MODEL:-}
+      # The claude.ai account's own connectors include Gmail with send.
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${PERSONAL_HOST_PATH:?set PERSONAL_HOST_PATH in .env}:/personal
+      # One folder of the Obsidian vault, read-only, or this stack's empty
+      # no-notes/ when none is set. A folder, not a single file: Obsidian
+      # saves by replacing the file, which a file bind mount would not see.
+      - ${PERSONAL_NOTES_HOST_PATH:-./no-notes}:/notes:ro
+      # DELIBERATELY ABSENT: the issues volume and interests.md (brief-agent's),
+      # and the audio, podcast and state volumes. personal.sh refuses to start
+      # if any of them is mounted.
+    networks:
+      # Out to Anthropic's API.
+      default: {}
+      # To gmail-mcp's read listener, and nothing else: it has no route out.
+      gmail: {}
+    restart: unless-stopped
+    mem_limit: ${PERSONAL_MEM_LIMIT:-1g}
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
@@ -80,6 +134,8 @@ services:
       BRIEF_VOICE_SPEED: ${BRIEF_VOICE_SPEED:-1.0}
       LOOKBACK_DAYS: ${LOOKBACK_DAYS:-2}
       AUDIO_RETENTION_DAYS: ${AUDIO_RETENTION_DAYS:-30}
+      BRIEF_PERSONAL: ${BRIEF_PERSONAL:-off}
+      PERSONAL_WAIT: ${PERSONAL_WAIT:-90m}
       # phonemizer copies libespeak-ng.so into a fresh temp dir for each
       # espeak backend it creates, once per render, and loads it from there,
       # so each backend gets its own copy of espeak's global state. Loading
@@ -103,6 +159,8 @@ services:
     volumes:
       - ${ISSUES_HOST_PATH:?set ISSUES_HOST_PATH in .env}:/issues:ro
       - ${AUDIO_HOST_PATH:?set AUDIO_HOST_PATH in .env}:/audio
+      # "Your day", read aloud before the news.
+      - ${PERSONAL_HOST_PATH:?set PERSONAL_HOST_PATH in .env}:/personal:ro
     restart: unless-stopped
     # A render holds the model and the whole episode in memory: about 1 GB.
     # Two cores of four, so a render never starves the vault stack.
@@ -169,6 +227,8 @@ services:
       # talks to Spotify.
       SPOTIFY_SHOW_ID: ${SPOTIFY_SHOW_ID:-}
       PODCAST_WAIT: ${PODCAST_WAIT:-4h}
+      BRIEF_PERSONAL: ${BRIEF_PERSONAL:-off}
+      PERSONAL_WAIT: ${PERSONAL_WAIT:-90m}
       LOOKBACK_DAYS: ${LOOKBACK_DAYS:-2}
       HC_PING_URL: ${HC_PING_URL:-}
     read_only: true
@@ -182,6 +242,8 @@ services:
       - ${PODCAST_HOST_PATH:?set PODCAST_HOST_PATH in .env}/days:/podcast/days:ro
       # Each day's email and what became of it.
       - ${STATE_HOST_PATH:?set STATE_HOST_PATH in .env}:/state
+      # "Your day", checked again before it goes in the email.
+      - ${PERSONAL_HOST_PATH:?set PERSONAL_HOST_PATH in .env}:/personal:ro
       # DELIBERATELY ABSENT: the audio volume. Only the podcast job reads it.
     networks:
       # Out to Healthchecks.io.
@@ -200,4 +262,8 @@ networks:
   # Created by mailer/docker-compose.yml, which is deployed first.
   mail:
     name: homelab-mail-brief
+    external: true
+  # Created by gmail-mcp/docker-compose.yml, which is deployed first.
+  gmail:
+    name: homelab-gmail-read
     external: true

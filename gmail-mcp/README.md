@@ -249,6 +249,12 @@ token**: `PUT /uploads/<secret>`, on the public Funnel host. (The optional
 [local read listener](#the-local-read-listener) takes none either, but only
 containers on the NAS can reach it, and it can only read.)
 
+By default the Google token cannot trash, label or delete mail at all. The
+opt-in [digest sweep](#the-digest-sweep) changes that for itself only: with
+`SWEEP_LABEL` set, the token also holds `gmail.modify`, and a timer in the
+server trashes old mail in that one label. No tool on either listener can
+trash or label, so a model steered by hostile mail still cannot.
+
 That route is a second way for bytes to reach a message, so it is bounded on
 its own terms:
 
@@ -327,6 +333,11 @@ What the server itself guarantees, and tests:
 | Blank gating config refuses to start | `TestLoadConfigFailsClosed` |
 | The local read listener offers only `search_threads` and `read_thread`, makes only GET calls to Gmail, and serves no uploads or OAuth metadata | `TestLocalReadListener` |
 | The local read listener cannot share the public port | `TestLocalReadAddrConfig` |
+| `-login` asks for `gmail.modify` only when `SWEEP_LABEL` is set, requires it then, and refuses it otherwise | `TestLoginScopesFollowTheSweep` |
+| The sweep trashes only mail it has read again and found in the label, not starred, in the inbox, sent or a draft, and older than `SWEEP_AFTER_DAYS`; it never deletes | `TestSweepTrashesOnlyWhatPassesTheCheck` |
+| The sweep trashes at most 500 messages a run, and stops on a refused token or three failures in a row | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
+| `SWEEP_LABEL` cannot name one of Gmail's own labels; a label of that name that is not one you made is left alone | `TestSweepConfig`, `TestSweepSkipsWithoutAUserLabel` |
+| No tool trashes, labels or deletes, on either listener | `TestEndToEnd` tool list, `TestLocalReadListener` |
 
 ### The local read listener
 
@@ -337,8 +348,8 @@ gmail-mcp can open a second listener, set by `LOCAL_READ_ADDR` (blank, the
 default, means none):
 
 - **Two tools only:** `search_threads` and `read_thread`, the same code as the
-  public ones. Nothing on it drafts, sends, uploads or changes mail, and the
-  Google token's scopes are unchanged.
+  public ones. Nothing on it drafts, sends, uploads or changes mail, and it
+  needs no Google scope beyond `gmail.readonly`.
 - **No OAuth.** Who can call it is who can reach it: containers attached to
   the internal `homelab-gmail-read` network this stack creates, which has no
   route out. Only root on the NAS can attach one, the rule the mailer uses for
@@ -352,7 +363,52 @@ The caller still reads mail written by strangers. What keeps that safe is on
 its side: the personal writer has no web access and no tool that sends, and
 its output is checked for addresses, links and long numbers before anyone
 sees it. See
-[`daily-brief/README.md`](../daily-brief/README.md#security-boundaries).
+[`daily-brief/README.md`](../daily-brief/README.md#trust-boundary).
+
+### The digest sweep
+
+The daily brief's personal writer lists the mail in a "Digest" label, and
+your own Gmail filters decide what lands there: promotions and the
+newsletters you name skip the inbox and get the label. Nothing here writes
+or changes those filters, and the brief never chooses what is cleared, so a
+planted email cannot hide real mail. Without the sweep, Digest mail is
+filtered but never deleted.
+
+With `SWEEP_LABEL` set (blank, the default, means off), the server trashes
+that mail once it is old:
+
+- **Once a day**, first 10 minutes after the server starts, it finds the
+  label you made with exactly that name, then searches it for mail older than
+  `SWEEP_AFTER_DAYS` (default 30, from 7 to 365) that is not starred, not in
+  the inbox, not sent and not a draft.
+- **Every candidate is read again** and checked here before it goes: it must
+  carry the label, none of `INBOX`, `STARRED`, `SENT`, `DRAFT` or `TRASH`, and
+  be older than the cutoff by its own date. So a search that returns too much
+  trashes nothing it should not.
+- **Trash, never delete.** Gmail empties the trash itself after 30 days, so a
+  mistake can be undone from Gmail's Trash for a month. The sweep never calls
+  `delete` or `batchDelete`, and the scope could not delete outright anyway.
+- **At most 500 a run.** A filter that suddenly labels far more is cleared
+  over days. A refused token, or three failed calls in a row, ends the run.
+- **Star anything to keep it.** Starred mail is skipped however old it is.
+- **No tool reaches it.** It is plain code on a timer ([`sweep.go`](sweep.go)),
+  not an MCP tool, and nothing a model reads can steer it.
+- **The log** records counts only: trashed, skipped, errors, and why a run
+  stopped early. Never a subject, a sender or the search.
+
+`SWEEP_LABEL` must be a label you made: Gmail's own (`INBOX`, `STARRED`,
+`IMPORTANT`, `SENT`, `DRAFT`, `SPAM`, `TRASH`, `UNREAD`, `CHAT` and the
+`CATEGORY_` ones) are refused at start, and a system label that happens to
+carry the name is skipped.
+
+The sweep needs `gmail.modify`, which the default token does not hold. It is
+the same Google client, so no new client, but **after setting `SWEEP_LABEL`
+run `-login` again** (see [Signing in](#signing-in)): `-login` then asks for
+`gmail.modify` as well and refuses a consent without it. Until then the
+server serves as before and logs, once a day, that the sweep is waiting for
+the new sign-in. Clearing `SWEEP_LABEL` later stops the sweep; the server
+then warns at start that the token still holds `gmail.modify` until `-login`
+runs again without it.
 
 ### What the log records
 
@@ -412,7 +468,9 @@ address that only exists while `-login` runs. See
 
 Scopes: `openid`, `email` (so `-login` can check which account consented),
 `gmail.readonly` and `gmail.compose`. `gmail.compose` covers drafts and
-sending; nothing here needs `gmail.modify` or full `mail.google.com`.
+sending. `gmail.modify` is added only when `SWEEP_LABEL` is set, for the
+[digest sweep](#the-digest-sweep); nothing here ever asks for full
+`mail.google.com`.
 
 ## Setup
 
@@ -571,6 +629,11 @@ Check in this order, each step before the next:
   3 minutes 30 seconds, a slow send can finish after claude.ai has stopped
   waiting. The send is not cut off (see Time and memory), but the model will
   not see its result: check Sent before sending again.
+- **The digest sweep has not met real Gmail.** Its label, list, read and
+  trash calls follow Google's documented API and are tested against a
+  stand-in. Gmail's `older_than:` counts days loosely, which is why each
+  message's own date is checked again. Watch the first run's counts in
+  `homelab logs gmail-mcp` before trusting it.
 - **Memory under load has not been measured.** The 200 MiB `GOMEMLIMIT` and
   the two-call limit come from arithmetic on message sizes, not from a run in
   the container.

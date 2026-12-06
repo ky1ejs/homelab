@@ -171,6 +171,10 @@ env_key_optional() {
         # Blank starts no local read listener: the daily brief's personal
         # section is off, which is a working setup.
         gmail-mcp:LOCAL_READ_ADDR)        return 0 ;;
+        # Blank means no digest sweep, and SWEEP_AFTER_DAYS defaults to 30
+        # in docker-compose.yml: an .env predating the sweep is fine.
+        gmail-mcp:SWEEP_LABEL)            return 0 ;;
+        gmail-mcp:SWEEP_AFTER_DAYS)       return 0 ;;
         obsidian-vault:VAULT_STAMP)       return 0 ;;
         obsidian-vault:VAULT_AGENT_NAME)  return 0 ;;
         # Defaults to 1 (the repo's settings.json AND .mcp.json are installed

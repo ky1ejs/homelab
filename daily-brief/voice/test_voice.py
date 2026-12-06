@@ -221,3 +221,122 @@ class TestTick(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def personal(items=None, digest=None, unfiltered=None):
+    return {
+        "date": DATE,
+        "items": [{"headline": "Sam asked about Saturday", "text": "Reply by Friday."}] if items is None else items,
+        "digest": [] if digest is None else digest,
+        "unfiltered": [] if unfiltered is None else unfiltered,
+    }
+
+
+class PersonalBase(Base):
+    def setUp(self):
+        super().setUp()
+        voice.PERSONAL_DIR = os.path.join(self.root, "personal")
+        for name, value in (("PERSONAL", True), ("PERSONAL_WAIT_S", 90 * 60)):
+            self.addCleanup(setattr, voice, name, getattr(voice, name))
+            setattr(voice, name, value)
+
+    def personal_file(self, name, body):
+        d = os.path.join(voice.PERSONAL_DIR, "published", DATE)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(body)
+
+
+class TestPersonal(PersonalBase):
+    def test_parse_duration(self):
+        self.assertEqual(voice.parse_duration("90m"), 5400)
+        self.assertEqual(voice.parse_duration("1h30m"), 5400)
+        self.assertEqual(voice.parse_duration("0s"), 0)
+        for bad in ("", "soon", "90", "1.5h"):
+            with self.assertRaises(ValueError):
+                voice.parse_duration(bad)
+
+    def test_segments_put_your_day_first(self):
+        segs = voice.segments(issue(), personal())
+        self.assertEqual([s[0] for s in segs[:5]], ["intro", "personal_intro", "personal_item", "news_intro", "summary"])
+        self.assertEqual(segs[0][1], "Good morning. This is your daily brief for Saturday the twenty-eighth of November.")
+        self.assertEqual(segs[3][1], "Now the news. Rates hold.")
+        empty = voice.segments(issue(), personal([]))
+        self.assertEqual(empty[2][1], "Nothing in your mail needs you today.")
+
+    def test_segments_read_the_digest_but_not_the_senders(self):
+        segs = voice.segments(issue(), personal(
+            digest=[{"headline": "Winter sale", "text": "Thirty percent off jackets."}],
+            unfiltered=["Morning Brew"]))
+        kinds = [s[0] for s in segs]
+        self.assertEqual(kinds[:6], ["intro", "personal_intro", "personal_item", "digest_intro", "personal_item", "news_intro"])
+        self.assertEqual(segs[4][1], "Winter sale. Thirty percent off jackets.")
+        self.assertFalse(any("Morning Brew" in s[1] for s in segs))
+
+    def test_render_times_your_day(self):
+        _, _, t = voice.render(voice.segments(issue(), personal()), fake_synth())
+        p = t["personal"]
+        self.assertLess(p["start_ms"], p["end_ms"])
+        self.assertLessEqual(p["end_ms"], t["sections"][0]["start_ms"])
+        _, _, plain = voice.render(voice.segments(issue()), fake_synth())
+        self.assertNotIn("personal", plain)
+
+    def test_load_personal_refuses(self):
+        path = os.path.join(self.root, "p.json")
+        for body in (
+            json.dumps(personal([{"headline": "x", "text": "mail sam@example.com"}])),
+            json.dumps(personal([{"headline": "x", "text": "call 07700 900123"}])),
+            json.dumps(personal([{"headline": "x", "text": "code A7K92LQ"}])),
+            json.dumps(personal([{"headline": "x", "text": "y", "url": "z"}])),
+            json.dumps(personal(digest=[{"headline": "Sale", "text": "shop at deals.example"}])),
+            json.dumps({k: v for k, v in personal().items() if k != "digest"}),
+            json.dumps(dict(personal(), date="2026-11-27")),
+            "not json",
+        ):
+            with open(path, "w") as f:
+                f.write(body)
+            with self.assertRaises(voice.BadIssue, msg=body):
+                voice.load_personal(path, DATE)
+
+    def test_waits_without_counting_an_attempt(self):
+        self.publish(issue())
+        today = datetime.date(2026, 11, 28)
+        voice.tick(today, fake_synth)
+        self.assertFalse(os.path.exists(self.audio(DATE)))
+        self.assertFalse(os.path.exists(self.audio(".attempts", DATE)))
+        self.personal_file("personal.json", json.dumps(personal()))
+        voice.tick(today, fake_synth)
+        with open(self.audio(DATE, "timings.json")) as f:
+            self.assertIn("personal", json.load(f))
+
+    def test_wait_runs_out(self):
+        self.publish(issue())
+        old = time_ago(2 * 3600)
+        os.utime(os.path.join(voice.ISSUES_DIR, "published", DATE, "script.json"), (old, old))
+        voice.tick(datetime.date(2026, 11, 28), fake_synth)
+        with open(self.audio(DATE, "timings.json")) as f:
+            self.assertNotIn("personal", json.load(f))
+
+    def test_failed_or_refused_goes_without(self):
+        for name, body in (("failed.txt", "gave up"), ("personal.json", "{}")):
+            with self.subTest(name):
+                shutil.rmtree(voice.AUDIO_DIR, ignore_errors=True)
+                shutil.rmtree(voice.PERSONAL_DIR, ignore_errors=True)
+                self.publish(issue())
+                self.personal_file(name, body)
+                voice.tick(datetime.date(2026, 11, 28), fake_synth)
+                with open(self.audio(DATE, "timings.json")) as f:
+                    self.assertNotIn("personal", json.load(f))
+
+    def test_off_ignores_the_file(self):
+        voice.PERSONAL = False
+        self.publish(issue())
+        self.personal_file("personal.json", json.dumps(personal()))
+        voice.tick(datetime.date(2026, 11, 28), fake_synth)
+        with open(self.audio(DATE, "timings.json")) as f:
+            self.assertNotIn("personal", json.load(f))
+
+
+def time_ago(seconds):
+    import time
+    return time.time() - seconds

@@ -8,8 +8,11 @@
 // sidecar. See README.md#trust-boundary.
 //
 // It is deliberately NOT a general Gmail client. There are no tools for
-// labels, archive, trash, delete, filters or forwarding, and the Google scopes
-// it holds could not do most of those if there were.
+// labels, archive, trash, delete, filters or forwarding, and by default the
+// Google scopes it holds could not do most of those if there were. The one
+// exception is opt-in and has no tool: with SWEEP_LABEL set, the token also
+// holds gmail.modify and sweep.go trashes old mail in that one label on a
+// timer. README.md#the-digest-sweep.
 package main
 
 import (
@@ -51,6 +54,12 @@ type config struct {
 	// localReadAddr is the read-only listener for callers on the NAS (the
 	// daily brief's personal writer). Blank, the default, means none.
 	localReadAddr string
+
+	// sweepLabel turns the digest sweep on: mail with this user label, older
+	// than sweepAfterDays and not starred, goes to the trash. Blank, the
+	// default, means no sweep and no gmail.modify scope.
+	sweepLabel     string
+	sweepAfterDays int
 }
 
 // loadConfig fails closed. Every value that gates access is required, and a
@@ -69,6 +78,7 @@ func loadConfig(login bool) (*config, error) {
 		loginAddr:          envOr("LOGIN_ADDR", ":8766"),
 		loginRedirect:      envOr("LOGIN_REDIRECT", "http://127.0.0.1:8766/callback"),
 		localReadAddr:      strings.TrimSpace(os.Getenv("LOCAL_READ_ADDR")),
+		sweepLabel:         strings.TrimSpace(os.Getenv("SWEEP_LABEL")),
 	}
 	c.oauthSubjects = csv(os.Getenv("OAUTH_ALLOWED_SUBJECTS"))
 	c.oauthClients = csv(os.Getenv("OAUTH_ALLOWED_CLIENTS"))
@@ -118,6 +128,14 @@ func loadConfig(login bool) (*config, error) {
 	if _, err := checkLocalReadAddr(c.localReadAddr, c.addr); err != nil {
 		return nil, err
 	}
+	if err := checkSweepLabel(c.sweepLabel); err != nil {
+		return nil, err
+	}
+	days, err := parseSweepAfterDays(os.Getenv("SWEEP_AFTER_DAYS"))
+	if err != nil {
+		return nil, err
+	}
+	c.sweepAfterDays = days
 	return c, nil
 }
 
@@ -336,6 +354,27 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// The digest sweep, when SWEEP_LABEL is set. It holds the same Gmail
+	// client as the tools but no tool and no listener reaches it.
+	tokenHasModify := func() bool {
+		scope, err := store.Scope()
+		return err == nil && hasScope(scope, modifyScope)
+	}
+	if cfg.sweepLabel != "" {
+		sw := &sweeper{
+			gmail:     s.tools.gmail,
+			label:     cfg.sweepLabel,
+			afterDays: cfg.sweepAfterDays,
+			now:       time.Now,
+			log:       log,
+			ready:     tokenHasModify,
+		}
+		log.Info("digest sweep on", "label", cfg.sweepLabel, "after_days", cfg.sweepAfterDays, "first_run_in", sweepFirstDelay.String())
+		go sw.loop(ctx, sweepFirstDelay, sweepEvery)
+	} else if tokenHasModify() {
+		log.Warn("the stored Google token holds gmail.modify, so it can trash mail, but SWEEP_LABEL is blank; run `gmail-mcp -login` again to drop that scope")
+	}
 
 	var localSrv *http.Server
 	if cfg.localReadAddr != "" {

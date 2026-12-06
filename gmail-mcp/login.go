@@ -40,6 +40,9 @@ type login struct {
 	store       *tokenStore
 	account     string
 	redirectURI string
+	// scopes is what to ask for and accept back: googleScopes, plus
+	// gmail.modify when the digest sweep is on.
+	scopes []string
 
 	state    string
 	verifier string
@@ -62,7 +65,8 @@ func randomString(n int) string {
 func newLogin(oauth *googleOAuth, store *tokenStore, account, redirectURI string) *login {
 	return &login{
 		oauth: oauth, store: store, account: account, redirectURI: redirectURI,
-		state: randomString(24), verifier: randomString(48),
+		scopes: googleScopes,
+		state:  randomString(24), verifier: randomString(48),
 		result: make(chan loginResult, 1),
 	}
 }
@@ -73,7 +77,7 @@ func (l *login) authURL() string {
 		"client_id":             {l.oauth.clientID},
 		"redirect_uri":          {l.redirectURI},
 		"response_type":         {"code"},
-		"scope":                 {strings.Join(googleScopes, " ")},
+		"scope":                 {strings.Join(l.scopes, " ")},
 		"access_type":           {"offline"},
 		"prompt":                {"consent"}, // always return a refresh token, even on a repeat login
 		"login_hint":            {l.account},
@@ -156,7 +160,7 @@ func (l *login) finish(ctx context.Context, code string) error {
 	for _, s := range strings.Fields(t.Scope) {
 		granted[s] = true
 	}
-	for _, s := range googleScopes {
+	for _, s := range l.scopes {
 		if strings.HasPrefix(s, "https://") && !granted[s] {
 			return refuse(fmt.Sprintf("consent did not include %s; run -login again and leave every box ticked", s))
 		}
@@ -165,7 +169,7 @@ func (l *login) finish(ctx context.Context, code string) error {
 	// earlier grants (include_granted_scopes, or an old consent). The sealed
 	// token should carry these scopes and no others.
 	for s := range granted {
-		if !allowedScope(s) {
+		if !allowedScope(s, l.scopes) {
 			return refuse(fmt.Sprintf("Google granted %s, which this server never asks for; remove gmail-mcp at myaccount.google.com/permissions and run -login again", s))
 		}
 	}
@@ -178,13 +182,13 @@ func (l *login) finish(ctx context.Context, code string) error {
 	return nil
 }
 
-// allowedScope is googleScopes as Google writes them back: "email" comes
-// back as its full URL.
-func allowedScope(s string) bool {
+// allowedScope is scopes as Google writes them back: "email" comes back as
+// its full URL. gmail.modify passes only when the sweep asked for it.
+func allowedScope(s string, scopes []string) bool {
 	if s == "https://www.googleapis.com/auth/userinfo.email" {
 		return true
 	}
-	for _, g := range googleScopes {
+	for _, g := range scopes {
 		if s == g {
 			return true
 		}
@@ -203,6 +207,7 @@ func firstNonEmpty(s ...string) string {
 
 func runLogin(cfg *config, oauth *googleOAuth, store *tokenStore, stdin io.Reader, out io.Writer) error {
 	l := newLogin(oauth, store, cfg.account, cfg.loginRedirect)
+	l.scopes = scopesFor(cfg.sweepLabel != "")
 
 	ln, err := net.Listen("tcp", cfg.loginAddr)
 	if err != nil {
@@ -212,7 +217,11 @@ func runLogin(cfg *config, oauth *googleOAuth, store *tokenStore, stdin io.Reade
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	fmt.Fprintf(out, "Signing in %s.\n\nOpen this in a browser:\n\n  %s\n\n", cfg.account, l.authURL())
+	fmt.Fprintf(out, "Signing in %s.\n", cfg.account)
+	if cfg.sweepLabel != "" {
+		fmt.Fprintf(out, "SWEEP_LABEL is set, so this also asks Google for gmail.modify: the digest sweep trashes mail labelled %q after %d days.\n", cfg.sweepLabel, cfg.sweepAfterDays)
+	}
+	fmt.Fprintf(out, "\nOpen this in a browser:\n\n  %s\n\n", l.authURL())
 	fmt.Fprintf(out, "After consent the browser goes to %s and most likely shows a page that cannot load.\n", cfg.loginRedirect)
 	fmt.Fprintln(out, "Paste that page's full address here. (With a port forward to this container, it finishes on its own.)")
 

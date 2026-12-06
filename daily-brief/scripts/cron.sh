@@ -4,12 +4,16 @@
 #
 #   cron.sh agent       write.sh on BRIEF_SCHEDULE (default 05:30), and
 #                       write.sh --final on BRIEF_RETRY (default 08:30)
+#   cron.sh personal    personal.sh on PERSONAL_SCHEDULE (default 05:00), and
+#                       personal.sh --final on PERSONAL_RETRY (default 06:30),
+#                       when BRIEF_PERSONAL is on; idle otherwise
 #   cron.sh voice       voice.py every five minutes
 #   cron.sh podcast     daily-brief podcast every five minutes
 #   cron.sh publisher   daily-brief publish every five minutes
 #
 # A blank BRIEF_RETRY means no retry, and BRIEF_SCHEDULE's runs are final.
-# Only a final run turns a failed day into a notice: see write.sh.
+# Only a final run turns a failed day into a notice: see write.sh. The same
+# goes for PERSONAL_RETRY and PERSONAL_SCHEDULE.
 #
 # The schedule lives here rather than in QNAP's crontab for the reasons in
 # obsidian-vault/scripts/cron.sh: that one is untracked and firmware updates
@@ -40,18 +44,32 @@ check_schedule() {
     rm -f -- "${test}"
 }
 
-write=/usr/local/lib/daily-brief/write.sh
+# writer_crontab SCRIPT SCHEDULE_NAME SCHEDULE RETRY_NAME RETRY
+writer_crontab() {
+    check_schedule "$2" "$3"
+    if [ -n "$5" ]; then
+        check_schedule "$4" "$5"
+        printf '%s %s\n%s %s --final\n' "$3" "$1" "$5" "$1" > "${CRONTAB}"
+    else
+        printf '%s %s --final\n' "$3" "$1" > "${CRONTAB}"
+    fi
+}
+
+lib=/usr/local/lib/daily-brief
 case "${role}" in
     agent)
-        schedule="${BRIEF_SCHEDULE:-30 5 * * *}"
-        retry="${BRIEF_RETRY-30 8 * * *}"
-        check_schedule BRIEF_SCHEDULE "${schedule}"
-        if [ -n "${retry}" ]; then
-            check_schedule BRIEF_RETRY "${retry}"
-            printf '%s %s\n%s %s --final\n' "${schedule}" "${write}" "${retry}" "${write}" > "${CRONTAB}"
-        else
-            printf '%s %s --final\n' "${schedule}" "${write}" > "${CRONTAB}"
+        writer_crontab "${lib}/write.sh" BRIEF_SCHEDULE "${BRIEF_SCHEDULE:-30 5 * * *}" \
+            BRIEF_RETRY "${BRIEF_RETRY-30 8 * * *}"
+        ;;
+    personal)
+        if [ "$(printf '%s' "${BRIEF_PERSONAL:-off}" | tr '[:upper:]' '[:lower:]')" != "on" ]; then
+            # Off: the email and the podcast are the news alone. Stay up so
+            # compose does not restart this in a loop.
+            log "personal: BRIEF_PERSONAL is not on, so there is nothing to write; idle"
+            exec sleep infinity
         fi
+        writer_crontab "${lib}/personal.sh" PERSONAL_SCHEDULE "${PERSONAL_SCHEDULE:-0 5 * * *}" \
+            PERSONAL_RETRY "${PERSONAL_RETRY-30 6 * * *}"
         ;;
     voice | podcast | publisher)
         case "${role}" in
@@ -72,7 +90,7 @@ case "${role}" in
         printf '*/5 * * * * %s\n' "${job}" > "${CRONTAB}"
         ;;
     *)
-        log "usage: cron.sh agent|voice|podcast|publisher"
+        log "usage: cron.sh agent|personal|voice|podcast|publisher"
         exit 2
         ;;
 esac

@@ -17,6 +17,9 @@ func setGoodEnv(t *testing.T) {
 		"OAUTH_ALLOWED_SUBJECTS": " user_kyle , ",
 		"OAUTH_ALLOWED_CLIENTS":  " https://claude.ai/oauth/mcp-oauth-client-metadata , client_other",
 		"LOGIN_REDIRECT":         "",
+		"LOCAL_READ_ADDR":        "",
+		"SWEEP_LABEL":            "",
+		"SWEEP_AFTER_DAYS":       "",
 	} {
 		t.Setenv(k, v)
 	}

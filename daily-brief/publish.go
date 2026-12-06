@@ -145,16 +145,90 @@ func (p *publisher) day(ctx context.Context, date string) error {
 		return err
 	}
 
+	pers, wait := p.personalPart(date, fi.ModTime())
+	if wait {
+		return nil
+	}
 	pod, wait := p.podcastLine(date, fi.ModTime())
 	if wait {
 		return nil
 	}
 	when, _ := time.ParseInLocation(time.DateOnly, date, time.Local)
-	raw, err := buildBrief(p.cfg.from, p.cfg.to, is, when, pod, p.now())
+	raw, err := buildBrief(p.cfg.from, p.cfg.to, is, when, pod, pers, p.now())
 	if err != nil {
 		return err
 	}
 	return p.send(ctx, st, raw, "brief")
+}
+
+// personalPart is the "your day" part of the email, or that the email should
+// wait for it. It waits at most PERSONAL_WAIT after the news issue was
+// published, and never stops the news going out: a failed, refused or late
+// section becomes a one-line note. The note never quotes the file.
+func (p *publisher) personalPart(date string, publishedAt time.Time) (Personal, bool) {
+	if !p.cfg.personal {
+		return Personal{}, false
+	}
+	got, err := readPersonal(p.cfg.personalDir, date)
+	switch {
+	case err != nil:
+		p.log.Printf("%s: the personal section is not usable, so the email goes without it: %v", date, err)
+		return Personal{On: true, Note: "Your day is missing today: the publisher could not use what the writer left."}, false
+	case got.failed:
+		return Personal{On: true, Note: "Your day is missing today: " + cleanReason(got.reason)}, false
+	case got.day != nil:
+		pers := Personal{On: true, Items: got.day.Items, Digest: got.day.Digest, Unfiltered: got.day.Unfiltered}
+		if len(pers.Items) == 0 {
+			pers.Note = "Nothing in your mail needs you today."
+		}
+		return pers, false
+	case p.now().Sub(publishedAt) < p.cfg.personalWait:
+		return Personal{}, true
+	default:
+		return Personal{On: true, Note: "Your day is missing today: it was not written in time."}, false
+	}
+}
+
+// personalFiles is what personal/published/<date>/ holds: the validated
+// file, the writer's failed.txt, or neither yet.
+type personalFiles struct {
+	day    *PersonalDay
+	failed bool
+	reason string
+}
+
+// readPersonal reads personal/published/<date>/. os.Root keeps a link planted
+// in the directory from reading anything outside it.
+func readPersonal(dir, date string) (personalFiles, error) {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return personalFiles{}, nil
+	}
+	if err != nil {
+		return personalFiles{}, err
+	}
+	defer root.Close()
+	day := filepath.Join("published", date)
+	if f, err := root.Open(filepath.Join(day, "failed.txt")); err == nil {
+		raw, err := io.ReadAll(io.LimitReader(f, 2048))
+		f.Close()
+		return personalFiles{failed: true, reason: string(raw)}, err
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return personalFiles{}, err
+	}
+	f, err := root.Open(filepath.Join(day, "personal.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return personalFiles{}, nil
+	}
+	if err != nil {
+		return personalFiles{}, err
+	}
+	defer f.Close()
+	pd, err := ParsePersonal(f, date)
+	if err != nil {
+		return personalFiles{}, err
+	}
+	return personalFiles{day: pd}, nil
 }
 
 // podcastLine says what the email says about the episode, or that the email

@@ -1,9 +1,9 @@
 name: build-daily-brief
 
 # Path-filtered like every other stack: a change here must not rebuild or
-# republish another. agent-instructions.md is Markdown but ships in the image
-# as the agent's instructions, so it is put back after the exclusion; GitHub
-# applies these patterns in order.
+# republish another. agent-instructions.md and personal-instructions.md are
+# Markdown but ship in the image as the writers' instructions, so they are
+# put back after the exclusion; GitHub applies these patterns in order.
 on:
   push:
     branches: [main]
@@ -11,12 +11,14 @@ on:
       - 'daily-brief/**'
       - '!daily-brief/**.md'
       - 'daily-brief/agent-instructions.md'
+      - 'daily-brief/personal-instructions.md'
       - '.github/workflows/build-daily-brief.yml'
   pull_request:
     paths:
       - 'daily-brief/**'
       - '!daily-brief/**.md'
       - 'daily-brief/agent-instructions.md'
+      - 'daily-brief/personal-instructions.md'
       - '.github/workflows/build-daily-brief.yml'
   workflow_dispatch:
 
@@ -45,7 +47,8 @@ jobs:
   # and MIME encoding, and the at-most-once state machines of the podcast job
   # and the publisher.
   # test-write.sh is the writer's: the flags the agent runs with, the fix-up
-  # loop, and the deletion of planted instruction files. The voice job's tests
+  # loop, and the deletion of planted instruction files. test-personal.sh is
+  # the same for the personal writer, plus its read-only Gmail and notes. The voice job's tests
   # need the pinned numpy, so they run inside the image build instead, with a
   # real render after them; the build job renders again under brief-voice's
   # runtime settings.
@@ -107,6 +110,10 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/bin/daily-brief" .
           PATH="$RUNNER_TEMP/bin:$PATH" test/test-write.sh
+
+      - name: test-personal.sh
+        working-directory: daily-brief
+        run: PATH="$RUNNER_TEMP/bin:$PATH" test/test-personal.sh
 
   build:
     needs: [test, shellcheck]

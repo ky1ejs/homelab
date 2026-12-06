@@ -7,6 +7,11 @@ the open web influenced, so it is given nothing worth taking and no way to
 send anything anywhere. Its only output is /audio/<date>/, which the
 publisher checks again before it trusts any of it.
 
+With the personal section on (BRIEF_PERSONAL=on), an episode opens with "your
+day", from /personal/published/<date>/personal.json, which brief-personal
+writes from the reader's mail. The job waits up to PERSONAL_WAIT after the
+issue for it, and goes without it when it is late, failed or refused.
+
 For each recent day with a published issue and no audio yet, it writes:
 
   episode.mp3    the brief, read aloud
@@ -40,6 +45,21 @@ VOICE = os.environ.get("BRIEF_VOICE", "af_heart")
 SPEED = float(os.environ.get("BRIEF_VOICE_SPEED", "1.0"))
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "2"))
 RETENTION_DAYS = int(os.environ.get("AUDIO_RETENTION_DAYS", "30"))
+PERSONAL_DIR = os.environ.get("PERSONAL_DIR", "/personal")
+
+
+def parse_duration(s):
+    """A Go-style duration of hours, minutes and seconds ("90m", "1h30m",
+    "0s"), as PERSONAL_WAIT is written for the publisher. Returns seconds."""
+    m = re.fullmatch(r"(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?", s.strip())
+    if not s.strip() or not m:
+        raise ValueError(f"not a duration like 90m: {s!r}")
+    h, mi, se = (int(g or 0) for g in m.groups())
+    return h * 3600 + mi * 60 + se
+
+
+PERSONAL = os.environ.get("BRIEF_PERSONAL", "off").strip().lower() == "on"
+PERSONAL_WAIT_S = parse_duration(os.environ.get("PERSONAL_WAIT", "90m"))
 
 MAX_ATTEMPTS = 3
 
@@ -52,10 +72,32 @@ MAX_ISSUE_BYTES = 256 << 10
 # how long a render can run.
 MAX_SPOKEN = 20000
 
+PERSONAL_KEYS = {"date", "items", "digest", "unfiltered"}
+PERSONAL_ITEM_KEYS = {"headline", "text"}
+MAX_PERSONAL_BYTES = 32 << 10
+# A little above personal.go's limits, for the reason MAX_SPOKEN is. The
+# "unfiltered" senders are for the email only and are never read aloud.
+MAX_PERSONAL_ITEMS = 10
+MAX_DIGEST_ITEMS = 12
+MAX_PERSONAL_SPOKEN = 9000
+# personal.go's checkPrivate, again: personal.sh already refused a file that
+# fails it, so this only matters if something else wrote the file. What the
+# reader's mail holds that a summary never needs: addresses, links, domains,
+# long numbers and codes.
+_PRIVATE = [
+    re.compile(r"@"),
+    re.compile(r"://|www\.", re.IGNORECASE),
+    re.compile(r"[A-Za-z0-9-]\.[A-Za-z]{2,}"),
+    re.compile(r"[0-9](?:[ -]?[0-9]){5,}"),
+]
+_CODE_WORD = re.compile(r"[A-Za-z0-9]{6,}")
+
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 # Pauses, in milliseconds, after each kind of line.
-PAUSE = {"intro": 700, "summary": 1200, "section": 600, "item": 900, "outro": 0}
+PAUSE = {"intro": 700, "summary": 1200, "section": 600, "item": 900, "outro": 0,
+         "personal_intro": 600, "personal_item": 900, "digest_intro": 600,
+         "news_intro": 900}
 
 
 def log(msg):
@@ -125,6 +167,70 @@ def load_issue(path, date):
     return issue
 
 
+def private(s):
+    if any(r.search(s) for r in _PRIVATE):
+        return True
+    for w in _CODE_WORD.findall(s):
+        digits = sum(c.isdigit() for c in w)
+        if 3 <= digits < len(w):
+            return True
+    return False
+
+
+def load_personal(path, date):
+    """Read and check brief-personal's file, as defensively as load_issue.
+    Raises BadIssue; the caller then goes without the section."""
+    with open(path, "rb") as f:
+        raw = f.read(MAX_PERSONAL_BYTES + 1)
+    if len(raw) > MAX_PERSONAL_BYTES:
+        raise BadIssue("personal file too large")
+    try:
+        pd = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise BadIssue("personal file is not UTF-8 JSON")
+    if not isinstance(pd, dict) or set(pd) != PERSONAL_KEYS or pd["date"] != date:
+        raise BadIssue("not a personal file for this day")
+    if not isinstance(pd["unfiltered"], list):
+        raise BadIssue("personal unfiltered")
+    spoken = 0
+    for key, most in (("items", MAX_PERSONAL_ITEMS), ("digest", MAX_DIGEST_ITEMS)):
+        items = pd[key]
+        if not isinstance(items, list) or len(items) > most:
+            raise BadIssue(f"personal {key}")
+        for it in items:
+            if not isinstance(it, dict) or set(it) != PERSONAL_ITEM_KEYS:
+                raise BadIssue(f"personal {key} shape")
+            for field, limit in (("headline", 200), ("text", 800)):
+                v = _str(it, field, limit)
+                if private(v):
+                    raise BadIssue(f"personal {key} holds an address, link or number")
+                spoken += len(v)
+    if spoken > MAX_PERSONAL_SPOKEN:
+        raise BadIssue("personal section too long")
+    return pd
+
+
+def personal_for(date, script_mtime, now):
+    """The personal file for date, "wait", or None to go without it."""
+    if not PERSONAL:
+        return None
+    d = os.path.join(PERSONAL_DIR, "published", date)
+    if os.path.exists(os.path.join(d, "failed.txt")):
+        log(f"{date}: the personal section failed; the episode goes without it")
+        return None
+    path = os.path.join(d, "personal.json")
+    if os.path.isfile(path) and not os.path.islink(path):
+        try:
+            return load_personal(path, date)
+        except (BadIssue, OSError) as e:
+            log(f"{date}: refused the personal section ({e}); the episode goes without it")
+            return None
+    if now - script_mtime < PERSONAL_WAIT_S:
+        return "wait"
+    log(f"{date}: no personal section after {PERSONAL_WAIT_S // 60} minutes; the episode goes without it")
+    return None
+
+
 _ORDINALS = (
     "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
     "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth"
@@ -147,15 +253,29 @@ def sentence(s):
     return s if s[-1] in ".!?…\"'”’" else s + "."
 
 
-def segments(issue):
+def segments(issue, personal=None):
     """The script, as (kind, text, marker) in reading order. marker is
-    ("section", i), ("item", i, j) or None."""
+    ("section", i), ("item", i, j), ("personal_start",), ("personal_end",) or
+    None. With personal, "your day" comes before the news."""
     day = datetime.date.fromisoformat(issue["date"])
     when = f"{day.strftime('%A')} the {ordinal_words(day.day)} of {day.strftime('%B')}"
-    out = [
-        ("intro", f"Good morning. This is your daily brief for {when}. {sentence(issue['title'])}", None),
-        ("summary", issue["summary"], None),
-    ]
+    if personal is None:
+        out = [("intro", f"Good morning. This is your daily brief for {when}. {sentence(issue['title'])}", None)]
+    else:
+        out = [
+            ("intro", f"Good morning. This is your daily brief for {when}.", None),
+            ("personal_intro", "First, your day.", ("personal_start",)),
+        ]
+        for it in personal["items"]:
+            out.append(("personal_item", f"{sentence(it['headline'])} {it['text']}", None))
+        if not personal["items"]:
+            out.append(("personal_item", "Nothing in your mail needs you today.", None))
+        if personal["digest"]:
+            out.append(("digest_intro", "From your digest.", None))
+            for it in personal["digest"]:
+                out.append(("personal_item", f"{sentence(it['headline'])} {it['text']}", None))
+        out.append(("news_intro", f"Now the news. {sentence(issue['title'])}", ("personal_end",)))
+    out.append(("summary", issue["summary"], None))
     for i, s in enumerate(issue["sections"]):
         out.append(("section", sentence(s["title"]), ("section", i)))
         for j, it in enumerate(s["items"]):
@@ -172,6 +292,7 @@ def render(segs, synth):
 
     chunks, n, rate = [], 0, None
     sections = []
+    personal = None
     for kind, text, marker in segs:
         samples, sr = synth(text)
         if rate is None:
@@ -182,7 +303,11 @@ def render(segs, synth):
         start = n
         chunks.append(np.asarray(samples, dtype=np.float32))
         n += len(samples)
-        if marker and marker[0] == "section":
+        if marker and marker[0] == "personal_start":
+            personal = {"start_ms": ms(start)}
+        elif marker and marker[0] == "personal_end":
+            personal["end_ms"] = ms(start)
+        elif marker and marker[0] == "section":
             sections.append({"start_ms": ms(start), "items": []})
         elif marker and marker[0] == "item":
             sections[marker[1]]["items"].append({"start_ms": ms(start), "end_ms": ms(n)})
@@ -191,7 +316,10 @@ def render(segs, synth):
             chunks.append(np.zeros(pause, dtype=np.float32))
             n += pause
     audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
-    return audio, rate, {"duration_ms": n * 1000 // rate, "sections": sections}
+    timings = {"duration_ms": n * 1000 // rate, "sections": sections}
+    if personal is not None:
+        timings["personal"] = personal
+    return audio, rate, timings
 
 
 def lang_for(voice):
@@ -259,6 +387,10 @@ def voice_day(date, make_synth):
     script = os.path.join(ISSUES_DIR, "published", date, "script.json")
     if not os.path.isfile(script):
         return  # not written yet, or the writer failed (failed.txt)
+    # Before counting an attempt: waiting for "your day" is not a failure.
+    personal = personal_for(date, os.path.getmtime(script), time.time())
+    if personal == "wait":
+        return
     attempt = bump_attempts(date)
     if attempt > MAX_ATTEMPTS:
         publish_dir(date, {"failed.txt": f"gave up after {MAX_ATTEMPTS} attempts\n".encode()})
@@ -272,7 +404,7 @@ def voice_day(date, make_synth):
         return
     log(f"{date}: rendering (attempt {attempt})")
     t0 = time.monotonic()
-    samples, rate, timings = render(segments(issue), make_synth())
+    samples, rate, timings = render(segments(issue, personal), make_synth())
     tmp_mp3 = os.path.join(AUDIO_DIR, f".{date}.mp3.tmp")
     write_mp3(tmp_mp3, samples, rate)
     try:

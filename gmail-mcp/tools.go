@@ -12,9 +12,10 @@ import (
 )
 
 // The tool surface: seven tools, and nothing that labels, archives, trashes,
-// deletes, filters or forwards. The Google scopes could not do most of those
-// anyway; leaving them out of the tool list as well means the model is never
-// offered them.
+// deletes, filters or forwards. By default the Google scopes could not do
+// most of those anyway; leaving them out of the tool list as well means the
+// model is never offered them. With SWEEP_LABEL set the token can trash
+// mail, and still no tool here can: only sweep.go does, on a timer.
 
 type searchInput struct {
 	Query      string `json:"query" jsonschema:"Gmail search syntax, e.g. 'from:alice newer_than:7d' or 'subject:invoice is:unread'"`
