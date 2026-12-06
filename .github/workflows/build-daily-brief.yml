@@ -174,8 +174,9 @@ jobs:
           AUDIO_HOST_PATH: ${{ runner.temp }}/brief/audio
           PODCAST_HOST_PATH: ${{ runner.temp }}/brief/podcast
           STATE_HOST_PATH: ${{ runner.temp }}/brief/state
+          PERSONAL_HOST_PATH: ${{ runner.temp }}/brief/personal
         run: |
-          mkdir -p "$ISSUES_HOST_PATH" "$AUDIO_HOST_PATH" "$PODCAST_HOST_PATH" "$STATE_HOST_PATH"
+          mkdir -p "$ISSUES_HOST_PATH" "$AUDIO_HOST_PATH" "$PODCAST_HOST_PATH" "$STATE_HOST_PATH" "$PERSONAL_HOST_PATH"
           docker compose run --rm --no-deps brief-voice \
             /opt/venv/bin/python -I /usr/local/lib/daily-brief/voice/voice.py --self-test
 
