@@ -108,6 +108,22 @@ else
     bad "SPOTIFY_SHOW_ID is not a show id or spotify:show: URI  (save-to-spotify --json shows)"
 fi
 
+# The same test recordRetentionVar (records.go), voice.py and write.sh make.
+# The Go jobs refuse to start on a bad value; the voice job and the writer
+# delete nothing.
+keep="$(env_get RECORD_RETENTION_DAYS)"
+keep="${keep:-365}"
+if [[ "${keep}" =~ ^[0-9]{1,4}$ ]] && { [ "$((10#${keep}))" -eq 0 ] \
+    || { [ "$((10#${keep}))" -ge 30 ] && [ "$((10#${keep}))" -le 3650 ]; }; }; then
+    if [ "$((10#${keep}))" -eq 0 ]; then
+        ok "RECORD_RETENTION_DAYS is 0: every day's records are kept"
+    else
+        ok "RECORD_RETENTION_DAYS: records older than ${keep} days are deleted"
+    fi
+else
+    bad "RECORD_RETENTION_DAYS must be 0, or a whole number from 30 to 3650, not '${keep}'"
+fi
+
 # ---------------------------------------------------------------------------
 
 head_ "Interests"

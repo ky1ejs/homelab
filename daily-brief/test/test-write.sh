@@ -210,6 +210,80 @@ grep -q 'published/2026-11-27/script.json' "${fake}/prompt.1" || die "earlier: y
 grep -q '2026-11-25' "${fake}/prompt.1" && die "earlier: three days back included"
 ok "the prompt names the earlier issues that exist"
 
+# --- Issues older than RECORD_RETENTION_DAYS are deleted, and nothing newer -------
+# Cutoffs are from the real date, as on the NAS, so the days are relative.
+past() { date -d "$(date +%F) -$1 day" +%F; }
+setup prune
+for back in 400 366 365 30 2; do
+    mkdir -p "${issues}/published/$(past "${back}")"
+    echo '{}' > "${issues}/published/$(past "${back}")/script.json"
+done
+mkdir -p "${issues}/published/.$(past 400).tmp" "${issues}/published/notes" "${work}/outside"
+touch "${work}/outside/keep"
+ln -s "${work}/outside" "${issues}/published/$(past 500)"
+run "good" "${DAY}"
+[ "${status}" -eq 0 ] || { cat "${fake}/out"; die "prune: exit ${status}"; }
+for back in 500 400 366; do
+    [ ! -e "${issues}/published/$(past "${back}")" ] && [ ! -L "${issues}/published/$(past "${back}")" ] \
+        || die "prune: the issue from ${back} days ago is still there"
+done
+[ ! -e "${issues}/published/.$(past 400).tmp" ] || die "prune: an old staging copy is still there"
+for keep in "$(past 365)" "$(past 30)" "$(past 2)" notes "${DAY}"; do
+    [ -e "${issues}/published/${keep}" ] || die "prune: ${keep} was deleted"
+done
+[ -f "${work}/outside/keep" ] || die "prune: followed a link out of the issues volume"
+grep -q 'deleted 4 issue(s) older than 365 days' "${fake}/out" || die "prune: log says $(grep deleted "${fake}/out")"
+ok "issues older than a year are deleted, links unfollowed, and nothing newer"
+
+setup prunezero
+mkdir -p "${issues}/published/$(past 4000)"
+RECORD_RETENTION_DAYS=0 run "good" "${DAY}"
+[ -d "${issues}/published/$(past 4000)" ] || die "prune: RECORD_RETENTION_DAYS=0 deleted an issue"
+for bad in 7 29 3651 -30 "a year" 0365x; do
+    RECORD_RETENTION_DAYS="${bad}" run "good" "${DAY}"
+    [ -d "${issues}/published/$(past 4000)" ] || die "prune: RECORD_RETENTION_DAYS=${bad} deleted an issue"
+    grep -q 'deleting no old issues' "${fake}/out" || die "prune: RECORD_RETENTION_DAYS=${bad} was not reported"
+done
+RECORD_RETENTION_DAYS=30 run "good" "${DAY}"
+[ ! -e "${issues}/published/$(past 4000)" ] || die "prune: RECORD_RETENTION_DAYS=30 kept a ten-year-old issue"
+ok "RECORD_RETENTION_DAYS=0 keeps every issue, and a bad value deletes none"
+
+# A delete that fails is logged, and the day is still written.
+setup prunefail
+mkdir -p "${issues}/published/$(past 400)" "${work}/rmbin"
+cat > "${work}/rmbin/rm" <<SHIM
+#!/usr/bin/env bash
+for arg in "\$@"; do [ "\${arg}" = "${issues}/published/$(past 400)" ] && exit 1; done
+exec "$(command -v rm)" "\$@"
+SHIM
+chmod +x "${work}/rmbin/rm"
+PATH="${work}/rmbin:${PATH}" run "good" --final "${DAY}"
+[ "${status}" -eq 0 ] || { cat "${fake}/out"; die "prunefail: exit ${status}"; }
+[ -f "${issues}/published/${DAY}/script.json" ] || die "prunefail: the day was not published"
+grep -q "could not delete" "${fake}/out" || die "prunefail: the failed delete was not logged"
+ok "a delete that fails is logged, and the day is still published"
+
+# --- A clock that has gone back writes nothing -------------------------------------
+# An issue dated after today means the clock went back, perhaps to a day whose
+# records are already deleted, so a scheduled run refuses. DATE lets it through.
+setup clockback
+today="$(date +%F)"
+mkdir -p "${issues}/published/$(date -d "${today} +3 day" +%F)"
+run "good"
+[ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "clockback: exit ${status}, $(calls) sessions"
+grep -q 'has the clock gone back' "${fake}/out" || die "clockback: not reported"
+run "good" --final
+[ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "clockback final: exit ${status}, $(calls) sessions"
+[ ! -e "${issues}/published/${today}" ] || die "clockback: wrote or noticed today"
+# The fake's issue is dated DAY, so the session fails validation; what matters
+# is that it ran.
+run "good" "${today}"
+if [ "$(calls)" -lt 1 ] || grep -q 'has the clock gone back' "${fake}/out"; then
+    cat "${fake}/out"
+    die "clockback: an explicit DATE was refused"
+fi
+ok "an issue dated after today stops a scheduled run, and DATE lets one through"
+
 # --- No token: no session; a notice only from the final run -------------------------------
 setup notoken
 TOKEN="" run "good" "${DAY}"

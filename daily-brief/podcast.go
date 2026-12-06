@@ -48,7 +48,11 @@ type podConfig struct {
 	issuesDir, audioDir, podcastDir string
 	showID                          string
 	retentionDays, lookbackDays     int
-	spotifyBin                      string
+	// RECORD_RETENTION_DAYS: days/<date>.json goes once it is this old, its
+	// issue is gone and it holds no episode still on the show (records.go).
+	// 0 keeps them all.
+	recordRetentionDays int
+	spotifyBin          string
 }
 
 type podcaster struct {
@@ -190,7 +194,36 @@ func (p *podcaster) Tick(ctx context.Context) error {
 	if err := p.retention(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("retention: %w", err))
 	}
+	// After retention, so an episode due for deletion is deleted, and its
+	// record marked so, before the record could go.
+	if err := p.pruneRecords(); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// pruneRecords deletes days/<date>.json for days older than
+// RECORD_RETENTION_DAYS whose issue is gone (records.go). A record that holds
+// an episode this job uploaded and has not deleted stays: it is the only note
+// of that episode's id, which retention needs, and which a delete retention
+// gave up on needs by hand. So does a record that cannot be read.
+func (p *podcaster) pruneRecords() error {
+	if p.cfg.recordRetentionDays <= 0 {
+		return nil
+	}
+	keep := func(date string) bool {
+		st, err := p.loadState(date)
+		if err != nil {
+			p.log.Printf("%s: keeping the podcast record past RECORD_RETENTION_DAYS: %v", date, err)
+			return true
+		}
+		return st.EpisodeURI != "" && !st.Deleted
+	}
+	n, err := pruneRecords(p.daysDir(), p.cfg.issuesDir, recordCutoff(p.now(), p.cfg.recordRetentionDays), keep)
+	if n > 0 {
+		p.log.Printf("deleted %d podcast record(s) older than %d days", n, p.cfg.recordRetentionDays)
+	}
+	return err
 }
 
 func (p *podcaster) day(ctx context.Context, date string) error {

@@ -3072,6 +3072,50 @@ How `--restricted`, `dontAsk` and the policy behave together has not been run
 with a real token. `test/test-write.sh` checks the flags are passed; the first
 manual run on the NAS is the test of what they do.
 
+### Old records go after their issue
+
+**2026-12-06.** Until this date the stack deleted only the large files: each
+MP3 after `AUDIO_RETENTION_DAYS` (30) and each Spotify episode after
+`RETENTION_DAYS` (21). Every day's small records stayed for ever: the issue,
+the timings and attempt count, the podcast job's progress and the email's
+record. A few KB a day, so this is tidiness, not space. `RECORD_RETENTION_DAYS`
+(365) now deletes them.
+
+Those small records are also what keeps each step to once a day: the email
+record stops a second email, the podcast record a second upload, the audio
+folder a second render. Deleting one is only safe if no job can then meet that
+day again. Every job acts on a day only while `issues/published/<date>/`
+exists, and only `write.sh` deletes that. So the issue goes first, and each
+job deletes its own record of a day only once that day is past the cutoff and
+its issue is gone. No job can find an issue without its record, whatever order
+the four containers run in or however late the writer is. Each job's tests run
+a day forward through both retentions, with the writer on time and late, and
+check that nothing is sent, uploaded or rendered twice.
+
+- **Each container deletes its own.** Compose gives each write access to its
+  own volume only, and a cleanup container mounting all four would be the one
+  container that could touch the Spotify login, the email record and the
+  web-reading agent's output together.
+- **A record that still points at something stays.** A podcast record whose
+  episode is still on the show is the only note of that episode's id, which
+  retention, or a person after retention gave up, needs to delete it. An audio
+  folder that still holds its MP3 is `AUDIO_RETENTION_DAYS`'s to decide.
+- **A clock that goes back stops the writer.** It could otherwise reach a
+  day whose records are gone and write it again, and the other jobs would do
+  that day a second time. While the clock is right no issue is dated after
+  today, so the writer refuses a scheduled run when one is. A clock that went
+  forward for a day and came back costs that day's brief, which is cheaper
+  than a second email and upload a year on.
+- **A failed delete is logged and skipped.** Under `set -e` it would have
+  stopped the writer every day until fixed by hand.
+- **The floor is 30 days**, four times the longest `LOOKBACK_DAYS`, so a typo
+  cannot reach a day a job is still working on. 0 keeps everything. A bad
+  value stops the two Go jobs, as their other settings do, and makes the voice
+  job and the writer delete nothing and say so, rather than stop the day's
+  brief over a cleanup setting.
+- **Rejected: age by file time.** The jobs already key every record by its
+  date, and a file's time changes when someone moves a day aside to redo it.
+
 ### `claude setup-token`, not an interactive login
 
 `setup-token` prints a long-lived token that can make model requests on the
@@ -3127,6 +3171,9 @@ by `brief-podcast`, which has no Gmail variable to leak.
   Since 2026-12-05 that project is the mailer's, shared by every sender.
 - **Spotify's free tier keeps 30 episodes per show**, so episodes older than
   `RETENTION_DAYS` (21) are deleted.
+- **A year of issues, then none.** `RECORD_RETENTION_DAYS` (365) deletes each
+  day's issue with its other records, so the brief is no archive past that.
+  Set it to 0 to keep them.
 - **The Spotify login sits in plain text** in the CLI's own `token.json`, in a
   0700 directory only `brief-podcast` mounts.
 - **A send with an unknown outcome skips that day's email** rather than risk
