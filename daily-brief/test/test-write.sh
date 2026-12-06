@@ -278,8 +278,10 @@ run "good" --final
 # The fake's issue is dated DAY, so the session fails validation; what matters
 # is that it ran.
 run "good" "${today}"
-[ "$(calls)" -ge 1 ] && ! grep -q 'has the clock gone back' "${fake}/out" \
-    || { cat "${fake}/out"; die "clockback: an explicit DATE was refused"; }
+if [ "$(calls)" -lt 1 ] || grep -q 'has the clock gone back' "${fake}/out"; then
+    cat "${fake}/out"
+    die "clockback: an explicit DATE was refused"
+fi
 ok "an issue dated after today stops a scheduled run, and DATE lets one through"
 
 # --- No token: no session; a notice only from the final run -------------------------------
