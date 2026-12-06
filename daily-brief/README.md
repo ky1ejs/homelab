@@ -77,8 +77,14 @@ done without its record of it. `RECORD_RETENTION_DAYS` is 0 or from 30 to
 
 Two records stay past it: a podcast record whose episode is still on the show
 (with `RETENTION_DAYS` at 0, or a delete that gave up), and an audio folder
-that still holds its MP3 (with `AUDIO_RETENTION_DAYS` at 0 or longer). Each
-goes once the bigger file it points at is gone.
+that still holds its MP3 (with `AUDIO_RETENTION_DAYS` at 0 or longer). The
+audio folder goes once its MP3 does. The podcast record goes only once the
+podcast job itself deletes the episode: if you delete it by hand in Spotify,
+delete `podcast/days/<date>.json` too, or it stays.
+
+The writer also refuses to write a day when `issues/published/` already holds
+a later one, because that means the clock went back, perhaps to a day whose
+records are gone. To write that day anyway, give it the date, as in `docker compose exec brief-agent /usr/local/lib/daily-brief/write.sh 2027-01-31`.
 
 A bad `RECORD_RETENTION_DAYS` stops the podcast job and the publisher, as
 their other settings do, and the voice job and the writer log it and delete
@@ -283,7 +289,8 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
 - **The cleanup trusts the clock.** A NAS clock set months ahead would
   delete recent days' records, as it would delete recent episodes. Deleting
   a record still waits for its issue, so this loses history rather than
-  sending anything twice, except for a day whose issue the writer then
-  writes again because the clock came back to it.
+  sending anything twice. When the clock comes back, the writer refuses to
+  write until today passes the newest issue it wrote, so a clock wrong by a
+  day costs that day's brief.
 - **How long a render takes on the NAS's Celeron is unknown.** It does not
   need to be fast: the email waits up to four hours for it.

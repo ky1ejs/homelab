@@ -248,6 +248,40 @@ RECORD_RETENTION_DAYS=30 run "good" "${DAY}"
 [ ! -e "${issues}/published/$(past 4000)" ] || die "prune: RECORD_RETENTION_DAYS=30 kept a ten-year-old issue"
 ok "RECORD_RETENTION_DAYS=0 keeps every issue, and a bad value deletes none"
 
+# A delete that fails is logged, and the day is still written.
+setup prunefail
+mkdir -p "${issues}/published/$(past 400)" "${work}/rmbin"
+cat > "${work}/rmbin/rm" <<SHIM
+#!/usr/bin/env bash
+for arg in "\$@"; do [ "\${arg}" = "${issues}/published/$(past 400)" ] && exit 1; done
+exec "$(command -v rm)" "\$@"
+SHIM
+chmod +x "${work}/rmbin/rm"
+PATH="${work}/rmbin:${PATH}" run "good" --final "${DAY}"
+[ "${status}" -eq 0 ] || { cat "${fake}/out"; die "prunefail: exit ${status}"; }
+[ -f "${issues}/published/${DAY}/script.json" ] || die "prunefail: the day was not published"
+grep -q "could not delete" "${fake}/out" || die "prunefail: the failed delete was not logged"
+ok "a delete that fails is logged, and the day is still published"
+
+# --- A clock that has gone back writes nothing -------------------------------------
+# An issue dated after today means the clock went back, perhaps to a day whose
+# records are already deleted, so a scheduled run refuses. DATE lets it through.
+setup clockback
+today="$(date +%F)"
+mkdir -p "${issues}/published/$(date -d "${today} +3 day" +%F)"
+run "good"
+[ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "clockback: exit ${status}, $(calls) sessions"
+grep -q 'has the clock gone back' "${fake}/out" || die "clockback: not reported"
+run "good" --final
+[ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "clockback final: exit ${status}, $(calls) sessions"
+[ ! -e "${issues}/published/${today}" ] || die "clockback: wrote or noticed today"
+# The fake's issue is dated DAY, so the session fails validation; what matters
+# is that it ran.
+run "good" "${today}"
+[ "$(calls)" -ge 1 ] && ! grep -q 'has the clock gone back' "${fake}/out" \
+    || { cat "${fake}/out"; die "clockback: an explicit DATE was refused"; }
+ok "an issue dated after today stops a scheduled run, and DATE lets one through"
+
 # --- No token: no session; a notice only from the final run -------------------------------
 setup notoken
 TOKEN="" run "good" "${DAY}"

@@ -24,7 +24,10 @@ import (
 //     older than RECORD_RETENTION_DAYS AND its issue is already gone.
 //
 // A record never goes while its issue is there, so no job can find an issue
-// with no record of what it already did for it. The jobs' own lookbacks
+// with no record of what it already did for it. The one way to meet a pruned
+// day again is a clock that goes back past the cutoff and has the writer
+// write it anew; write.sh refuses a scheduled run when an issue dated after
+// today exists, which is the sign of that. The jobs' own lookbacks
 // (LOOKBACK_DAYS, at most maxLookbackDays) and the writer's two earlier
 // issues sit well inside minRecordRetentionDays, so an issue a job still
 // looks at is never the one deleted either.

@@ -3100,6 +3100,14 @@ check that nothing is sent, uploaded or rendered twice.
   episode is still on the show is the only note of that episode's id, which
   retention, or a person after retention gave up, needs to delete it. An audio
   folder that still holds its MP3 is `AUDIO_RETENTION_DAYS`'s to decide.
+- **A clock that goes back stops the writer.** It could otherwise reach a
+  day whose records are gone and write it again, and the other jobs would do
+  that day a second time. While the clock is right no issue is dated after
+  today, so the writer refuses a scheduled run when one is. A clock that went
+  forward for a day and came back costs that day's brief, which is cheaper
+  than a second email and upload a year on.
+- **A failed delete is logged and skipped.** Under `set -e` it would have
+  stopped the writer every day until fixed by hand.
 - **The floor is 30 days**, four times the longest `LOOKBACK_DAYS`, so a typo
   cannot reach a day a job is still working on. 0 keeps everything. A bad
   value stops the two Go jobs, as their other settings do, and makes the voice

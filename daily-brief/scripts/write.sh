@@ -85,6 +85,7 @@ for arg in "$@"; do
             ;;
     esac
 done
+date_given="${day}"
 day="${day:-$(date +%F)}"
 if ! [[ "${day}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
     || [ "$(date -d "${day}" +%F 2>/dev/null || true)" != "${day}" ]; then
@@ -129,8 +130,9 @@ draft="${ISSUES_DIR}/drafts/${day}.json"
 # job's LOOKBACK_DAYS (at most 7). Today is the real date, not DATE, so a
 # manual run for an old day deletes nothing a scheduled run would keep.
 #
-# A bad value deletes nothing and says so, rather than stopping the day's
-# brief over a cleanup setting. preflight.sh checks it before a deploy.
+# A bad value, or a delete that fails, deletes nothing and says so, rather
+# than stopping the day's brief over cleanup. preflight.sh checks the value
+# before a deploy.
 prune_old_issues() {
     local keep="${RECORD_RETENTION_DAYS}" cutoff path name date gone=0
     if ! [[ "${keep}" =~ ^[0-9]{1,4}$ ]]; then
@@ -154,7 +156,12 @@ prune_old_issues() {
         if ! [[ "${date}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! [[ "${date}" < "${cutoff}" ]]; then
             continue
         fi
-        rm -rf -- "${path}"
+        # A delete that fails is logged and left for tomorrow's run: under
+        # set -e it would otherwise stop today's brief, and every day's after.
+        if ! rm -rf -- "${path}"; then
+            log "could not delete ${path}; leaving it for the next run"
+            continue
+        fi
         gone=$((gone + 1))
     done < <(find "${ISSUES_DIR}/published" -mindepth 1 -maxdepth 1 -print0)
     if [ "${gone}" -gt 0 ]; then
@@ -166,6 +173,30 @@ prune_old_issues
 if [ -e "${final}" ]; then
     log "${day}: already published"
     exit 0
+fi
+
+# --- A clock that has gone back -------------------------------------------------
+#
+# A scheduled run writes today. If the NAS clock goes back past the cutoff to
+# a day the stack has done, that day's issue and records may already be
+# deleted, and writing it again would have the other jobs email, render and
+# upload it a second time. While the clock is right, no issue is dated after
+# today, so one that is means the clock went back: refuse, and say so. Days
+# kept within the cutoff still have their issue and stop at "already
+# published" above. A run given DATE is a person's choice, so it is let
+# through.
+if [ -z "${date_given:-}" ]; then
+    newest=""
+    for path in "${ISSUES_DIR}"/published/*; do
+        name="${path##*/}"
+        if [[ "${name}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "${name}" > "${newest}" ]]; then
+            newest="${name}"
+        fi
+    done
+    if [[ "${newest}" > "${day}" ]]; then
+        log "FAILED: published/ already has ${newest}, after today (${day}): has the clock gone back? Writing nothing. To write ${day} anyway, run write.sh ${day}"
+        exit 1
+    fi
 fi
 
 home=""
