@@ -140,13 +140,20 @@ yesterday's "your day", which lives in its own volume rather than in issues.
 
 ## Your day
 
-Off by default. To turn it on:
+The section is off until `BRIEF_PERSONAL=on`, but the stack needs two things
+either way, because `brief-personal` is always defined: gmail-mcp's
+`homelab-gmail-read` network, and `PERSONAL_HOST_PATH`. So after updating to
+this version, deploy in this order even if you leave the section off:
 
-1. Set `LOCAL_READ_ADDR=:8090` in `gmail-mcp/.env` and redeploy gmail-mcp. Its
-   Google token and scopes stay as they are: no new OAuth client, no new
-   sign-in.
-2. Set `BRIEF_PERSONAL=on` and `PERSONAL_HOST_PATH` in this stack's `.env`, run
-   `./scripts/preflight.sh --fix`, and redeploy.
+1. Set `LOCAL_READ_ADDR=:8090` in `gmail-mcp/.env` and redeploy gmail-mcp,
+   which creates the network. Its Google token stays as it is: no new OAuth
+   client, and no new sign-in unless you turn on the sweep below.
+2. Set `PERSONAL_HOST_PATH` in this stack's `.env`, and `BRIEF_PERSONAL=on` to
+   turn the section on. Run `./scripts/preflight.sh --fix`, and redeploy.
+
+If gmail-mcp's read listener does not answer, `brief-personal` runs no
+session, and the brief says your day is missing rather than calling it a
+quiet day.
 
 It covers mail only. Calendar would need a new Google scope or another
 credential, so it is left out.
@@ -166,11 +173,12 @@ It has three parts, and the brief decides none of what gets cleared:
    reaching your inbox, so you know which filter to add next. The podcast
    reads the digest but not that list.
 3. **The sweep** in gmail-mcp moves `Digest` mail older than 30 days to the
-   bin, skipping anything starred or back in the inbox. It is off until you
+   bin, skipping any conversation with a starred message, a message back in
+   the inbox, or one you sent. It is off until you
    set `SWEEP_LABEL=Digest` in `gmail-mcp/.env`, and it needs one new Google
    sign-in there (`gmail-mcp -login`) for the `gmail.modify` scope, on the same
    OAuth client. See [gmail-mcp](../gmail-mcp/README.md#the-digest-sweep).
-   Star anything you want to keep.
+   Star a conversation to keep all of it.
 
 **Your notes** steer the digest. Make one folder in your Obsidian vault, say
 `Brief/`, with a note or two on what you follow: products you are waiting
@@ -178,7 +186,10 @@ for, newsletters you read, offers you want. Set `PERSONAL_NOTES_HOST_PATH` to
 that folder. brief-personal mounts it read-only and reads the `.md` files
 directly in it, at most 16 KiB; the rest of the vault is never mounted. A
 folder, not one file, because Obsidian saves by replacing the file, which a
-single-file mount would not notice.
+single-file mount would not notice. The notes reach the writer as marked data
+in its prompt, never as instructions, but they still steer what it picks, so
+choose a folder that only you write: not one the vault's agents or connectors
+write to.
 
 If your day is late, failed or refused, the email still goes out with a
 one-line note in its place, and the podcast is the news alone. If it arrives

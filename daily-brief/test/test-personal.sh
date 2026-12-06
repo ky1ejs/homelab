@@ -2,7 +2,8 @@
 #
 # test-personal.sh: scripts/personal.sh against a fake `claude`, on a scratch
 # personal directory. Needs daily-brief on PATH, jq, flock and GNU date and
-# timeout. CI builds the binary first, as for test-write.sh:
+# timeout, and python3 for a stand-in read listener. CI builds the binary
+# first, as for test-write.sh:
 #
 #   cd daily-brief && go build -o /tmp/brief-bin/daily-brief . \
 #     && PATH="/tmp/brief-bin:$PATH" test/test-personal.sh
@@ -15,7 +16,27 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
-trap 'rm -rf -- "${work}"' EXIT
+listener=""
+# shellcheck disable=SC2329  # run by the EXIT trap
+finish() {
+    if [ -n "${listener}" ]; then kill "${listener}" 2>/dev/null || true; fi
+    rm -rf -- "${work}"
+}
+trap finish EXIT
+
+# A stand-in for gmail-mcp's read listener: it only has to accept a
+# connection, which is all personal.sh's probe checks.
+python3 -c '
+import socket, sys
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True:
+    s.accept()[0].close()
+' "${work}/port" &
+listener=$!
+for _ in $(seq 50); do [ -s "${work}/port" ] && break; sleep 0.1; done
+[ -s "${work}/port" ] || { echo "FAIL: the stand-in listener did not start" >&2; exit 1; }
+PROBE="127.0.0.1:$(cat "${work}/port")"
 
 DAY=2026-12-06
 pass=0
@@ -49,6 +70,7 @@ for a in "$@"; do
     prev="${a}"
 done
 jq -e 'has("_comment") | not' "${settings}" >/dev/null
+cp "${settings}" "${FAKE_DIR}/settings.${n}"
 read -r -a steps <<< "${FAKE_SCRIPT}"
 step="${steps[$((n - 1))]:-none}"
 draft="drafts/${FAKE_DAY}.json"
@@ -80,7 +102,7 @@ run() {
     set +e
     PERSONAL_DIR="${personal}" PERSONAL_NOTES_DIR="${notes}" BRIEF_LIB="${here}" \
         PERSONAL_TIMEOUT=30s CLAUDE_CODE_OAUTH_TOKEN="${TOKEN-fake-token}" \
-        PERSONAL_DIGEST_LABEL="${LABEL-Digest}" \
+        PERSONAL_DIGEST_LABEL="${LABEL-Digest}" GMAIL_READ_PROBE="${PROBE_AT-${PROBE}}" \
         FAKE_DIR="${fake}" FAKE_SCRIPT="${script}" FAKE_DAY="${DAY}" FAKE_GOOD="${good}" \
         PATH="${work}/bin:${PATH}" \
         "${here}/scripts/personal.sh" "$@" > "${fake}/out" 2>&1
@@ -113,7 +135,12 @@ grep -A1 -x -- '--mcp-config' "${fake}/args.1" \
 grep -A1 -x -- '--permission-mode' "${fake}/args.1" | grep -qx dontAsk || die "flags: dontAsk"
 grep -A1 -x -- '--permission-prompts' "${fake}/args.1" | grep -qx none || die "flags: prompts none"
 grep -q '^# Writing "your day"' "${fake}/args.1" || die "flags: instructions not in the system prompt"
-grep -q 'Waiting for the new Kindle.' "${fake}/args.1" || die "flags: notes not in the system prompt"
+grep -q 'Waiting for the new Kindle.' "${fake}/args.1" && die "flags: notes in the system prompt"
+grep -q 'Waiting for the new Kindle.' "${fake}/prompt.1" || die "prompt: notes missing"
+grep -q '^--- notes start ---$' "${fake}/prompt.1" || die "prompt: notes not marked as data"
+jq -e --arg own "Edit(./drafts/${DAY}.json)" \
+    '.permissions.allow | index($own) != null and index("Edit(./drafts/**)") == null' \
+    "${fake}/settings.1" >/dev/null || die "policy: edits not narrowed to today's draft"
 grep -qx "PWD=${personal}" "${fake}/env.1" || die "env: not run in the personal directory"
 grep -q '^HOME=/tmp/personal-home\.' "${fake}/env.1" || die "env: HOME is not a fresh temp dir"
 grep -qx 'MCP=false' "${fake}/env.1" || die "env: claude.ai connectors not switched off"
@@ -124,7 +151,7 @@ jq -e '[.permissions.allow[] | select(startswith("mcp__"))] == ["mcp__gmail__sea
     "${here}/personal-settings.json" >/dev/null || die "policy: MCP tools other than the two reads"
 grep -q "Sunday 6 December 2026, ${DAY}" "${fake}/prompt.1" || die "prompt: no date"
 grep -q 'The digest label is "Digest"' "${fake}/prompt.1" || die "prompt: no digest label"
-ok "the session gets the restricted flags, the read listener, the notes and a fresh HOME"
+ok "the session gets the restricted flags, the read listener, today's draft only, the notes as data and a fresh HOME"
 
 home="$(sed -n 's/^HOME=//p' "${fake}/env.1")"
 [ ! -e "${home}" ] || die "the temp HOME was not removed"
@@ -151,9 +178,9 @@ mkdir -p "${notes}/Sub" && printf 'nested note\n' > "${notes}/Sub/Deep.md"
 printf 'not markdown\n' > "${notes}/todo.txt"
 run "good" "${DAY}"
 [ "${status}" -eq 0 ] || die "notes: exit ${status}"
-grep -q 'Waiting for the new Kindle.' "${fake}/args.1" || die "notes: the note is missing"
+grep -q 'Waiting for the new Kindle.' "${fake}/prompt.1" || die "notes: the note is missing"
 for leak in 'secret elsewhere' 'nested note' 'not markdown'; do
-    grep -q "${leak}" "${fake}/args.1" && die "notes: '${leak}' reached the prompt"
+    grep -q "${leak}" "${fake}/prompt.1" "${fake}/args.1" && die "notes: '${leak}' reached the prompt"
 done
 ok "only the .md files directly in the notes folder reach the prompt; links are skipped"
 
@@ -168,8 +195,33 @@ setup nonotes
 rm -rf -- "${notes}"
 run "good" "${DAY}"
 [ "${status}" -eq 0 ] || die "nonotes: exit ${status}"
-grep -q 'keeps no notes for this' "${fake}/args.1" || die "nonotes: no fallback line"
+grep -q 'keeps no notes for this' "${fake}/prompt.1" || die "nonotes: no fallback line"
 ok "with no notes folder the writer is told so"
+
+if [ "$(id -u)" -ne 0 ]; then
+    setup unreadable
+    chmod 000 "${notes}/Following.md"
+    run "good" --final "${DAY}"
+    chmod 600 "${notes}/Following.md"
+    [ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "unreadable: exit ${status}, $(calls) sessions"
+    grep -q 'not readable' "${personal}/published/${DAY}/failed.txt" || die "unreadable: reason"
+    ok "an unreadable note is a published failure with a reason, before any session"
+fi
+
+setup down
+PROBE_AT="127.0.0.1:1" run "good" --final "${DAY}"
+[ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "down: exit ${status}, $(calls) sessions"
+grep -q "read listener did not answer" "${personal}/published/${DAY}/failed.txt" || die "down: reason"
+ok "with gmail-mcp's read listener down, no session runs and the failure says why"
+
+setup stale
+mkdir -p "${personal}/drafts"
+printf 'mail\n' > "${personal}/drafts/notes.md"
+touch -d '20 days ago' "${personal}/drafts/notes.md"
+run "good" "${DAY}"
+[ "${status}" -eq 0 ] || die "stale: exit ${status}"
+[ ! -e "${personal}/drafts/notes.md" ] || die "stale: an old non-JSON draft file was kept"
+ok "old files of any kind are cleared from drafts/"
 
 # --- A bad digest label is refused ------------------------------------------------
 setup label

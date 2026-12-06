@@ -175,7 +175,14 @@ func (p *publisher) personalPart(date string, publishedAt time.Time) (Personal, 
 		p.log.Printf("%s: the personal section is not usable, so the email goes without it: %v", date, err)
 		return Personal{On: true, Note: "Your day is missing today: the publisher could not use what the writer left."}, false
 	case got.failed:
-		return Personal{On: true, Note: "Your day is missing today: " + cleanReason(got.reason)}, false
+		// personal.sh writes the reason, and it can carry the validator's
+		// problems, so it is held to checkPrivate like the section itself.
+		reason := cleanReason(got.reason)
+		if checkPrivate(reason) != "" {
+			p.log.Printf("%s: the personal writer's reason fails the private-data check, so the email does not quote it", date)
+			reason = "the writer gave up"
+		}
+		return Personal{On: true, Note: "Your day is missing today: " + reason}, false
 	case got.day != nil:
 		pers := Personal{On: true, Items: got.day.Items, Digest: got.day.Digest, Unfiltered: got.day.Unfiltered}
 		if len(pers.Items) == 0 {

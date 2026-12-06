@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,14 @@ func parseSweepAfterDays(raw string) (int, error) {
 // Labels that mean a message is kept, whatever else it carries.
 var keepLabels = []string{"INBOX", "STARRED", "SENT", "DRAFT", "TRASH"}
 
+// Labels on any message of a conversation that keep the whole conversation.
+// Gmail stars, replies and moves to the inbox per message, but people act on
+// the conversation: starring one in conversation view stars only its newest
+// message, a reply carries SENT only on the reply, and a new message landing
+// in the inbox leaves the older ones out of it. Trash is left out: a message
+// an earlier run trashed does not keep the rest.
+var keepThreadLabels = []string{"INBOX", "STARRED", "SENT", "DRAFT"}
+
 type sweeper struct {
 	gmail     *gmailClient
 	label     string
@@ -158,6 +167,7 @@ func (s *sweeper) sweep(ctx context.Context) sweepResult {
 	}
 
 	cutoff := s.now().Add(-time.Duration(s.afterDays) * 24 * time.Hour)
+	kept := map[string]bool{} // thread id -> the conversation is kept
 	streak := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -168,7 +178,7 @@ func (s *sweeper) sweep(ctx context.Context) sweepResult {
 			r.Skipped++
 			continue
 		}
-		trash, err := s.check(ctx, id, labelID, cutoff)
+		trash, err := s.check(ctx, id, labelID, cutoff, kept)
 		if err == nil && trash {
 			err = s.gmail.call(ctx, http.MethodPost, "/messages/"+id+"/trash", nil, &struct{}{})
 			if err == nil {
@@ -255,34 +265,71 @@ func (s *sweeper) candidates(ctx context.Context, labelID string) ([]string, err
 }
 
 // check reads one message again and says whether it may go: it carries the
-// label, none of the labels that keep a message, and is older than cutoff.
-func (s *sweeper) check(ctx context.Context, id, labelID string, cutoff time.Time) (bool, error) {
+// label, none of the labels that keep a message, is older than cutoff, and no
+// message in its conversation is kept. kept caches each conversation's
+// verdict for the run.
+func (s *sweeper) check(ctx context.Context, id, labelID string, cutoff time.Time, kept map[string]bool) (bool, error) {
 	var m struct {
+		ThreadID     string   `json:"threadId"`
 		LabelIDs     []string `json:"labelIds"`
 		InternalDate string   `json:"internalDate"`
 	}
 	if err := s.gmail.call(ctx, http.MethodGet, "/messages/"+id+"?format=minimal", nil, &m); err != nil {
 		return false, err
 	}
-	labelled := false
-	for _, l := range m.LabelIDs {
-		if l == labelID {
-			labelled = true
-		}
-		for _, k := range keepLabels {
-			if l == k {
-				return false, nil
-			}
-		}
-	}
-	if !labelled {
+	if !slices.Contains(m.LabelIDs, labelID) || hasAny(m.LabelIDs, keepLabels) {
 		return false, nil
 	}
 	ms, err := strconv.ParseInt(m.InternalDate, 10, 64)
-	if err != nil || ms <= 0 {
+	if err != nil || ms <= 0 || !time.UnixMilli(ms).Before(cutoff) {
 		return false, nil
 	}
-	return time.UnixMilli(ms).Before(cutoff), nil
+	// No thread, or one that is not a plain id: keep it rather than guess.
+	if checkID("thread id", m.ThreadID) != nil {
+		return false, nil
+	}
+	keep, seen := kept[m.ThreadID]
+	if !seen {
+		var t struct {
+			Messages []struct {
+				LabelIDs []string `json:"labelIds"`
+			} `json:"messages"`
+		}
+		if err := s.gmail.call(ctx, http.MethodGet, "/threads/"+m.ThreadID+"?format=minimal", nil, &t); err != nil {
+			return false, err
+		}
+		keep = len(t.Messages) == 0
+		for _, tm := range t.Messages {
+			if hasAny(tm.LabelIDs, keepThreadLabels) {
+				keep = true
+				break
+			}
+		}
+		kept[m.ThreadID] = keep
+	}
+	return !keep, nil
+}
+
+func hasAny(labels, want []string) bool {
+	for _, l := range labels {
+		if slices.Contains(want, l) {
+			return true
+		}
+	}
+	return false
+}
+
+// rateLimited is Gmail asking the sweep to slow down: a 429, or a 403 whose
+// reason says so. It counts toward the run's error streak but is not fatal.
+func rateLimited(api *apiError) bool {
+	if api.Status == http.StatusTooManyRequests {
+		return true
+	}
+	switch api.Reason {
+	case "rateLimitExceeded", "userRateLimitExceeded", "RESOURCE_EXHAUSTED":
+		return true
+	}
+	return false
 }
 
 // fatal is an error no later call in the same run will get past: the token
@@ -290,6 +337,9 @@ func (s *sweeper) check(ctx context.Context, id, labelID string, cutoff time.Tim
 func fatal(err error) bool {
 	var api *apiError
 	if errors.As(err, &api) {
+		if rateLimited(api) {
+			return false
+		}
 		return api.Status == http.StatusUnauthorized || api.Status == http.StatusForbidden
 	}
 	return errors.Is(err, errGoogleRevoked) || errors.Is(err, errNoToken)
@@ -298,6 +348,9 @@ func fatal(err error) bool {
 func stopReason(err error, fallback string) string {
 	var api *apiError
 	if errors.As(err, &api) {
+		if rateLimited(api) {
+			return fmt.Sprintf("Gmail is rate limiting the sweep (%d %s); the rest waits for the next run", api.Status, api.Reason)
+		}
 		switch api.Status {
 		case http.StatusForbidden:
 			return "Gmail refused the call (403): the token may lack gmail.modify; run `gmail-mcp -login` again"

@@ -246,8 +246,8 @@ all three legs (private data, untrusted content, egress) are present. That is
 already true of the hosted Gmail connector, which reads and sends too. What
 this server adds is **send-as**, and **one public route in that takes no OAuth
 token**: `PUT /uploads/<secret>`, on the public Funnel host. (The optional
-[local read listener](#the-local-read-listener) takes none either, but only
-containers on the NAS can reach it, and it can only read.)
+[local read listener](#the-local-read-listener) takes none either, but it
+answers only containers on its internal network, and it can only read.)
 
 By default the Google token cannot trash, label or delete mail at all. The
 opt-in [digest sweep](#the-digest-sweep) changes that for itself only: with
@@ -333,9 +333,11 @@ What the server itself guarantees, and tests:
 | Blank gating config refuses to start | `TestLoadConfigFailsClosed` |
 | The local read listener offers only `search_threads` and `read_thread`, makes only GET calls to Gmail, and serves no uploads or OAuth metadata | `TestLocalReadListener` |
 | The local read listener cannot share the public port | `TestLocalReadAddrConfig` |
-| `-login` asks for `gmail.modify` only when `SWEEP_LABEL` is set, requires it then, and refuses it otherwise | `TestLoginScopesFollowTheSweep` |
+| The local read listener answers only the read network's subnet, never its gateway, and refuses to start without a valid range | `TestLocalReadRefusesOtherCallers`, `TestLocalCallerAllowed`, `TestLocalReadAllowConfig` |
+| `-login` asks for `gmail.modify` only when `SWEEP_LABEL` is set, requires it then, and refuses it otherwise | `TestLoginScopesFollowTheSweep`, `TestNewLoginScopes` |
 | The sweep trashes only mail it has read again and found in the label, not starred, in the inbox, sent or a draft, and older than `SWEEP_AFTER_DAYS`; it never deletes | `TestSweepTrashesOnlyWhatPassesTheCheck` |
-| The sweep trashes at most 500 messages a run, and stops on a refused token or three failures in a row | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
+| The sweep keeps a whole conversation when any message in it is starred, in the inbox, sent or a draft | `TestSweepKeepsWholeConversations`, `TestSweepKeepsMessagesWithoutAThread` |
+| The sweep trashes at most 500 messages a run, and stops on a refused token, on three failures in a row, or when Gmail keeps rate limiting it (a 429, or a 403 that says so) | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
 | `SWEEP_LABEL` cannot name one of Gmail's own labels; a label of that name that is not one you made is left alone | `TestSweepConfig`, `TestSweepSkipsWithoutAUserLabel` |
 | No tool trashes, labels or deletes, on either listener | `TestEndToEnd` tool list, `TestLocalReadListener` |
 
@@ -350,13 +352,18 @@ default, means none):
 - **Two tools only:** `search_threads` and `read_thread`, the same code as the
   public ones. Nothing on it drafts, sends, uploads or changes mail, and it
   needs no Google scope beyond `gmail.readonly`.
-- **No OAuth.** Who can call it is who can reach it: containers attached to
-  the internal `homelab-gmail-read` network this stack creates, which has no
-  route out. Only root on the NAS can attach one, the rule the mailer uses for
-  who may send. Today that is `brief-personal` alone.
+- **No OAuth, but only one network.** The listener answers a caller only if
+  its address is inside `LOCAL_READ_ALLOW_CIDR`, the subnet of the internal
+  `homelab-gmail-read` network this stack creates and pins
+  (`GMAIL_READ_SUBNET`, default `172.31.90.0/28`), and is not that subnet's
+  gateway, which Docker gives the NAS host. Everyone else gets a 403: the
+  Funnel sidecar and anything else on the default network, and processes on
+  the host that reach the container's bridge addresses. The listener refuses
+  to start without a valid range. So the callers are the containers attached
+  to that network, which only root on the NAS can attach, the rule the mailer
+  uses for who may send. Today that is `brief-personal` alone.
 - **Never public.** `funnel.json` proxies `:8080` only, and `LOCAL_READ_ADDR`
-  is refused on the public port. The Funnel sidecar shares gmail-mcp's
-  default network, so it could reach the port, but it forwards nothing there.
+  is refused on the public port.
 - **The log** records each call with the subject `local-read`.
 
 The caller still reads mail written by strangers. What keeps that safe is on
@@ -385,12 +392,20 @@ that mail once it is old:
   carry the label, none of `INBOX`, `STARRED`, `SENT`, `DRAFT` or `TRASH`, and
   be older than the cutoff by its own date. So a search that returns too much
   trashes nothing it should not.
+- **Whole conversations are kept.** Gmail stars, replies and moves to the
+  inbox per message, so the sweep also reads each candidate's conversation
+  and keeps every message in it when any one is starred, in the inbox, sent
+  or a draft. Starring a conversation, replying to a newsletter, or a new
+  message in the thread reaching your inbox keeps the older ones too.
 - **Trash, never delete.** Gmail empties the trash itself after 30 days, so a
   mistake can be undone from Gmail's Trash for a month. The sweep never calls
   `delete` or `batchDelete`, and the scope could not delete outright anyway.
 - **At most 500 a run.** A filter that suddenly labels far more is cleared
-  over days. A refused token, or three failed calls in a row, ends the run.
-- **Star anything to keep it.** Starred mail is skipped however old it is.
+  over days. A refused token, or three failed calls in a row, ends the run;
+  when Gmail is rate limiting (a 429, or a 403 that says so) the log says
+  that rather than asking for a new sign-in.
+- **Star anything to keep it.** Starred mail, and every message in a starred
+  conversation, is skipped however old it is.
 - **No tool reaches it.** It is plain code on a timer ([`sweep.go`](sweep.go)),
   not an MCP tool, and nothing a model reads can steer it.
 - **The log** records counts only: trashed, skipped, errors, and why a run

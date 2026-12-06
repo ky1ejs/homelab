@@ -108,6 +108,12 @@ func loadConfig(getenv func(string, string) string) (*config, error) {
 	if c.personalWait, err = parsePersonalWait(getenv("PERSONAL_WAIT", "90m")); err != nil {
 		errs = append(errs, err)
 	}
+	// Both waits count from the news issue, and the voice job renders only
+	// once the personal wait is over, so the episode could never arrive in
+	// time for the email. A PODCAST_WAIT of 0 means the email never waits for it.
+	if c.podcasts && c.personal && c.podcastWait > 0 && c.personalWait >= c.podcastWait {
+		errs = append(errs, errors.New("PERSONAL_WAIT must be shorter than PODCAST_WAIT, or the email stops waiting for the episode before it can be rendered"))
+	}
 
 	if c.hcPingURL = strings.TrimSpace(getenv("HC_PING_URL", "")); c.hcPingURL != "" {
 		if u, err := url.Parse(c.hcPingURL); err != nil || u.Scheme != "https" || u.Host == "" {

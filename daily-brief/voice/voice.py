@@ -37,6 +37,7 @@ import shutil
 import sys
 import tempfile
 import time
+import unicodedata
 
 ISSUES_DIR = os.environ.get("ISSUES_DIR", "/issues")
 AUDIO_DIR = os.environ.get("AUDIO_DIR", "/audio")
@@ -48,18 +49,44 @@ RETENTION_DAYS = int(os.environ.get("AUDIO_RETENTION_DAYS", "30"))
 PERSONAL_DIR = os.environ.get("PERSONAL_DIR", "/personal")
 
 
+_DURATION = re.compile(r"[-+]?(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|\u00b5s|\u03bcs|ms|s|m|h))+")
+_DURATION_PART = re.compile(r"([0-9]*(?:\.[0-9]*)?)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)")
+_UNIT_S = {"ns": 1e-9, "us": 1e-6, "\u00b5s": 1e-6, "\u03bcs": 1e-6, "ms": 1e-3,
+           "s": 1, "m": 60, "h": 3600}
+MAX_PERSONAL_WAIT_S = 6 * 3600
+
+
 def parse_duration(s):
-    """A Go-style duration of hours, minutes and seconds ("90m", "1h30m",
-    "0s"), as PERSONAL_WAIT is written for the publisher. Returns seconds."""
-    m = re.fullmatch(r"(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?", s.strip())
-    if not s.strip() or not m:
-        raise ValueError(f"not a duration like 90m: {s!r}")
-    h, mi, se = (int(g or 0) for g in m.groups())
-    return h * 3600 + mi * 60 + se
+    """PERSONAL_WAIT, read as Go's time.ParseDuration reads it for the
+    publisher ("90m", "1.5h", "1h30m", "500ms", "0"), from 0 to 6h like
+    parsePersonalWait. Returns seconds. Both jobs read the same value, so
+    this accepts and refuses what the publisher does."""
+    if s in ("0", "+0", "-0"):
+        return 0.0
+    if not _DURATION.fullmatch(s):
+        raise ValueError(f"PERSONAL_WAIT must be a duration from 0 to 6h, like 90m: {s!r}")
+    total = sum(float(n) * _UNIT_S[u] for n, u in _DURATION_PART.findall(s.lstrip("+-")))
+    if s.startswith("-") and total != 0:
+        total = -total
+    if total < 0 or total > MAX_PERSONAL_WAIT_S:
+        raise ValueError(f"PERSONAL_WAIT must be a duration from 0 to 6h, like 90m: {s!r}")
+    return total
 
 
-PERSONAL = os.environ.get("BRIEF_PERSONAL", "off").strip().lower() == "on"
-PERSONAL_WAIT_S = parse_duration(os.environ.get("PERSONAL_WAIT", "90m"))
+def personal_on(raw):
+    """BRIEF_PERSONAL, read as main.go's personalOn reads it: anything but on
+    or off is refused, so a typo cannot quietly turn the section off here
+    while the publisher refuses to start."""
+    v = raw.strip().lower()
+    if v == "on":
+        return True
+    if v in ("off", ""):
+        return False
+    raise ValueError(f"BRIEF_PERSONAL must be on or off: {raw!r}")
+
+
+PERSONAL = personal_on(os.environ.get("BRIEF_PERSONAL", "off"))
+PERSONAL_WAIT_S = parse_duration(os.environ.get("PERSONAL_WAIT", "") or "90m")
 
 MAX_ATTEMPTS = 3
 
@@ -87,10 +114,20 @@ MAX_PERSONAL_SPOKEN = 9000
 _PRIVATE = [
     re.compile(r"@"),
     re.compile(r"://|www\.", re.IGNORECASE),
-    re.compile(r"[A-Za-z0-9-]\.[A-Za-z]{2,}"),
-    re.compile(r"[0-9](?:[ -]?[0-9]){5,}"),
+    re.compile(r"[A-Za-z0-9-](?:\.| \. )[A-Za-z]{2,}"),
 ]
-_CODE_WORD = re.compile(r"[A-Za-z0-9]{6,}")
+_LONG_NUMBER = re.compile(r"[0-9](?:[ .,/()+-]{0,3}[0-9]){5,}")
+_MONEY = re.compile(r"[\u00a3$\u20ac][0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?([^0-9.,]|[.,][^0-9]|[.,]?$)")
+_CODES = [
+    re.compile(r"[A-Za-z0-9]{6,}"),
+    re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+"),
+    re.compile(r"\b[A-Za-z]*[0-9][A-Za-z0-9]*(?: [A-Za-z]*[0-9][A-Za-z0-9]*)+\b", re.ASCII),
+]
+# personal.go's foldLookalikes: full-width and small forms of ASCII, and the
+# other full stops, read as ASCII.
+_FOLD = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
+_FOLD.update({0x3002: ".", 0xFF61: ".", 0xFE52: ".", 0x2024: ".", 0xFE6B: "@",
+              0xFE50: ",", 0xFE63: "-"})
 
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
@@ -167,14 +204,21 @@ def load_issue(path, date):
     return issue
 
 
+def _code_like(w):
+    n = sum(1 for c in w if c not in " -")
+    digits = sum(1 for c in w if "0" <= c <= "9")
+    return n >= 6 and 3 <= digits < n
+
+
 def private(s):
+    s = s.translate(_FOLD)
+    if any(ord(c) > 0x7F and unicodedata.category(c)[0] == "N" for c in s):
+        return True
     if any(r.search(s) for r in _PRIVATE):
         return True
-    for w in _CODE_WORD.findall(s):
-        digits = sum(c.isdigit() for c in w)
-        if 3 <= digits < len(w):
-            return True
-    return False
+    if _LONG_NUMBER.search(_MONEY.sub(lambda m: "\u00a3" + m.group(1), s)):
+        return True
+    return any(_code_like(w) for r in _CODES for w in r.findall(s))
 
 
 def load_personal(path, date):
@@ -227,7 +271,7 @@ def personal_for(date, script_mtime, now):
             return None
     if now - script_mtime < PERSONAL_WAIT_S:
         return "wait"
-    log(f"{date}: no personal section after {PERSONAL_WAIT_S // 60} minutes; the episode goes without it")
+    log(f"{date}: no personal section after {int(PERSONAL_WAIT_S // 60)} minutes; the episode goes without it")
     return None
 
 

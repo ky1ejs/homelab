@@ -219,8 +219,13 @@ check_dir "${PERSONAL}"     "700" "personal"
 
 # The personal volume must not be inside the issues one, or brief-agent, which
 # has web access, could read what your mail said.
-case "$(realpath -m "${PERSONAL}")/" in
-    "$(realpath -m "${ISSUES}")/"*) bad "PERSONAL_HOST_PATH is inside ISSUES_HOST_PATH, which brief-agent reads - move it out" ;;
+# QTS has busybox, whose realpath has no -m: resolve a folder that exists with
+# cd and pwd -P, and leave a missing one as written.
+canonical() {
+    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
+}
+case "$(canonical "${PERSONAL}")/" in
+    "$(canonical "${ISSUES}")/"*) bad "PERSONAL_HOST_PATH is inside ISSUES_HOST_PATH, which brief-agent reads - move it out" ;;
 esac
 
 # One folder of the vault, read-only, or none. personal.sh reads only the
@@ -233,7 +238,7 @@ elif [ -L "${NOTES}" ] || [ ! -d "${NOTES}" ]; then
 elif [ -d "${NOTES}/.obsidian" ]; then
     bad "PERSONAL_NOTES_HOST_PATH is the whole vault - point it at one folder inside it"
 else
-    notes_bytes="$(find "${NOTES}" -mindepth 1 -maxdepth 1 -type f -name '*.md' -printf '%s\n' | awk '{s+=$1} END {print s+0}')"
+    notes_bytes="$(find "${NOTES}" -mindepth 1 -maxdepth 1 -type f -name '*.md' -exec stat -c %s {} + | awk '{s+=$1} END {print s+0}')"
     if [ "${notes_bytes}" -gt 16384 ]; then
         bad "PERSONAL_NOTES_HOST_PATH holds ${notes_bytes} bytes of notes; personal.sh refuses over 16384"
     elif [ "${notes_bytes}" -eq 0 ]; then

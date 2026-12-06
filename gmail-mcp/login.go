@@ -62,10 +62,12 @@ func randomString(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func newLogin(oauth *googleOAuth, store *tokenStore, account, redirectURI string) *login {
+// newLogin takes its account, redirect and scopes from cfg: gmail.modify is
+// asked for exactly when cfg turns the digest sweep on.
+func newLogin(oauth *googleOAuth, store *tokenStore, cfg *config) *login {
 	return &login{
-		oauth: oauth, store: store, account: account, redirectURI: redirectURI,
-		scopes: googleScopes,
+		oauth: oauth, store: store, account: cfg.account, redirectURI: cfg.loginRedirect,
+		scopes: scopesFor(cfg.sweepLabel != ""),
 		state:  randomString(24), verifier: randomString(48),
 		result: make(chan loginResult, 1),
 	}
@@ -206,8 +208,7 @@ func firstNonEmpty(s ...string) string {
 }
 
 func runLogin(cfg *config, oauth *googleOAuth, store *tokenStore, stdin io.Reader, out io.Writer) error {
-	l := newLogin(oauth, store, cfg.account, cfg.loginRedirect)
-	l.scopes = scopesFor(cfg.sweepLabel != "")
+	l := newLogin(oauth, store, cfg)
 
 	ln, err := net.Listen("tcp", cfg.loginAddr)
 	if err != nil {

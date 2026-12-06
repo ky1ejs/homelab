@@ -57,6 +57,10 @@ services:
       # proxies :8080 only). Blank, the default, starts no listener.
       # README.md#the-local-read-listener.
       LOCAL_READ_ADDR: ${LOCAL_READ_ADDR:-}
+      # The listener answers only addresses inside this subnet, less its
+      # gateway (the NAS host), so the Funnel sidecar on the default network
+      # gets a 403. The same value pins the `read` network below.
+      LOCAL_READ_ALLOW_CIDR: ${GMAIL_READ_SUBNET:-172.31.90.0/28}
       # The digest sweep: trashes old mail in this one label on a timer. Blank,
       # the default, means off. -login reads it too, to ask for gmail.modify.
       # README.md#the-digest-sweep.
@@ -126,7 +130,18 @@ networks:
   # beyond it. Named outright so daily-brief's compose file can find it (it
   # declares it `external`), the way the mailer's networks work. Who can read
   # mail through the local listener is who is attached here, which only root on
-  # the NAS can change.
+  # the NAS can change: the listener refuses every address outside this subnet
+  # and its gateway.
+  #
+  # PINNED, because LOCAL_READ_ALLOW_CIDR above names this subnet. A /28 is
+  # room for the two containers on it. Pick another GMAIL_READ_SUBNET if it
+  # collides with a network on the host (monitoring pins 172.31.91.0/28); the
+  # gateway is always the first address. Changing it means removing the
+  # network first: `docker network rm homelab-gmail-read` with daily-brief's
+  # brief-personal stopped.
   read:
     name: homelab-gmail-read
     internal: true
+    ipam:
+      config:
+        - subnet: ${GMAIL_READ_SUBNET:-172.31.90.0/28}

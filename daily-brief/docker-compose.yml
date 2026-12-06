@@ -107,7 +107,14 @@ services:
       # One folder of the Obsidian vault, read-only, or this stack's empty
       # no-notes/ when none is set. A folder, not a single file: Obsidian
       # saves by replacing the file, which a file bind mount would not see.
-      - ${PERSONAL_NOTES_HOST_PATH:-./no-notes}:/notes:ro
+      # Long form so a mistyped path is an error, not a root-owned empty
+      # folder that Docker makes inside the vault.
+      - type: bind
+        source: ${PERSONAL_NOTES_HOST_PATH:-./no-notes}
+        target: /notes
+        read_only: true
+        bind:
+          create_host_path: false
       # DELIBERATELY ABSENT: the issues volume and interests.md (brief-agent's),
       # and the audio, podcast and state volumes. personal.sh refuses to start
       # if any of them is mounted.

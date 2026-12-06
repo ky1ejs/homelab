@@ -124,6 +124,9 @@ type invalidator interface{ Invalidate() }
 type apiError struct {
 	Status  int
 	Message string
+	// Reason is Google's machine-readable cause, such as rateLimitExceeded,
+	// from error.errors[0].reason, or error.status when that is missing.
+	Reason string
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("gmail api: %d %s", e.Status, e.Message) }
@@ -217,10 +220,18 @@ func (g *gmailClient) do(ctx context.Context, hc *http.Client, method, base, pat
 		var e struct {
 			Error struct {
 				Message string `json:"message"`
+				Status  string `json:"status"`
+				Errors  []struct {
+					Reason string `json:"reason"`
+				} `json:"errors"`
 			} `json:"error"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&e)
-		return &apiError{Status: resp.StatusCode, Message: e.Error.Message}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&e)
+		reason := e.Error.Status
+		if len(e.Error.Errors) > 0 && e.Error.Errors[0].Reason != "" {
+			reason = e.Error.Errors[0].Reason
+		}
+		return &apiError{Status: resp.StatusCode, Message: e.Error.Message, Reason: reason}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

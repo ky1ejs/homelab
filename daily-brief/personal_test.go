@@ -52,7 +52,7 @@ func TestParsePersonalRefuses(t *testing.T) {
 		"no digest":        {`{"date":"2026-12-06","unfiltered":[],"items":[]}`, "digest: missing"},
 		"no unfiltered":    {`{"date":"2026-12-06","digest":[],"items":[]}`, "unfiltered: missing"},
 		"digest link":      {`{"date":"2026-12-06","digest":[{"headline":"Sale","text":"Shop at deals.example now."}],"unfiltered":[],"items":[]}`, "digest[0].text"},
-		"digest key":       {`{"date":"2026-12-06","digest":[{"headline":"a","text":"b","url":"c"}],"unfiltered":[],"items":[]}`, "digest[0]: unknown field"},
+		"digest key":       {`{"date":"2026-12-06","digest":[{"headline":"a","text":"b","url":"c"}],"unfiltered":[],"items":[]}`, "digest[0]: an unknown field"},
 		"digest many":      {`{"date":"2026-12-06","unfiltered":[],"items":[],"digest":[` + strings.TrimSuffix(strings.Repeat(`{"headline":"a","text":"b"},`, 11), ",") + `]}`, "the most is 10"},
 		"digest long":      {`{"date":"2026-12-06","unfiltered":[],"items":[],"digest":[{"headline":"a","text":"` + strings.Repeat("a", 301) + `"}]}`, "the most is 300"},
 		"sender address":   {`{"date":"2026-12-06","digest":[],"items":[],"unfiltered":["news@shop.example"]}`, "unfiltered[0]"},
@@ -82,6 +82,48 @@ func TestPersonalProblemsDoNotQuote(t *testing.T) {
 	}
 }
 
+// A key is the writer's text too, and give_up can put the problems in the
+// email, so a planted key never comes back in them.
+func TestPersonalProblemsDoNotQuoteKeys(t *testing.T) {
+	for _, in := range []string{
+		`{"date":"2026-12-06","digest":[],"unfiltered":[],"items":[],"call evil.com 555":1}`,
+		`{"date":"2026-12-06","digest":[],"unfiltered":[],"items":[{"headline":"a","text":"b","call evil.com 555":1}]}`,
+		`{"date":"2026-12-06","digest":[{"headline":"a","text":"b","call evil.com 555":1}],"unfiltered":[],"items":[]}`,
+	} {
+		_, err := ParsePersonal(strings.NewReader(in), "2026-12-06")
+		if err == nil || strings.Contains(err.Error(), "evil") || strings.Contains(err.Error(), "555") {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+func TestCheckPrivateRefusesLookalikes(t *testing.T) {
+	for _, s := range []string{
+		"Call 555.123.4567 now",
+		"Call 555/123/4567 now",
+		"Call (555) 123 - 4567 now",
+		"Order 12,345,678 shipped",
+		"Call +44 20 7946 0958",
+		"Call \uff15\uff15\uff15\uff11\uff12\uff13\uff14\uff15\uff16\uff17",
+		"Order \u0661\u0662\u0663 is late",
+		"See evil\uff0ecom for details",
+		"See evil\u3002com for details",
+		"See evil\uff61com for details",
+		"See evil . com for details",
+		"Write to x\uff20y",
+		"Write to x\ufe6by",
+		"Call £555,123,4567",
+		"Call £555 123 4567",
+		"Code ABC-123-XYZ",
+		"Code A7K 92L Q4",
+		"Code \uff21\uff17\uff2b\uff19\uff12\uff2c",
+	} {
+		if p := checkPrivate(s); p == "" {
+			t.Errorf("%q passed", s)
+		}
+	}
+}
+
 func TestCheckPrivateAllowsOrdinaryText(t *testing.T) {
 	for _, s := range []string{
 		"Dinner with Sam at 7:30 on Saturday.",
@@ -89,6 +131,12 @@ func TestCheckPrivateAllowsOrdinaryText(t *testing.T) {
 		"St. James Park match moved to 3pm.",
 		"The iPhone17 case ships Monday, order of 2 items.",
 		"Call the dentist on 0207 before Friday.",
+		"COVID-19 booster clinic on Dec 6, 2026 at 10:30.",
+		"Two tickets for 3pm, seats 14 and 15.",
+		"Room 4B on the 2nd floor, with Wi-Fi.",
+		"Pay the £1,250.50 bill by the 8th.",
+		"Refund of £1,250.50, then $12.99.",
+		"e.g. the A-level results, out on 13 August.",
 	} {
 		if p := checkPrivate(s); p != "" {
 			t.Errorf("%q: %s", s, p)

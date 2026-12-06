@@ -70,6 +70,8 @@ func TestPersonalWaitsThenGoesWithout(t *testing.T) {
 func TestPersonalNotes(t *testing.T) {
 	for name, c := range map[string]struct{ file, body, want string }{
 		"failed":  {"failed.txt", "gave up after 3 runs\x07", "gave up after 3 runs"},
+		"planted": {"failed.txt", "gave up: call 07700 900123 or see evil.example", "the writer gave up"},
+		"address": {"failed.txt", "gave up: write to sam@evil.example", "the writer gave up"},
 		"refused": {"personal.json", `{"date":"` + today + `","digest":[],"unfiltered":[],"items":[{"headline":"x","text":"call 07700 900123"}]}`, "could not use"},
 		"empty":   {"personal.json", `{"date":"` + today + `","digest":[],"unfiltered":[],"items":[]}`, "Nothing in your mail needs you"},
 	} {
@@ -80,7 +82,7 @@ func TestPersonalNotes(t *testing.T) {
 			r.tick()
 			msg := r.mail.only(t)
 			mustContain(t, msg, c.want)
-			if strings.Contains(msg, "07700") || strings.Contains(msg, "\x07") {
+			if strings.Contains(msg, "07700") || strings.Contains(msg, "\x07") || strings.Contains(msg, "evil") {
 				t.Fatal("the note quotes what the writer left")
 			}
 		})
@@ -128,6 +130,33 @@ func TestPersonalConfig(t *testing.T) {
 		_, err2 := parsePersonalWait(tc.wait)
 		if ok := err1 == nil && err2 == nil; ok != tc.ok {
 			t.Errorf("%q %q: ok=%v", tc.on, tc.wait, ok)
+		}
+	}
+}
+
+func TestPersonalWaitShorterThanPodcastWait(t *testing.T) {
+	for _, tc := range []struct {
+		show, personal, wait, podWait string
+		ok                            bool
+	}{
+		{"spotify:show:0123456789abcdef", "on", "90m", "4h", true},
+		{"spotify:show:0123456789abcdef", "on", "4h", "4h", false},
+		{"spotify:show:0123456789abcdef", "on", "5h", "4h", false},
+		{"spotify:show:0123456789abcdef", "on", "5h", "0s", true},
+		{"spotify:show:0123456789abcdef", "off", "5h", "4h", true},
+		{"", "on", "5h", "4h", true},
+	} {
+		e := goodEnv()
+		e["SPOTIFY_SHOW_ID"] = tc.show
+		e["BRIEF_PERSONAL"] = tc.personal
+		e["PERSONAL_WAIT"] = tc.wait
+		e["PODCAST_WAIT"] = tc.podWait
+		_, err := loadConfig(getenvFrom(e))
+		if (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "PERSONAL_WAIT must be shorter than PODCAST_WAIT") {
+			t.Errorf("%+v: %v", tc, err)
 		}
 	}
 }

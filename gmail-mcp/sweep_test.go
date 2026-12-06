@@ -19,6 +19,7 @@ var sweepNow = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 type sweepMsg struct {
 	labels []string
 	age    time.Duration
+	thread string
 }
 
 // fakeSweepGmail stands in for the labels, message list, message read and
@@ -36,6 +37,8 @@ type fakeSweepGmail struct {
 	getStatus  int // non-zero: message reads answer with this
 	trashCode  int // non-zero: trash answers with this
 	listStatus int
+	threadCode int    // non-zero: thread reads answer with this
+	reason     string // error.errors[0].reason on error answers
 	calls      []string
 }
 
@@ -56,7 +59,11 @@ func newFakeSweepGmail(t *testing.T) *fakeSweepGmail {
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		status := func(code int) {
 			w.WriteHeader(code)
-			write(map[string]any{"error": map[string]string{"message": http.StatusText(code)}})
+			e := map[string]any{"message": http.StatusText(code)}
+			if f.reason != "" {
+				e["errors"] = []map[string]string{{"reason": f.reason}}
+			}
+			write(map[string]any{"error": e})
 		}
 		switch {
 		case r.URL.Path == "/labels" && r.Method == http.MethodGet:
@@ -104,7 +111,32 @@ func newFakeSweepGmail(t *testing.T) *fakeSweepGmail {
 				status(http.StatusNotFound)
 				return
 			}
-			write(map[string]any{"id": id, "labelIds": m.labels, "internalDate": strconv.FormatInt(sweepNow.Add(-m.age).UnixMilli(), 10)})
+			write(map[string]any{"id": id, "threadId": m.thread, "labelIds": m.labels, "internalDate": strconv.FormatInt(sweepNow.Add(-m.age).UnixMilli(), 10)})
+		case strings.HasPrefix(r.URL.Path, "/threads/") && r.Method == http.MethodGet:
+			if f.threadCode != 0 {
+				status(f.threadCode)
+				return
+			}
+			if r.URL.Query().Get("format") != "minimal" {
+				status(http.StatusBadRequest)
+				return
+			}
+			tid := strings.TrimPrefix(r.URL.Path, "/threads/")
+			var msgs []map[string]any
+			for _, id := range f.order {
+				if m, ok := f.msgs[id]; ok && m.thread == tid {
+					labels := m.labels
+					if slices.Contains(f.trashed, id) {
+						labels = append(slices.Clone(labels), "TRASH")
+					}
+					msgs = append(msgs, map[string]any{"id": id, "labelIds": labels})
+				}
+			}
+			if len(msgs) == 0 {
+				status(http.StatusNotFound)
+				return
+			}
+			write(map[string]any{"id": tid, "messages": msgs})
 		default:
 			status(http.StatusNotFound)
 		}
@@ -114,8 +146,23 @@ func newFakeSweepGmail(t *testing.T) *fakeSweepGmail {
 }
 
 func (f *fakeSweepGmail) add(id string, age time.Duration, labels ...string) {
-	f.msgs[id] = sweepMsg{labels: labels, age: age}
+	f.addIn(id, id, age, labels...)
+}
+
+// addIn adds a message to a conversation shared with other messages.
+func (f *fakeSweepGmail) addIn(thread, id string, age time.Duration, labels ...string) {
+	f.msgs[id] = sweepMsg{labels: labels, age: age, thread: thread}
 	f.order = append(f.order, id)
+}
+
+func (f *fakeSweepGmail) count(prefix string) int {
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeSweepGmail) sweeper() *sweeper {
@@ -168,6 +215,55 @@ func TestSweepTrashesOnlyWhatPassesTheCheck(t *testing.T) {
 	}
 }
 
+// Gmail stars, replies and moves to the inbox per message, so a conversation
+// is kept when any of its messages is.
+func TestSweepKeepsWholeConversations(t *testing.T) {
+	f := newFakeSweepGmail(t)
+	// Starred in conversation view: only the newest message is starred.
+	f.addIn("t1", "t1old", 60*day, "Label_7")
+	f.addIn("t1", "t1older", 90*day, "Label_7")
+	f.addIn("t1", "t1new", 40*day, "Label_7", "STARRED")
+	// Replied to: only the reply carries SENT.
+	f.addIn("t2", "t2news", 60*day, "Label_7")
+	f.addIn("t2", "t2reply", 59*day, "SENT")
+	// A new message in the thread landed in the inbox.
+	f.addIn("t3", "t3old", 60*day, "Label_7")
+	f.addIn("t3", "t3new", 2*day, "Label_7", "INBOX")
+	// A draft reply.
+	f.addIn("t4", "t4old", 60*day, "Label_7")
+	f.addIn("t4", "t4draft", 1*day, "DRAFT")
+	// All digest mail and old: goes, both messages, with one thread read.
+	f.addIn("t5", "t5a", 60*day, "Label_7")
+	f.addIn("t5", "t5b", 50*day, "Label_7")
+	// A young message does not keep its old neighbour.
+	f.addIn("t6", "t6old", 60*day, "Label_7")
+	f.addIn("t6", "t6young", 3*day, "Label_7")
+
+	r := f.sweeper().run(context.Background())
+	if want := []string{"t5a", "t5b", "t6old"}; !slices.Equal(f.trashed, want) {
+		t.Errorf("trashed %v, want %v", f.trashed, want)
+	}
+	if r.Trashed != 3 || r.Errors != 0 || r.Stopped != "" {
+		t.Errorf("result = %+v", r)
+	}
+	if n := f.count("GET /threads/t5"); n != 1 {
+		t.Errorf("read thread t5 %d times, want 1 (cached)", n)
+	}
+	if n := f.count("GET /threads/t1"); n != 1 {
+		t.Errorf("read thread t1 %d times, want 1 (cached)", n)
+	}
+}
+
+func TestSweepKeepsMessagesWithoutAThread(t *testing.T) {
+	f := newFakeSweepGmail(t)
+	f.addIn("", "nothread", 60*day, "Label_7")
+	f.addIn("../x", "badthread", 60*day, "Label_7")
+	r := f.sweeper().run(context.Background())
+	if len(f.trashed) != 0 || r.Skipped != 2 || f.count("GET /threads/") != 0 {
+		t.Errorf("trashed %v, result %+v", f.trashed, r)
+	}
+}
+
 func TestSweepCapsEachRun(t *testing.T) {
 	f := newFakeSweepGmail(t)
 	for i := range maxSweepPerRun + 150 {
@@ -209,6 +305,9 @@ func TestSweepStopsOnErrors(t *testing.T) {
 		"forbidden trash": {func(f *fakeSweepGmail) { f.trashCode = http.StatusForbidden }, 1, "-login"},
 		"server errors":   {func(f *fakeSweepGmail) { f.getStatus = http.StatusInternalServerError }, maxSweepErrors, "in a row"},
 		"list refused":    {func(f *fakeSweepGmail) { f.listStatus = http.StatusForbidden }, 1, "gmail.modify"},
+		"thread errors":   {func(f *fakeSweepGmail) { f.threadCode = http.StatusInternalServerError }, maxSweepErrors, "in a row"},
+		"rate limited":    {func(f *fakeSweepGmail) { f.trashCode = http.StatusTooManyRequests }, maxSweepErrors, "rate limiting"},
+		"rate limit 403":  {func(f *fakeSweepGmail) { f.trashCode = http.StatusForbidden; f.reason = "userRateLimitExceeded" }, maxSweepErrors, "rate limiting"},
 	}
 	for name, c := range cases {
 		f := newFakeSweepGmail(t)
