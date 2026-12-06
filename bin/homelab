@@ -168,6 +168,9 @@ env_key_optional() {
         # base writes are validated either way. An .env predating it is fine.
         vault-mcp:BASES_DOC)              return 0 ;;
         gmail-mcp:TS_EXTRA_ARGS)          return 0 ;;
+        # Blank starts no local read listener: the daily brief's personal
+        # section is off, which is a working setup.
+        gmail-mcp:LOCAL_READ_ADDR)        return 0 ;;
         obsidian-vault:VAULT_STAMP)       return 0 ;;
         obsidian-vault:VAULT_AGENT_NAME)  return 0 ;;
         # Defaults to 1 (the repo's settings.json AND .mcp.json are installed

@@ -47,6 +47,10 @@ type config struct {
 
 	loginAddr     string
 	loginRedirect string
+
+	// localReadAddr is the read-only listener for callers on the NAS (the
+	// daily brief's personal writer). Blank, the default, means none.
+	localReadAddr string
 }
 
 // loadConfig fails closed. Every value that gates access is required, and a
@@ -64,6 +68,7 @@ func loadConfig(login bool) (*config, error) {
 		tokenFile:          envOr("TOKEN_FILE", "/data/google-token.json"),
 		loginAddr:          envOr("LOGIN_ADDR", ":8766"),
 		loginRedirect:      envOr("LOGIN_REDIRECT", "http://127.0.0.1:8766/callback"),
+		localReadAddr:      strings.TrimSpace(os.Getenv("LOCAL_READ_ADDR")),
 	}
 	c.oauthSubjects = csv(os.Getenv("OAUTH_ALLOWED_SUBJECTS"))
 	c.oauthClients = csv(os.Getenv("OAUTH_ALLOWED_CLIENTS"))
@@ -110,7 +115,27 @@ func loadConfig(login bool) (*config, error) {
 	if u, err := url.Parse(c.loginRedirect); err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
 		return nil, fmt.Errorf("LOGIN_REDIRECT must be a loopback http URL; got %q", c.loginRedirect)
 	}
+	if _, err := checkLocalReadAddr(c.localReadAddr, c.addr); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// checkLocalReadAddr refuses a LOCAL_READ_ADDR that is malformed or that
+// shares the public listener's port, which would put the tokenless read tools
+// behind the Funnel. Blank is fine: no local listener.
+func checkLocalReadAddr(local, public string) (string, error) {
+	if local == "" {
+		return "", nil
+	}
+	_, port, err := net.SplitHostPort(local)
+	if err != nil || port == "" {
+		return "", fmt.Errorf("LOCAL_READ_ADDR must be host:port or :port, like :8090; got %q", local)
+	}
+	if _, publicPort, err := net.SplitHostPort(public); err == nil && publicPort == port {
+		return "", errors.New("LOCAL_READ_ADDR must use another port than MCP_ADDR: the public listener needs OAuth, the local one has none")
+	}
+	return local, nil
 }
 
 func csv(v string) []string {
@@ -220,6 +245,29 @@ func (s *server) handler() http.Handler {
 	return mux
 }
 
+// localReadHandler serves the local read listener: /healthz and a read-only
+// /mcp with no OAuth. It is never behind the Funnel (funnel.json proxies
+// MCP_ADDR only) and is meant to be reachable only over the internal Docker
+// network docker-compose.yml creates for it, homelab-gmail-read. Who may read
+// mail through it is which containers are attached to that network, which
+// only root on the NAS can change: the mailer's rule for who may send.
+// README.md#the-local-read-listener.
+func (s *server) localReadHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mcpHandler := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return s.tools.readServer() },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+	)
+	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mcpHandler.ServeHTTP(w, r.WithContext(withLocalCaller(r.Context())))
+	}))
+	return mux
+}
+
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	health := flag.Bool("healthcheck", false, "probe /healthz on the local listener and exit")
@@ -288,6 +336,26 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	var localSrv *http.Server
+	if cfg.localReadAddr != "" {
+		localSrv = &http.Server{
+			Addr:              cfg.localReadAddr,
+			Handler:           s.localReadHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    32 << 10,
+		}
+		go func() {
+			log.Info("local read listener", "addr", cfg.localReadAddr, "tools", "search_threads,read_thread")
+			if err := localSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("serve local read", "err", err)
+				os.Exit(1)
+			}
+		}()
+	}
 	go func() {
 		log.Info("listening", "addr", cfg.addr, "resource", cfg.oauthResource, "subjects", len(cfg.oauthSubjects), "clients", len(cfg.oauthClients))
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -300,4 +368,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	if localSrv != nil {
+		_ = localSrv.Shutdown(shutdownCtx)
+	}
 }

@@ -244,8 +244,10 @@ This server reads mail written by strangers and can send mail as you. In
 claude.ai it sits in the same conversation as `vault-mcp` and web access, so
 all three legs (private data, untrusted content, egress) are present. That is
 already true of the hosted Gmail connector, which reads and sends too. What
-this server adds is **send-as**, and **one route in that takes no OAuth
-token**: `PUT /uploads/<secret>`, on the public Funnel host.
+this server adds is **send-as**, and **one public route in that takes no OAuth
+token**: `PUT /uploads/<secret>`, on the public Funnel host. (The optional
+[local read listener](#the-local-read-listener) takes none either, but only
+containers on the NAS can reach it, and it can only read.)
 
 That route is a second way for bytes to reach a message, so it is bounded on
 its own terms:
@@ -323,6 +325,34 @@ What the server itself guarantees, and tests:
 | The refresh token is never on disk in plaintext | `TestTokenStoreRoundTrip` |
 | `-login` refuses another account or other scopes, and revokes that grant | `TestFinishRefuses` |
 | Blank gating config refuses to start | `TestLoadConfigFailsClosed` |
+| The local read listener offers only `search_threads` and `read_thread`, makes only GET calls to Gmail, and serves no uploads or OAuth metadata | `TestLocalReadListener` |
+| The local read listener cannot share the public port | `TestLocalReadAddrConfig` |
+
+### The local read listener
+
+The daily brief's personal writer reads your mail to write a short "your day"
+section. It runs on the NAS, so it cannot take part in claude.ai's OAuth, and
+a second Google client would mean a second consent and a second token. So
+gmail-mcp can open a second listener, set by `LOCAL_READ_ADDR` (blank, the
+default, means none):
+
+- **Two tools only:** `search_threads` and `read_thread`, the same code as the
+  public ones. Nothing on it drafts, sends, uploads or changes mail, and the
+  Google token's scopes are unchanged.
+- **No OAuth.** Who can call it is who can reach it: containers attached to
+  the internal `homelab-gmail-read` network this stack creates, which has no
+  route out. Only root on the NAS can attach one, the rule the mailer uses for
+  who may send. Today that is `brief-personal` alone.
+- **Never public.** `funnel.json` proxies `:8080` only, and `LOCAL_READ_ADDR`
+  is refused on the public port. The Funnel sidecar shares gmail-mcp's
+  default network, so it could reach the port, but it forwards nothing there.
+- **The log** records each call with the subject `local-read`.
+
+The caller still reads mail written by strangers. What keeps that safe is on
+its side: the personal writer has no web access and no tool that sends, and
+its output is checked for addresses, links and long numbers before anyone
+sees it. See
+[`daily-brief/README.md`](../daily-brief/README.md#security-boundaries).
 
 ### What the log records
 
