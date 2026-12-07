@@ -68,6 +68,10 @@ setup() {
     fake="${work}/fake-$1"
     mkdir -p "${issues}" "${fake}"
     printf '## The reader\n\nLikes markets.\n' > "${work}/interests.md"
+    # The vault folder, empty unless a case puts a note in it.
+    vault="${work}/vault-$1"
+    rm -rf -- "${vault}"
+    mkdir -p "${vault}"
 }
 
 # Run write.sh for one case. Extra arguments go to write.sh.
@@ -75,6 +79,7 @@ run() {
     local script="$1"; shift
     set +e
     ISSUES_DIR="${issues}" BRIEF_LIB="${here}" BRIEF_INTERESTS="${work}/interests.md" \
+        BRIEF_INTERESTS_DIR="${vault}" \
         BRIEF_TIMEOUT=30s CLAUDE_CODE_OAUTH_TOKEN="${TOKEN-fake-token}" \
         FAKE_DIR="${fake}" FAKE_SCRIPT="${script}" FAKE_DAY="${DAY}" \
         FAKE_GOOD="${here}/testdata/kokoro-issue.json" \
@@ -219,6 +224,55 @@ TOKEN="" run "good" --final "${DAY}"
 [ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "notoken final: exit ${status}, $(calls) sessions"
 grep -q 'CLAUDE_CODE_OAUTH_TOKEN' "${issues}/published/${DAY}/failed.txt" || die "notoken: reason"
 ok "with no token it runs no session, and the final run says why"
+
+# --- What the reader follows: the vault note over interests.md ------------------------------
+setup vaultnote
+printf -- '---\ntags: [brief]\n---\n# Interests\n\nFollows fly fishing.\n' > "${vault}/Interests.md"
+echo 'not a note' > "${vault}/picture.png"
+mkdir "${vault}/.trash"
+run "good" "${DAY}"
+[ "${status}" -eq 0 ] || { cat "${fake}/out"; die "vaultnote: exit ${status}"; }
+grep -q 'Follows fly fishing.' "${fake}/args.1" || die "vaultnote: the note is not in the system prompt"
+grep -q 'Likes markets.' "${fake}/args.1" && die "vaultnote: interests.md used as well"
+grep -qx '## The reader' "${fake}/args.1" || die "vaultnote: no reader heading added"
+grep -q 'tags: \[brief\]' "${fake}/args.1" && die "vaultnote: front matter kept"
+grep -q 'interests from the vault note' "${fake}/out" || die "vaultnote: did not log the source"
+ok "Interests.md in the vault folder is used over interests.md, without its front matter"
+
+setup vaultempty
+: > "${vault}/Interests.md"
+run "good" "${DAY}"
+[ "${status}" -eq 0 ] || die "vaultempty: exit ${status}"
+grep -q 'Likes markets.' "${fake}/args.1" || die "vaultempty: interests.md not used"
+grep -q 'interests from interests.md' "${fake}/out" || die "vaultempty: did not log the source"
+setup vaultnone
+run "good" "${DAY}"
+grep -q 'Likes markets.' "${fake}/args.1" || die "vaultnone: interests.md not used"
+ok "with no note, or an empty one, interests.md is used"
+
+# Anything more in the folder means the wrong one is mounted into a session
+# with the web, so the day stops before any session runs.
+for bad in note folder link vault; do
+    setup "vaultbad-${bad}"
+    echo 'Follows fly fishing.' > "${work}/real-interests.md"
+    case "${bad}" in
+        note)   echo 'Follows fly fishing.' > "${vault}/Interests.md"; echo 'private' > "${vault}/Personal.md" ;;
+        folder) echo 'Follows fly fishing.' > "${vault}/Interests.md"; mkdir "${vault}/Personal" ;;
+        link)   ln -s "${work}/real-interests.md" "${vault}/Interests.md" ;;
+        vault)  echo 'Follows fly fishing.' > "${vault}/Interests.md"; mkdir "${vault}/.obsidian" ;;
+    esac
+    run "good" --final "${DAY}"
+    [ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "vaultbad-${bad}: exit ${status}, $(calls) sessions"
+    [ -f "${issues}/published/${DAY}/failed.txt" ] || die "vaultbad-${bad}: no notice"
+done
+ok "another note, a folder, a link or the whole vault stops the day before a session"
+
+setup vaultbig
+head -c 16385 /dev/zero | tr '\0' 'a' > "${vault}/Interests.md"
+run "good" --final "${DAY}"
+[ "${status}" -eq 1 ] && [ "$(calls)" = 0 ] || die "vaultbig: exit ${status}, $(calls) sessions"
+grep -q 'the vault note' "${issues}/published/${DAY}/failed.txt" || die "vaultbig: reason"
+ok "a vault note over 16 KiB is refused, not cut"
 
 # --- A bad date is refused -------------------------------------------------------------------
 setup baddate

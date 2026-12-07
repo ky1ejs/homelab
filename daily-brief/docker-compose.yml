@@ -6,7 +6,8 @@
 # table.
 #
 #   brief-agent      reads the open web and writes the issue. Sees only
-#                    the issues volume and your interests file.
+#                    the issues volume and your interests (interests.md, and
+#                    the vault folder holding only Interests.md if you set one).
 #   brief-personal   reads your mail (read-only, through gmail-mcp) and writes
 #                    "your day". No web. Idle unless BRIEF_PERSONAL=on.
 #   brief-voice      reads each issue aloud with Kokoro. No network at all.
@@ -60,6 +61,17 @@ services:
       - type: bind
         source: ./interests.md
         target: /config/interests.md
+        read_only: true
+        bind:
+          create_host_path: false
+      # Optional: one folder of the Obsidian vault holding only Interests.md,
+      # read-only, so what you follow can be edited in Obsidian; write.sh
+      # prefers it to interests.md and stops if the folder holds any other
+      # note. Never a folder brief-personal reads: this container has the web.
+      # A folder for the same reason as brief-personal's /notes.
+      - type: bind
+        source: ${BRIEF_INTERESTS_HOST_PATH:-./no-notes}
+        target: /config/news-interests
         read_only: true
         bind:
           create_host_path: false

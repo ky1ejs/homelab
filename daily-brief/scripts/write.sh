@@ -32,6 +32,9 @@ ISSUES_DIR="${ISSUES_DIR:-/issues}"
 # this container's variables one by one and does not pass it.
 LIB="${BRIEF_LIB:-/usr/local/lib/daily-brief}"
 INTERESTS="${BRIEF_INTERESTS:-/config/interests.md}"
+# One folder of the Obsidian vault holding only Interests.md, or this stack's
+# empty no-notes/. BRIEF_INTERESTS_DIR is a test seam, like BRIEF_LIB.
+INTERESTS_DIR="${BRIEF_INTERESTS_DIR:-/config/news-interests}"
 TIMEOUT="${BRIEF_TIMEOUT:-45m}"
 MAX_RUNS=3
 MAX_INTERESTS_BYTES=16384
@@ -44,13 +47,14 @@ log() { printf '[write] %s\n' "$*" >&2; }
 # A hard stop, as in obsidian-vault/scripts/research.sh and for the same
 # reason: this session reads the open web and can send what it reads anywhere
 # a URL goes. /state holds each day's email, /podcast the Spotify login, /audio
-# is the voice job's, /personal holds what the reader's mail said (brief-
-# personal's), and the last four are the vault stack's. The Dockerfile
-# creates /state, /podcast and /audio so all four roles share one layout, so a
+# is the voice job's, /personal holds what the reader's mail said and /notes
+# the reader's notes (both brief-personal's), and the last four are the vault
+# stack's. The interests folder goes at /config/news-interests, not /notes.
+# The Dockerfile creates the first five so every role shares one layout, so a
 # plain -d test would always fire; a bind mount shows as a different device
 # number, and the non-empty test backs that up where it does not.
 root_dev="$(stat -c %d / 2>/dev/null || echo 0)"
-for forbidden in /state /podcast /audio /personal /vault /snapshots /backups /scratch; do
+for forbidden in /state /podcast /audio /personal /notes /vault /snapshots /backups /scratch; do
     [ -d "${forbidden}" ] || continue
     mounted=0
     dev="$(stat -c %d "${forbidden}" 2>/dev/null || echo "${root_dev}")"
@@ -160,11 +164,57 @@ give_up() {
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     give_up "the writer has no Claude Code token: run claude setup-token and set CLAUDE_CODE_OAUTH_TOKEN in .env"
 fi
+# What the reader follows: Interests.md from the vault folder when it is there
+# and not empty, so it can be edited in Obsidian, else interests.md. The
+# folder reaches a session that reads the open web, so anything in it beyond
+# that one note means the wrong folder is mounted, and the day stops rather
+# than guess. The session itself cannot read /config (agent-settings.json);
+# only the text below reaches it, in its instructions.
+interests_from="interests.md"
+if [ -d "${INTERESTS_DIR}" ]; then
+    if ! [ -r "${INTERESTS_DIR}" ] || ! [ -x "${INTERESTS_DIR}" ]; then
+        give_up "the interests folder is not readable by the writer; check its permissions"
+    fi
+    if [ -e "${INTERESTS_DIR}/.obsidian" ]; then
+        give_up "BRIEF_INTERESTS_HOST_PATH is the whole vault; point it at a folder that holds only Interests.md"
+    fi
+    if [ -n "$(find "${INTERESTS_DIR}" -mindepth 1 -maxdepth 1 \( \( -name '*.md' ! -name 'Interests.md' \) -o \( -type d ! -name '.*' \) \) -print -quit)" ]; then
+        give_up "the interests folder holds more than Interests.md (another note or a folder); give Interests.md a folder of its own"
+    fi
+    vault_note="${INTERESTS_DIR}/Interests.md"
+    if [ -L "${vault_note}" ] || { [ -e "${vault_note}" ] && [ ! -f "${vault_note}" ]; }; then
+        give_up "Interests.md in the interests folder is not a plain file"
+    fi
+    if [ -f "${vault_note}" ]; then
+        [ -r "${vault_note}" ] || give_up "Interests.md in the interests folder is not readable by the writer; check its permissions"
+        if [ -s "${vault_note}" ]; then
+            INTERESTS="${vault_note}"
+            interests_from="the vault note"
+        fi
+    fi
+fi
 if [ ! -f "${INTERESTS}" ] || [ ! -s "${INTERESTS}" ]; then
-    give_up "the writer found no interests file: copy interests.example.md to interests.md beside docker-compose.yml"
+    give_up "the writer found no interests: write Interests.md in the vault folder, or copy interests.example.md to interests.md beside docker-compose.yml"
 fi
 if [ "$(stat -c %s "${INTERESTS}")" -gt "${MAX_INTERESTS_BYTES}" ]; then
-    give_up "interests.md is over ${MAX_INTERESTS_BYTES} bytes; shorten it"
+    give_up "the interests (${interests_from}) are over ${MAX_INTERESTS_BYTES} bytes; shorten them"
+fi
+log "${day}: interests from ${interests_from}"
+
+# Obsidian keeps a note's properties in a front matter block at the top: drop
+# it. The instructions look for a "The reader" heading, so add one when the
+# note has none.
+interests_text="$(awk '
+    { line[NR] = $0 }
+    END {
+        start = 1
+        if (NR > 0 && line[1] == "---") {
+            for (i = 2; i <= NR; i++) if (line[i] == "---") { start = i + 1; break }
+        }
+        for (i = start; i <= NR; i++) print line[i]
+    }' "${INTERESTS}")"
+if ! grep -qx '## The reader' <<<"${interests_text}"; then
+    interests_text="## The reader"$'\n\n'"${interests_text}"
 fi
 
 # The policy, without its comment: see agent-settings.json on why.
@@ -172,7 +222,7 @@ if ! jq 'del(._comment)' "${LIB}/agent-settings.json" > "${settings}"; then
     give_up "the writer could not read its tool policy; the image is broken"
 fi
 
-instructions="$(cat "${LIB}/agent-instructions.md")"$'\n\n'"$(cat "${INTERESTS}")"
+instructions="$(cat "${LIB}/agent-instructions.md")"$'\n\n'"${interests_text}"
 
 # The two issues before this one, so the agent does not repeat them.
 earlier=""

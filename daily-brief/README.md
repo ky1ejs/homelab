@@ -6,7 +6,9 @@ link to the episode.
 
 What it covers is up to you: `interests.md`, beside `docker-compose.yml`,
 names the sections and what you follow. It is gitignored, because this
-repository is public. `interests.example.md` is a starting point.
+repository is public. `interests.example.md` is a starting point. To edit it
+in Obsidian instead, keep it as one note in a vault folder of its own: see
+[What the news covers](#what-the-news-covers).
 
 With `BRIEF_PERSONAL=on`, the brief and the podcast open with **your day**: a
 few lines from your own mail on who is waiting on a reply, what is happening
@@ -77,7 +79,7 @@ is kept away from the first.
 
 | Container | Reads | Writes | Network | Holds |
 |---|---|---|---|---|
-| `brief-agent` | issues, `interests.md` | `issues/drafts/` only | yes | a model-only token |
+| `brief-agent` | issues, `interests.md`, one vault folder holding only `Interests.md` (read-only, optional) | `issues/drafts/` only | yes | a model-only token |
 | `brief-personal` | your mail (read-only), personal, one notes folder (read-only) | `personal/drafts/` only | Anthropic's API and gmail-mcp's read listener; no web tools | a model-only token |
 | `brief-voice` | issues, personal | audio | **none** | nothing |
 | `brief-podcast` | issues, audio | podcast | yes | the Spotify login |
@@ -92,8 +94,10 @@ yesterday's "your day", which lives in its own volume rather than in issues.
   Edit, WebSearch and WebFetch only: no Bash, no MCP servers, no subagents, and
   file tools confined to the issues directory. `agent-settings.json` narrows
   writes to `drafts/` and denies reading `/proc`, which holds its token.
-  `write.sh` refuses to start if `/state`, `/podcast` or `/audio` is mounted,
-  gives each session a fresh empty `HOME` and removes it afterwards, turns off
+  `write.sh` refuses to start if `/state`, `/podcast`, `/audio`, `/personal`
+  or `/notes` is mounted, stops the day if the interests folder holds anything
+  but `Interests.md`, gives each session a fresh empty `HOME` and removes it
+  afterwards, turns off
   Claude Code's auto-memory, and deletes any `CLAUDE.md`, `AGENTS.md` or
   `.claude/` before and after every session, so a page cannot leave
   instructions for the next one.
@@ -137,6 +141,34 @@ yesterday's "your day", which lives in its own volume rather than in issues.
   only to the addresses on its `MAILER_ALLOW_TO`, so a publisher made to
   misbehave could email those addresses, and nobody else. That list is shared
   by every sender on the mailer, so it holds monitoring's recipients too.
+
+## What the news covers
+
+The news writer follows `interests.md` beside `docker-compose.yml`. To keep
+what you follow in Obsidian instead, where you can change it from any device:
+
+1. Make a vault folder that holds one note, `Interests.md`, in the shape of
+   `interests.example.md`. Say `Brief/News/`.
+2. Set `BRIEF_INTERESTS_HOST_PATH` to that folder, run
+   `./scripts/preflight.sh --fix`, and redeploy.
+
+Each morning `write.sh` uses `Interests.md` from that folder if it is there
+and not empty, and `interests.md` otherwise, and logs which. So keep
+`interests.md`: it is the fallback, and the stack will not start without it.
+A change to the note takes effect the next morning, with no deploy. Obsidian's
+properties block at the top of the note is dropped, and a `## The reader`
+heading is added if the note has none.
+
+The folder is mounted into brief-agent, which reads the open web, so it must
+hold that one note and nothing else. `write.sh` stops the day, with the reason
+in the email, if the folder holds another note or any folder, if
+`Interests.md` is a link, or if the folder is the whole vault; `preflight.sh`
+checks the same, and that it is not the `PERSONAL_NOTES_HOST_PATH` folder. A
+folder inside that one is fine, since brief-personal reads only the notes
+directly in its own. The session itself cannot read the folder:
+`agent-settings.json` denies `/config`, and the note's text reaches it only
+in its instructions. Write in it only what you would put in `interests.md`:
+everything in it reaches a session that can send what it reads to any URL.
 
 ## Your day
 
@@ -338,6 +370,9 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   writer's tests pass, and a real Kokoro render was checked against the
   podcast job's timeline code. The image builds in CI, where it also runs the
   voice tests and reads one sentence aloud with the real model.
+- **Reading the vault from brief-agent on the NAS.** The interests folder
+  must be readable by `APP_UID`; `write.sh` gives up with that reason if it
+  is not. `test/test-write.sh` covers which file is used and every refusal.
 - **The personal writer has not read real mail.** `test/test-personal.sh`
   runs `personal.sh` against a fake `claude`, and gmail-mcp's read listener is
   tested against a fake Gmail, but whether Claude Code connects to it over

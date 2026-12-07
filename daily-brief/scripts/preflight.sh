@@ -134,7 +134,8 @@ head_ "Interests"
 
 # Gitignored, so `homelab update` never brings it. docker-compose.yml mounts
 # it with create_host_path off, so a missing one stops `up` rather than
-# Docker making a directory here as root.
+# Docker making a directory here as root. Needed even when the interests come
+# from the vault (BRIEF_INTERESTS_HOST_PATH, below): it is the fallback.
 if [ -L "${INTERESTS_FILE}" ] || [ ! -f "${INTERESTS_FILE}" ]; then
     bad "${INTERESTS_FILE} is missing or not a plain file - cp interests.example.md interests.md, then edit it"
 elif [ ! -s "${INTERESTS_FILE}" ]; then
@@ -245,6 +246,44 @@ else
         note "PERSONAL_NOTES_HOST_PATH has no .md notes in it yet"
     else
         ok "PERSONAL_NOTES_HOST_PATH: ${notes_bytes} bytes of notes"
+    fi
+fi
+
+# The news writer's interests, if they come from the vault: a folder holding
+# only Interests.md, mounted into brief-agent, which reads the open web. So
+# never the notes folder above, nor one with another note or a folder in it;
+# write.sh stops the day on either. Globs, not find: QTS has busybox.
+NEWS="$(env_get BRIEF_INTERESTS_HOST_PATH)"
+if [ -z "${NEWS}" ]; then
+    ok "BRIEF_INTERESTS_HOST_PATH is blank - the news follows interests.md"
+elif [ -L "${NEWS}" ] || [ ! -d "${NEWS}" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH: ${NEWS} is not a directory"
+elif [ -d "${NEWS}/.obsidian" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is the whole vault - point it at a folder that holds only Interests.md"
+elif [ -n "${NOTES}" ] && [ "$(canonical "${NEWS}")" = "$(canonical "${NOTES}")" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is the PERSONAL_NOTES_HOST_PATH folder - brief-agent has the web; give Interests.md a folder of its own"
+else
+    news_extra=""
+    for entry in "${NEWS}"/*; do
+        [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+        name="${entry##*/}"
+        if [ -d "${entry}" ]; then
+            news_extra="${name}/"
+        elif [ "${name%.md}" != "${name}" ] && [ "${name}" != "Interests.md" ]; then
+            news_extra="${name}"
+        fi
+    done
+    news_note="${NEWS}/Interests.md"
+    if [ -n "${news_extra}" ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH holds ${news_extra} as well as Interests.md - write.sh stops the day; give Interests.md a folder of its own"
+    elif [ -L "${news_note}" ] || { [ -e "${news_note}" ] && [ ! -f "${news_note}" ]; }; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is not a plain file"
+    elif [ ! -s "${news_note}" ]; then
+        note "BRIEF_INTERESTS_HOST_PATH has no Interests.md yet, or it is empty - the news follows interests.md"
+    elif [ "$(stat -c %s "${news_note}")" -gt 16384 ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is over 16 KiB; write.sh refuses it"
+    else
+        ok "BRIEF_INTERESTS_HOST_PATH: Interests.md present; the news follows it, not interests.md"
     fi
 fi
 
