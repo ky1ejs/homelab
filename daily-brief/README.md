@@ -96,7 +96,8 @@ yesterday's "your day", which lives in its own volume rather than in issues.
   writes to `drafts/` and denies reading `/proc`, which holds its token.
   `write.sh` refuses to start if `/state`, `/podcast`, `/audio`, `/personal`
   or `/notes` is mounted, stops the day if the interests folder holds anything
-  but `Interests.md`, gives each session a fresh empty `HOME` and removes it
+  but `Interests.md`, puts the interests between markers in its instructions,
+  gives each session a fresh empty `HOME` and removes it
   afterwards, turns off
   Claude Code's auto-memory, and deletes any `CLAUDE.md`, `AGENTS.md` or
   `.claude/` before and after every session, so a page cannot leave
@@ -152,23 +153,33 @@ what you follow in Obsidian instead, where you can change it from any device:
 2. Set `BRIEF_INTERESTS_HOST_PATH` to that folder, run
    `./scripts/preflight.sh --fix`, and redeploy.
 
-Each morning `write.sh` uses `Interests.md` from that folder if it is there
-and not empty, and `interests.md` otherwise, and logs which. So keep
-`interests.md`: it is the fallback, and the stack will not start without it.
-A change to the note takes effect the next morning, with no deploy. Obsidian's
-properties block at the top of the note is dropped, and a `## The reader`
-heading is added if the note has none.
+Each morning `write.sh` uses `Interests.md` from that folder if it has any
+text, and `interests.md` otherwise, and logs which. So keep `interests.md`:
+it is the fallback, and the stack will not start without it. A change to the
+note takes effect the next morning, with no deploy. Obsidian's properties
+block at the top of the note is dropped, as are Windows line endings.
 
-The folder is mounted into brief-agent, which reads the open web, so it must
-hold that one note and nothing else. `write.sh` stops the day, with the reason
-in the email, if the folder holds another note or any folder, if
-`Interests.md` is a link, or if the folder is the whole vault; `preflight.sh`
-checks the same, and that it is not the `PERSONAL_NOTES_HOST_PATH` folder. A
-folder inside that one is fine, since brief-personal reads only the notes
-directly in its own. The session itself cannot read the folder:
-`agent-settings.json` denies `/config`, and the note's text reaches it only
-in its instructions. Write in it only what you would put in `interests.md`:
-everything in it reaches a session that can send what it reads to any URL.
+The text goes into the writer's instructions between markers, under a heading
+that says it chooses what to cover and cannot change how the writer works.
+That is a label, not a wall: whoever can edit the note steers what the brief
+says every morning. So keep the folder to yourself. In particular, add it to
+vault-mcp's `MCP_EXCLUDE` (for example `MCP_EXCLUDE=Clippings,Brief`), so a
+session using the vault connector, which may have web access, cannot rewrite
+it; the vault's own agents can still write anywhere in the vault.
+
+The folder is mounted into brief-agent, which reads the open web, so it may
+hold `Interests.md` and nothing else (a `.DS_Store` or `README.txt` aside).
+`write.sh` stops the day, with the reason in the email, if the folder holds
+any other file or folder, hidden ones included, if `Interests.md` is a link or
+has a second name (a hard link), if it is over 16 KiB, or if the folder is
+the whole vault. `preflight.sh` checks the same, that `APP_UID` can read it,
+and that it is not, is not inside and does not hold the notes folder or any of
+this stack's volumes. A folder inside the notes folder is fine, since
+brief-personal reads only the notes directly in its own. The session itself
+cannot read the folder: `agent-settings.json` denies `/config`, and only the
+note's text reaches it. Write in it only what you would put in
+`interests.md`: everything in it reaches a session that can send what it
+reads to any URL.
 
 ## Your day
 
@@ -370,9 +381,10 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   writer's tests pass, and a real Kokoro render was checked against the
   podcast job's timeline code. The image builds in CI, where it also runs the
   voice tests and reads one sentence aloud with the real model.
-- **Reading the vault from brief-agent on the NAS.** The interests folder
-  must be readable by `APP_UID`; `write.sh` gives up with that reason if it
-  is not. `test/test-write.sh` covers which file is used and every refusal.
+- **Reading the vault from brief-agent on the NAS.** `preflight.sh` checks
+  that `APP_UID` can read the interests folder by its owner and mode; ACLs are
+  not checked. `test/test-write.sh` covers which file is used and each
+  refusal; the unreadable note only as non-root, so in CI.
 - **The personal writer has not read real mail.** `test/test-personal.sh`
   runs `personal.sh` against a fake `claude`, and gmail-mcp's read listener is
   tested against a fake Gmail, but whether Claude Code connects to it over

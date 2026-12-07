@@ -251,35 +251,63 @@ fi
 
 # The news writer's interests, if they come from the vault: a folder holding
 # only Interests.md, mounted into brief-agent, which reads the open web. So
-# never the notes folder above, nor one with another note or a folder in it;
-# write.sh stops the day on either. Globs, not find: QTS has busybox.
+# not the notes folder or any of this stack's volumes, nor inside or around
+# one, and nothing else in it; write.sh stops the day on anything more. Globs,
+# not find: QTS has busybox.
+
+# uid_can_read PATH DIGIT: whether APP_UID:APP_GID has the bits in DIGIT (4
+# read, 5 read and enter) on PATH, by its owner, group and mode.
+uid_can_read() {
+    local uid gid mode bits
+    read -r uid gid mode <<<"$(stat -c '%u %g %a' -- "$1")"
+    mode="00${mode}"; mode="${mode: -3}"
+    if [ "${uid}" = "${APP_UID}" ]; then bits="${mode:0:1}"
+    elif [ "${gid}" = "${APP_GID}" ]; then bits="${mode:1:1}"
+    else bits="${mode:2:1}"; fi
+    [ $((bits & $2)) -eq "$2" ]
+}
+
 NEWS="$(env_get BRIEF_INTERESTS_HOST_PATH)"
+news_clash=""
+if [ -n "${NEWS}" ] && [ -d "${NEWS}" ]; then
+    for other in "${NOTES}" "${ISSUES}" "${AUDIO}" "${PODCAST}" "${STATE}" "${PERSONAL}"; do
+        [ -n "${other}" ] || continue
+        a="$(canonical "${NEWS}")/"
+        b="$(canonical "${other}")/"
+        case "${a}" in "${b}"*) news_clash="${other}" ;; esac
+        case "${b}" in "${a}"*) news_clash="${other}" ;; esac
+    done
+fi
 if [ -z "${NEWS}" ]; then
     ok "BRIEF_INTERESTS_HOST_PATH is blank - the news follows interests.md"
 elif [ -L "${NEWS}" ] || [ ! -d "${NEWS}" ]; then
     bad "BRIEF_INTERESTS_HOST_PATH: ${NEWS} is not a directory"
 elif [ -d "${NEWS}/.obsidian" ]; then
     bad "BRIEF_INTERESTS_HOST_PATH is the whole vault - point it at a folder that holds only Interests.md"
-elif [ -n "${NOTES}" ] && [ "$(canonical "${NEWS}")" = "$(canonical "${NOTES}")" ]; then
-    bad "BRIEF_INTERESTS_HOST_PATH is the PERSONAL_NOTES_HOST_PATH folder - brief-agent has the web; give Interests.md a folder of its own"
+elif [ -n "${news_clash}" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is, is inside or holds ${news_clash} - brief-agent has the web; give Interests.md a folder of its own"
 else
     news_extra=""
-    for entry in "${NEWS}"/*; do
+    for entry in "${NEWS}"/* "${NEWS}"/.[!.]* "${NEWS}"/..?*; do
         [ -e "${entry}" ] || [ -L "${entry}" ] || continue
-        name="${entry##*/}"
-        if [ -d "${entry}" ]; then
-            news_extra="${name}/"
-        elif [ "${name%.md}" != "${name}" ] && [ "${name}" != "Interests.md" ]; then
-            news_extra="${name}"
-        fi
+        case "${entry##*/}" in
+            Interests.md|README.txt|.DS_Store) ;;
+            *) news_extra="${entry##*/}" ;;
+        esac
     done
     news_note="${NEWS}/Interests.md"
     if [ -n "${news_extra}" ]; then
         bad "BRIEF_INTERESTS_HOST_PATH holds ${news_extra} as well as Interests.md - write.sh stops the day; give Interests.md a folder of its own"
     elif [ -L "${news_note}" ] || { [ -e "${news_note}" ] && [ ! -f "${news_note}" ]; }; then
         bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is not a plain file"
+    elif ! uid_can_read "${NEWS}" 5; then
+        bad "BRIEF_INTERESTS_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - write.sh stops the day"
     elif [ ! -s "${news_note}" ]; then
         note "BRIEF_INTERESTS_HOST_PATH has no Interests.md yet, or it is empty - the news follows interests.md"
+    elif [ "$(stat -c %h -- "${news_note}")" -ne 1 ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md has other hard links - write.sh refuses it"
+    elif ! uid_can_read "${news_note}" 4; then
+        bad "BRIEF_INTERESTS_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Interests.md - write.sh stops the day"
     elif [ "$(stat -c %s "${news_note}")" -gt 16384 ]; then
         bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is over 16 KiB; write.sh refuses it"
     else

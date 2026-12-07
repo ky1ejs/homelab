@@ -66,8 +66,8 @@ services:
           create_host_path: false
       # Optional: one folder of the Obsidian vault holding only Interests.md,
       # read-only, so what you follow can be edited in Obsidian; write.sh
-      # prefers it to interests.md and stops if the folder holds any other
-      # note. Never a folder brief-personal reads: this container has the web.
+      # prefers it to interests.md and stops if the folder holds anything
+      # else. Never a folder brief-personal reads: this container has the web.
       # A folder for the same reason as brief-personal's /notes.
       - type: bind
         source: ${BRIEF_INTERESTS_HOST_PATH:-./no-notes}

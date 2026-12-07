@@ -1,13 +1,12 @@
-## The reader
-
 <!--
 Copy this file to interests.md beside it and make it yours. interests.md is
 gitignored: what you follow is about you, and this repository is public.
 Or keep it in Obsidian as Interests.md, alone in a vault folder, and set
 BRIEF_INTERESTS_HOST_PATH (README.md#what-the-news-covers); interests.md is
-then the fallback. write.sh appends it to the agent's instructions on every
-run, so a change takes effect the next morning with no deploy. Keep the
-heading above in interests.md; for the note it is added if missing.
+then the fallback. write.sh adds it to the agent's instructions on every
+run, between markers under a "The reader" heading of its own, so a change
+takes effect the next morning with no deploy. It chooses what the brief
+covers and cannot change how the writer works.
 
 A section per interest works best: name it, then say what counts as news
 there (releases, results, changes, new places) so the writer picks
