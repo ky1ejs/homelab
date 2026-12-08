@@ -241,11 +241,15 @@ credential, so it is left out.
 The section also slims down the newsletters, offers and product mail you get.
 It has three parts, and the brief decides none of what gets cleared:
 
-1. **Your Gmail filters** move newsletters and marketing past the inbox into
-   one label, `Digest` by default (`PERSONAL_DIGEST_LABEL`). You write and
-   keep the filters, so a planted email cannot hide real mail. Gmail's
-   "Skip the Inbox" and "Apply the label" do it; skipping the inbox also keeps
-   the badge count for mail that matters.
+1. **The labeller in gmail-mcp, or your own Gmail filters,** move newsletters
+   and marketing past the inbox into one label, `Digest` by default
+   (`PERSONAL_DIGEST_LABEL`). The labeller takes inbox mail that Gmail filed
+   under Promotions and that has an unsubscribe header, keeps senders you
+   have emailed and senders on a keep list in your vault, and only labels for
+   its first week. See
+   [gmail-mcp](../gmail-mcp/README.md#the-digest-labeller). Plain rules decide,
+   not the brief, so a planted email cannot hide real mail. Filters you write
+   ("Skip the Inbox" and "Apply the label") work beside it.
 2. **The digest** lists what in that label matches your notes, one line each,
    after your day. Below it, the email names newsletters and marketing still
    reaching your inbox, so you know which filter to add next. The podcast

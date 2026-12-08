@@ -21,6 +21,9 @@ func setGoodEnv(t *testing.T) {
 		"LOCAL_READ_ALLOW_CIDR":  "",
 		"SWEEP_LABEL":            "",
 		"SWEEP_AFTER_DAYS":       "",
+		"LABELLER":               "",
+		"LABELLER_TRIAL_DAYS":    "",
+		"KEEP_FILE":              "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -53,6 +56,10 @@ func TestLoadConfigFailsClosed(t *testing.T) {
 		"blank account":     {"GMAIL_ACCOUNT", ""},
 		"short key":         {"GMAIL_TOKEN_KEY", "abcd"},
 		"public redirect":   {"LOGIN_REDIRECT", "https://gmail-mcp.example.ts.net/callback"},
+		"labeller typo":     {"LABELLER", "yes"},
+		"labeller no label": {"LABELLER", "on"},
+		"trial too long":    {"LABELLER_TRIAL_DAYS", "91"},
+		"trial negative":    {"LABELLER_TRIAL_DAYS", "-1"},
 	}
 	for name, kv := range cases {
 		setGoodEnv(t)
@@ -74,5 +81,29 @@ func TestLoginNeedsNoResourceServerSettings(t *testing.T) {
 	}
 	if _, err := loadConfig(false); err == nil {
 		t.Error("serve started without resource-server settings")
+	}
+}
+
+func TestLoadConfigLabeller(t *testing.T) {
+	setGoodEnv(t)
+	c, err := loadConfig(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.labeller || c.trialDays != 7 || c.keepFile != "/keep/Keep.md" {
+		t.Errorf("defaults: labeller %v, trial %d, keep %q", c.labeller, c.trialDays, c.keepFile)
+	}
+	t.Setenv("SWEEP_LABEL", "Digest")
+	t.Setenv("LABELLER", " On ")
+	t.Setenv("LABELLER_TRIAL_DAYS", "0")
+	if c, err = loadConfig(false); err != nil {
+		t.Fatal(err)
+	}
+	if !c.labeller || c.trialDays != 0 {
+		t.Errorf("labeller %v, trial %d", c.labeller, c.trialDays)
+	}
+	t.Setenv("LABELLER", "off")
+	if c, err = loadConfig(false); err != nil || c.labeller {
+		t.Errorf("off: labeller %v, err %v", c != nil && c.labeller, err)
 	}
 }

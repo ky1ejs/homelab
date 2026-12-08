@@ -170,6 +170,84 @@ fi
 
 # ---------------------------------------------------------------------------
 
+head_ "Digest labeller"
+
+# uid_can_read PATH DIGIT: whether APP_UID:APP_GID has the bits in DIGIT (4
+# read, 5 read and enter) on PATH, by its owner, group and mode. Same as
+# daily-brief's preflight.sh.
+uid_can_read() {
+    local uid gid mode bits
+    read -r uid gid mode <<<"$(stat -c '%u %g %a' -- "$1")"
+    mode="00${mode}"; mode="${mode: -3}"
+    if [ "${uid}" = "${APP_UID}" ]; then bits="${mode:0:1}"
+    elif [ "${gid}" = "${APP_GID}" ]; then bits="${mode:1:1}"
+    else bits="${mode:2:1}"; fi
+    [ $((bits & $2)) -eq "$2" ]
+}
+canonical() {
+    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
+}
+
+labeller="$(env_get LABELLER | tr '[:upper:]' '[:lower:]')"
+KEEP="$(env_get KEEP_HOST_PATH)"
+case "${labeller}" in
+    ''|off)
+        ok "LABELLER is off" ;;
+    on)
+        if [ -z "$(env_get SWEEP_LABEL)" ]; then
+            bad "LABELLER=on needs SWEEP_LABEL, the label it puts mail in - the server will not start"
+        fi
+        keep_clash=""
+        if [ -n "${KEEP}" ] && [ -d "${KEEP}" ]; then
+            for other in "${DATA}" "${TS_STATE}"; do
+                a="$(canonical "${KEEP}")/"
+                b="$(canonical "${other}")/"
+                case "${a}" in "${b}"*) keep_clash="${other}" ;; esac
+                case "${b}" in "${a}"*) keep_clash="${other}" ;; esac
+            done
+        fi
+        if [ -z "${KEEP}" ]; then
+            bad "LABELLER=on needs KEEP_HOST_PATH: a vault folder holding Keep.md (README.md#the-digest-labeller)"
+        elif [ -L "${KEEP}" ] || [ ! -d "${KEEP}" ]; then
+            bad "KEEP_HOST_PATH: ${KEEP} is not a directory"
+        elif [ -d "${KEEP}/.obsidian" ]; then
+            bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
+        elif [ -n "${keep_clash}" ]; then
+            bad "KEEP_HOST_PATH is, is inside or holds ${keep_clash} - give Keep.md a folder of its own"
+        else
+            keep_extra=""
+            for entry in "${KEEP}"/* "${KEEP}"/.[!.]* "${KEEP}"/..?*; do
+                [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+                case "${entry##*/}" in
+                    Keep.md|.DS_Store) ;;
+                    *) keep_extra="${entry##*/}" ;;
+                esac
+            done
+            keep_note="${KEEP}/Keep.md"
+            if [ -n "${keep_extra}" ]; then
+                bad "KEEP_HOST_PATH holds ${keep_extra} as well as Keep.md - gmail-mcp can read the whole folder; give Keep.md a folder of its own"
+            elif ! uid_can_read "${KEEP}" 5; then
+                bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - the labeller will not run"
+            elif [ ! -e "${keep_note}" ] && [ ! -L "${keep_note}" ]; then
+                bad "KEEP_HOST_PATH has no Keep.md - the labeller will not run; make an empty one to keep no sender"
+            elif [ -L "${keep_note}" ] || [ ! -f "${keep_note}" ]; then
+                bad "KEEP_HOST_PATH: Keep.md is not a plain file - the labeller will not run"
+            elif ! uid_can_read "${keep_note}" 4; then
+                bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Keep.md - the labeller will not run"
+            elif [ "$(stat -c %s -- "${keep_note}")" -gt 65536 ]; then
+                bad "KEEP_HOST_PATH: Keep.md is over 64 KiB - the labeller will not run"
+            else
+                keep_items="$(grep -cE '^[[:space:]]*[-*+][[:space:]]+[^[:space:]]*@' -- "${keep_note}" || true)"
+                ok "LABELLER is on; the keep list has ${keep_items} sender(s)"
+            fi
+        fi
+        ;;
+    *)
+        bad "LABELLER must be on, off or blank - the server will not start" ;;
+esac
+
+# ---------------------------------------------------------------------------
+
 printf '\n'
 if [ "${fail}" -gt 0 ]; then
     printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"

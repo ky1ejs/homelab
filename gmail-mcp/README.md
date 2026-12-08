@@ -252,8 +252,10 @@ answers only containers on its internal network, and it can only read.)
 By default the Google token cannot trash, label or delete mail at all. The
 opt-in [digest sweep](#the-digest-sweep) changes that for itself only: with
 `SWEEP_LABEL` set, the token also holds `gmail.modify`, and a timer in the
-server trashes old mail in that one label. No tool on either listener can
-trash or label, so a model steered by hostile mail still cannot.
+server trashes old mail in that one label. The opt-in
+[digest labeller](#the-digest-labeller) uses the same scope to put
+promotions in that label and archive them. No tool on either listener can
+trash, label or archive, so a model steered by hostile mail still cannot.
 
 That route is a second way for bytes to reach a message, so it is bounded on
 its own terms:
@@ -339,6 +341,14 @@ What the server itself guarantees, and tests:
 | The sweep keeps a whole conversation when any message in it is starred, in the inbox, sent or a draft | `TestSweepKeepsWholeConversations`, `TestSweepKeepsMessagesWithoutAThread` |
 | The sweep trashes at most 500 messages a run, and stops on a refused token, on three failures in a row, or when Gmail keeps rate limiting it (a 429, or a 403 that says so) | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
 | `SWEEP_LABEL` cannot name one of Gmail's own labels; a label of that name that is not one you made is left alone | `TestSweepConfig`, `TestSweepSkipsWithoutAUserLabel` |
+| The labeller moves only inbox mail in Promotions with an unsubscribe header, and keeps starred and Important mail, conversations you wrote, starred or drafted in, senders you have emailed, your own address and senders on the keep list; during the trial it only labels | `TestLabellerTrialLabelsOnly` |
+| A From address that is not a plain address never reaches the sent-mail search, and the message stays | `TestLabellerTrialLabelsOnly` |
+| After the trial it archives, first taking what the trial labelled out of the inbox, once | `TestLabellerArchivesAfterTheTrial`, `TestLabellerArchivesAtOnceWithNoTrial` |
+| A label you take off is not put back, across restarts | `TestLabellerRemembersWhatItDecided` |
+| The labeller's window moves on only after a pass that saw everything, looks back a week at most, and a damaged state file restarts the trial | `TestLabellerWindowMovesOnlyAfterAFullPass`, `TestLabellerLooksBackAWeekAtMost`, `TestLabellerDamagedStateRestartsTheTrial` |
+| No keep list, a refused token or a failing search moves nothing | `TestLabellerStops` |
+| The keep list reads only list items, an address or an @domain (covering subdomains), and refuses a link or a file over 64 KiB | `TestLoadKeep` |
+| `LABELLER=on` needs `SWEEP_LABEL`; a typo or an out-of-range trial refuses to start | `TestLoadConfigFailsClosed`, `TestLoadConfigLabeller`, `TestParseLabellerSettings` |
 | No tool trashes, labels or deletes, on either listener | `TestEndToEnd` tool list, `TestLocalReadListener` |
 
 ### The local read listener
@@ -425,6 +435,68 @@ the new sign-in. Clearing `SWEEP_LABEL` later stops the sweep; the server
 then warns at start that the token still holds `gmail.modify` until `-login`
 runs again without it.
 
+### The digest labeller
+
+The sweep only empties the Digest label; something has to fill it. Gmail
+filters per sender are slow to write, so with `LABELLER=on` the server fills
+it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
+`gmail.modify` sign-in; no new Google client or scope.
+
+- **Every 10 minutes**, first 2 minutes after the server starts, it searches
+  the inbox for Promotions mail since its last full run (an hour of overlap,
+  a week at most, the first run looks back a day).
+- **It moves a message** only when it is in the inbox, Gmail filed it under
+  Promotions, and it has a `List-Unsubscribe` header: what a newsletter or a
+  shop sends and a person does not.
+- **It keeps a message in the inbox** when it is starred or marked
+  Important; when any message in its conversation is sent, a draft or
+  starred; when you have ever sent mail to its sender (searched once a day
+  per sender); when its sender is you; when its From is not a plain address;
+  and when its sender is on the keep list.
+- **For the first `LABELLER_TRIAL_DAYS` (default 7) it only labels.** Look
+  through Digest in that week. After it, the first run takes what the trial
+  labelled out of the inbox, unless you starred it or took the label off,
+  and from then on it labels and archives in one go.
+- **A label you take off stays off.** It remembers what it decided (in
+  `/data/labeller.json`) for 8 days, so the overlap never relabels it, even
+  across restarts.
+- **Labels and archives, nothing else.** It never trashes or deletes; the
+  sweep trashes Digest mail later, under its own rules (not in the inbox,
+  not starred, older than `SWEEP_AFTER_DAYS`).
+- **At most 200 a pass.** The window moves on only after a pass that saw
+  everything. A missing keep list, a refused token or three failed calls in
+  a row end the run with nothing more moved.
+- **No tool reaches it** ([`labeller.go`](labeller.go)), and the log records
+  counts only, never a subject or a sender.
+
+#### The keep list
+
+`Keep.md`, in a vault folder of its own that `KEEP_HOST_PATH` names, mounted
+read-only. It is the one piece of the vault this container sees, so the
+folder must hold nothing else (preflight checks). One sender per list item,
+in any order, with any prose around the list:
+
+```markdown
+Senders whose promotions stay in my inbox.
+
+- news@shop.com
+- @mybank.co.uk
+```
+
+`@mybank.co.uk` keeps everyone at that domain and its subdomains. Lines
+that are not list items are ignored, and a list item that is neither an
+address nor an `@domain` is counted in the log as ignored. Edits count from
+the next run; nothing restarts. The labeller refuses to run without the
+file, so an empty `Keep.md` is how to keep no one.
+
+Keep it outside what vault-mcp serves (the `Brief/` folder is behind
+`MCP_EXCLUDE`), so that a model reading the vault through claude.ai cannot
+add a sender to it.
+
+To keep a sender who is already in Digest: add them to `Keep.md`, then move
+their mail back to the inbox. Starring one message also keeps that
+conversation.
+
 ### What the log records
 
 One line per tool call: the tool, the WorkOS subject, counts (attachments and
@@ -484,7 +556,8 @@ address that only exists while `-login` runs. See
 Scopes: `openid`, `email` (so `-login` can check which account consented),
 `gmail.readonly` and `gmail.compose`. `gmail.compose` covers drafts and
 sending. `gmail.modify` is added only when `SWEEP_LABEL` is set, for the
-[digest sweep](#the-digest-sweep); nothing here ever asks for full
+[digest sweep](#the-digest-sweep) and the
+[digest labeller](#the-digest-labeller); nothing here ever asks for full
 `mail.google.com`.
 
 ## Setup
@@ -649,6 +722,11 @@ Check in this order, each step before the next:
   stand-in. Gmail's `older_than:` counts days loosely, which is why each
   message's own date is checked again. Watch the first run's counts in
   `homelab logs gmail-mcp` before trusting it.
+- **The digest labeller has not met real Gmail.** Its search, read, thread
+  and modify calls follow Google's documented API and are tested against a
+  stand-in, as are Gmail's `category:` and `after:` search terms. The trial
+  week is for checking what it picks; watch its counts in
+  `homelab logs gmail-mcp` too.
 - **Memory under load has not been measured.** The 200 MiB `GOMEMLIMIT` and
   the two-call limit come from arithmetic on message sizes, not from a run in
   the container.
