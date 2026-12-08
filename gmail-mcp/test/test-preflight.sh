@@ -40,6 +40,10 @@ ok "a placeholder GMAIL_ACCOUNT fails, quoted or in capitals"
 
 out="$(run 'GMAIL_ACCOUNT=k@gmail.com')"
 has "${out}" "ok    GMAIL_ACCOUNT set" "real account"
-ok "a real GMAIL_ACCOUNT passes"
+out="$(run 'GMAIL_ACCOUNT=" k@gmail.com "')"
+has "${out}" "ok    GMAIL_ACCOUNT set" "blanks inside quotes"
+out="$(run 'GMAIL_ACCOUNT=" you@example.com"')"
+has "${out}" "FAIL  GMAIL_ACCOUNT is still the placeholder you@example.com" "placeholder with a blank"
+ok "a real GMAIL_ACCOUNT passes, with blanks around it as main.go trims them"
 
 printf '\n%d passed\n' "${pass}"

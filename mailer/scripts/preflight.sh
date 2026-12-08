@@ -45,6 +45,24 @@ placeholder_address() {
     return 1
 }
 
+# trim VALUE: without leading and trailing blanks, which the Go services trim
+# from an address too.
+trim() {
+    local v="$1"
+    v="${v#"${v%%[![:space:]]*}"}"
+    printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
+# True when $1 is one bare address that Go's net/mail reads back unchanged,
+# which is what the services require: a dot-atom on each side of the @, no
+# name, no angle brackets, no list. Stricter than net/mail only on quoted
+# local parts and bracketed domains, which no Gmail address needs.
+bare_address() {
+    local atext='[[:alnum:]!#$%&'"'"'*+/=?^_`{|}~-]'
+    local atom="${atext}+(\.${atext}+)*"
+    [[ "$1" =~ ^${atom}@${atom}$ ]]
+}
+
 # One key out of .env, parsed rather than sourced, as the other stacks' do.
 env_get() {
     local key="$1" line value
@@ -104,22 +122,39 @@ if [ -n "${key}" ]; then
     fi
 fi
 
-account="$(env_get MAILER_ACCOUNT)"
-if [ -n "${account}" ] && placeholder_address "${account}"; then
+# The mailer refuses to start unless MAILER_ACCOUNT and every MAILER_ALLOW_TO
+# entry is one bare address, and a placeholder is never delivered to.
+account="$(trim "$(env_get MAILER_ACCOUNT)")"
+if [ -z "${account}" ]; then
+    :
+elif ! bare_address "${account}"; then
+    bad "MAILER_ACCOUNT must be one bare email address, like you@gmail.com: the mailer will not start"
+elif placeholder_address "${account}"; then
     bad "MAILER_ACCOUNT is still the placeholder ${account}: set it to the Gmail account the mailer sends as"
 fi
 
 allow="$(env_get MAILER_ALLOW_TO)"
-if [ -z "${allow}" ]; then
+if [ -z "$(trim "${allow}")" ]; then
     note "MAILER_ALLOW_TO is blank - the mailer will only send to MAILER_ACCOUNT"
-fi
-# The mailer splits it on commas and spaces, as here.
-IFS=', ' read -r -a entries <<< "${allow}"
-for entry in "${entries[@]}"; do
-    if placeholder_address "${entry}"; then
-        bad "MAILER_ALLOW_TO holds the placeholder ${entry}: no mail to it is ever delivered"
+else
+    # The mailer splits it on commas and spaces, as here.
+    IFS=', ' read -r -a entries <<< "${allow}"
+    allow_ok=1
+    # ${entries[@]+...}: bash before 4.4 calls an empty array unbound.
+    for entry in ${entries[@]+"${entries[@]}"}; do
+        entry="$(trim "${entry}")"
+        if ! bare_address "${entry}"; then
+            bad "MAILER_ALLOW_TO entry '${entry}' is not one bare email address: the mailer will not start"
+            allow_ok=0
+        elif placeholder_address "${entry}"; then
+            bad "MAILER_ALLOW_TO holds the placeholder ${entry}: no mail to it is ever delivered"
+            allow_ok=0
+        fi
+    done
+    if [ "${allow_ok}" -eq 1 ]; then
+        ok "MAILER_ALLOW_TO has ${#entries[@]} address(es)"
     fi
-done
+fi
 
 # ---------------------------------------------------------------------------
 

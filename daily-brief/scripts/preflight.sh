@@ -47,6 +47,24 @@ placeholder_address() {
     return 1
 }
 
+# trim VALUE: without leading and trailing blanks, which the Go services trim
+# from an address too.
+trim() {
+    local v="$1"
+    v="${v#"${v%%[![:space:]]*}"}"
+    printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
+# True when $1 is one bare address that Go's net/mail reads back unchanged,
+# which is what the services require: a dot-atom on each side of the @, no
+# name, no angle brackets, no list. Stricter than net/mail only on quoted
+# local parts and bracketed domains, which no Gmail address needs.
+bare_address() {
+    local atext='[[:alnum:]!#$%&'"'"'*+/=?^_`{|}~-]'
+    local atom="${atext}+(\.${atext}+)*"
+    [[ "$1" =~ ^${atom}@${atom}$ ]]
+}
+
 # One key out of .env (or the file in $2), parsed rather than sourced, as
 # gmail-mcp's does.
 env_get() {
@@ -100,12 +118,11 @@ done
 
 # main.go refuses anything but one bare address, and the mailer refuses a
 # placeholder at RCPT, so either would fail every send from the first tick.
-bare_re='^[^@[:space:]<>,"]+@[^@[:space:]<>,"]+$'
 for key in BRIEF_FROM BRIEF_TO; do
-    value="$(env_get "${key}")"
+    value="$(trim "$(env_get "${key}")")"
     if [ -z "${value}" ]; then
         continue
-    elif ! [[ "${value}" =~ ${bare_re} ]]; then
+    elif ! bare_address "${value}"; then
         bad "${key} must be one bare email address, like you@gmail.com  (README.md#sending-it)"
     elif placeholder_address "${value}"; then
         bad "${key} is still the placeholder ${value}: set it to your own address  (homelab env set daily-brief ${key} ...)"
@@ -115,12 +132,12 @@ done
 # The mailer sends only as its MAILER_ACCOUNT, and only to that address and
 # MAILER_ALLOW_TO. Its .env is another stack's, which may change before the
 # mailer is redeployed, so a mismatch here is a warning rather than a stop.
-brief_from="$(env_get BRIEF_FROM | tr '[:upper:]' '[:lower:]')"
-brief_to="$(env_get BRIEF_TO | tr '[:upper:]' '[:lower:]')"
+brief_from="$(trim "$(env_get BRIEF_FROM)" | tr '[:upper:]' '[:lower:]')"
+brief_to="$(trim "$(env_get BRIEF_TO)" | tr '[:upper:]' '[:lower:]')"
 if [ ! -r "${MAILER_ENV_FILE}" ]; then
     note "could not read ${MAILER_ENV_FILE} - BRIEF_FROM and BRIEF_TO not checked against the mailer"
 else
-    mailer_account="$(env_get MAILER_ACCOUNT "${MAILER_ENV_FILE}" | tr '[:upper:]' '[:lower:]')"
+    mailer_account="$(trim "$(env_get MAILER_ACCOUNT "${MAILER_ENV_FILE}")" | tr '[:upper:]' '[:lower:]')"
     mailer_allow=" $(env_get MAILER_ALLOW_TO "${MAILER_ENV_FILE}" | tr ',' ' ' | tr '[:upper:]' '[:lower:]') "
     if [ -z "${mailer_account}" ]; then
         note "MAILER_ACCOUNT is blank in ${MAILER_ENV_FILE} - BRIEF_FROM and BRIEF_TO not checked against the mailer"

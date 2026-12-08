@@ -308,16 +308,13 @@ func cmdPodcast(ctx context.Context) error {
 	return p.Tick(ctx)
 }
 
-// cmdPodcastDelete takes one day's episode off the show before
-// scripts/redo.sh writes that day again. With no show there is no episode.
+// cmdPodcastDelete takes one day's episodes off the show, and removes its
+// record, before scripts/redo.sh writes that day again. It runs whatever
+// SPOTIFY_SHOW_ID says: an episode the record names is deleted by its id.
 func cmdPodcastDelete(ctx context.Context, date string) error {
 	cfg, err := loadPodConfig(env)
 	if err != nil {
 		return err
-	}
-	if cfg.showID == "" {
-		log.Print("SPOTIFY_SHOW_ID is blank, so there is no episode to delete")
-		return nil
 	}
 	p := &podcaster{
 		cfg:     cfg,

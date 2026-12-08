@@ -42,11 +42,11 @@ has "${out}" "FAIL  BRIEF_FROM is still the placeholder you@example.com" "exampl
 has "${out}" "FAIL  BRIEF_TO is still the placeholder you@example.com" "example.com recipient"
 ok "the .env.example placeholders fail"
 
-for addr in me@Example.ORG me@example.net me@mail.example me@box.test me@x.invalid me@host.localhost me@example.com. '"me@example.com"' "'me@example.com'"; do
+for addr in me@Example.ORG me@example.net me@mail.example me@box.test me@x.invalid me@host.localhost '"me@example.com"' "'me@example.com'"; do
     out="$(run real@gmail.com "${addr}")"
     has "${out}" "FAIL  BRIEF_TO is still the placeholder" "recipient ${addr}"
 done
-ok "every reserved domain fails, in any case, with a trailing dot or quoted"
+ok "every reserved domain fails, in any case or quoted"
 
 for addr in me@example.co.uk me@examples.com me@notexample.com me@test.com; do
     out="$(run real@gmail.com "${addr}")"
@@ -54,11 +54,19 @@ for addr in me@example.co.uk me@examples.com me@notexample.com me@test.com; do
 done
 ok "real domains that only look like placeholders pass"
 
-for addr in 'Kyle <k@gmail.com>' 'a@gmail.com,b@gmail.com' 'a@gmail.com b@gmail.com' 'nobody'; do
+for addr in 'Kyle <k@gmail.com>' 'a@gmail.com,b@gmail.com' 'a@gmail.com b@gmail.com' 'nobody' \
+    k@gmail.com. a..b@gmail.com .a@gmail.com 'a(b)@gmail.com' 'a;b@gmail.com'; do
     out="$(run real@gmail.com "${addr}")"
     has "${out}" "FAIL  BRIEF_TO must be one bare email address" "recipient ${addr}"
 done
-ok "a name, a list or no @ fails"
+ok "a name, a list, no @, or what Go's net/mail would not read back unchanged fails"
+
+for addr in "o'brien@gmail.com" a+tag@gmail.com '" k@gmail.com "'; do
+    out="$(run real@gmail.com "${addr}")"
+    hasnt "${out}" "BRIEF_TO must be" "recipient ${addr}"
+    hasnt "${out}" "BRIEF_TO is still" "recipient ${addr}"
+done
+ok "a plus tag, an apostrophe, or blanks inside quotes (which main.go trims) pass"
 
 out="$(run k@gmail.com k@gmail.com)"
 has "${out}" "warn  could not read" "no mailer .env"
@@ -81,6 +89,7 @@ out="$(run k@gmail.com stranger@work.com $'MAILER_ACCOUNT=k@gmail.com\nMAILER_AL
 has "${out}" "warn  BRIEF_TO is not MAILER_ACCOUNT or on MAILER_ALLOW_TO" "recipient not allowed"
 out="$(run k@gmail.com work.com $'MAILER_ACCOUNT=k@gmail.com\nMAILER_ALLOW_TO=other@work.com')"
 hasnt "${out}" "BRIEF_TO is on the mailer's recipient list" "part of an entry"
+has "${out}" "warn  BRIEF_TO is not MAILER_ACCOUNT or on MAILER_ALLOW_TO" "part of an entry"
 ok "a recipient the mailer refuses warns, and part of an entry does not match"
 
 out="$(run other@gmail.com k@gmail.com 'MAILER_ACCOUNT=k@gmail.com')"

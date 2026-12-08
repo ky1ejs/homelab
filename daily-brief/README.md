@@ -272,8 +272,11 @@ write to.
 If your day is late, failed or refused, the email still goes out with a
 one-line note in its place, and the podcast is the news alone. If it arrives
 after the voice job has rendered, the email has it and the podcast does not.
-To write the whole day again, your day included, run
-`homelab redo daily-brief` ([When something goes wrong](#when-something-goes-wrong)).
+To write only your day again before the voice job renders, move
+`personal/published/<date>/` aside and run
+`docker compose exec brief-personal /usr/local/lib/daily-brief/personal.sh <date>`.
+Once the episode exists, `homelab redo daily-brief` writes the whole day again
+([When something goes wrong](#when-something-goes-wrong)).
 
 ## Sending it
 
@@ -286,8 +289,9 @@ or sign-in of its own. It needs:
 - `BRIEF_TO` on the mailer's `MAILER_ALLOW_TO`, unless it is `MAILER_ACCOUNT`.
 
 `./scripts/preflight.sh` fails while either address is still `.env.example`'s
-`you@example.com`, or any address at a domain kept for examples (`example.com`,
-`example.org`, `example.net`, `.test`, `.invalid`, `.localhost`). It reads the
+`you@example.com`, or any address at a domain kept for examples or tests
+(`example.com`, `example.org`, `example.net`, and the `.example`, `.test`,
+`.invalid` and `.localhost` top-level domains), or at a subdomain of one. It reads the
 mailer's `.env` too, if it can, and warns when the mailer would refuse
 either address. The mailer and gmail-mcp preflights fail the same way on
 their own addresses.
@@ -405,12 +409,15 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   date for yesterday. It deletes the day's episode from the show, moves the
   day's records into `.redo-<date>/` in each volume, writes your day and the
   news again, and then the voice, podcast and publisher jobs carry on as usual.
-  It asks before it starts (`-y` skips that). If a writer fails it puts the
-  old day back, apart from the episode, which the podcast job uploads again.
-  It sends a second email, and it cannot redo a day older than
-  `LOOKBACK_DAYS`. Keep the SSH session open while it writes: if the session
-  ends, the day still finishes, but the `.redo-<date>/` folders stay until
-  the next redo removes them. `scripts/redo.sh` says the rest.
+  It asks before it starts (`-y` skips that), and refuses while a writer is
+  running, when a scheduled first run would fire while it writes, or late in
+  the evening for the oldest day `LOOKBACK_DAYS` keeps. If the news fails it
+  puts the old day back, apart from the episode, which the podcast job uploads
+  again; if only your day fails, the new news stays with the old your-day. It
+  sends a second email. Writing takes up to about two and a half hours, so run
+  it in `tmux` or `screen`: if the SSH session ends, the writers finish in
+  their containers but nothing puts the old day back if they fail, and the
+  next redo says where the old records are. `scripts/redo.sh` says the rest.
 - **`handed to the mailer at ... and it never confirmed it`** in the
   publisher's log, every five minutes, means a send's outcome is unknown.
   The mailer's log says whether Gmail answered. Look in the Sent folder. If it

@@ -89,7 +89,10 @@ else
 fi
 
 # -login refuses any other account, so a placeholder fails the sign-in.
+# main.go trims it, so blanks around it are fine.
 account="$(env_get GMAIL_ACCOUNT)"
+account="${account#"${account%%[![:space:]]*}"}"
+account="${account%"${account##*[![:space:]]}"}"
 if [ -z "${account}" ]; then
     bad "GMAIL_ACCOUNT is blank in .env: set it to the mailbox this server serves"
 elif placeholder_address "${account}"; then
