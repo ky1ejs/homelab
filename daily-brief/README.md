@@ -70,6 +70,41 @@ when no email went out at all.
 Episodes older than `RETENTION_DAYS` (21) are deleted from the show, because
 Spotify's free tier keeps 30 per show.
 
+## What is kept, and for how long
+
+| What | Where | Deleted by | After |
+|---|---|---|---|
+| The episode on Spotify | your show | `brief-podcast` | `RETENTION_DAYS` (21) |
+| `episode.mp3` | `audio/<date>/` | `brief-voice` | `AUDIO_RETENTION_DAYS` (30) |
+| Drafts | `issues/drafts/` | `brief-agent` | 14 days |
+| The issue, or its `failed.txt` | `issues/published/<date>/` | `brief-agent` | `RECORD_RETENTION_DAYS` (365) |
+| Timings, `failed.txt`, attempt count | `audio/` | `brief-voice` | the same, once the issue is gone |
+| The podcast job's progress | `podcast/days/<date>.json` | `brief-podcast` | the same, once the issue is gone |
+| The email's record | `state/issues/<date>.json` | `brief-publisher` | the same, once the issue is gone |
+
+The small records are a few KB a day. They are also what stops each step
+happening twice, so they go in a fixed order: the writer deletes the issue,
+and each other job deletes its own record of that day only after. Every job
+acts on a day only while its issue exists, so no job can meet a day it has
+done without its record of it. `RECORD_RETENTION_DAYS` is 0 or from 30 to
+3650: 0 keeps everything, and the floor keeps it clear of every job's
+`LOOKBACK_DAYS`.
+
+Two records stay past it: a podcast record whose episode is still on the show
+(with `RETENTION_DAYS` at 0, or a delete that gave up), and an audio folder
+that still holds its MP3 (with `AUDIO_RETENTION_DAYS` at 0 or longer). The
+audio folder goes once its MP3 does. The podcast record goes only once the
+podcast job itself deletes the episode: if you delete it by hand in Spotify,
+delete `podcast/days/<date>.json` too, or it stays.
+
+The writer also refuses to write a day when `issues/published/` already holds
+a later one, because that means the clock went back, perhaps to a day whose
+records are gone. To write that day anyway, give it the date, as in `docker compose exec brief-agent /usr/local/lib/daily-brief/write.sh 2027-01-31`.
+
+A bad `RECORD_RETENTION_DAYS` stops the podcast job and the publisher, as
+their other settings do, and the voice job and the writer log it and delete
+nothing. `./scripts/preflight.sh` checks it.
+
 ## Trust boundary
 
 The agent reads pages written by strangers, which makes it the one part to
@@ -402,5 +437,11 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   Adopting an upload whose reply was lost assumes Spotify lists a new
   episode at once, under the title it was uploaded with. If it does not, that
   day can get a second episode.
+- **The cleanup trusts the clock.** A NAS clock set months ahead would
+  delete recent days' records, as it would delete recent episodes. Deleting
+  a record still waits for its issue, so this loses history rather than
+  sending anything twice. When the clock comes back, the writer refuses to
+  write until today passes the newest issue it wrote, so a clock wrong by a
+  day costs that day's brief.
 - **How long a render takes on the NAS's Celeron is unknown.** It does not
   need to be fast: the email waits up to four hours for it.

@@ -111,7 +111,26 @@ func (p *publisher) Tick(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", date, err))
 		}
 	}
+	if err := p.pruneRecords(); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// pruneRecords deletes state/issues/<date>.json for days older than
+// RECORD_RETENTION_DAYS whose issue is gone (records.go). With the issue gone
+// no tick can send that day, so its record has nothing left to guard, even a
+// send whose outcome was never known.
+func (p *publisher) pruneRecords() error {
+	if p.cfg.recordRetentionDays <= 0 {
+		return nil
+	}
+	n, err := pruneRecords(filepath.Join(p.cfg.stateDir, "issues"), p.cfg.issuesDir,
+		recordCutoff(p.now(), p.cfg.recordRetentionDays), nil)
+	if n > 0 {
+		p.log.Printf("deleted %d email record(s) older than %d days", n, p.cfg.recordRetentionDays)
+	}
+	return err
 }
 
 func (p *publisher) day(ctx context.Context, date string) error {

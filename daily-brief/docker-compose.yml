@@ -43,6 +43,10 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       BRIEF_MODEL: ${BRIEF_MODEL:-}
       BRIEF_TIMEOUT: ${BRIEF_TIMEOUT:-45m}
+      # write.sh deletes published issues this many days old. Every
+      # container gets it: each deletes its own records of a day, and only
+      # once that day's issue is gone (records.go).
+      RECORD_RETENTION_DAYS: ${RECORD_RETENTION_DAYS:-365}
       # Claude Code logged into a claude.ai account would otherwise load that
       # account's connectors (Gmail, Drive, the vault) into a session that
       # reads the open web. agent-settings.json sets disableClaudeAiConnectors
@@ -155,6 +159,7 @@ services:
       AUDIO_RETENTION_DAYS: ${AUDIO_RETENTION_DAYS:-30}
       BRIEF_PERSONAL: ${BRIEF_PERSONAL:-off}
       PERSONAL_WAIT: ${PERSONAL_WAIT:-90m}
+      RECORD_RETENTION_DAYS: ${RECORD_RETENTION_DAYS:-365}
       # phonemizer copies libespeak-ng.so into a fresh temp dir for each
       # espeak backend it creates, once per render, and loads it from there,
       # so each backend gets its own copy of espeak's global state. Loading
@@ -204,6 +209,7 @@ services:
       SPOTIFY_SHOW_ID: ${SPOTIFY_SHOW_ID:-}
       RETENTION_DAYS: ${RETENTION_DAYS:-21}
       LOOKBACK_DAYS: ${LOOKBACK_DAYS:-2}
+      RECORD_RETENTION_DAYS: ${RECORD_RETENTION_DAYS:-365}
       # Both, so the Spotify login lands in /podcast whichever the CLI reads.
       # Its own docs say ~/.config/save-to-spotify/token.json.
       HOME: /podcast/home
@@ -249,6 +255,7 @@ services:
       BRIEF_PERSONAL: ${BRIEF_PERSONAL:-off}
       PERSONAL_WAIT: ${PERSONAL_WAIT:-90m}
       LOOKBACK_DAYS: ${LOOKBACK_DAYS:-2}
+      RECORD_RETENTION_DAYS: ${RECORD_RETENTION_DAYS:-365}
       HC_PING_URL: ${HC_PING_URL:-}
     read_only: true
     tmpfs: [/tmp]
