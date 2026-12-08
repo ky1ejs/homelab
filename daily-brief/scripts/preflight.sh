@@ -98,6 +98,26 @@ else
     bad "network homelab-mail-brief not found - deploy mailer first  (../mailer/README.md#setting-up)"
 fi
 
+# brief-personal reads mail through gmail-mcp's read listener, on a network
+# gmail-mcp creates. compose needs it whether the section is on or not.
+personal="$(env_get BRIEF_PERSONAL)"
+case "$(printf '%s' "${personal:-off}" | tr '[:upper:]' '[:lower:]')" in
+    on) ok "BRIEF_PERSONAL is on - your day leads the brief" ;;
+    off) ok "BRIEF_PERSONAL is off - the brief is the news alone" ;;
+    *) bad "BRIEF_PERSONAL must be on or off, not '${personal}'  (README.md#your-day)" ;;
+esac
+label="$(env_get PERSONAL_DIGEST_LABEL)"
+if [ -n "${label}" ] && ! [[ "${label}" =~ ^[A-Za-z0-9\ _/.-]{1,64}$ ]]; then
+    bad "PERSONAL_DIGEST_LABEL must be 1 to 64 letters, digits, spaces or _ / . -"
+fi
+if ! command -v docker >/dev/null 2>&1; then
+    note "docker not found - could not check for gmail-mcp's read network"
+elif docker network inspect homelab-gmail-read >/dev/null 2>&1; then
+    ok "gmail-mcp network homelab-gmail-read exists"
+else
+    bad "network homelab-gmail-read not found - update and redeploy gmail-mcp first  (README.md#your-day)"
+fi
+
 # The same test parseShowID makes.
 show="$(env_get SPOTIFY_SHOW_ID)"
 if [ -z "${show}" ]; then
@@ -130,7 +150,8 @@ head_ "Interests"
 
 # Gitignored, so `homelab update` never brings it. docker-compose.yml mounts
 # it with create_host_path off, so a missing one stops `up` rather than
-# Docker making a directory here as root.
+# Docker making a directory here as root. Needed even when the interests come
+# from the vault (BRIEF_INTERESTS_HOST_PATH, below): it is the fallback.
 if [ -L "${INTERESTS_FILE}" ] || [ ! -f "${INTERESTS_FILE}" ]; then
     bad "${INTERESTS_FILE} is missing or not a plain file - cp interests.example.md interests.md, then edit it"
 elif [ ! -s "${INTERESTS_FILE}" ]; then
@@ -150,9 +171,10 @@ ISSUES="$(env_get ISSUES_HOST_PATH)"
 AUDIO="$(env_get AUDIO_HOST_PATH)"
 PODCAST="$(env_get PODCAST_HOST_PATH)"
 STATE="$(env_get STATE_HOST_PATH)"
+PERSONAL="$(env_get PERSONAL_HOST_PATH)"
 
-if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ]; then
-    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH and STATE_HOST_PATH must all be set in .env"
+if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ] || [ -z "${PERSONAL}" ]; then
+    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH, STATE_HOST_PATH and PERSONAL_HOST_PATH must all be set in .env"
     printf '\nCannot check directories without them.\n'
     exit 2
 fi
@@ -200,16 +222,114 @@ check_dir() {
     fi
 }
 
-# Four directories, not one, because each container may see only its own:
+# Five directories, not one, because each container may see only its own:
 # the agent reads the web, so it must never see /state, where each day's
-# email is kept, or /podcast, where the Spotify login is. 0700 on all of them: one
-# account reads them all.
+# email is kept, /podcast, where the Spotify login is, or /personal, where
+# what your mail said is. 0700 on all of them: one account reads them all.
 check_dir "${ISSUES}"       "700" "issues"
 check_dir "${AUDIO}"        "700" "audio"
 check_dir "${PODCAST}"      "700" "podcast"
 check_dir "${PODCAST}/days" "700" "podcast/days"
 check_dir "${PODCAST}/home" "700" "podcast/home"
 check_dir "${STATE}"        "700" "state"
+check_dir "${PERSONAL}"     "700" "personal"
+
+# The personal volume must not be inside the issues one, or brief-agent, which
+# has web access, could read what your mail said.
+# QTS has busybox, whose realpath has no -m: resolve a folder that exists with
+# cd and pwd -P, and leave a missing one as written.
+canonical() {
+    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
+}
+case "$(canonical "${PERSONAL}")/" in
+    "$(canonical "${ISSUES}")/"*) bad "PERSONAL_HOST_PATH is inside ISSUES_HOST_PATH, which brief-agent reads - move it out" ;;
+esac
+
+# One folder of the vault, read-only, or none. personal.sh reads only the
+# *.md files directly in it, and refuses more than 16 KiB of them.
+NOTES="$(env_get PERSONAL_NOTES_HOST_PATH)"
+if [ -z "${NOTES}" ]; then
+    note "PERSONAL_NOTES_HOST_PATH is blank - the digest has no notes to go by  (README.md#your-day)"
+elif [ -L "${NOTES}" ] || [ ! -d "${NOTES}" ]; then
+    bad "PERSONAL_NOTES_HOST_PATH: ${NOTES} is not a directory"
+elif [ -d "${NOTES}/.obsidian" ]; then
+    bad "PERSONAL_NOTES_HOST_PATH is the whole vault - point it at one folder inside it"
+else
+    notes_bytes="$(find "${NOTES}" -mindepth 1 -maxdepth 1 -type f -name '*.md' -exec stat -c %s {} + | awk '{s+=$1} END {print s+0}')"
+    if [ "${notes_bytes}" -gt 16384 ]; then
+        bad "PERSONAL_NOTES_HOST_PATH holds ${notes_bytes} bytes of notes; personal.sh refuses over 16384"
+    elif [ "${notes_bytes}" -eq 0 ]; then
+        note "PERSONAL_NOTES_HOST_PATH has no .md notes in it yet"
+    else
+        ok "PERSONAL_NOTES_HOST_PATH: ${notes_bytes} bytes of notes"
+    fi
+fi
+
+# The news writer's interests, if they come from the vault: a folder holding
+# only Interests.md, mounted into brief-agent, which reads the open web. So
+# not the notes folder or any of this stack's volumes, nor inside or around
+# one, and nothing else in it; write.sh stops the day on anything more. Globs,
+# not find: QTS has busybox.
+
+# uid_can_read PATH DIGIT: whether APP_UID:APP_GID has the bits in DIGIT (4
+# read, 5 read and enter) on PATH, by its owner, group and mode.
+uid_can_read() {
+    local uid gid mode bits
+    read -r uid gid mode <<<"$(stat -c '%u %g %a' -- "$1")"
+    mode="00${mode}"; mode="${mode: -3}"
+    if [ "${uid}" = "${APP_UID}" ]; then bits="${mode:0:1}"
+    elif [ "${gid}" = "${APP_GID}" ]; then bits="${mode:1:1}"
+    else bits="${mode:2:1}"; fi
+    [ $((bits & $2)) -eq "$2" ]
+}
+
+NEWS="$(env_get BRIEF_INTERESTS_HOST_PATH)"
+news_clash=""
+if [ -n "${NEWS}" ] && [ -d "${NEWS}" ]; then
+    for other in "${NOTES}" "${ISSUES}" "${AUDIO}" "${PODCAST}" "${STATE}" "${PERSONAL}"; do
+        [ -n "${other}" ] || continue
+        a="$(canonical "${NEWS}")/"
+        b="$(canonical "${other}")/"
+        case "${a}" in "${b}"*) news_clash="${other}" ;; esac
+        case "${b}" in "${a}"*) news_clash="${other}" ;; esac
+    done
+fi
+if [ -z "${NEWS}" ]; then
+    ok "BRIEF_INTERESTS_HOST_PATH is blank - the news follows interests.md"
+elif [ -L "${NEWS}" ] || [ ! -d "${NEWS}" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH: ${NEWS} is not a directory"
+elif [ -d "${NEWS}/.obsidian" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is the whole vault - point it at a folder that holds only Interests.md"
+elif [ -n "${news_clash}" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is, is inside or holds ${news_clash} - brief-agent has the web; give Interests.md a folder of its own"
+else
+    news_extra=""
+    for entry in "${NEWS}"/* "${NEWS}"/.[!.]* "${NEWS}"/..?*; do
+        [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+        case "${entry##*/}" in
+            Interests.md|README.txt|.DS_Store) ;;
+            *) news_extra="${entry##*/}" ;;
+        esac
+    done
+    news_note="${NEWS}/Interests.md"
+    if [ -n "${news_extra}" ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH holds ${news_extra} as well as Interests.md - write.sh stops the day; give Interests.md a folder of its own"
+    elif [ -L "${news_note}" ] || { [ -e "${news_note}" ] && [ ! -f "${news_note}" ]; }; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is not a plain file"
+    elif ! uid_can_read "${NEWS}" 5; then
+        bad "BRIEF_INTERESTS_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - write.sh stops the day"
+    elif [ ! -s "${news_note}" ]; then
+        note "BRIEF_INTERESTS_HOST_PATH has no Interests.md yet, or it is empty - the news follows interests.md"
+    elif [ "$(stat -c %h -- "${news_note}")" -ne 1 ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md has other hard links - write.sh refuses it"
+    elif ! uid_can_read "${news_note}" 4; then
+        bad "BRIEF_INTERESTS_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Interests.md - write.sh stops the day"
+    elif [ "$(stat -c %s "${news_note}")" -gt 16384 ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is over 16 KiB; write.sh refuses it"
+    else
+        ok "BRIEF_INTERESTS_HOST_PATH: Interests.md present; the news follows it, not interests.md"
+    fi
+fi
 
 if [ -f "${STATE}/google-token.json" ]; then
     note "state/google-token.json is from before the mailer - delete it and remove the grant in your Google Account (README.md#sending-it)"

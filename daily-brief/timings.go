@@ -19,8 +19,16 @@ import (
 // shape must match the issue's, and every span must sit inside the audio and
 // after the one before it.
 type Timings struct {
-	DurationMS int64           `json:"duration_ms"`
-	Sections   []SectionTiming `json:"sections"`
+	DurationMS int64 `json:"duration_ms"`
+	// Personal is the "your day" part, when the episode has one: from "First,
+	// your day" to the start of the news. Absent otherwise.
+	Personal *SpanTiming     `json:"personal,omitempty"`
+	Sections []SectionTiming `json:"sections"`
+}
+
+type SpanTiming struct {
+	StartMS int64 `json:"start_ms"`
+	EndMS   int64 `json:"end_ms"`
 }
 
 type SectionTiming struct {
@@ -73,6 +81,12 @@ func (t *Timings) Check(is *Issue) error {
 		return fmt.Errorf("timings: %d sections for an issue with %d", len(t.Sections), len(is.Sections))
 	}
 	var last int64
+	if p := t.Personal; p != nil {
+		if p.StartMS < 0 || p.EndMS <= p.StartMS || p.EndMS > t.DurationMS {
+			return errors.New("timings: the personal part is out of order or outside the audio")
+		}
+		last = p.EndMS
+	}
 	for i, s := range t.Sections {
 		if len(s.Items) != len(is.Sections[i].Items) {
 			return fmt.Errorf("timings: section %d has %d items, the issue %d", i, len(s.Items), len(is.Sections[i].Items))
@@ -125,11 +139,21 @@ const minChapterGapMS = 5000
 // the audio; links have a positive duration, an http(s) URL, and do not
 // overlap. Items' spans are disjoint by Check, so their links cannot overlap.
 //
+// With a personal part, the opening chapter is "Your day" (the greeting is a
+// sentence, too short for a chapter of its own) and "The news" starts where it
+// ends. The personal part has no links: it has no URLs.
+//
 // A section that would start under five seconds after the previous chapter
 // gets no chapter of its own rather than failing the whole timeline.
 func BuildTimeline(is *Issue, t *Timings) Timeline {
 	var tl Timeline
 	chapters := []Chapter{{Title: "Introduction", StartTimeMS: 0}}
+	if p := t.Personal; p != nil {
+		chapters[0].Title = PersonalTitle
+		if p.EndMS >= minChapterGapMS && p.EndMS < t.DurationMS {
+			chapters = append(chapters, Chapter{Title: "The news", StartTimeMS: p.EndMS})
+		}
+	}
 	for i, s := range t.Sections {
 		prev := chapters[len(chapters)-1].StartTimeMS
 		if s.StartMS-prev >= minChapterGapMS && s.StartMS < t.DurationMS {

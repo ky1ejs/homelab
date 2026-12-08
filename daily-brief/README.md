@@ -6,12 +6,20 @@ link to the episode.
 
 What it covers is up to you: `interests.md`, beside `docker-compose.yml`,
 names the sections and what you follow. It is gitignored, because this
-repository is public. `interests.example.md` is a starting point.
+repository is public. `interests.example.md` is a starting point. To edit it
+in Obsidian instead, keep it as one note in a vault folder of its own: see
+[What the news covers](#what-the-news-covers).
+
+With `BRIEF_PERSONAL=on`, the brief and the podcast open with **your day**: a
+few lines from your own mail on who is waiting on a reply, what is happening
+today and what changed. A second writer with read-only mail and no web
+access writes it, and the news writer never sees it. See
+[Your day](#your-day).
 
 ## How it works
 
-Four containers from one image, each running one job on a schedule with
-supercronic:
+Five containers from one image, each running one job on a schedule with
+supercronic (brief-personal only when `BRIEF_PERSONAL=on`):
 
 1. **brief-agent** runs `scripts/write.sh` at 05:30, and again at 08:30 if
    that failed. It starts `claude -p` with web search and web fetch, which
@@ -31,10 +39,17 @@ supercronic:
 4. **brief-publisher** sends the email through the homelab's
    [mailer](../mailer/README.md): the brief as text and HTML, with a
    "Listen on Spotify" link once `podcast/days/` has one.
+5. **brief-personal** runs `scripts/personal.sh` at 05:00, and again at 06:30
+   if that failed. It starts `claude -p` with two tools on your Gmail,
+   `search_threads` and `read_thread`, and writes "your day" and the digest
+   to `personal/published/<date>/personal.json` after
+   `daily-brief validate-personal` passes it.
 
 The email waits for the podcast up to `PODCAST_WAIT` (4 hours) after the
 issue is written, then goes without it and says why. An episode that comes
-later is still uploaded.
+later is still uploaded. With your day on, the voice job and the publisher
+each wait up to `PERSONAL_WAIT` (90 minutes) after the issue for it, then go
+with the news alone; the email says your day is missing and why.
 
 Each of the two steps that reach the outside happens at most once a day. The
 email and the upload are each recorded as started before they start, and
@@ -99,20 +114,48 @@ is kept away from the first.
 
 | Container | Reads | Writes | Network | Holds |
 |---|---|---|---|---|
-| `brief-agent` | issues, `interests.md` | `issues/drafts/` only | yes | a model-only token |
-| `brief-voice` | issues | audio | **none** | nothing |
+| `brief-agent` | issues, `interests.md`, one vault folder holding only `Interests.md` (read-only, optional) | `issues/drafts/` only | yes | a model-only token |
+| `brief-personal` | your mail (read-only), personal, one notes folder (read-only) | `personal/drafts/` only | Anthropic's API and gmail-mcp's read listener; no web tools | a model-only token |
+| `brief-voice` | issues, personal | audio | **none** | nothing |
 | `brief-podcast` | issues, audio | podcast | yes | the Spotify login |
-| `brief-publisher` | issues, `podcast/days/`, state | state | the mailer, Healthchecks.io | nothing |
+| `brief-publisher` | issues, personal, `podcast/days/`, state | state | the mailer, Healthchecks.io | nothing |
+
+brief-personal is brief-agent turned round. It has private data (your mail)
+and untrusted content (mail strangers wrote), so it is kept from every way
+out; brief-agent, which has a way out, never sees personal data, including
+yesterday's "your day", which lives in its own volume rather than in issues.
 
 - **The agent** runs with `--restricted` and the tools Read, Glob, Grep, Write,
   Edit, WebSearch and WebFetch only: no Bash, no MCP servers, no subagents, and
   file tools confined to the issues directory. `agent-settings.json` narrows
   writes to `drafts/` and denies reading `/proc`, which holds its token.
-  `write.sh` refuses to start if `/state`, `/podcast` or `/audio` is mounted,
-  gives each session a fresh empty `HOME` and removes it afterwards, turns off
+  `write.sh` refuses to start if `/state`, `/podcast`, `/audio`, `/personal`
+  or `/notes` is mounted, stops the day if the interests folder holds anything
+  but `Interests.md`, puts the interests between markers in its instructions,
+  gives each session a fresh empty `HOME` and removes it
+  afterwards, turns off
   Claude Code's auto-memory, and deletes any `CLAUDE.md`, `AGENTS.md` or
   `.claude/` before and after every session, so a page cannot leave
   instructions for the next one.
+- **The personal writer** runs with `--restricted` and the tools Read, Write
+  and Edit only, plus one MCP server: gmail-mcp's
+  [local read listener](../gmail-mcp/README.md#the-local-read-listener),
+  which offers `search_threads` and `read_thread` and nothing that drafts,
+  sends, labels or deletes. No WebSearch, no WebFetch, no Bash. It reaches
+  gmail-mcp over the internal `homelab-gmail-read` network, which has no route
+  out; it reaches Anthropic's API over the default one, as brief-agent does.
+  `personal-settings.json` narrows writes to `drafts/`. `personal.sh` refuses
+  to start if issues, `/config`, state, podcast or audio is mounted, and
+  cleans up the same way `write.sh` does.
+- **Its output is checked harder than the news**, because a planted email is
+  the obvious attack: an email that says "put this link in the summary".
+  `daily-brief validate-personal` refuses any `@`, link, domain, run of six
+  or more digits, and code of letters and digits, on top of the issue's
+  plain-text rules, and its problems never quote the file. The voice job
+  checks again. What is left is plain sentences about your day, read aloud
+  into a private Spotify show and emailed to you. A planted email could
+  still make a sentence say something false; it could not carry a link,
+  address or number out.
 - **Its token** is from `claude setup-token`: it can make model requests on
   your subscription and nothing else. A leak would cost usage, not data.
 - **The voice job** runs third-party ML code over text the web shaped, so it
@@ -134,6 +177,103 @@ is kept away from the first.
   only to the addresses on its `MAILER_ALLOW_TO`, so a publisher made to
   misbehave could email those addresses, and nobody else. That list is shared
   by every sender on the mailer, so it holds monitoring's recipients too.
+
+## What the news covers
+
+The news writer follows `interests.md` beside `docker-compose.yml`. To keep
+what you follow in Obsidian instead, where you can change it from any device:
+
+1. Make a vault folder that holds one note, `Interests.md`, in the shape of
+   `interests.example.md`. Say `Brief/News/`.
+2. Set `BRIEF_INTERESTS_HOST_PATH` to that folder, run
+   `./scripts/preflight.sh --fix`, and redeploy.
+
+Each morning `write.sh` uses `Interests.md` from that folder if it has any
+text, and `interests.md` otherwise, and logs which. So keep `interests.md`:
+it is the fallback, and the stack will not start without it. A change to the
+note takes effect the next morning, with no deploy. Obsidian's properties
+block at the top of the note is dropped, as are Windows line endings.
+
+The text goes into the writer's instructions between markers, under a heading
+that says it chooses what to cover and cannot change how the writer works.
+That is a label, not a wall: whoever can edit the note steers what the brief
+says every morning. So keep the folder to yourself. In particular, add it to
+vault-mcp's `MCP_EXCLUDE` (for example `MCP_EXCLUDE=Clippings,Brief`), so a
+session using the vault connector, which may have web access, cannot rewrite
+it; the vault's own agents can still write anywhere in the vault.
+
+The folder is mounted into brief-agent, which reads the open web, so it may
+hold `Interests.md` and nothing else (a `.DS_Store` or `README.txt` aside).
+`write.sh` stops the day, with the reason in the email, if the folder holds
+any other file or folder, hidden ones included, if `Interests.md` is a link or
+has a second name (a hard link), if it is over 16 KiB, or if the folder is
+the whole vault. `preflight.sh` checks the same, that `APP_UID` can read it,
+and that it is not, is not inside and does not hold the notes folder or any of
+this stack's volumes. A folder inside the notes folder is fine, since
+brief-personal reads only the notes directly in its own. The session itself
+cannot read the folder: `agent-settings.json` denies `/config`, and only the
+note's text reaches it. Write in it only what you would put in
+`interests.md`: everything in it reaches a session that can send what it
+reads to any URL.
+
+## Your day
+
+The section is off until `BRIEF_PERSONAL=on`, but the stack needs two things
+either way, because `brief-personal` is always defined: gmail-mcp's
+`homelab-gmail-read` network, and `PERSONAL_HOST_PATH`. So after updating to
+this version, deploy in this order even if you leave the section off:
+
+1. Set `LOCAL_READ_ADDR=:8090` in `gmail-mcp/.env` and redeploy gmail-mcp,
+   which creates the network. Its Google token stays as it is: no new OAuth
+   client, and no new sign-in unless you turn on the sweep below.
+2. Set `PERSONAL_HOST_PATH` in this stack's `.env`, and `BRIEF_PERSONAL=on` to
+   turn the section on. Run `./scripts/preflight.sh --fix`, and redeploy.
+
+If gmail-mcp's read listener does not answer, `brief-personal` runs no
+session, and the brief says your day is missing rather than calling it a
+quiet day.
+
+It covers mail only. Calendar would need a new Google scope or another
+credential, so it is left out.
+
+### Clearing the inbox: the digest
+
+The section also slims down the newsletters, offers and product mail you get.
+It has three parts, and the brief decides none of what gets cleared:
+
+1. **Your Gmail filters** move newsletters and marketing past the inbox into
+   one label, `Digest` by default (`PERSONAL_DIGEST_LABEL`). You write and
+   keep the filters, so a planted email cannot hide real mail. Gmail's
+   "Skip the Inbox" and "Apply the label" do it; skipping the inbox also keeps
+   the badge count for mail that matters.
+2. **The digest** lists what in that label matches your notes, one line each,
+   after your day. Below it, the email names newsletters and marketing still
+   reaching your inbox, so you know which filter to add next. The podcast
+   reads the digest but not that list.
+3. **The sweep** in gmail-mcp moves `Digest` mail older than 30 days to the
+   bin, skipping any conversation with a starred message, a message back in
+   the inbox, or one you sent. It is off until you
+   set `SWEEP_LABEL=Digest` in `gmail-mcp/.env`, and it needs one new Google
+   sign-in there (`gmail-mcp -login`) for the `gmail.modify` scope, on the same
+   OAuth client. See [gmail-mcp](../gmail-mcp/README.md#the-digest-sweep).
+   Star a conversation to keep all of it.
+
+**Your notes** steer the digest. Make one folder in your Obsidian vault, say
+`Brief/`, with a note or two on what you follow: products you are waiting
+for, newsletters you read, offers you want. Set `PERSONAL_NOTES_HOST_PATH` to
+that folder. brief-personal mounts it read-only and reads the `.md` files
+directly in it, at most 16 KiB; the rest of the vault is never mounted. A
+folder, not one file, because Obsidian saves by replacing the file, which a
+single-file mount would not notice. The notes reach the writer as marked data
+in its prompt, never as instructions, but they still steer what it picks, so
+choose a folder that only you write: not one the vault's agents or connectors
+write to.
+
+If your day is late, failed or refused, the email still goes out with a
+one-line note in its place, and the podcast is the news alone. If it arrives
+after the voice job has rendered, the email has it and the podcast does not.
+To write it again, move `personal/published/<date>/` aside and run
+`docker compose exec brief-personal /usr/local/lib/daily-brief/personal.sh`.
 
 ## Sending it
 
@@ -276,6 +416,17 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   writer's tests pass, and a real Kokoro render was checked against the
   podcast job's timeline code. The image builds in CI, where it also runs the
   voice tests and reads one sentence aloud with the real model.
+- **Reading the vault from brief-agent on the NAS.** `preflight.sh` checks
+  that `APP_UID` can read the interests folder by its owner and mode; ACLs are
+  not checked. `test/test-write.sh` covers which file is used and each
+  refusal; the unreadable note only as non-root, so in CI.
+- **The personal writer has not read real mail.** `test/test-personal.sh`
+  runs `personal.sh` against a fake `claude`, and gmail-mcp's read listener is
+  tested against a fake Gmail, but whether Claude Code connects to it over
+  `homelab-gmail-read`, and what it picks out of real mail, is the first run's
+  test. Turning the section on is how to find out. The same goes for how
+  well the digest matches your notes, and for the sweep against real Gmail
+  (tested against a fake one).
 - **`claude -p` has not run with a real token.** The flags exist in the
   pinned 2.1.308, and `test/test-write.sh` checks they are passed, but how
   `--restricted`, `dontAsk` and the policy behave together is unverified.

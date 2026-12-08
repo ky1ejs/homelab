@@ -8,8 +8,11 @@
 // sidecar. See README.md#trust-boundary.
 //
 // It is deliberately NOT a general Gmail client. There are no tools for
-// labels, archive, trash, delete, filters or forwarding, and the Google scopes
-// it holds could not do most of those if there were.
+// labels, archive, trash, delete, filters or forwarding, and by default the
+// Google scopes it holds could not do most of those if there were. The one
+// exception is opt-in and has no tool: with SWEEP_LABEL set, the token also
+// holds gmail.modify and sweep.go trashes old mail in that one label on a
+// timer. README.md#the-digest-sweep.
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -47,6 +51,19 @@ type config struct {
 
 	loginAddr     string
 	loginRedirect string
+
+	// localReadAddr is the read-only listener for callers on the NAS (the
+	// daily brief's personal writer). Blank, the default, means none.
+	localReadAddr string
+	// localReadAllow is the only range it answers: the homelab-gmail-read
+	// network's subnet, less its gateway. Required with localReadAddr.
+	localReadAllow netip.Prefix
+
+	// sweepLabel turns the digest sweep on: mail with this user label, older
+	// than sweepAfterDays and not starred, goes to the trash. Blank, the
+	// default, means no sweep and no gmail.modify scope.
+	sweepLabel     string
+	sweepAfterDays int
 }
 
 // loadConfig fails closed. Every value that gates access is required, and a
@@ -64,6 +81,8 @@ func loadConfig(login bool) (*config, error) {
 		tokenFile:          envOr("TOKEN_FILE", "/data/google-token.json"),
 		loginAddr:          envOr("LOGIN_ADDR", ":8766"),
 		loginRedirect:      envOr("LOGIN_REDIRECT", "http://127.0.0.1:8766/callback"),
+		localReadAddr:      strings.TrimSpace(os.Getenv("LOCAL_READ_ADDR")),
+		sweepLabel:         strings.TrimSpace(os.Getenv("SWEEP_LABEL")),
 	}
 	c.oauthSubjects = csv(os.Getenv("OAUTH_ALLOWED_SUBJECTS"))
 	c.oauthClients = csv(os.Getenv("OAUTH_ALLOWED_CLIENTS"))
@@ -110,7 +129,71 @@ func loadConfig(login bool) (*config, error) {
 	if u, err := url.Parse(c.loginRedirect); err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
 		return nil, fmt.Errorf("LOGIN_REDIRECT must be a loopback http URL; got %q", c.loginRedirect)
 	}
+	if _, err := checkLocalReadAddr(c.localReadAddr, c.addr); err != nil {
+		return nil, err
+	}
+	if c.localReadAddr != "" {
+		allow, err := parseLocalReadAllow(os.Getenv("LOCAL_READ_ALLOW_CIDR"))
+		if err != nil {
+			return nil, err
+		}
+		c.localReadAllow = allow
+	}
+	if err := checkSweepLabel(c.sweepLabel); err != nil {
+		return nil, err
+	}
+	days, err := parseSweepAfterDays(os.Getenv("SWEEP_AFTER_DAYS"))
+	if err != nil {
+		return nil, err
+	}
+	c.sweepAfterDays = days
 	return c, nil
+}
+
+// checkLocalReadAddr refuses a LOCAL_READ_ADDR that is malformed or that
+// shares the public listener's port, which would put the tokenless read tools
+// behind the Funnel. Blank is fine: no local listener.
+func checkLocalReadAddr(local, public string) (string, error) {
+	if local == "" {
+		return "", nil
+	}
+	_, port, err := net.SplitHostPort(local)
+	if err != nil || port == "" {
+		return "", fmt.Errorf("LOCAL_READ_ADDR must be host:port or :port, like :8090; got %q", local)
+	}
+	if _, publicPort, err := net.SplitHostPort(public); err == nil && publicPort == port {
+		return "", errors.New("LOCAL_READ_ADDR must use another port than MCP_ADDR: the public listener needs OAuth, the local one has none")
+	}
+	return local, nil
+}
+
+// parseLocalReadAllow reads LOCAL_READ_ALLOW_CIDR: the read network's IPv4
+// subnet, exactly as docker-compose.yml pins it. Blank or anything else
+// refuses to start: without it the tokenless listener would answer every
+// network the container is on, the Funnel sidecar's included.
+func parseLocalReadAllow(raw string) (netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	p, err := netip.ParsePrefix(raw)
+	if err != nil || !p.Addr().Is4() || p.Bits() < 16 || p.Bits() > 30 || p.Masked() != p {
+		return netip.Prefix{}, fmt.Errorf("LOCAL_READ_ALLOW_CIDR must be the homelab-gmail-read network's IPv4 subnet, /16 to /30, like 172.31.90.0/28 (docker-compose.yml sets it); got %q", raw)
+	}
+	return p, nil
+}
+
+// localCallerAllowed: the caller's address is inside allow and is not its
+// gateway, the first host address, which Docker gives the NAS itself. Ranges
+// narrower than /30 have no gateway to refuse; config never allows them, and
+// tests use one for 127.0.0.1.
+func localCallerAllowed(allow netip.Prefix, remoteAddr string) bool {
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil {
+		return false
+	}
+	addr := ap.Addr().Unmap()
+	if !allow.IsValid() || !allow.Contains(addr) {
+		return false
+	}
+	return allow.Bits() > 30 || addr != allow.Masked().Addr().Next()
 }
 
 func csv(v string) []string {
@@ -220,6 +303,36 @@ func (s *server) handler() http.Handler {
 	return mux
 }
 
+// localReadHandler serves the local read listener: /healthz and a read-only
+// /mcp with no OAuth. It is never behind the Funnel (funnel.json proxies
+// MCP_ADDR only), and it answers only callers whose address is inside allow,
+// the internal homelab-gmail-read network docker-compose.yml creates and
+// pins, less that network's gateway, which is the NAS host. Anything else,
+// the Funnel sidecar on the default network or the host, gets a 403. So who
+// may read mail through it is which containers are attached to that network,
+// which only root on the NAS can change. README.md#the-local-read-listener.
+func (s *server) localReadHandler(allow netip.Prefix) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mcpHandler := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return s.tools.readServer() },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+	)
+	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mcpHandler.ServeHTTP(w, r.WithContext(withLocalCaller(r.Context())))
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !localCallerAllowed(allow, r.RemoteAddr) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	health := flag.Bool("healthcheck", false, "probe /healthz on the local listener and exit")
@@ -288,6 +401,47 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// The digest sweep, when SWEEP_LABEL is set. It holds the same Gmail
+	// client as the tools but no tool and no listener reaches it.
+	tokenHasModify := func() bool {
+		scope, err := store.Scope()
+		return err == nil && hasScope(scope, modifyScope)
+	}
+	if cfg.sweepLabel != "" {
+		sw := &sweeper{
+			gmail:     s.tools.gmail,
+			label:     cfg.sweepLabel,
+			afterDays: cfg.sweepAfterDays,
+			now:       time.Now,
+			log:       log,
+			ready:     tokenHasModify,
+		}
+		log.Info("digest sweep on", "label", cfg.sweepLabel, "after_days", cfg.sweepAfterDays, "first_run_in", sweepFirstDelay.String())
+		go sw.loop(ctx, sweepFirstDelay, sweepEvery)
+	} else if tokenHasModify() {
+		log.Warn("the stored Google token holds gmail.modify, so it can trash mail, but SWEEP_LABEL is blank; run `gmail-mcp -login` again to drop that scope")
+	}
+
+	var localSrv *http.Server
+	if cfg.localReadAddr != "" {
+		localSrv = &http.Server{
+			Addr:              cfg.localReadAddr,
+			Handler:           s.localReadHandler(cfg.localReadAllow),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    32 << 10,
+		}
+		go func() {
+			log.Info("local read listener", "addr", cfg.localReadAddr, "allow", cfg.localReadAllow.String(), "tools", "search_threads,read_thread")
+			if err := localSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("serve local read", "err", err)
+				os.Exit(1)
+			}
+		}()
+	}
 	go func() {
 		log.Info("listening", "addr", cfg.addr, "resource", cfg.oauthResource, "subjects", len(cfg.oauthSubjects), "clients", len(cfg.oauthClients))
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -300,4 +454,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	if localSrv != nil {
+		_ = localSrv.Shutdown(shutdownCtx)
+	}
 }

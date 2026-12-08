@@ -219,6 +219,161 @@ class TestTick(Base):
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "tmplive", "libespeak-ng.so")))
 
 
+
+def personal(items=None, digest=None, unfiltered=None):
+    return {
+        "date": DATE,
+        "items": [{"headline": "Sam asked about Saturday", "text": "Reply by Friday."}] if items is None else items,
+        "digest": [] if digest is None else digest,
+        "unfiltered": [] if unfiltered is None else unfiltered,
+    }
+
+
+class PersonalBase(Base):
+    def setUp(self):
+        super().setUp()
+        voice.PERSONAL_DIR = os.path.join(self.root, "personal")
+        for name, value in (("PERSONAL", True), ("PERSONAL_WAIT_S", 90 * 60)):
+            self.addCleanup(setattr, voice, name, getattr(voice, name))
+            setattr(voice, name, value)
+
+    def personal_file(self, name, body):
+        d = os.path.join(voice.PERSONAL_DIR, "published", DATE)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(body)
+
+
+class TestPersonal(PersonalBase):
+    def test_parse_duration(self):
+        # What Go's time.ParseDuration takes, within parsePersonalWait's 0 to 6h.
+        for s, want in (("90m", 5400), ("1h30m", 5400), ("0s", 0), ("0", 0), ("-0", 0),
+                        ("1.5h", 5400), (".5h", 1800), ("1h30m0.5s", 5400.5), ("500ms", 0.5),
+                        ("250us", 0.00025), ("1\u00b5s", 1e-6), ("+6h", 21600), ("5h59m60s", 21600)):
+            with self.subTest(s):
+                self.assertAlmostEqual(voice.parse_duration(s), want)
+        for bad in ("", "soon", "90", "1hh", ".h", "1d", "7h", "6h1s", "-1m", " 90m", "90 m"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                voice.parse_duration(bad)
+
+    def test_personal_on(self):
+        for raw, want in (("on", True), (" ON ", True), ("off", False), ("", False), ("Off", False)):
+            self.assertIs(voice.personal_on(raw), want)
+        for bad in ("true", "yes", "onn", "1"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                voice.personal_on(bad)
+
+    def test_private_matches_personal_go(self):
+        # The same cases as personal_test.go's TestCheckPrivate*.
+        for s in ("Call 555.123.4567 now", "Call 555/123/4567 now", "Call (555) 123 - 4567 now",
+                  "Order 12,345,678 shipped", "Call +44 20 7946 0958",
+                  "Call \uff15\uff15\uff15\uff11\uff12\uff13\uff14\uff15\uff16\uff17",
+                  "Order \u0661\u0662\u0663 is late", "See evil\uff0ecom for details",
+                  "See evil\u3002com for details", "See evil\uff61com for details",
+                  "See evil . com for details", "Write to x\uff20y", "Write to x\ufe6by",
+                  "Call \u00a3555,123,4567", "Call \u00a3555 123 4567",
+                  "Code ABC-123-XYZ", "Code A7K 92L Q4",
+                  "Code \uff21\uff17\uff2b\uff19\uff12\uff2c"):
+            self.assertTrue(voice.private(s), s)
+        for s in ("Dinner with Sam at 7:30 on Saturday.",
+                  "Your \u00a31,250 invoice from the plumber is due on December 8.",
+                  "St. James Park match moved to 3pm.",
+                  "The iPhone17 case ships Monday, order of 2 items.",
+                  "Call the dentist on 0207 before Friday.",
+                  "COVID-19 booster clinic on Dec 6, 2026 at 10:30.",
+                  "Two tickets for 3pm, seats 14 and 15.",
+                  "Room 4B on the 2nd floor, with Wi-Fi.",
+                  "Pay the \u00a31,250.50 bill by the 8th.",
+                  "Refund of \u00a31,250.50, then $12.99.",
+                  "e.g. the A-level results, out on 13 August."):
+            self.assertFalse(voice.private(s), s)
+
+    def test_segments_put_your_day_first(self):
+        segs = voice.segments(issue(), personal())
+        self.assertEqual([s[0] for s in segs[:5]], ["intro", "personal_intro", "personal_item", "news_intro", "summary"])
+        self.assertEqual(segs[0][1], "Good morning. This is your daily brief for Saturday the twenty-eighth of November.")
+        self.assertEqual(segs[3][1], "Now the news. Rates hold.")
+        empty = voice.segments(issue(), personal([]))
+        self.assertEqual(empty[2][1], "Nothing in your mail needs you today.")
+
+    def test_segments_read_the_digest_but_not_the_senders(self):
+        segs = voice.segments(issue(), personal(
+            digest=[{"headline": "Winter sale", "text": "Thirty percent off jackets."}],
+            unfiltered=["Morning Brew"]))
+        kinds = [s[0] for s in segs]
+        self.assertEqual(kinds[:6], ["intro", "personal_intro", "personal_item", "digest_intro", "personal_item", "news_intro"])
+        self.assertEqual(segs[4][1], "Winter sale. Thirty percent off jackets.")
+        self.assertFalse(any("Morning Brew" in s[1] for s in segs))
+
+    def test_render_times_your_day(self):
+        _, _, t = voice.render(voice.segments(issue(), personal()), fake_synth())
+        p = t["personal"]
+        self.assertLess(p["start_ms"], p["end_ms"])
+        self.assertLessEqual(p["end_ms"], t["sections"][0]["start_ms"])
+        _, _, plain = voice.render(voice.segments(issue()), fake_synth())
+        self.assertNotIn("personal", plain)
+
+    def test_load_personal_refuses(self):
+        path = os.path.join(self.root, "p.json")
+        for body in (
+            json.dumps(personal([{"headline": "x", "text": "mail sam@example.com"}])),
+            json.dumps(personal([{"headline": "x", "text": "call 07700 900123"}])),
+            json.dumps(personal([{"headline": "x", "text": "code A7K92LQ"}])),
+            json.dumps(personal([{"headline": "x", "text": "y", "url": "z"}])),
+            json.dumps(personal(digest=[{"headline": "Sale", "text": "shop at deals.example"}])),
+            json.dumps({k: v for k, v in personal().items() if k != "digest"}),
+            json.dumps(dict(personal(), date="2026-11-27")),
+            "not json",
+        ):
+            with open(path, "w") as f:
+                f.write(body)
+            with self.assertRaises(voice.BadIssue, msg=body):
+                voice.load_personal(path, DATE)
+
+    def test_waits_without_counting_an_attempt(self):
+        self.publish(issue())
+        today = datetime.date(2026, 11, 28)
+        voice.tick(today, fake_synth)
+        self.assertFalse(os.path.exists(self.audio(DATE)))
+        self.assertFalse(os.path.exists(self.audio(".attempts", DATE)))
+        self.personal_file("personal.json", json.dumps(personal()))
+        voice.tick(today, fake_synth)
+        with open(self.audio(DATE, "timings.json")) as f:
+            self.assertIn("personal", json.load(f))
+
+    def test_wait_runs_out(self):
+        self.publish(issue())
+        old = time_ago(2 * 3600)
+        os.utime(os.path.join(voice.ISSUES_DIR, "published", DATE, "script.json"), (old, old))
+        voice.tick(datetime.date(2026, 11, 28), fake_synth)
+        with open(self.audio(DATE, "timings.json")) as f:
+            self.assertNotIn("personal", json.load(f))
+
+    def test_failed_or_refused_goes_without(self):
+        for name, body in (("failed.txt", "gave up"), ("personal.json", "{}")):
+            with self.subTest(name):
+                shutil.rmtree(voice.AUDIO_DIR, ignore_errors=True)
+                shutil.rmtree(voice.PERSONAL_DIR, ignore_errors=True)
+                self.publish(issue())
+                self.personal_file(name, body)
+                voice.tick(datetime.date(2026, 11, 28), fake_synth)
+                with open(self.audio(DATE, "timings.json")) as f:
+                    self.assertNotIn("personal", json.load(f))
+
+    def test_off_ignores_the_file(self):
+        voice.PERSONAL = False
+        self.publish(issue())
+        self.personal_file("personal.json", json.dumps(personal()))
+        voice.tick(datetime.date(2026, 11, 28), fake_synth)
+        with open(self.audio(DATE, "timings.json")) as f:
+            self.assertNotIn("personal", json.load(f))
+
+
+def time_ago(seconds):
+    import time
+    return time.time() - seconds
+
+
 class TestPruneRecords(Base):
     TODAY = datetime.date(2026, 11, 28)  # cutoff with 30 days: 2026-10-29
 

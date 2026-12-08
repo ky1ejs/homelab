@@ -16,15 +16,42 @@ import (
 // authorization code over the internet: -login does that once, on the NAS,
 // over loopback. After that this file only ever refreshes.
 
-// The scopes -login asks for, and the only ones. compose covers drafts and
-// send; there is no gmail.modify (labels, archive, trash) and no full
-// mail.google.com access, so the token itself cannot delete mail or change
-// filters and forwarding even if this code were made to try.
+// The scopes -login asks for by default, and the only ones. compose covers
+// drafts and send; there is no gmail.modify (labels, archive, trash) and no
+// full mail.google.com access, so the token itself cannot delete mail or
+// change filters and forwarding even if this code were made to try.
 var googleScopes = []string{
 	"openid",
 	"email",
 	"https://www.googleapis.com/auth/gmail.readonly",
 	"https://www.googleapis.com/auth/gmail.compose",
+}
+
+// modifyScope is what the digest sweep needs to move mail to the trash. It is
+// asked for only when SWEEP_LABEL is set. With it, the token CAN trash mail
+// and change labels: no MCP tool on either listener exposes that, and the
+// only code that uses it is sweep.go, on a timer, against one label. It still
+// cannot delete mail outright (that needs mail.google.com) or change filters
+// and forwarding (gmail.settings.*). README.md#the-digest-sweep.
+const modifyScope = "https://www.googleapis.com/auth/gmail.modify"
+
+// scopesFor is the scope list -login asks for and accepts back.
+func scopesFor(sweep bool) []string {
+	if !sweep {
+		return googleScopes
+	}
+	return append(append([]string{}, googleScopes...), modifyScope)
+}
+
+// hasScope reports whether a space-separated scope string, as Google writes
+// it back, holds want.
+func hasScope(granted, want string) bool {
+	for _, s := range strings.Fields(granted) {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }
 
 const (
