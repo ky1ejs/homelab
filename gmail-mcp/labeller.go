@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -27,10 +28,12 @@ import (
 // it picks; after that it also takes the mail out of the inbox, starting with
 // what the trial labelled.
 //
-// Mail stays in the inbox when it is starred or marked Important, when anyone
-// in its conversation was written to, starred or drafted, when Kyle has ever
-// sent mail to its sender, or when its sender is on the keep list: a note Kyle
-// edits in Obsidian, mounted read-only (KEEP_FILE).
+// Mail stays in the inbox when it is starred or marked Important, when any
+// message in its conversation is one Kyle sent, drafted or starred, when Kyle
+// has ever sent mail to its sender, or when its sender is on the keep list: a
+// note Kyle edits in Obsidian, mounted read-only (KEEP_FILE). Mail the labeller
+// labelled that a rule now keeps has the label taken off again, so the sweep
+// never trashes it.
 //
 // Like the sweep it is plain code on a timer. No MCP tool reaches it, no model
 // chooses what it moves, and the only words of a stranger it reads are two
@@ -132,7 +135,10 @@ func (k keepList) has(addr string) bool {
 
 func (k keepList) size() int { return len(k.addrs) + len(k.domains) }
 
-// loadKeep reads the keep list. Only list items count ("- ", "* " or "+ "),
+// loadKeep reads the keep list. Its folder is the only part of the vault this
+// container can see, so it must hold nothing else: a note or attachment that
+// Obsidian or Sync puts beside Keep.md after the deploy stops the run, as
+// preflight would have stopped the deploy. Only list items count ("- ", "* " or "+ "),
 // each holding one address or one @domain; any other line is prose and is
 // passed over. ignored counts the list items that are neither, so a typo
 // shows in the log. A missing, oversized or non-plain file is an error, and
@@ -147,6 +153,18 @@ func loadKeep(path string) (k keepList, ignored int, err error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return k, 0, fmt.Errorf("the keep list %s is not a plain file", path)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+		return k, 0, fmt.Errorf("the keep list %s has other hard links, so a file elsewhere could change it", path)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return k, 0, fmt.Errorf("could not read the keep list's folder: %w", err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(path) && e.Name() != ".DS_Store" {
+			return k, 0, fmt.Errorf("the keep list's folder holds %q as well as %s; move it out, because this container can read everything in that folder", e.Name(), filepath.Base(path))
+		}
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -188,7 +206,9 @@ func loadKeep(path string) (k keepList, ignored int, err error) {
 }
 
 type labelState struct {
-	// When the labeller first ran: the trial counts from here.
+	// When the labeller first searched the inbox: the trial counts from here.
+	// It stays zero while runs stop before that, such as with no keep list or
+	// no label, so those days don't use up the trial.
 	Since time.Time `json:"since"`
 	// The start of the last run whose new-mail pass saw every candidate.
 	Last time.Time `json:"last"`
@@ -196,6 +216,12 @@ type labelState struct {
 	CaughtUp bool `json:"caught_up"`
 	// Message ids already decided, and when.
 	Seen map[string]time.Time `json:"seen"`
+	// Message ids the labeller labelled itself, so that a rule that keeps one
+	// later (a sender added to the keep list) can take the label off again.
+	Labelled map[string]time.Time `json:"labelled"`
+	// Message ids the catch-up has decided, so a catch-up that takes several
+	// runs pages past them. Emptied once it finishes.
+	CatchUp map[string]time.Time `json:"catch_up"`
 }
 
 type sentEntry struct {
@@ -215,11 +241,15 @@ type labeller struct {
 	// ready reports whether the stored token holds gmail.modify.
 	ready func() bool
 	sent  map[string]sentEntry
+	// state is read from statePath once and kept between runs, so a save
+	// that fails costs only what a restart would forget.
+	state *labelState
 }
 
 type labelResult struct {
 	Archive                  bool
 	Labelled, Archived       int
+	Unlabelled               int
 	Kept, Skipped, Errors    int
 	KeepEntries, KeepIgnored int
 	Stopped                  string
@@ -250,7 +280,7 @@ func (l *labeller) run(ctx context.Context) labelResult {
 	if r.Archive {
 		mode = "label and archive"
 	}
-	attrs := []any{"label", l.label, "mode", mode, "labelled", r.Labelled, "archived", r.Archived, "kept", r.Kept, "skipped", r.Skipped, "errors", r.Errors, "keep_list", r.KeepEntries}
+	attrs := []any{"label", l.label, "mode", mode, "labelled", r.Labelled, "archived", r.Archived, "unlabelled", r.Unlabelled, "kept", r.Kept, "skipped", r.Skipped, "errors", r.Errors, "keep_list", r.KeepEntries}
 	if r.KeepIgnored > 0 {
 		l.log.Warn("digest labeller: some list items in the keep list are not an address or an @domain, so they keep nothing", "items", r.KeepIgnored)
 	}
@@ -265,17 +295,25 @@ func (l *labeller) run(ctx context.Context) labelResult {
 func (l *labeller) label1(ctx context.Context) labelResult {
 	var r labelResult
 	now := l.now()
-	st := l.loadState()
-	if st.Since.IsZero() {
-		st.Since = now
+	if l.state == nil {
+		loaded := l.loadState()
+		l.state = &loaded
 	}
+	st := l.state
+	clampState(st, now)
 	defer func() {
-		l.prune(&st, now)
-		if err := l.saveState(st); err != nil {
-			l.log.Error("digest labeller: could not save its state, so the trial starts again at the next restart", "err", err)
+		l.prune(st, now)
+		if err := l.saveState(*st); err != nil {
+			l.log.Error("digest labeller: could not save its state; it carries on from memory, but a restart forgets what it decided and starts the trial again", "err", err)
 		}
 	}()
-	r.Archive = !now.Before(st.Since.Add(time.Duration(l.trialDays) * 24 * time.Hour))
+	r.Archive = l.trialDays == 0 || (!st.Since.IsZero() && !now.Before(st.Since.Add(time.Duration(l.trialDays)*24*time.Hour)))
+	if !r.Archive {
+		// A trial again (LABELLER_TRIAL_DAYS raised): its mail needs its own
+		// catch-up when it ends.
+		st.CaughtUp = false
+		clear(st.CatchUp)
+	}
 
 	keep, ignored, err := loadKeep(l.keepFile)
 	if err != nil {
@@ -298,17 +336,20 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 
 	// The trial is over: take what it labelled out of the inbox, once.
 	if r.Archive && !st.CaughtUp {
-		ids, capped, err := l.list(ctx, url.Values{"labelIds": {labelID}, "q": {"in:inbox"}}, nil)
+		ids, capped, err := l.list(ctx, url.Values{"labelIds": {labelID}, "q": {"in:inbox"}}, st.CatchUp)
 		if err != nil {
 			r.Errors++
 			r.Stopped = stopReason(err, "the search for what the trial labelled failed")
 			return r
 		}
 		before := r.Errors
-		if !l.process(ctx, ids, labelID, keep, threads, true, nil, now, &r) {
+		if !l.process(ctx, ids, labelID, keep, threads, true, st.CatchUp, st.Labelled, now, &r) {
 			return r
 		}
-		st.CaughtUp = !capped && r.Errors == before
+		if !capped && r.Errors == before {
+			st.CaughtUp = true
+			clear(st.CatchUp)
+		}
 	}
 
 	after := st.Last.Add(-labelOverlap)
@@ -325,8 +366,11 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 		r.Stopped = stopReason(err, "the search failed")
 		return r
 	}
+	if st.Since.IsZero() {
+		st.Since = now
+	}
 	before := r.Errors
-	if !l.process(ctx, ids, labelID, keep, threads, r.Archive, st.Seen, now, &r) {
+	if !l.process(ctx, ids, labelID, keep, threads, r.Archive, st.Seen, st.Labelled, now, &r) {
 		return r
 	}
 	if !capped && r.Errors == before {
@@ -335,10 +379,11 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 	return r
 }
 
-// process decides each message and labels or archives it. seen, when not
-// nil, skips messages already decided and records the new decisions. It
-// returns false when the run must stop.
-func (l *labeller) process(ctx context.Context, ids []string, labelID string, keep keepList, threads map[string]bool, archive bool, seen map[string]time.Time, now time.Time, r *labelResult) bool {
+// process decides each message and labels or archives it. seen skips messages
+// already decided and records the new decisions. labelled records what this
+// labeller labelled, so a message it labelled that a rule now keeps has the
+// label taken off. It returns false when the run must stop.
+func (l *labeller) process(ctx context.Context, ids []string, labelID string, keep keepList, threads map[string]bool, archive bool, seen, labelled map[string]time.Time, now time.Time, r *labelResult) bool {
 	streak := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -349,10 +394,8 @@ func (l *labeller) process(ctx context.Context, ids []string, labelID string, ke
 			r.Skipped++
 			continue
 		}
-		if seen != nil {
-			if _, done := seen[id]; done {
-				continue
-			}
+		if _, done := seen[id]; done {
+			continue
 		}
 		v, has, err := l.decide(ctx, id, labelID, keep, threads)
 		if err == nil {
@@ -361,14 +404,20 @@ func (l *labeller) process(ctx context.Context, ids []string, labelID string, ke
 				r.Skipped++
 			case verdictKeep:
 				r.Kept++
+				if _, mine := labelled[id]; mine && has {
+					if err = l.unlabel(ctx, id, labelID); err == nil {
+						r.Unlabelled++
+						delete(labelled, id)
+					}
+				}
 			case verdictMove:
-				err = l.move(ctx, id, labelID, !has, archive, r)
+				if err = l.move(ctx, id, labelID, !has, archive, r); err == nil && !has {
+					labelled[id] = now
+				}
 			}
 		}
 		if err == nil {
-			if seen != nil {
-				seen[id] = now
-			}
+			seen[id] = now
 			streak = 0
 			continue
 		}
@@ -510,6 +559,14 @@ func (l *labeller) move(ctx context.Context, id, labelID string, add, archive bo
 	return nil
 }
 
+// unlabel takes the label off a message that a rule now keeps.
+func (l *labeller) unlabel(ctx context.Context, id, labelID string) error {
+	body := struct {
+		Remove []string `json:"removeLabelIds"`
+	}{[]string{labelID}}
+	return l.gmail.call(ctx, http.MethodPost, "/messages/"+id+"/modify", body, &struct{}{})
+}
+
 // list returns up to maxLabelPerPass message ids not in seen, and whether
 // there were more. Leaving out what was decided lets a run that follows a
 // capped one page past it.
@@ -565,20 +622,61 @@ func (l *labeller) loadState() labelState {
 		l.log.Error("digest labeller: its state file is unreadable, so the trial starts again", "err", err)
 		st = labelState{}
 	}
-	if st.Seen == nil {
-		st.Seen = map[string]time.Time{}
+	for _, m := range []*map[string]time.Time{&st.Seen, &st.Labelled, &st.CatchUp} {
+		if *m == nil {
+			*m = map[string]time.Time{}
+		}
 	}
 	return st
 }
 
-func (l *labeller) prune(st *labelState, now time.Time) {
-	for id, at := range st.Seen {
-		if now.Sub(at) > labelSeenFor || checkID("message id", id) != nil {
-			delete(st.Seen, id)
+// clampState undoes times later than now, which a host clock that ran ahead
+// leaves behind. A window that starts in the future would search for nothing
+// and then move past the mail it missed.
+func clampState(st *labelState, now time.Time) {
+	if st.Last.After(now) {
+		st.Last = time.Time{}
+	}
+	if st.Since.After(now) {
+		st.Since = now
+	}
+	for _, m := range []map[string]time.Time{st.Seen, st.Labelled, st.CatchUp} {
+		for id, at := range m {
+			if at.After(now) {
+				m[id] = now
+			}
 		}
 	}
-	if len(st.Seen) > maxLabelSeen {
-		st.Seen = map[string]time.Time{}
+}
+
+func (l *labeller) prune(st *labelState, now time.Time) {
+	// What the labeller labelled matters until the trial's catch-up has run,
+	// and for as long as the overlap might list it again after that.
+	labelledFor := time.Duration(l.trialDays)*24*time.Hour + labelSeenFor
+	for m, keepFor := range map[*map[string]time.Time]time.Duration{&st.Seen: labelSeenFor, &st.Labelled: labelledFor} {
+		for id, at := range *m {
+			if now.Sub(at) > keepFor || checkID("message id", id) != nil {
+				delete(*m, id)
+			}
+		}
+		dropOldest(*m, maxLabelSeen)
+	}
+	dropOldest(st.CatchUp, maxLabelSeen)
+}
+
+// dropOldest trims m to max entries, oldest first, so a full map forgets the
+// least useful decisions rather than all of them.
+func dropOldest(m map[string]time.Time, max int) {
+	if len(m) <= max {
+		return
+	}
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int { return m[a].Compare(m[b]) })
+	for _, id := range ids[:len(m)-max] {
+		delete(m, id)
 	}
 }
 

@@ -13,7 +13,7 @@
 // exception is opt-in and has no tool: with SWEEP_LABEL set, the token also
 // holds gmail.modify and sweep.go trashes old mail in that one label on a
 // timer, and with LABELLER=on as well, labeller.go puts promotions into that
-// label. README.md#the-digest-sweep, README.md#the-digest-labeller.
+// label and, once LABELLER_TRIAL_DAYS have passed, archives them. README.md#the-digest-sweep, README.md#the-digest-labeller.
 package main
 
 import (
@@ -163,8 +163,19 @@ func loadConfig(login bool) (*config, error) {
 	if c.labeller && c.sweepLabel == "" {
 		return nil, errors.New("LABELLER=on needs SWEEP_LABEL: the label it puts mail in")
 	}
-	if c.trialDays, err = parseTrialDays(os.Getenv("LABELLER_TRIAL_DAYS")); err != nil {
-		return nil, err
+	// The trial length matters only to the labeller, so a bad value can't
+	// stop the server while the labeller is off.
+	if c.labeller {
+		if c.trialDays, err = parseTrialDays(os.Getenv("LABELLER_TRIAL_DAYS")); err != nil {
+			return nil, err
+		}
+		// When the trial ends, what it labelled leaves the inbox, and the
+		// sweep trashes labelled mail older than SWEEP_AFTER_DAYS outside the
+		// inbox. A longer trial would send its oldest mail straight to the
+		// trash.
+		if c.trialDays > c.sweepAfterDays {
+			return nil, fmt.Errorf("LABELLER_TRIAL_DAYS (%d) must not be longer than SWEEP_AFTER_DAYS (%d), or the sweep trashes the trial's oldest mail as soon as it is archived", c.trialDays, c.sweepAfterDays)
+		}
 	}
 	return c, nil
 }

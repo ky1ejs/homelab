@@ -252,8 +252,12 @@ It has three parts, and the brief decides none of what gets cleared:
    ("Skip the Inbox" and "Apply the label") work beside it.
 2. **The digest** lists what in that label matches your notes, one line each,
    after your day. Below it, the email names newsletters and marketing still
-   reaching your inbox, so you know which filter to add next. The podcast
-   reads the digest but not that list.
+   reaching your inbox and not in the label, so you know which filter to add
+   next. Senders the labeller keeps on purpose (your keep list, people you
+   have emailed) can show there too; ignore them. The podcast reads the
+   digest but not that list. gmail-mcp's `SWEEP_LABEL` must be the same label
+   as `PERSONAL_DIGEST_LABEL`, or the labeller fills a label the brief never
+   reads.
 3. **The sweep** in gmail-mcp moves `Digest` mail older than 30 days to the
    bin, skipping any conversation with a starred message, a message back in
    the inbox, or one you sent. It is off until you

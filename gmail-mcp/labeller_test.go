@@ -172,10 +172,16 @@ func (f *fakeLabelGmail) add(id string, from string, labels ...string) *labelMsg
 	return m
 }
 
+// labeller makes a labeller whose state is in dir and whose keep list is
+// dir/keep/Keep.md, holding keep; "-" leaves the keep list as it is.
 func (f *fakeLabelGmail) labeller(t *testing.T, dir, keep string) *labeller {
 	t.Helper()
+	keepDir := filepath.Join(dir, "keep")
+	if err := os.MkdirAll(keepDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if keep != "-" {
-		if err := os.WriteFile(filepath.Join(dir, "Keep.md"), []byte(keep), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(keepDir, "Keep.md"), []byte(keep), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -184,7 +190,7 @@ func (f *fakeLabelGmail) labeller(t *testing.T, dir, keep string) *labeller {
 		label:     "Digest",
 		account:   "me@gmail.com",
 		trialDays: 7,
-		keepFile:  filepath.Join(dir, "Keep.md"),
+		keepFile:  filepath.Join(keepDir, "Keep.md"),
 		statePath: filepath.Join(dir, labelStateName),
 		now:       func() time.Time { return labelNow },
 		log:       quietLogger(),
@@ -242,7 +248,14 @@ func TestLabellerTrialLabelsOnly(t *testing.T) {
 	f.add("replied", "")
 	f.msgs["replied"].thread = "tconv"
 	f.msgs["replyto"] = &labelMsg{thread: "tconv", labels: []string{"SENT"}}
-	f.order = append(f.order, "replyto", "../bad", "gone")
+	f.add("drafted", "")
+	f.msgs["drafted"].thread = "tdraft"
+	f.msgs["draft"] = &labelMsg{thread: "tdraft", labels: []string{"DRAFT"}}
+	f.add("starredconv", "")
+	f.msgs["starredconv"].thread = "tstar"
+	f.msgs["starredreply"] = &labelMsg{thread: "tstar", labels: []string{"STARRED"}}
+	f.add("sentself", "", "INBOX", "CATEGORY_PROMOTIONS", "SENT")
+	f.order = append(f.order, "replyto", "draft", "starredreply", "../bad", "gone")
 
 	l := f.labeller(t, t.TempDir(), keepNote)
 	r := l.run(context.Background())
@@ -254,7 +267,7 @@ func TestLabellerTrialLabelsOnly(t *testing.T) {
 			t.Errorf("%s: add %v remove %v, want the label only during the trial", c.ID, c.Add, c.Remove)
 		}
 	}
-	if r.Archive || r.Labelled != 4 || r.Archived != 0 || r.Kept != 7 || r.Errors != 0 || r.Stopped != "" {
+	if r.Archive || r.Labelled != 4 || r.Archived != 0 || r.Kept != 9 || r.Errors != 0 || r.Stopped != "" {
 		t.Errorf("result = %+v", r)
 	}
 	if r.KeepEntries != 2 || r.KeepIgnored != 1 {
@@ -408,12 +421,15 @@ func TestLabellerLooksBackAWeekAtMost(t *testing.T) {
 
 func TestLabellerStops(t *testing.T) {
 	cases := map[string]struct {
-		keep   string
-		setup  func(f *fakeLabelGmail)
-		reason string
+		keep     string
+		setup    func(f *fakeLabelGmail)
+		label    string
+		reason   string
+		searched bool
 	}{
 		"no keep list":   {keep: "-", reason: "there is no keep list"},
-		"refused modify": {setup: func(f *fakeLabelGmail) { f.modifyCode = http.StatusForbidden }, reason: "gmail.modify"},
+		"no label":       {label: "Missing", reason: "no label you made"},
+		"refused modify": {setup: func(f *fakeLabelGmail) { f.modifyCode = http.StatusForbidden }, reason: "gmail.modify", searched: true},
 		"failing list":   {setup: func(f *fakeLabelGmail) { f.listCode = http.StatusInternalServerError }, reason: "the search failed"},
 	}
 	for name, c := range cases {
@@ -424,6 +440,9 @@ func TestLabellerStops(t *testing.T) {
 			c.setup(f)
 		}
 		l := f.labeller(t, t.TempDir(), c.keep)
+		if c.label != "" {
+			l.label = c.label
+		}
 		r := l.run(context.Background())
 		if !strings.Contains(r.Stopped, c.reason) {
 			t.Errorf("%s: stopped %q, want %q", name, r.Stopped, c.reason)
@@ -431,7 +450,13 @@ func TestLabellerStops(t *testing.T) {
 		if len(f.modified) != 0 {
 			t.Errorf("%s: modified %v", name, f.modifiedIDs())
 		}
-		if st := readLabelState(t, l); !st.Last.IsZero() || !st.Since.Equal(labelNow) {
+		// The trial counts only from the first run that searched the inbox,
+		// so days spent stopped before that don't use it up.
+		wantSince := time.Time{}
+		if c.searched {
+			wantSince = labelNow
+		}
+		if st := readLabelState(t, l); !st.Last.IsZero() || !st.Since.Equal(wantSince) {
 			t.Errorf("%s: state %+v", name, st)
 		}
 	}
@@ -480,7 +505,8 @@ func TestLoadKeep(t *testing.T) {
 	if _, _, err := loadKeep(path); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Errorf("oversized: %v", err)
 	}
-	link := filepath.Join(dir, "Link.md")
+	linkDir := t.TempDir()
+	link := filepath.Join(linkDir, "Keep.md")
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
@@ -492,6 +518,33 @@ func TestLoadKeep(t *testing.T) {
 	}
 	if k, _, err := loadKeep(path); err != nil || k.size() != 0 {
 		t.Errorf("empty: %v, %d", err, k.size())
+	}
+	// .DS_Store may sit beside it; anything else in the folder stops the run,
+	// because the container can read the whole folder.
+	if err := os.WriteFile(filepath.Join(dir, ".DS_Store"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadKeep(path); err != nil {
+		t.Errorf(".DS_Store: %v", err)
+	}
+	for _, extra := range []string{"Pasted image.png", ".hidden.md"} {
+		other := filepath.Join(dir, extra)
+		if err := os.WriteFile(other, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := loadKeep(path); err == nil || !strings.Contains(err.Error(), "as well as") {
+			t.Errorf("%s beside it: %v", extra, err)
+		}
+		if err := os.Remove(other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hard := filepath.Join(t.TempDir(), "elsewhere.md")
+	if err := os.Link(path, hard); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadKeep(path); err == nil || !strings.Contains(err.Error(), "hard links") {
+		t.Errorf("hard link: %v", err)
 	}
 }
 
@@ -513,5 +566,129 @@ func TestParseLabellerSettings(t *testing.T) {
 		if _, err := parseTrialDays(raw); err == nil {
 			t.Errorf("took %q", raw)
 		}
+	}
+}
+
+// A sender added to the keep list during the trial: the catch-up keeps their
+// mail in the inbox and takes off the label the labeller gave it, so the
+// sweep never trashes it. A label Kyle's own filter put on stays.
+func TestLabellerUnlabelsWhatItNowKeeps(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	f.add("mine", "Club <friends@club.org>")
+	dir := t.TempDir()
+	l := f.labeller(t, dir, "")
+	l.run(context.Background())
+	if !slices.Equal(f.modifiedIDs(), []string{"mine"}) {
+		t.Fatalf("trial modified %v", f.modifiedIDs())
+	}
+	f.add("filtered", "Club <friends@club.org>", "INBOX", "CATEGORY_PROMOTIONS", "Label_7")
+
+	f.modified = nil
+	l = f.labeller(t, dir, "- friends@club.org\n")
+	l.now = func() time.Time { return labelNow.Add(8 * 24 * time.Hour) }
+	r := l.run(context.Background())
+	if !r.Archive || r.Unlabelled != 1 || r.Archived != 0 {
+		t.Errorf("result = %+v", r)
+	}
+	if len(f.modified) != 1 || f.modified[0].ID != "mine" || !slices.Equal(f.modified[0].Remove, []string{"Label_7"}) || len(f.modified[0].Add) != 0 {
+		t.Errorf("modified %+v", f.modified)
+	}
+	if !slices.Contains(f.msgs["filtered"].labels, "Label_7") {
+		t.Error("took off a label the labeller never put on")
+	}
+	if st := readLabelState(t, l); len(st.Labelled) != 0 || !st.CaughtUp {
+		t.Errorf("state = %+v", st)
+	}
+}
+
+// A catch-up that is capped carries on past what it decided, even when more
+// than a pass's worth of the trial's mail is kept.
+func TestLabellerCatchUpPagesPastWhatItKeeps(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	for i := range maxLabelPerPass + 10 {
+		f.add("k"+strconv.Itoa(i), "Club <friends@club.org>", "INBOX", "CATEGORY_PROMOTIONS", "Label_7")
+	}
+	f.add("move", "", "INBOX", "CATEGORY_PROMOTIONS", "Label_7")
+	dir := t.TempDir()
+	l := f.labeller(t, dir, "- friends@club.org\n")
+	since := labelNow.Add(-8 * 24 * time.Hour)
+	b, _ := json.Marshal(labelState{Since: since, Last: labelNow.Add(-10 * time.Minute)})
+	if err := os.WriteFile(l.statePath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := l.run(context.Background())
+	if r.Archived != 0 {
+		t.Errorf("first run = %+v", r)
+	}
+	if st := readLabelState(t, l); st.CaughtUp || len(st.CatchUp) != maxLabelPerPass {
+		t.Errorf("first run state: caught up %v, %d decided", st.CaughtUp, len(st.CatchUp))
+	}
+	l.now = func() time.Time { return labelNow.Add(10 * time.Minute) }
+	r = l.run(context.Background())
+	if r.Archived != 1 || f.modified[0].ID != "move" {
+		t.Errorf("second run = %+v, modified %v", r, f.modifiedIDs())
+	}
+	if st := readLabelState(t, l); !st.CaughtUp || len(st.CatchUp) != 0 {
+		t.Errorf("second run state: caught up %v, %d decided", st.CaughtUp, len(st.CatchUp))
+	}
+}
+
+// A state file that can't be saved costs only what a restart would forget:
+// the labeller carries on from memory and doesn't relabel what it decided.
+func TestLabellerKeepsStateInMemory(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	m := f.add("promo", "")
+	l := f.labeller(t, t.TempDir(), "")
+	l.statePath = filepath.Join(t.TempDir(), "missing", labelStateName)
+	l.run(context.Background())
+	m.labels = slices.DeleteFunc(m.labels, func(s string) bool { return s == "Label_7" })
+	l.now = func() time.Time { return labelNow.Add(10 * time.Minute) }
+	l.run(context.Background())
+	if len(f.modified) != 1 {
+		t.Errorf("modified %v", f.modifiedIDs())
+	}
+}
+
+// Times later than now, left by a clock that ran ahead, don't push the window
+// into the future.
+func TestLabellerUndoesFutureTimes(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	l := f.labeller(t, t.TempDir(), "")
+	b, _ := json.Marshal(labelState{Since: labelNow.Add(-time.Hour), Last: labelNow.Add(48 * time.Hour), Seen: map[string]time.Time{"x": labelNow.Add(48 * time.Hour)}})
+	if err := os.WriteFile(l.statePath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.run(context.Background())
+	want := "after:" + strconv.FormatInt(labelNow.Add(-labelFirstLookback).Unix(), 10)
+	if len(f.queries) != 1 || !strings.HasSuffix(f.queries[0], want) {
+		t.Errorf("queries %q, want %s", f.queries, want)
+	}
+	if st := readLabelState(t, l); !st.Seen["x"].Equal(labelNow) {
+		t.Errorf("seen %v", st.Seen)
+	}
+}
+
+// A longer trial after the first one ended gets its own catch-up.
+func TestLabellerSecondTrialCatchesUpAgain(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	l := f.labeller(t, t.TempDir(), "")
+	b, _ := json.Marshal(labelState{Since: labelNow.Add(-8 * 24 * time.Hour), Last: labelNow.Add(-10 * time.Minute), CaughtUp: true})
+	if err := os.WriteFile(l.statePath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.trialDays = 14
+	if r := l.run(context.Background()); r.Archive {
+		t.Errorf("result = %+v", r)
+	}
+	if st := readLabelState(t, l); st.CaughtUp {
+		t.Error("still caught up in a new trial")
+	}
+}
+
+func TestDropOldest(t *testing.T) {
+	m := map[string]time.Time{"a": labelNow, "b": labelNow.Add(-time.Hour), "c": labelNow.Add(time.Hour)}
+	dropOldest(m, 2)
+	if _, ok := m["b"]; ok || len(m) != 2 {
+		t.Errorf("kept %v", m)
 	}
 }

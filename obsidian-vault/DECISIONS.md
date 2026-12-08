@@ -3367,6 +3367,39 @@ refused at the next `-login`.
 - **The whole vault mounted.** The digest needs one note's worth of
   interests.
 
+### Reversed: gmail-mcp fills the digest label and archives
+
+**2026-12-08.** "Filters the owner writes decide what is cleared" no longer
+holds when `LABELLER=on`. Plain code in gmail-mcp, on a 10-minute timer,
+labels inbox mail that Gmail filed under Promotions and that has a
+`List-Unsubscribe` header, and archives it once a trial week has passed. It
+keeps starred and Important mail, conversations with a message the owner
+sent, drafted or starred, senders the owner has ever emailed, and senders on
+a keep list. Runbook: [gmail-mcp](../gmail-mcp/README.md#the-digest-labeller).
+
+What changed the answer: the owner found a filter per sender too much work
+("That sounds like a lot of work"), so Digest stayed nearly empty, and said
+the inbox is a daily distraction. They chose "Build it" over filters alone.
+
+The rule that a model never moves mail still holds. The labeller reads two
+headers as data and decides by rules; no MCP tool or model reaches it, so a
+planted email can at most get itself labelled, which a filter could do too.
+It uses the sweep's `gmail.modify` scope, so no new scope or client.
+
+What it costs:
+- **gmail-mcp now mounts one vault folder,** read-only, holding only the keep
+  list. It was built with the vault deliberately absent. Preflight refuses
+  the whole vault, an overlap with its data, or any other file in the
+  folder, and the labeller checks the folder again every run.
+- **A rule can be wrong,** and mail the owner wanted ends up archived. The
+  trial week only labels, so the owner can check its choices first, and the
+  keep list and stars override it.
+
+Rejected:
+- **Filters only.** Safe, and still the fallback (`LABELLER` blank), but the
+  owner would not write them.
+- **The model labels.** One planted email could then move real mail.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"

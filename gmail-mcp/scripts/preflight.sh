@@ -190,61 +190,96 @@ canonical() {
 
 labeller="$(env_get LABELLER | tr '[:upper:]' '[:lower:]')"
 KEEP="$(env_get KEEP_HOST_PATH)"
+# A trailing slash would get past the symlink test below.
+while [ "${KEEP}" != "/" ] && [ "${KEEP%/}" != "${KEEP}" ]; do KEEP="${KEEP%/}"; done
+labeller_on=0
 case "${labeller}" in
     ''|off)
         ok "LABELLER is off" ;;
     on)
+        labeller_on=1
         if [ -z "$(env_get SWEEP_LABEL)" ]; then
             bad "LABELLER=on needs SWEEP_LABEL, the label it puts mail in - the server will not start"
         fi
-        keep_clash=""
-        if [ -n "${KEEP}" ] && [ -d "${KEEP}" ]; then
-            for other in "${DATA}" "${TS_STATE}"; do
-                a="$(canonical "${KEEP}")/"
-                b="$(canonical "${other}")/"
-                case "${a}" in "${b}"*) keep_clash="${other}" ;; esac
-                case "${b}" in "${a}"*) keep_clash="${other}" ;; esac
-            done
-        fi
-        if [ -z "${KEEP}" ]; then
-            bad "LABELLER=on needs KEEP_HOST_PATH: a vault folder holding Keep.md (README.md#the-digest-labeller)"
-        elif [ -L "${KEEP}" ] || [ ! -d "${KEEP}" ]; then
-            bad "KEEP_HOST_PATH: ${KEEP} is not a directory"
-        elif [ -d "${KEEP}/.obsidian" ]; then
-            bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
-        elif [ -n "${keep_clash}" ]; then
-            bad "KEEP_HOST_PATH is, is inside or holds ${keep_clash} - give Keep.md a folder of its own"
-        else
-            keep_extra=""
-            for entry in "${KEEP}"/* "${KEEP}"/.[!.]* "${KEEP}"/..?*; do
-                [ -e "${entry}" ] || [ -L "${entry}" ] || continue
-                case "${entry##*/}" in
-                    Keep.md|.DS_Store) ;;
-                    *) keep_extra="${entry##*/}" ;;
-                esac
-            done
-            keep_note="${KEEP}/Keep.md"
-            if [ -n "${keep_extra}" ]; then
-                bad "KEEP_HOST_PATH holds ${keep_extra} as well as Keep.md - gmail-mcp can read the whole folder; give Keep.md a folder of its own"
-            elif ! uid_can_read "${KEEP}" 5; then
-                bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - the labeller will not run"
-            elif [ ! -e "${keep_note}" ] && [ ! -L "${keep_note}" ]; then
-                bad "KEEP_HOST_PATH has no Keep.md - the labeller will not run; make an empty one to keep no sender"
-            elif [ -L "${keep_note}" ] || [ ! -f "${keep_note}" ]; then
-                bad "KEEP_HOST_PATH: Keep.md is not a plain file - the labeller will not run"
-            elif ! uid_can_read "${keep_note}" 4; then
-                bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Keep.md - the labeller will not run"
-            elif [ "$(stat -c %s -- "${keep_note}")" -gt 65536 ]; then
-                bad "KEEP_HOST_PATH: Keep.md is over 64 KiB - the labeller will not run"
-            else
-                keep_items="$(grep -cE '^[[:space:]]*[-*+][[:space:]]+[^[:space:]]*@' -- "${keep_note}" || true)"
-                ok "LABELLER is on; the keep list has ${keep_items} sender(s)"
-            fi
+        trial="$(env_get LABELLER_TRIAL_DAYS)"; trial="${trial:-7}"
+        sweep_days="$(env_get SWEEP_AFTER_DAYS)"; sweep_days="${sweep_days:-30}"
+        if ! [[ "${trial}" =~ ^[0-9]{1,2}$ ]] || [ "$((10#${trial}))" -gt 90 ]; then
+            bad "LABELLER_TRIAL_DAYS must be a whole number of days from 0 to 90 - the server will not start"
+        elif [[ "${sweep_days}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${trial}))" -gt "$((10#${sweep_days}))" ]; then
+            bad "LABELLER_TRIAL_DAYS (${trial}) is longer than SWEEP_AFTER_DAYS (${sweep_days}) - the server will not start, because the sweep would trash the trial's oldest mail as soon as it is archived"
         fi
         ;;
     *)
         bad "LABELLER must be on, off or blank - the server will not start" ;;
 esac
+
+# The folder is mounted whenever KEEP_HOST_PATH is set, labeller on or off,
+# so it is checked whenever it is set.
+keep_folder_ok=0
+if [ -n "${KEEP}" ]; then
+    keep_clash=""
+    if [ -d "${KEEP}" ]; then
+        for other in "${DATA}" "${TS_STATE}"; do
+            a="$(canonical "${KEEP}")/"
+            b="$(canonical "${other}")/"
+            case "${a}" in "${b}"*) keep_clash="${other}" ;; esac
+            case "${b}" in "${a}"*) keep_clash="${other}" ;; esac
+        done
+    fi
+    if [ -L "${KEEP}" ] || [ ! -d "${KEEP}" ]; then
+        bad "KEEP_HOST_PATH: ${KEEP} is not a directory"
+    elif [ -d "${KEEP}/.obsidian" ]; then
+        bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
+    elif [ -n "${keep_clash}" ]; then
+        bad "KEEP_HOST_PATH is, is inside or holds ${keep_clash} - give Keep.md a folder of its own"
+    else
+        keep_extra=""
+        for entry in "${KEEP}"/* "${KEEP}"/.[!.]* "${KEEP}"/..?*; do
+            [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+            case "${entry##*/}" in
+                Keep.md|.DS_Store) ;;
+                *) keep_extra="${entry##*/}" ;;
+            esac
+        done
+        if [ -n "${keep_extra}" ]; then
+            bad "KEEP_HOST_PATH holds ${keep_extra} as well as Keep.md - gmail-mcp can read the whole folder; give Keep.md a folder of its own"
+        elif ! uid_can_read "${KEEP}" 5; then
+            bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - the labeller will not run"
+        else
+            keep_folder_ok=1
+        fi
+    fi
+fi
+
+if [ "${labeller_on}" = "1" ]; then
+    keep_note="${KEEP}/Keep.md"
+    if [ -z "${KEEP}" ]; then
+        bad "LABELLER=on needs KEEP_HOST_PATH: a vault folder holding Keep.md (README.md#the-digest-labeller)"
+    elif [ "${keep_folder_ok}" != "1" ]; then
+        : # already reported above
+    elif [ ! -e "${keep_note}" ] && [ ! -L "${keep_note}" ]; then
+        bad "KEEP_HOST_PATH has no Keep.md - the labeller will not run; make an empty one to keep no sender"
+    elif [ -L "${keep_note}" ] || [ ! -f "${keep_note}" ]; then
+        bad "KEEP_HOST_PATH: Keep.md is not a plain file - the labeller will not run"
+    elif [ "$(stat -c %h -- "${keep_note}")" -gt 1 ]; then
+        bad "KEEP_HOST_PATH: Keep.md has other hard links - the labeller will not run"
+    elif ! uid_can_read "${keep_note}" 4; then
+        bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Keep.md - the labeller will not run"
+    elif [ "$(stat -c %s -- "${keep_note}")" -gt 65536 ]; then
+        bad "KEEP_HOST_PATH: Keep.md is over 64 KiB - the labeller will not run"
+    else
+        # The same rule as loadKeep in labeller.go: a list item ("- ", "* "
+        # or "+ ") holding one address or one @domain.
+        item_re='^[[:space:]]*[-*+] '
+        sender_re="${item_re}"'[[:space:]]*(@[a-z0-9-]+(\.[a-z0-9-]+)+|[a-z0-9._%+=-]+@[a-z0-9-]+(\.[a-z0-9-]+)+)[[:space:]]*$'
+        keep_items="$(grep -ciE -- "${sender_re}" "${keep_note}" || true)"
+        keep_all="$(grep -cE -- "${item_re}" "${keep_note}" || true)"
+        if [ "${keep_all}" -gt "${keep_items}" ]; then
+            note "Keep.md has $((keep_all - keep_items)) list item(s) that are not an address or an @domain, so they keep nothing"
+        fi
+        ok "LABELLER is on; the keep list has ${keep_items} sender(s)"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 

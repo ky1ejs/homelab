@@ -50,7 +50,7 @@ func (p Personal) UnfilteredLine() string {
 		return ""
 	}
 	return "Still reaching your inbox: " + strings.Join(p.Unfiltered, ", ") +
-		". A Gmail filter to your digest label would clear them."
+		". A Gmail filter to your digest label would clear any you don't want."
 }
 
 type message struct {

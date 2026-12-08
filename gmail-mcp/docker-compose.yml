@@ -88,8 +88,16 @@ services:
       - ${DATA_HOST_PATH:?set DATA_HOST_PATH in .env}:/data
       # The one exception: a vault folder holding only Keep.md, the
       # labeller's keep list, read-only. Unset, it is this repo's empty
-      # keep/ folder, and the labeller refuses to run without a list.
-      - ${KEEP_HOST_PATH:-./keep}:/keep:ro
+      # keep/ folder, and the labeller refuses to run without a list. Long
+      # form so a mistyped path is an error, not a root-owned empty folder
+      # that Docker makes inside the vault. Preflight checks the folder
+      # whenever it is set, and the labeller checks it again every run.
+      - type: bind
+        source: ${KEEP_HOST_PATH:-./keep}
+        target: /keep
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       # Out to Google, and the Funnel sidecar's way in.
       default: {}
