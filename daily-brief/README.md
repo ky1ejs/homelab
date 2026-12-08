@@ -285,6 +285,13 @@ or sign-in of its own. It needs:
 - `BRIEF_FROM` set to the mailer's `MAILER_ACCOUNT`;
 - `BRIEF_TO` on the mailer's `MAILER_ALLOW_TO`, unless it is `MAILER_ACCOUNT`.
 
+`./scripts/preflight.sh` fails while either address is still `.env.example`'s
+`you@example.com`, or any address at a domain kept for examples (`example.com`,
+`example.org`, `example.net`, `.test`, `.invalid`, `.localhost`). It reads the
+mailer's `.env` too, if it can, and warns when the mailer would refuse
+either address. The mailer and gmail-mcp preflights fail the same way on
+their own addresses.
+
 Until 2026-12-05 the publisher had its own OAuth client, a sealed token in
 `state/google-token.json` and a `gmail-login` command
 ([DECISIONS.md](../obsidian-vault/DECISIONS.md#one-mailer-for-every-sender)).

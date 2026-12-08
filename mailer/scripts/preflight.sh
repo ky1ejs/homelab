@@ -32,6 +32,19 @@ note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
+# True when $1's domain is kept for examples and tests (RFC 2606, RFC 6761),
+# so no mail to it is ever delivered: .env.example's you@example.com left in.
+# Same test as daily-brief's preflight.sh.
+placeholder_address() {
+    local domain
+    domain="$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')"
+    domain="${domain%.}"
+    case ".${domain}" in
+        *.example | *.example.com | *.example.net | *.example.org | *.test | *.invalid | *.localhost) return 0 ;;
+    esac
+    return 1
+}
+
 # One key out of .env, parsed rather than sourced, as the other stacks' do.
 env_get() {
     local key="$1" line value
@@ -44,6 +57,10 @@ env_get() {
     value="${value%%[[:space:]]#*}"
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
+    # Compose drops one pair of quotes around a value, so this does too.
+    if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+        value="${BASH_REMATCH[1]}"
+    fi
     printf '%s' "${value}"
 }
 
@@ -87,9 +104,22 @@ if [ -n "${key}" ]; then
     fi
 fi
 
-if [ -z "$(env_get MAILER_ALLOW_TO)" ]; then
+account="$(env_get MAILER_ACCOUNT)"
+if [ -n "${account}" ] && placeholder_address "${account}"; then
+    bad "MAILER_ACCOUNT is still the placeholder ${account}: set it to the Gmail account the mailer sends as"
+fi
+
+allow="$(env_get MAILER_ALLOW_TO)"
+if [ -z "${allow}" ]; then
     note "MAILER_ALLOW_TO is blank - the mailer will only send to MAILER_ACCOUNT"
 fi
+# The mailer splits it on commas and spaces, as here.
+IFS=', ' read -r -a entries <<< "${allow}"
+for entry in "${entries[@]}"; do
+    if placeholder_address "${entry}"; then
+        bad "MAILER_ALLOW_TO holds the placeholder ${entry}: no mail to it is ever delivered"
+    fi
+done
 
 # ---------------------------------------------------------------------------
 

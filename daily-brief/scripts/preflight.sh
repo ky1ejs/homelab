@@ -21,6 +21,7 @@ set -euo pipefail
 
 ENV_FILE="${ENV_FILE:-./.env}"
 INTERESTS_FILE="${INTERESTS_FILE:-./interests.md}"
+MAILER_ENV_FILE="${MAILER_ENV_FILE:-../mailer/.env}"
 FIX=0
 [ "${1:-}" = "--fix" ] && FIX=1 || true   # `|| true` is load-bearing under set -e
 
@@ -33,10 +34,24 @@ note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
-# One key out of .env, parsed rather than sourced, as gmail-mcp's does.
+# True when $1's domain is kept for examples and tests (RFC 2606, RFC 6761),
+# so no mail to it is ever delivered: .env.example's you@example.com left in.
+# Same test as mailer's and gmail-mcp's preflight.sh.
+placeholder_address() {
+    local domain
+    domain="$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')"
+    domain="${domain%.}"
+    case ".${domain}" in
+        *.example | *.example.com | *.example.net | *.example.org | *.test | *.invalid | *.localhost) return 0 ;;
+    esac
+    return 1
+}
+
+# One key out of .env (or the file in $2), parsed rather than sourced, as
+# gmail-mcp's does.
 env_get() {
-    local key="$1" line value
-    line="$(grep -E "^[[:space:]]*${key}=" "${ENV_FILE}" 2>/dev/null | tail -n1)" || true
+    local key="$1" file="${2:-${ENV_FILE}}" line value
+    line="$(grep -E "^[[:space:]]*${key}=" "${file}" 2>/dev/null | tail -n1)" || true
     if [ -z "${line}" ]; then
         printf ''
         return 0
@@ -45,6 +60,10 @@ env_get() {
     value="${value%%[[:space:]]#*}"
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
+    # Compose drops one pair of quotes around a value, so this does too.
+    if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+        value="${BASH_REMATCH[1]}"
+    fi
     printf '%s' "${value}"
 }
 
@@ -78,6 +97,50 @@ for key in IMAGE CLAUDE_CODE_OAUTH_TOKEN BRIEF_FROM BRIEF_TO; do
         bad "${key} is blank in .env  (README.md#setting-up)"
     fi
 done
+
+# main.go refuses anything but one bare address, and the mailer refuses a
+# placeholder at RCPT, so either would fail every send from the first tick.
+bare_re='^[^@[:space:]<>,"]+@[^@[:space:]<>,"]+$'
+for key in BRIEF_FROM BRIEF_TO; do
+    value="$(env_get "${key}")"
+    if [ -z "${value}" ]; then
+        continue
+    elif ! [[ "${value}" =~ ${bare_re} ]]; then
+        bad "${key} must be one bare email address, like you@gmail.com  (README.md#sending-it)"
+    elif placeholder_address "${value}"; then
+        bad "${key} is still the placeholder ${value}: set it to your own address  (homelab env set daily-brief ${key} ...)"
+    fi
+done
+
+# The mailer sends only as its MAILER_ACCOUNT, and only to that address and
+# MAILER_ALLOW_TO. Its .env is another stack's, which may change before the
+# mailer is redeployed, so a mismatch here is a warning rather than a stop.
+brief_from="$(env_get BRIEF_FROM | tr '[:upper:]' '[:lower:]')"
+brief_to="$(env_get BRIEF_TO | tr '[:upper:]' '[:lower:]')"
+if [ ! -r "${MAILER_ENV_FILE}" ]; then
+    note "could not read ${MAILER_ENV_FILE} - BRIEF_FROM and BRIEF_TO not checked against the mailer"
+else
+    mailer_account="$(env_get MAILER_ACCOUNT "${MAILER_ENV_FILE}" | tr '[:upper:]' '[:lower:]')"
+    mailer_allow=" $(env_get MAILER_ALLOW_TO "${MAILER_ENV_FILE}" | tr ',' ' ' | tr '[:upper:]' '[:lower:]') "
+    if [ -z "${mailer_account}" ]; then
+        note "MAILER_ACCOUNT is blank in ${MAILER_ENV_FILE} - BRIEF_FROM and BRIEF_TO not checked against the mailer"
+    else
+        if [ -n "${brief_from}" ]; then
+            if [ "${brief_from}" = "${mailer_account}" ]; then
+                ok "BRIEF_FROM is the mailer's MAILER_ACCOUNT"
+            else
+                note "BRIEF_FROM is not the mailer's MAILER_ACCOUNT (${mailer_account}), so the mailer refuses the brief"
+            fi
+        fi
+        if [ -n "${brief_to}" ]; then
+            if [ "${brief_to}" = "${mailer_account}" ] || [[ "${mailer_allow}" == *" ${brief_to} "* ]]; then
+                ok "BRIEF_TO is on the mailer's recipient list"
+            else
+                note "BRIEF_TO is not MAILER_ACCOUNT or on MAILER_ALLOW_TO in ${MAILER_ENV_FILE}, so the mailer refuses it"
+            fi
+        fi
+    fi
+fi
 
 # Left over from before the mailer (until 2026-12-05 the publisher had its
 # own Gmail client). Harmless to the brief, which no longer reads them, but
