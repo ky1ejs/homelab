@@ -214,6 +214,12 @@ func main() {
 		err = cmdValidatePersonal(os.Args[2], os.Args[3], os.Stdout)
 	case "podcast":
 		err = cmdPodcast(ctx)
+	case "podcast-delete":
+		if len(os.Args) != 3 {
+			usage(os.Stderr)
+			os.Exit(2)
+		}
+		err = cmdPodcastDelete(ctx, os.Args[2])
 	case "publish":
 		err = cmdPublish(ctx)
 	case "version":
@@ -229,7 +235,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | validate-personal FILE DATE | podcast | publish | version")
+	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | validate-personal FILE DATE | podcast | podcast-delete DATE | publish | version")
 }
 
 // cmdValidate prints the problems one per line on failure, which is what
@@ -300,4 +306,24 @@ func cmdPodcast(ctx context.Context) error {
 		log:     log.New(os.Stderr, "", 0),
 	}
 	return p.Tick(ctx)
+}
+
+// cmdPodcastDelete takes one day's episode off the show before
+// scripts/redo.sh writes that day again. With no show there is no episode.
+func cmdPodcastDelete(ctx context.Context, date string) error {
+	cfg, err := loadPodConfig(env)
+	if err != nil {
+		return err
+	}
+	if cfg.showID == "" {
+		log.Print("SPOTIFY_SHOW_ID is blank, so there is no episode to delete")
+		return nil
+	}
+	p := &podcaster{
+		cfg:     cfg,
+		spotify: newSpotifyCLI(cfg.spotifyBin, os.Environ()),
+		now:     time.Now,
+		log:     log.New(os.Stderr, "", 0),
+	}
+	return p.DeleteDay(ctx, date)
 }

@@ -272,8 +272,8 @@ write to.
 If your day is late, failed or refused, the email still goes out with a
 one-line note in its place, and the podcast is the news alone. If it arrives
 after the voice job has rendered, the email has it and the podcast does not.
-To write it again, move `personal/published/<date>/` aside and run
-`docker compose exec brief-personal /usr/local/lib/daily-brief/personal.sh`.
+To write the whole day again, your day included, run
+`homelab redo daily-brief` ([When something goes wrong](#when-something-goes-wrong)).
 
 ## Sending it
 
@@ -401,11 +401,16 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   each issue again itself. A voice job that gives up writes
   `audio/<date>/failed.txt`, and that day's email goes without a podcast and
   says why.
-- **To redo a day**, move aside what it left: `issues/published/<date>/` to
-  write it again, `audio/<date>/` to read it aloud again,
-  `podcast/days/<date>.json` to upload it again, and `state/issues/<date>.json`
-  to email it again. The last two upload a second episode and send a second
-  email: delete the first episode on Spotify before redoing the upload.
+- **To redo a day**, run `homelab redo daily-brief` for today, or add the
+  date for yesterday. It deletes the day's episode from the show, moves the
+  day's records into `.redo-<date>/` in each volume, writes your day and the
+  news again, and then the voice, podcast and publisher jobs carry on as usual.
+  It asks before it starts (`-y` skips that). If a writer fails it puts the
+  old day back, apart from the episode, which the podcast job uploads again.
+  It sends a second email, and it cannot redo a day older than
+  `LOOKBACK_DAYS`. Keep the SSH session open while it writes: if the session
+  ends, the day still finishes, but the `.redo-<date>/` folders stay until
+  the next redo removes them. `scripts/redo.sh` says the rest.
 - **`handed to the mailer at ... and it never confirmed it`** in the
   publisher's log, every five minutes, means a send's outcome is unknown.
   The mailer's log says whether Gmail answered. Look in the Sent folder. If it

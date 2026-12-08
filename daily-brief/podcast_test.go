@@ -431,3 +431,105 @@ func TestReadPodDay(t *testing.T) {
 		}
 	}
 }
+
+func TestPodcastDeleteDay(t *testing.T) {
+	r := newPodRig(t)
+	r.publish(today)
+	r.render(today)
+	r.mustTick()
+	uri := r.state(today).EpisodeURI
+
+	if err := r.p.DeleteDay(context.Background(), today); err != nil {
+		t.Fatal(err)
+	}
+	st := r.state(today)
+	if len(r.sp.deleted) != 1 || r.sp.deleted[0] != uri || !st.Deleted || st.EpisodeURI != uri {
+		t.Fatalf("deleted %v, state %+v", r.sp.deleted, st)
+	}
+	// A second run does not ask Spotify again.
+	if err := r.p.DeleteDay(context.Background(), today); err != nil || r.sp.deleteCalls != 1 {
+		t.Fatalf("second run: %v, %d delete calls", err, r.sp.deleteCalls)
+	}
+}
+
+func TestPodcastDeleteDayNothingToDelete(t *testing.T) {
+	r := newPodRig(t)
+	if err := r.p.DeleteDay(context.Background(), today); err != nil {
+		t.Fatal(err)
+	}
+	if r.sp.deleteCalls != 0 || r.sp.listCalls != 0 {
+		t.Fatalf("%+v", r.sp)
+	}
+	if _, err := os.Stat(r.p.statePath(today)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a record was written for a day with no episode: %v", err)
+	}
+	if err := r.p.DeleteDay(context.Background(), "2026-13-01"); err == nil {
+		t.Fatal("a bad date was accepted")
+	}
+}
+
+func TestPodcastDeleteDayFindsUnrecordedUpload(t *testing.T) {
+	r := newPodRig(t)
+	r.publish(today)
+	r.render(today)
+	r.sp.createdThenErr = true // the episode is made, its id never recorded
+	r.mustTick()
+	if st := r.state(today); st.EpisodeURI != "" || st.UploadAttempts != 1 || len(r.sp.show) != 1 {
+		t.Fatalf("setup: %+v %+v", st, r.sp.show)
+	}
+	if err := r.p.DeleteDay(context.Background(), today); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.sp.deleted) != 1 || r.sp.deleted[0] != r.sp.show[0].URI || !r.state(today).Deleted {
+		t.Fatalf("deleted %v", r.sp.deleted)
+	}
+}
+
+func TestPodcastDeleteDayFailures(t *testing.T) {
+	r := newPodRig(t)
+	if err := os.MkdirAll(r.p.daysDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.p.saveState(&podDay{Date: today, EpisodeURI: "spotify:episode:EPISODE0000009"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failed delete stops the redo and records nothing.
+	r.sp.deleteErr = errors.New("save-to-spotify episodes: not logged in")
+	if err := r.p.DeleteDay(context.Background(), today); err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Fatalf("got %v", err)
+	}
+	if r.state(today).Deleted {
+		t.Fatal("marked deleted after a failed delete")
+	}
+
+	// An episode Spotify no longer has counts as deleted.
+	r.sp.deleteErr = errEpisodeGone
+	if err := r.p.DeleteDay(context.Background(), today); err != nil || !r.state(today).Deleted {
+		t.Fatalf("gone: %v", err)
+	}
+
+	// Not beside a running tick.
+	held, err := r.p.tryLock()
+	if err != nil || held == nil {
+		t.Fatalf("lock: %v", err)
+	}
+	defer held.Close()
+	if err := r.p.DeleteDay(context.Background(), "2026-11-27"); err == nil || !strings.Contains(err.Error(), "stop brief-podcast") {
+		t.Fatalf("beside a tick: %v", err)
+	}
+}
+
+func TestPodcastDeleteDayUnreadableIssue(t *testing.T) {
+	r := newPodRig(t)
+	if err := os.MkdirAll(r.p.daysDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// An upload started and left no id, and there is no issue to give the title.
+	if err := r.p.saveState(&podDay{Date: today, UploadAttempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.p.DeleteDay(context.Background(), today); err == nil || r.sp.listCalls != 0 {
+		t.Fatalf("got %v, %d list calls", err, r.sp.listCalls)
+	}
+}

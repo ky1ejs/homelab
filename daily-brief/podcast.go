@@ -165,15 +165,15 @@ func (p *podcaster) Tick(ctx context.Context) error {
 	if err := os.MkdirAll(p.daysDir(), 0o700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(p.cfg.podcastDir, ".podcast.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := p.tryLock()
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if lock == nil {
 		p.log.Print("another podcast tick is still running; skipping this one")
 		return nil
 	}
+	defer lock.Close()
 	// Copies left by a tick that was killed. The lock means no tick is using
 	// them now.
 	for _, pattern := range []string{".upload-*.mp3", ".timeline-*.json"} {
@@ -200,6 +200,79 @@ func (p *podcaster) Tick(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// tryLock takes the podcast job's exclusive lock without waiting. It returns
+// nil and no error when another process holds it.
+func (p *podcaster) tryLock() (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(p.cfg.podcastDir, ".podcast.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, nil
+	}
+	return lock, nil
+}
+
+// DeleteDay takes one day's episode off the show and records that, so
+// scripts/redo.sh can write the day again without leaving the old episode up.
+// An upload whose id never reached disk is looked for by the issue's title,
+// as the next tick would look for it. A day with no episode is left alone.
+//
+// It runs under the same lock as Tick, and refuses to run beside one: a tick
+// that is uploading could otherwise record an episode after this looked.
+func (p *podcaster) DeleteDay(ctx context.Context, date string) error {
+	if !validDate(date) {
+		return errors.New("DATE must be YYYY-MM-DD")
+	}
+	lock, err := p.tryLock()
+	if err != nil {
+		return err
+	}
+	if lock == nil {
+		return errors.New("a podcast tick is running: stop brief-podcast first")
+	}
+	defer lock.Close()
+
+	st, err := p.loadState(date)
+	if err != nil {
+		return err
+	}
+	if st.Deleted {
+		p.log.Printf("%s: the episode was already deleted", date)
+		return nil
+	}
+	uri := st.EpisodeURI
+	if uri == "" && st.UploadAttempts > 0 {
+		is, err := LoadIssue(filepath.Join(p.cfg.issuesDir, "published", date, "script.json"), date)
+		if err != nil {
+			return fmt.Errorf("an upload was started but its episode was not recorded, and the issue that names it cannot be read: %w", err)
+		}
+		if uri, err = p.find(ctx, episodeTitle(is)); err != nil {
+			return fmt.Errorf("could not list the show to look for the episode: %w", err)
+		}
+	}
+	if uri == "" {
+		p.log.Printf("%s: no episode on the show to delete", date)
+		return nil
+	}
+	if !episodeURIRE.MatchString(uri) {
+		return fmt.Errorf("the recorded episode %q is not a Spotify episode id", uri)
+	}
+	dctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	err = p.spotify.Delete(dctx, uri)
+	cancel()
+	if err != nil && !errors.Is(err, errEpisodeGone) {
+		return fmt.Errorf("could not delete %s: %w", uri, err)
+	}
+	st.EpisodeURI, st.Deleted, st.DeleteError = uri, true, ""
+	if err := p.saveState(st); err != nil {
+		return fmt.Errorf("deleted %s but could not record it: %w", uri, err)
+	}
+	p.log.Printf("%s: deleted %s", date, uri)
+	return nil
 }
 
 // pruneRecords deletes days/<date>.json for days older than
