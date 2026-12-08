@@ -18,6 +18,9 @@ into /audio/.<date>.tmp/ and renames that to /audio/<date>/, so the publisher
 never sees half an episode. A day that fails MAX_ATTEMPTS times gets
 /audio/<date>/failed.txt instead, and the email says there is no podcast.
 
+Each episode.mp3 goes after AUDIO_RETENTION_DAYS. The rest of a day goes
+after RECORD_RETENTION_DAYS, once its issue is gone: see prune_records().
+
 Run it with `python -I`: isolated mode, so nothing in the working directory or
 the environment can put a module ahead of the real ones.
 """
@@ -40,6 +43,11 @@ VOICE = os.environ.get("BRIEF_VOICE", "af_heart")
 SPEED = float(os.environ.get("BRIEF_VOICE_SPEED", "1.0"))
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "2"))
 RETENTION_DAYS = int(os.environ.get("AUDIO_RETENTION_DAYS", "30"))
+# Checked in tick(), not here, so a bad value stops only the cleanup.
+RECORD_RETENTION_RAW = os.environ.get("RECORD_RETENTION_DAYS", "") or "365"
+# records.go's minRecordRetentionDays and maxRecordRetentionDays.
+MIN_RECORD_RETENTION_DAYS = 30
+MAX_RECORD_RETENTION_DAYS = 3650
 
 MAX_ATTEMPTS = 3
 
@@ -286,7 +294,8 @@ def voice_day(date, make_synth):
 
 def retention(today):
     """Delete old episodes' MP3s. Only directories named as dates are
-    touched, and only their episode.mp3: the small files stay as a record."""
+    touched, and only their episode.mp3: the small files stay until
+    prune_records() takes them."""
     if RETENTION_DAYS <= 0:
         return
     cutoff = (today - datetime.timedelta(days=RETENTION_DAYS)).isoformat()
@@ -296,6 +305,73 @@ def retention(today):
             if os.path.isfile(mp3) and not os.path.islink(mp3):
                 os.remove(mp3)
                 log(f"{name}: deleted the MP3 (older than {RETENTION_DAYS} days)")
+
+
+def record_retention_days():
+    """RECORD_RETENTION_DAYS as a number, or None when it is not 0 or a whole
+    number from MIN_RECORD_RETENTION_DAYS to MAX_RECORD_RETENTION_DAYS."""
+    raw = RECORD_RETENTION_RAW.strip()
+    if not re.fullmatch(r"[0-9]{1,4}", raw):
+        return None
+    n = int(raw)
+    if n != 0 and not MIN_RECORD_RETENTION_DAYS <= n <= MAX_RECORD_RETENTION_DAYS:
+        return None
+    return n
+
+
+def _day_of(name):
+    """The date an entry of AUDIO_DIR belongs to, or None: <date>/ (the day),
+    .<date>.tmp/ and .<date>.mp3.tmp (a render that was killed)."""
+    for prefix, suffix in (("", ""), (".", ".tmp"), (".", ".mp3.tmp")):
+        if name.startswith(prefix) and name.endswith(suffix):
+            date = name[len(prefix):len(name) - len(suffix)]
+            if valid_date(date):
+                return date
+    return None
+
+
+def _remove(path):
+    """Delete a file, a link (not what it points at) or a directory tree."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def prune_records(today, days):
+    """Delete what this job keeps for days older than `days` whose issue is
+    gone: AUDIO_DIR/<date>/ and its attempt count, and what a killed render
+    left. records.go has the rule and why it can never make a job redo a day:
+    every job acts on a day only while its issue exists, and only the writer
+    deletes issues. A day whose episode.mp3 is still there is left to
+    AUDIO_RETENTION_DAYS, which may keep MP3s longer or for ever."""
+    if days == 0:
+        return
+    cutoff = (today - datetime.timedelta(days=days)).isoformat()
+
+    def prunable(date):
+        return date is not None and date < cutoff and \
+            not os.path.lexists(os.path.join(ISSUES_DIR, "published", date))
+
+    gone = 0
+    for name in sorted(os.listdir(AUDIO_DIR)):
+        date = _day_of(name)
+        if not prunable(date):
+            continue
+        path = os.path.join(AUDIO_DIR, name)
+        if name == date and not os.path.islink(path) and os.path.lexists(os.path.join(path, "episode.mp3")):
+            continue
+        _remove(path)
+        gone += 1
+    attempts = os.path.join(AUDIO_DIR, ".attempts")
+    if os.path.isdir(attempts) and not os.path.islink(attempts):
+        for name in sorted(os.listdir(attempts)):
+            date = name[:-len(".tmp")] if name.endswith(".tmp") else name
+            if valid_date(date) and prunable(date):
+                _remove(os.path.join(attempts, name))
+                gone += 1
+    if gone:
+        log(f"deleted {gone} record(s) older than {days} days")
 
 
 def clear_espeak_copies():
@@ -329,6 +405,17 @@ def tick(today, make_synth=kokoro_synth):
                 log(f"{date}: render failed: {type(e).__name__}: {e}")
                 failed += 1
         retention(today)
+        days = record_retention_days()
+        if days is None:
+            log(f"RECORD_RETENTION_DAYS must be 0, or a whole number from {MIN_RECORD_RETENTION_DAYS} "
+                f"to {MAX_RECORD_RETENTION_DAYS}, not {RECORD_RETENTION_RAW!r}; deleting no old records")
+            failed += 1
+        else:
+            try:
+                prune_records(today, days)
+            except OSError as e:
+                log(f"deleting old records: {e}")
+                failed += 1
         return 1 if failed else 0
 
 

@@ -219,5 +219,98 @@ class TestTick(Base):
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "tmplive", "libespeak-ng.so")))
 
 
+class TestPruneRecords(Base):
+    TODAY = datetime.date(2026, 11, 28)  # cutoff with 30 days: 2026-10-29
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, voice, "RECORD_RETENTION_RAW", voice.RECORD_RETENTION_RAW)
+        voice.RECORD_RETENTION_RAW = "30"
+        os.makedirs(voice.AUDIO_DIR)
+
+    def put(self, *parts, data=b"x"):
+        path = self.audio(*parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_prunes_only_old_days_whose_issue_is_gone(self):
+        # MP3s kept for ever: a day that still has one is left alone.
+        self.addCleanup(setattr, voice, "RETENTION_DAYS", voice.RETENTION_DAYS)
+        voice.RETENTION_DAYS = 0
+        old = self.put("2026-09-01", "timings.json")
+        failed = self.put("2026-09-02", "failed.txt")
+        with_mp3 = self.put("2026-09-03", "episode.mp3")
+        killed_dir = self.put(".2026-09-04.tmp", "timings.json")
+        killed_mp3 = self.put(".2026-09-04.mp3.tmp")
+        attempts = self.put(".attempts", "2026-09-04")
+        attempts_tmp = self.put(".attempts", "2026-09-04.tmp")
+        issue_there = self.put("2026-09-05", "timings.json")
+        self.publish(issue(date="2026-09-05"), date="2026-09-05")
+        recent = self.put("2026-11-20", "timings.json")
+        not_a_day = self.put("notes", "x")
+        self.assertEqual(voice.tick(self.TODAY, fake_synth), 0)
+        for path in (old, failed, killed_dir, killed_mp3, attempts, attempts_tmp):
+            self.assertFalse(os.path.lexists(path), path)
+        self.assertFalse(os.path.lexists(self.audio("2026-09-01")))
+        for path in (with_mp3, issue_there, recent, not_a_day, self.audio(".voice.lock")):
+            self.assertTrue(os.path.exists(path), path)
+
+    def test_a_link_is_removed_not_followed(self):
+        outside = os.path.join(self.root, "outside")
+        os.makedirs(outside)
+        keep = os.path.join(outside, "keep.txt")
+        open(keep, "w").close()
+        os.symlink(outside, self.audio("2026-09-01"))
+        os.makedirs(self.audio(".attempts"))
+        os.symlink(keep, self.audio(".attempts", "2026-09-01"))
+        voice.tick(self.TODAY, fake_synth)
+        self.assertFalse(os.path.lexists(self.audio("2026-09-01")))
+        self.assertFalse(os.path.lexists(self.audio(".attempts", "2026-09-01")))
+        self.assertTrue(os.path.exists(keep))
+
+    def test_zero_keeps_everything(self):
+        voice.RECORD_RETENTION_RAW = "0"
+        old = self.put("2026-01-01", "timings.json")
+        self.assertEqual(voice.tick(self.TODAY, fake_synth), 0)
+        self.assertTrue(os.path.exists(old))
+
+    def test_a_bad_value_deletes_nothing_and_fails_the_tick(self):
+        old = self.put("2026-01-01", "timings.json")
+        for raw in ("7", "29", "3651", "-30", "a year"):
+            voice.RECORD_RETENTION_RAW = raw
+            self.assertEqual(voice.tick(self.TODAY, fake_synth), 1, raw)
+            self.assertTrue(os.path.exists(old), raw)
+
+    def test_never_renders_a_day_twice(self):
+        """The day is rendered, then time runs on past both retentions with a
+        tick a day, the writer deleting the issue at the cutoff or a week
+        late. It is never rendered again, and its audio is there whenever its
+        issue is."""
+        voice.LOOKBACK_DAYS, real = 7, voice.LOOKBACK_DAYS
+        self.addCleanup(setattr, voice, "LOOKBACK_DAYS", real)
+        script = os.path.join(voice.ISSUES_DIR, "published", DATE)
+        for lag in (0, 7):
+            shutil.rmtree(voice.AUDIO_DIR)
+            os.makedirs(voice.AUDIO_DIR)
+            self.publish(issue())
+            renders = []
+
+            def counting():
+                renders.append(1)
+                return fake_synth()
+
+            for k in range(0, 120):
+                today = self.TODAY + datetime.timedelta(days=k)
+                writer_cutoff = (today - datetime.timedelta(days=30 + lag)).isoformat()
+                if os.path.exists(script) and DATE < writer_cutoff:
+                    shutil.rmtree(script)
+                self.assertEqual(voice.tick(today, counting), 0)
+                if os.path.exists(script):
+                    self.assertTrue(os.path.isdir(self.audio(DATE)), (lag, k))
+            self.assertEqual(len(renders), 1, lag)
+            self.assertFalse(os.path.lexists(self.audio(DATE)), lag)
+
 if __name__ == "__main__":
     unittest.main()

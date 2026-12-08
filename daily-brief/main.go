@@ -45,6 +45,10 @@ type config struct {
 	podcastWait  time.Duration
 	lookbackDays int
 	hcPingURL    string
+
+	// RECORD_RETENTION_DAYS: state/issues/<date>.json goes once it is this
+	// old and its issue is gone (records.go). 0 keeps them all.
+	recordRetentionDays int
 }
 
 func env(k, def string) string {
@@ -92,7 +96,8 @@ func loadConfig(getenv func(string, string) string) (*config, error) {
 	if c.podcastWait, err = time.ParseDuration(getenv("PODCAST_WAIT", "4h")); err != nil || c.podcastWait < 0 || c.podcastWait > 24*time.Hour {
 		errs = append(errs, errors.New("PODCAST_WAIT must be a duration from 0 to 24h, like 4h"))
 	}
-	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, 7)
+	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, maxLookbackDays)
+	c.recordRetentionDays = recordRetentionVar(getenv, &errs)
 
 	if c.hcPingURL = strings.TrimSpace(getenv("HC_PING_URL", "")); c.hcPingURL != "" {
 		if u, err := url.Parse(c.hcPingURL); err != nil || u.Scheme != "https" || u.Host == "" {
@@ -125,7 +130,8 @@ func loadPodConfig(getenv func(string, string) string) (*podConfig, error) {
 	// Spotify's Free tier keeps 30 episodes per show; 21 leaves room for the
 	// days the job is down and catches up.
 	c.retentionDays = intVar(getenv, &errs, "RETENTION_DAYS", "21", 0, 365)
-	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, 7)
+	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, maxLookbackDays)
+	c.recordRetentionDays = recordRetentionVar(getenv, &errs)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}

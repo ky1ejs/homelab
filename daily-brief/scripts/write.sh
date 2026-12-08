@@ -36,6 +36,8 @@ TIMEOUT="${BRIEF_TIMEOUT:-45m}"
 MAX_RUNS=3
 MAX_INTERESTS_BYTES=16384
 DRAFT_RETENTION_DAYS=14
+# Days a published issue is kept: see prune_old_issues. compose passes it.
+RECORD_RETENTION_DAYS="${RECORD_RETENTION_DAYS:-365}"
 
 log() { printf '[write] %s\n' "$*" >&2; }
 
@@ -83,6 +85,7 @@ for arg in "$@"; do
             ;;
     esac
 done
+date_given="${day}"
 day="${day:-$(date +%F)}"
 if ! [[ "${day}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
     || [ "$(date -d "${day}" +%F 2>/dev/null || true)" != "${day}" ]; then
@@ -112,9 +115,88 @@ final="${ISSUES_DIR}/published/${day}"
 staging="${ISSUES_DIR}/published/.${day}.tmp"
 draft="${ISSUES_DIR}/drafts/${day}.json"
 
+# --- Old issues -----------------------------------------------------------------
+#
+# Deletes published/<date>/, and the staging copy a killed run left as
+# published/.<date>.tmp/, for days older than RECORD_RETENTION_DAYS before
+# today. This container is the only one that can write the issues volume, so
+# the only one that can do it.
+#
+# Deleting an issue is what lets the other jobs delete their own records of
+# that day: each acts on a day only while its issue exists, and deletes its
+# record only once the issue is gone (records.go has the full argument). So
+# deleting an issue never makes a job redo a day. The floor of 30 days keeps
+# it well clear of today, the two earlier issues the prompt names and every
+# job's LOOKBACK_DAYS (at most 7). Today is the real date, not DATE, so a
+# manual run for an old day deletes nothing a scheduled run would keep.
+#
+# A bad value, or a delete that fails, deletes nothing and says so, rather
+# than stopping the day's brief over cleanup. preflight.sh checks the value
+# before a deploy.
+prune_old_issues() {
+    local keep="${RECORD_RETENTION_DAYS}" cutoff path name date gone=0
+    if ! [[ "${keep}" =~ ^[0-9]{1,4}$ ]]; then
+        keep=-1
+    else
+        keep=$((10#${keep}))
+    fi
+    if [ "${keep}" -ne 0 ] && { [ "${keep}" -lt 30 ] || [ "${keep}" -gt 3650 ]; }; then
+        log "RECORD_RETENTION_DAYS must be 0, or a whole number from 30 to 3650, not '${RECORD_RETENTION_DAYS}'; deleting no old issues"
+        return 0
+    fi
+    [ "${keep}" -eq 0 ] && return 0
+    cutoff="$(date -d "$(date +%F) -${keep} day" +%F)"
+    while IFS= read -r -d '' path; do
+        name="${path##*/}"
+        date="${name#.}"
+        date="${date%.tmp}"
+        if [ "${name}" != "${date}" ] && [ "${name}" != ".${date}.tmp" ]; then
+            continue
+        fi
+        if ! [[ "${date}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! [[ "${date}" < "${cutoff}" ]]; then
+            continue
+        fi
+        # A delete that fails is logged and left for tomorrow's run: under
+        # set -e it would otherwise stop today's brief, and every day's after.
+        if ! rm -rf -- "${path}"; then
+            log "could not delete ${path}; leaving it for the next run"
+            continue
+        fi
+        gone=$((gone + 1))
+    done < <(find "${ISSUES_DIR}/published" -mindepth 1 -maxdepth 1 -print0)
+    if [ "${gone}" -gt 0 ]; then
+        log "deleted ${gone} issue(s) older than ${keep} days"
+    fi
+}
+prune_old_issues
+
 if [ -e "${final}" ]; then
     log "${day}: already published"
     exit 0
+fi
+
+# --- A clock that has gone back -------------------------------------------------
+#
+# A scheduled run writes today. If the NAS clock goes back past the cutoff to
+# a day the stack has done, that day's issue and records may already be
+# deleted, and writing it again would have the other jobs email, render and
+# upload it a second time. While the clock is right, no issue is dated after
+# today, so one that is means the clock went back: refuse, and say so. Days
+# kept within the cutoff still have their issue and stop at "already
+# published" above. A run given DATE is a person's choice, so it is let
+# through.
+if [ -z "${date_given:-}" ]; then
+    newest=""
+    for path in "${ISSUES_DIR}"/published/*; do
+        name="${path##*/}"
+        if [[ "${name}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "${name}" > "${newest}" ]]; then
+            newest="${name}"
+        fi
+    done
+    if [[ "${newest}" > "${day}" ]]; then
+        log "FAILED: published/ already has ${newest}, after today (${day}): has the clock gone back? Writing nothing. To write ${day} anyway, run write.sh ${day}"
+        exit 1
+    fi
 fi
 
 home=""
