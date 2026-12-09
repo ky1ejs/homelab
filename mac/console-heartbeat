@@ -1,0 +1,142 @@
+#!/bin/bash
+# mac/console-heartbeat - pings Healthchecks.io's "Mac Studio console" check
+# with whether worker is logged in. A launchd daemon (mac/hosts/mac-studio.nix)
+# runs it as root every 5 minutes, whoever is logged in, or nobody.
+#
+# Why root, and why its own check: every other heartbeat (mac/claude/heartbeat,
+# mac/ci/heartbeat) runs in worker's login session, so when that session ends
+# they end with it, and Healthchecks.io sees only silence, which reads the
+# same as the mac studio being off. On 2026-12-08 at 15:09 UTC the launchd
+# watchdog killed a hung WindowServer, which logged worker out; nothing of
+# worker's ran for about 16 hours, and no alert said why. This runs outside
+# any session, so it can. It pings a check of its own rather than the host
+# check because a success from here would hide that check's silence when
+# worker's heartbeat stops for any other reason, and because root must not
+# read a URL from a file worker can write.
+#
+# Each run:
+# - worker's login session exists (`launchctl print gui/<uid>`, the same test
+#   mac/claude's activation and `hl status` use): it pings success. When the
+#   console user is someone else, the body says so: worker's session then
+#   runs in the background;
+# - it does not: it pings /fail with the console user, when worker was last
+#   seen logged in, and whether the mac studio has restarted since.
+#   Healthchecks.io marks the check down at once and emails once; later
+#   /fail pings send no more email, and the first success after worker logs
+#   in again emails that it is back.
+# Silence, not /fail, means this did not run: the mac studio is off, waiting
+# at the FileVault unlock (launchd starts daemons only after it), or offline.
+#
+# A restart does not log worker back in: FileVault turns auto-login off, so
+# worker logs in with Screen Sharing (docs/mac-studio.md, "Logging worker
+# in"). Right after a restart this pings /fail, which is the reminder.
+#
+# The ping URL is ping-url in the state folder, /var/db/console-heartbeat,
+# outside this repo. Root hands it to curl, so it is used only when it is a
+# regular file owned by root that nobody else can write, and only when it is
+# an https URL; otherwise this only logs, and each log line says why. The
+# state folder also keeps last-seen, the epoch worker was last seen logged in.
+#
+# Usage: console-heartbeat <user>. CONSOLE_HEARTBEAT_DIR moves the state
+# folder, for mac/test-console-heartbeat.
+#
+# Each run logs one line, "<UTC time> ok: ..." or "<UTC time> fail: ...",
+# with "; ping failed: <curl's error>" when the ping fails, which `hl status`
+# reads (mac/cli/homelab, status_heartbeats). The log is trimmed to its
+# newest 2,000 lines once it passes 1 MB.
+#
+# bash 3.2: this runs under macOS's /bin/bash.
+set -euo pipefail
+
+worker="${1:?usage: console-heartbeat <user>}"
+state_dir="${CONSOLE_HEARTBEAT_DIR:-/var/db/console-heartbeat}"
+ping_file="$state_dir/ping-url"
+seen_file="$state_dir/last-seen"
+log_file="/var/log/console-heartbeat.log"
+max_log_bytes=$((1024 * 1024))
+
+umask 077
+mkdir -p "$state_dir"
+
+now="$(date +%s)"
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+when() { date -r "$1" '+%Y-%m-%d %H:%M %Z'; }
+
+console="$(stat -f %Su /dev/console 2>/dev/null || true)"
+case "$console" in
+  root) console_desc="the login window, with nobody logged in" ;;
+  "") console_desc="unknown: /dev/console could not be read" ;;
+  *) console_desc="$console" ;;
+esac
+
+# kern.boottime: { sec = 1763300000, usec = 0 } ...
+boot="$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*sec = \([0-9]*\),.*/\1/p')"
+
+last=""
+if [ -f "$seen_file" ]; then last="$(cat "$seen_file")"; fi
+case "$last" in '' | *[!0-9]*) last="" ;; esac
+
+uid="$(id -u "$worker" 2>/dev/null || true)"
+if [ -z "$uid" ]; then
+  result=fail
+  body="there is no $worker user on this Mac"
+elif launchctl print "gui/$uid" >/dev/null 2>&1; then
+  echo "$now" >"$seen_file"
+  result=ok
+  body="$worker is logged in"
+  if [ "$console" != "$worker" ]; then
+    body="$body; the console is at $console_desc, so $worker's session runs in the background"
+  fi
+else
+  result=fail
+  body="$worker is not logged in, so nothing of $worker's runs: no Remote Control, no CI runner and no host checks. The console is at $console_desc."
+  if [ -z "$last" ]; then
+    body="$body This check has not seen $worker logged in before."
+  elif [ -n "$boot" ] && [ "$boot" -gt "$last" ]; then
+    body="$body $worker was last seen logged in at $(when "$last"). The mac studio restarted at $(when "$boot"), and with FileVault on a restart does not log $worker back in."
+  else
+    body="$body $worker was last seen logged in at $(when "$last"), and the mac studio has not restarted since, so the session ended without one: a logout, or WindowServer crashing as it did on 2026-12-08."
+  fi
+  body="$body Log $worker in with Screen Sharing (docs/mac-studio.md, Logging worker in)."
+fi
+
+# The ping URL, only from a file that root alone can change.
+url=""
+unsent=""
+if [ ! -e "$ping_file" ]; then
+  unsent=" (not pinged: no $ping_file)"
+elif [ -L "$ping_file" ] || [ ! -f "$ping_file" ]; then
+  unsent=" (not pinged: $ping_file is not a regular file)"
+else
+  # stat -f '%u %Lp': the owner's uid and the permission bits in octal.
+  perms="$(stat -f '%u %Lp' "$ping_file")"
+  owner="${perms%% *}"
+  mode="${perms#* }"
+  if [ "$owner" != 0 ] || [ $((8#$mode & 8#022)) -ne 0 ]; then
+    unsent=" (not pinged: $ping_file must be root's and writable by root alone)"
+  else
+    url="$(tr -d '[:space:]' <"$ping_file")"
+    case "$url" in
+      https://*) ;;
+      *) url=""; unsent=" (not pinged: $ping_file holds no https URL)" ;;
+    esac
+  fi
+fi
+
+if [ -n "$url" ]; then
+  target="$url"
+  if [ "$result" = fail ]; then target="$url/fail"; fi
+  if ! err="$(curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$body" "$target" 2>&1)"; then
+    unsent="; ping failed: $(printf '%s' "$err" | tr '\n' ' ')"
+  fi
+fi
+
+echo "$stamp $result: $body$unsent"
+
+# launchd opens the log for appending, so rewriting it in place is safe.
+if [ -f "$log_file" ] && [ "$(stat -f %z "$log_file")" -gt "$max_log_bytes" ]; then
+  tail -n 2000 "$log_file" >"$state_dir/log.tail"
+  cat "$state_dir/log.tail" >"$log_file"
+  rm -f "$state_dir/log.tail"
+fi
+exit 0

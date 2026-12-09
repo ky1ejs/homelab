@@ -168,15 +168,17 @@ keeps them off the LAN. It runs as `nobody`.
 | Memory pressure, swap over 8 GB, disk under 150 GB free, the mac-usage sampler | `mac/claude/heartbeat` | Healthchecks.io, its host check |
 | Remote Control servers | `mac/claude/heartbeat` | Healthchecks.io, its Remote Control check |
 | CI runners | `mac/ci/heartbeat` | Healthchecks.io |
+| worker not logged in, as after a restart or a WindowServer crash | `mac/console-heartbeat`, as root | Healthchecks.io, its console check |
 | GPU, thermal pressure, compressed memory, what ran when | `mac-usage report` | nothing: you run it |
 
 Beszel cannot read macOS's memory pressure or launchd's jobs, and the
 heartbeats already alert on them, so they stay there. Its memory chart is
 used memory only, and averages each point unless it is set to *Max*, so a
 spike that pushed pressure to warning can read as a flat line there: set it
-to *Max*, and read pressure and compressed memory in `mac-usage report`. The heartbeats run only
-while worker is logged in; the hub's Status alert is what fires when the mac
-studio is waiting at the unlock.
+to *Max*, and read pressure and compressed memory in `mac-usage report`. Worker's heartbeats run only
+while worker is logged in, so the console check, a root daemon, is what says
+worker is not; the hub's Status alert is what fires when the mac studio is
+waiting at the unlock.
 
 Its lines differ from the NAS's where the same number means something else:
 

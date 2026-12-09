@@ -102,6 +102,15 @@ header comments carry the rationale, not just the mechanics:
   are Homebrew casks, never `environment.systemPackages` entries: nix-darwin
   puts those in `/Applications/Nix Apps`, and its check of that folder then
   stops every apply over SSH
+- `mac/console-heartbeat` — the one heartbeat that runs as root, outside
+  worker's session, so it still reports when worker is logged out. It pings
+  a Healthchecks.io check of its own: pinging the host check from root would
+  hide that check's silence. Root hands its ping URL to curl, so the URL
+  lives in a root-only file and the script refuses one anyone else can
+  write; keep both. `hl status` parses its log line (`status_heartbeats()`),
+  so a format change is a change there and to `mac/cli/test-homelab`. CI
+  runs `mac/test-console-heartbeat`, under bash 3.2 too, and the script goes
+  in `check-mac.yml`'s two lists
 - `mac/apply` — like `bin/homelab`, its usage block is printed with
   `sed -n '3,9p'`, so a new argument means moving that range too. The
   activation script runs with an empty environment, so apply passes it
