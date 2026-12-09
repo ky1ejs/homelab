@@ -228,10 +228,14 @@ if [ -n "${KEEP}" ]; then
             case "${b}" in "${a}"*) keep_clash="${other}" ;; esac
         done
     fi
-    if [ -L "${KEEP}" ] || [ ! -d "${KEEP}" ]; then
+    if [ -L "${KEEP}" ]; then
+        bad "KEEP_HOST_PATH: ${KEEP} is a symlink - point it at the real folder"
+    elif [ ! -e "${KEEP}" ]; then
         # Not repairable here: the folder belongs to the vault, and Sync
         # makes it when Keep.md is made in Obsidian.
-        bad "KEEP_HOST_PATH: ${KEEP} is not a directory - make Keep.md in that vault folder in Obsidian, and let Sync bring it to the NAS, or fix the path"
+        bad "KEEP_HOST_PATH: ${KEEP} does not exist - make Keep.md in that vault folder in Obsidian, and let Sync bring it to the NAS, or fix the path"
+    elif [ ! -d "${KEEP}" ]; then
+        bad "KEEP_HOST_PATH: ${KEEP} is not a directory - point it at the vault folder that holds Keep.md"
     elif [ -d "${KEEP}/.obsidian" ]; then
         bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
     elif [ -n "${keep_clash}" ]; then
@@ -301,7 +305,7 @@ if [ "${fail}" -gt 0 ]; then
         if [ "${fixable}" -eq "${fail}" ]; then
             printf 'All of these are repairable: re-run with --fix\n'
         elif [ "${fixable}" -gt 0 ]; then
-            printf 'The ones marked (--fix) are repairable: re-run with --fix\n'
+            printf 'The ones marked --fix are repairable: re-run with --fix\n'
         fi
     fi
     exit 1

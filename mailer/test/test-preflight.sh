@@ -80,7 +80,7 @@ has "${out}" "FAIL  MAILER_ACCOUNT is still the placeholder" "placeholder only"
 hasnt "${out}" "repairable" "nothing --fix repairs"
 chmod 755 "${work}/s-state"
 out="$(run "${sum}")"
-has "${out}" "The ones marked (--fix) are repairable" "a wrong mode as well"
+has "${out}" "The ones marked --fix are repairable" "a wrong mode as well"
 ok "the summary offers --fix only for what it repairs"
 
 printf '\n%d passed\n' "${pass}"

@@ -118,7 +118,7 @@ summary() {
 }
 out="$(summary)"
 has "${out}" "does not exist  (--fix creates it)" "missing data folders"
-has "${out}" "The ones marked (--fix) are repairable" "a placeholder and missing folders"
+has "${out}" "The ones marked --fix are repairable" "a placeholder and missing folders"
 mkdir -m 700 "${s}/podcast/days" "${s}/podcast/home"
 out="$(summary)"
 has "${out}" "FAIL  BRIEF_TO is still the placeholder" "placeholder only"

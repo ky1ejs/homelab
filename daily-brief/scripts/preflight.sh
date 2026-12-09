@@ -434,7 +434,7 @@ if [ "${fail}" -gt 0 ]; then
         if [ "${fixable}" -eq "${fail}" ]; then
             printf 'All of these are repairable: re-run with --fix\n'
         elif [ "${fixable}" -gt 0 ]; then
-            printf 'The ones marked (--fix) are repairable: re-run with --fix\n'
+            printf 'The ones marked --fix are repairable: re-run with --fix\n'
         fi
     fi
     exit 1

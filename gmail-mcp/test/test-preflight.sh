@@ -71,10 +71,10 @@ mkdir "${work}/vault" "${work}/vault/.obsidian"
 out="$(run "${base}"$'\n'"KEEP_HOST_PATH=${work}/vault")"
 has "${out}" "FAIL  KEEP_HOST_PATH is the whole vault" "whole vault, labeller off"
 out="$(run "${base}"$'\n'"KEEP_HOST_PATH=${work}/nowhere")"
-has "${out}" "FAIL  KEEP_HOST_PATH: ${work}/nowhere is not a directory" "missing folder"
+has "${out}" "FAIL  KEEP_HOST_PATH: ${work}/nowhere does not exist" "missing folder"
 ln -s "${work}/vault" "${work}/vaultlink"
 out="$(run "${base}"$'\n'"KEEP_HOST_PATH=${work}/vaultlink/")"
-has "${out}" "FAIL  KEEP_HOST_PATH: ${work}/vaultlink is not a directory" "linked folder with a slash"
+has "${out}" "FAIL  KEEP_HOST_PATH: ${work}/vaultlink is a symlink" "linked folder with a slash"
 ok "with the labeller off, a set KEEP_HOST_PATH is still checked: the vault, a missing folder, a link"
 
 on="${base}
@@ -166,16 +166,29 @@ chmod 755 "${work}/s-data"
 out="$(run "${sum}")"
 has "${out}" "All of these are repairable" "a wrong mode only"
 out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/nowhere")"
-has "${out}" "The ones marked (--fix) are repairable" "a wrong mode and a missing folder"
+has "${out}" "The ones marked --fix are repairable" "a wrong mode and a missing folder"
 hasnt "${out}" "All of these are repairable" "a wrong mode and a missing folder"
 ok "the summary offers --fix only for what it repairs, and not for a missing keep folder or note"
 
-if [ "$(id -u)" = 0 ]; then
-    : > "${work}/s-keep/Keep.md"
-    out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/s-keep")"
-    has "${out}" "${work}/s-keep is owned by root, so Obsidian Sync cannot update it" "root-owned folder"
-    has "${out}" "${work}/s-keep/Keep.md is owned by root" "root-owned note"
-    ok "a keep folder or note made from a root shell warns"
-fi
+# Ownership as any user: a stat on PATH that says root owns everything.
+mkdir "${work}/rootstat"
+cat > "${work}/rootstat/stat" <<'SH'
+#!/bin/sh
+case "$2" in %u) echo 0 ;; *) exec /usr/bin/stat "$@" ;; esac
+SH
+chmod 755 "${work}/rootstat/stat"
+: > "${work}/s-keep/Keep.md"
+out="$(PATH="${work}/rootstat:${PATH}" run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/s-keep")"
+has "${out}" "${work}/s-keep is owned by root, so Obsidian Sync cannot update it" "root-owned folder"
+has "${out}" "${work}/s-keep/Keep.md is owned by root" "root-owned note"
+out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/s-keep")"
+[ "$(id -u)" = 0 ] || hasnt "${out}" "is owned by root" "a keep folder you own"
+ln -s "${work}/s-keep" "${work}/keep-link"
+out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/keep-link")"
+has "${out}" "is a symlink - point it at the real folder" "symlinked keep folder"
+: > "${work}/keep-file"
+out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/keep-file")"
+has "${out}" "${work}/keep-file is not a directory" "keep path is a file"
+ok "a root-owned keep folder or note warns, and a symlink or file in its place says so"
 
 printf '\n%d passed\n' "${pass}"
