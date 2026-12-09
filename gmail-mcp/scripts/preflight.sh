@@ -35,6 +35,19 @@ note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
+# True when $1's domain is kept for examples and tests (RFC 2606, RFC 6761),
+# so no mail to it is ever delivered: .env.example's you@example.com left in.
+# Same test as daily-brief's preflight.sh.
+placeholder_address() {
+    local domain
+    domain="$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')"
+    domain="${domain%.}"
+    case ".${domain}" in
+        *.example | *.example.com | *.example.net | *.example.org | *.test | *.invalid | *.localhost) return 0 ;;
+    esac
+    return 1
+}
+
 # One key out of .env, parsed rather than sourced, as obsidian-vault's does.
 env_get() {
     local key="$1" line value
@@ -47,6 +60,10 @@ env_get() {
     value="${value%%[[:space:]]#*}"
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
+    # Compose drops one pair of quotes around a value, so this does too.
+    if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+        value="${BASH_REMATCH[1]}"
+    fi
     printf '%s' "${value}"
 }
 
@@ -69,6 +86,19 @@ elif [ "${FIX}" = "1" ]; then
     did ".env 0${env_mode} -> 0600"
 else
     bad ".env is 0${env_mode}, want 0600  (--fix)"
+fi
+
+# -login refuses any other account, so a placeholder fails the sign-in.
+# main.go trims it, so blanks around it are fine.
+account="$(env_get GMAIL_ACCOUNT)"
+account="${account#"${account%%[![:space:]]*}"}"
+account="${account%"${account##*[![:space:]]}"}"
+if [ -z "${account}" ]; then
+    bad "GMAIL_ACCOUNT is blank in .env: set it to the mailbox this server serves"
+elif placeholder_address "${account}"; then
+    bad "GMAIL_ACCOUNT is still the placeholder ${account}: set it to the mailbox this server serves"
+else
+    ok "GMAIL_ACCOUNT set"
 fi
 
 # The same defaults docker-compose.yml uses.

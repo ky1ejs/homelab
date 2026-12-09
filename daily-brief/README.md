@@ -272,8 +272,11 @@ write to.
 If your day is late, failed or refused, the email still goes out with a
 one-line note in its place, and the podcast is the news alone. If it arrives
 after the voice job has rendered, the email has it and the podcast does not.
-To write it again, move `personal/published/<date>/` aside and run
-`docker compose exec brief-personal /usr/local/lib/daily-brief/personal.sh`.
+To write only your day again before the voice job renders, move
+`personal/published/<date>/` aside and run
+`docker compose exec brief-personal /usr/local/lib/daily-brief/personal.sh <date>`.
+Once the episode exists, `homelab redo daily-brief` writes the whole day again
+([When something goes wrong](#when-something-goes-wrong)).
 
 ## Sending it
 
@@ -284,6 +287,14 @@ or sign-in of its own. It needs:
 - the mailer up first, because it creates the `homelab-mail-brief` network;
 - `BRIEF_FROM` set to the mailer's `MAILER_ACCOUNT`;
 - `BRIEF_TO` on the mailer's `MAILER_ALLOW_TO`, unless it is `MAILER_ACCOUNT`.
+
+`./scripts/preflight.sh` fails while either address is still `.env.example`'s
+`you@example.com`, or any address at a domain kept for examples or tests
+(`example.com`, `example.org`, `example.net`, and the `.example`, `.test`,
+`.invalid` and `.localhost` top-level domains), or at a subdomain of one. It reads the
+mailer's `.env` too, if it can, and warns when the mailer would refuse
+either address. The mailer and gmail-mcp preflights fail the same way on
+their own addresses.
 
 Until 2026-12-05 the publisher had its own OAuth client, a sealed token in
 `state/google-token.json` and a `gmail-login` command
@@ -394,11 +405,19 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   each issue again itself. A voice job that gives up writes
   `audio/<date>/failed.txt`, and that day's email goes without a podcast and
   says why.
-- **To redo a day**, move aside what it left: `issues/published/<date>/` to
-  write it again, `audio/<date>/` to read it aloud again,
-  `podcast/days/<date>.json` to upload it again, and `state/issues/<date>.json`
-  to email it again. The last two upload a second episode and send a second
-  email: delete the first episode on Spotify before redoing the upload.
+- **To redo a day**, run `homelab redo daily-brief` for today, or add the
+  date for yesterday. It deletes the day's episode from the show, moves the
+  day's records into `.redo-<date>/` in each volume, writes your day and the
+  news again, and then the voice, podcast and publisher jobs carry on as usual.
+  It asks before it starts (`-y` skips that), and refuses while a writer is
+  running, when a scheduled first run would fire while it writes, or late in
+  the evening for the oldest day `LOOKBACK_DAYS` keeps. If the news fails it
+  puts the old day back, apart from the episode, which the podcast job uploads
+  again; if only your day fails, the new news stays with the old your-day. It
+  sends a second email. Writing takes up to about two and a half hours, so run
+  it in `tmux` or `screen`: if the SSH session ends, the writers finish in
+  their containers but nothing puts the old day back if they fail, and the
+  next redo says where the old records are. `scripts/redo.sh` says the rest.
 - **`handed to the mailer at ... and it never confirmed it`** in the
   publisher's log, every five minutes, means a send's outcome is unknown.
   The mailer's log says whether Gmail answered. Look in the Sent folder. If it

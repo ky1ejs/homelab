@@ -271,6 +271,9 @@ func (p *publisher) podcastLine(date string, publishedAt time.Time) (Podcast, bo
 	if pd == nil {
 		pd = &podDay{}
 	}
+	if pd.Deleted {
+		return Podcast{Note: "No podcast: the episode was taken off the show."}, false
+	}
 	link := "https://open.spotify.com/episode/" + episodeID(pd.EpisodeURI)
 	switch {
 	case pd.Ready:

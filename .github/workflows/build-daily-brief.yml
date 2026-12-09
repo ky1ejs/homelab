@@ -115,6 +115,16 @@ jobs:
         working-directory: daily-brief
         run: PATH="$RUNNER_TEMP/bin:$PATH" test/test-personal.sh
 
+      # The address checks in preflight.sh, against scratch .env files.
+      - name: test-preflight.sh
+        working-directory: daily-brief
+        run: test/test-preflight.sh
+
+      # redo.sh against a fake docker, on scratch volumes.
+      - name: test-redo.sh
+        working-directory: daily-brief
+        run: test/test-redo.sh
+
   build:
     needs: [test, shellcheck]
     runs-on: ubuntu-latest

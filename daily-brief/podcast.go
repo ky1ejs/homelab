@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -165,15 +166,15 @@ func (p *podcaster) Tick(ctx context.Context) error {
 	if err := os.MkdirAll(p.daysDir(), 0o700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(p.cfg.podcastDir, ".podcast.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := p.tryLock()
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if lock == nil {
 		p.log.Print("another podcast tick is still running; skipping this one")
 		return nil
 	}
+	defer lock.Close()
 	// Copies left by a tick that was killed. The lock means no tick is using
 	// them now.
 	for _, pattern := range []string{".upload-*.mp3", ".timeline-*.json"} {
@@ -200,6 +201,111 @@ func (p *podcaster) Tick(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// tryLock takes the podcast job's exclusive lock without waiting. It returns
+// nil and no error when another process holds it.
+func (p *podcaster) tryLock() (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(p.cfg.podcastDir, ".podcast.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("lock %s: %w", lock.Name(), err)
+	}
+	return lock, nil
+}
+
+// DeleteDay takes one day's episodes off the show and removes the day's
+// record, so scripts/redo.sh can write the day again and the next tick
+// uploads it as a new day. The episodes are the one the record names and,
+// for a day this job uploaded, any on the show with the day's title: an
+// upload whose id never reached disk, or a second copy of one. A day with no
+// episode only loses its record.
+//
+// It runs under the same lock as Tick, and refuses to run beside one: a tick
+// that is uploading could otherwise record an episode after this looked.
+func (p *podcaster) DeleteDay(ctx context.Context, date string) error {
+	if !validDate(date) {
+		return errors.New("DATE must be YYYY-MM-DD")
+	}
+	lock, err := p.tryLock()
+	if err != nil {
+		return err
+	}
+	if lock == nil {
+		return errors.New("a podcast tick is running: stop brief-podcast first")
+	}
+	defer lock.Close()
+
+	st, err := p.loadState(date)
+	if err != nil {
+		return fmt.Errorf("%w (before you do, delete the day's episode on Spotify by hand, or the day will end up with two)", err)
+	}
+	uris, err := p.dayEpisodes(ctx, st)
+	if err != nil {
+		return err
+	}
+	for _, uri := range uris {
+		dctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err := p.spotify.Delete(dctx, uri)
+		cancel()
+		if err != nil && !errors.Is(err, errEpisodeGone) {
+			return fmt.Errorf("could not delete %s: %w", uri, err)
+		}
+		p.log.Printf("%s: deleted %s", date, uri)
+	}
+	if len(uris) == 0 {
+		p.log.Printf("%s: no episode on the show to delete", date)
+	}
+	if err := os.Remove(p.statePath(date)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not remove %s; move it aside before brief-podcast starts, or the day gets no new episode: %w", p.statePath(date), err)
+	}
+	return nil
+}
+
+// dayEpisodes lists the episodes DeleteDay takes off the show for st's day.
+func (p *podcaster) dayEpisodes(ctx context.Context, st *podDay) ([]string, error) {
+	var uris []string
+	if st.EpisodeURI != "" && !st.Deleted {
+		if !episodeURIRE.MatchString(st.EpisodeURI) {
+			return nil, fmt.Errorf("the recorded episode %q is not a Spotify episode id", st.EpisodeURI)
+		}
+		uris = append(uris, st.EpisodeURI)
+	}
+	if st.UploadAttempts == 0 {
+		return uris, nil // this job never uploaded the day, so nothing with its title is ours
+	}
+	unrecorded := st.EpisodeURI == "" && !st.Deleted
+	if p.cfg.showID == "" {
+		if unrecorded {
+			return nil, errors.New("an upload was started but its episode was not recorded, and SPOTIFY_SHOW_ID is blank, so the show cannot be searched for it")
+		}
+		p.log.Printf("%s: SPOTIFY_SHOW_ID is blank, so the show is not searched for other copies of the episode", st.Date)
+		return uris, nil
+	}
+	is, err := LoadIssue(filepath.Join(p.cfg.issuesDir, "published", st.Date, "script.json"), st.Date)
+	if err != nil {
+		if unrecorded {
+			return nil, fmt.Errorf("an upload was started but its episode was not recorded, and the issue that names it cannot be read: %w", err)
+		}
+		p.log.Printf("%s: the issue cannot be read, so the show is not searched for other copies of the episode: %v", st.Date, err)
+		return uris, nil
+	}
+	found, err := p.findAll(ctx, episodeTitle(is))
+	if err != nil {
+		return nil, fmt.Errorf("could not list the show to look for the day's episodes: %w", err)
+	}
+	for _, uri := range found {
+		if !slices.Contains(uris, uri) {
+			uris = append(uris, uri)
+		}
+	}
+	return uris, nil
 }
 
 // pruneRecords deletes days/<date>.json for days older than
@@ -372,11 +478,24 @@ func (p *podcaster) upload(ctx context.Context, st *podDay, is *Issue, audio *os
 // find returns the URI of the show's episode with exactly this title, or ""
 // when there is none.
 func (p *podcaster) find(ctx context.Context, title string) (string, error) {
+	found, err := p.findAll(ctx, title)
+	if err != nil || len(found) == 0 {
+		return "", err
+	}
+	if len(found) > 1 {
+		p.log.Printf("%d episodes on the show are titled %q; keeping %s", len(found), title, found[0])
+	}
+	return found[0], nil
+}
+
+// findAll returns the URIs of every episode on the show with exactly this
+// title.
+func (p *podcaster) findAll(ctx context.Context, title string) ([]string, error) {
 	lctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	eps, err := p.spotify.Episodes(lctx, p.cfg.showID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var found []string
 	for _, e := range eps {
@@ -384,13 +503,7 @@ func (p *podcaster) find(ctx context.Context, title string) (string, error) {
 			found = append(found, e.URI)
 		}
 	}
-	if len(found) > 1 {
-		p.log.Printf("%d episodes on the show are titled %q; keeping %s", len(found), title, found[0])
-	}
-	if len(found) == 0 {
-		return "", nil
-	}
-	return found[0], nil
+	return found, nil
 }
 
 // copyMP3 copies audio/<name> into a file of this container's own. The CLI
