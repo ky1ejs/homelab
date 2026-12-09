@@ -66,6 +66,13 @@ services:
       # README.md#the-digest-sweep.
       SWEEP_LABEL: ${SWEEP_LABEL:-}
       SWEEP_AFTER_DAYS: ${SWEEP_AFTER_DAYS:-30}
+      # The digest labeller: puts promotions with an unsubscribe header into
+      # SWEEP_LABEL, and after LABELLER_TRIAL_DAYS also archives them. Blank,
+      # the default, means off. README.md#the-digest-labeller.
+      LABELLER: ${LABELLER:-}
+      LABELLER_TRIAL_DAYS: ${LABELLER_TRIAL_DAYS:-7}
+      # Fixed: the keep list, in the read-only folder mounted below.
+      KEEP_FILE: /keep/Keep.md
     # Nothing to write but /data. Read-only root, no capabilities, no setuid
     # escalation: the process that parses strangers' mail gets as little as
     # the kernel allows.
@@ -74,11 +81,23 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      # The sealed refresh token and nothing else. DELIBERATELY ABSENT: the
-      # vault, the snapshots and every other stack's state. This container
-      # reads mail written by strangers and can send mail; it has no business
-      # near anything else on the NAS.
+      # The sealed refresh token and the labeller's state, nothing else.
+      # DELIBERATELY ABSENT: the vault as a whole, the snapshots and every
+      # other stack's state. This container reads mail written by strangers
+      # and can send mail; it has no business near anything else on the NAS.
       - ${DATA_HOST_PATH:?set DATA_HOST_PATH in .env}:/data
+      # The one exception: a vault folder holding only Keep.md, the
+      # labeller's keep list, read-only. Unset, it is this repo's empty
+      # keep/ folder, and the labeller refuses to run without a list. Long
+      # form so a mistyped path is an error, not a root-owned empty folder
+      # that Docker makes inside the vault. Preflight checks the folder
+      # whenever it is set, and the labeller checks it again every run.
+      - type: bind
+        source: ${KEEP_HOST_PATH:-./keep}
+        target: /keep
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       # Out to Google, and the Funnel sidecar's way in.
       default: {}

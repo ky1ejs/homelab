@@ -148,7 +148,7 @@ func (s *sweeper) run(ctx context.Context) sweepResult {
 
 func (s *sweeper) sweep(ctx context.Context) sweepResult {
 	var r sweepResult
-	labelID, err := s.labelID(ctx)
+	labelID, err := userLabelID(ctx, s.gmail, s.label)
 	if err != nil {
 		r.Errors++
 		r.Stopped = stopReason(err, "could not list labels")
@@ -208,9 +208,9 @@ func (s *sweeper) sweep(ctx context.Context) sweepResult {
 	return r
 }
 
-// labelID finds the user label named s.label. A system label of that name,
-// or none at all, gives "".
-func (s *sweeper) labelID(ctx context.Context) (string, error) {
+// userLabelID finds the user label with exactly this name. A system label of
+// that name, or none at all, gives "". The sweep and the labeller share it.
+func userLabelID(ctx context.Context, g *gmailClient, name string) (string, error) {
 	var list struct {
 		Labels []struct {
 			ID   string `json:"id"`
@@ -218,11 +218,11 @@ func (s *sweeper) labelID(ctx context.Context) (string, error) {
 			Type string `json:"type"`
 		} `json:"labels"`
 	}
-	if err := s.gmail.call(ctx, http.MethodGet, "/labels", nil, &list); err != nil {
+	if err := g.call(ctx, http.MethodGet, "/labels", nil, &list); err != nil {
 		return "", err
 	}
 	for _, l := range list.Labels {
-		if l.Name == s.label && l.Type == "user" && idRe.MatchString(l.ID) {
+		if l.Name == name && l.Type == "user" && idRe.MatchString(l.ID) {
 			return l.ID, nil
 		}
 	}
@@ -319,7 +319,7 @@ func hasAny(labels, want []string) bool {
 	return false
 }
 
-// rateLimited is Gmail asking the sweep to slow down: a 429, or a 403 whose
+// rateLimited is Gmail asking the sweep or the labeller to slow down: a 429, or a 403 whose
 // reason says so. It counts toward the run's error streak but is not fatal.
 func rateLimited(api *apiError) bool {
 	if api.Status == http.StatusTooManyRequests {
@@ -349,7 +349,7 @@ func stopReason(err error, fallback string) string {
 	var api *apiError
 	if errors.As(err, &api) {
 		if rateLimited(api) {
-			return fmt.Sprintf("Gmail is rate limiting the sweep (%d %s); the rest waits for the next run", api.Status, api.Reason)
+			return fmt.Sprintf("Gmail is rate limiting these calls (%d %s); the rest waits for the next run", api.Status, api.Reason)
 		}
 		switch api.Status {
 		case http.StatusForbidden:

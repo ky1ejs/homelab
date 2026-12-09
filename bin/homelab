@@ -176,6 +176,10 @@ env_key_optional() {
         # in docker-compose.yml: an .env predating the sweep is fine.
         gmail-mcp:SWEEP_LABEL)            return 0 ;;
         gmail-mcp:SWEEP_AFTER_DAYS)       return 0 ;;
+        # Blank means no digest labeller, and LABELLER_TRIAL_DAYS defaults
+        # to 7 in docker-compose.yml.
+        gmail-mcp:LABELLER)               return 0 ;;
+        gmail-mcp:LABELLER_TRIAL_DAYS)    return 0 ;;
         obsidian-vault:VAULT_STAMP)       return 0 ;;
         obsidian-vault:VAULT_AGENT_NAME)  return 0 ;;
         # Defaults to 1 (the repo's settings.json AND .mcp.json are installed

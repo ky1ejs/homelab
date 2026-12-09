@@ -1,0 +1,3 @@
+# The keep list is personal: it lives in the vault (KEEP_HOST_PATH), not here.
+*
+!.gitignore

@@ -241,15 +241,23 @@ credential, so it is left out.
 The section also slims down the newsletters, offers and product mail you get.
 It has three parts, and the brief decides none of what gets cleared:
 
-1. **Your Gmail filters** move newsletters and marketing past the inbox into
-   one label, `Digest` by default (`PERSONAL_DIGEST_LABEL`). You write and
-   keep the filters, so a planted email cannot hide real mail. Gmail's
-   "Skip the Inbox" and "Apply the label" do it; skipping the inbox also keeps
-   the badge count for mail that matters.
+1. **The labeller in gmail-mcp, or your own Gmail filters,** move newsletters
+   and marketing past the inbox into one label, `Digest` by default
+   (`PERSONAL_DIGEST_LABEL`). The labeller takes inbox mail that Gmail filed
+   under Promotions and that has an unsubscribe header, keeps senders you
+   have emailed and senders on a keep list in your vault, and only labels for
+   its first week. See
+   [gmail-mcp](../gmail-mcp/README.md#the-digest-labeller). Plain rules decide,
+   not the brief, so a planted email cannot hide real mail. Filters you write
+   ("Skip the Inbox" and "Apply the label") work beside it.
 2. **The digest** lists what in that label matches your notes, one line each,
    after your day. Below it, the email names newsletters and marketing still
-   reaching your inbox, so you know which filter to add next. The podcast
-   reads the digest but not that list.
+   reaching your inbox and not in the label, so you know which filter to add
+   next. Senders the labeller keeps on purpose (your keep list, people you
+   have emailed) can show there too; ignore them. The podcast reads the
+   digest but not that list. gmail-mcp's `SWEEP_LABEL` must be the same label
+   as `PERSONAL_DIGEST_LABEL`, or the labeller fills a label the brief never
+   reads.
 3. **The sweep** in gmail-mcp moves `Digest` mail older than 30 days to the
    bin, skipping any conversation with a starred message, a message back in
    the inbox, or one you sent. It is off until you

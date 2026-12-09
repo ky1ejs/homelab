@@ -12,7 +12,8 @@
 // Google scopes it holds could not do most of those if there were. The one
 // exception is opt-in and has no tool: with SWEEP_LABEL set, the token also
 // holds gmail.modify and sweep.go trashes old mail in that one label on a
-// timer. README.md#the-digest-sweep.
+// timer, and with LABELLER=on as well, labeller.go puts promotions into that
+// label and, once LABELLER_TRIAL_DAYS have passed, archives them. README.md#the-digest-sweep, README.md#the-digest-labeller.
 package main
 
 import (
@@ -27,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -64,6 +66,13 @@ type config struct {
 	// default, means no sweep and no gmail.modify scope.
 	sweepLabel     string
 	sweepAfterDays int
+
+	// labeller turns the digest labeller on: Promotions mail with an
+	// unsubscribe header gets sweepLabel, and leaves the inbox once
+	// trialDays have passed. keepFile is the keep list. Off by default.
+	labeller  bool
+	trialDays int
+	keepFile  string
 }
 
 // loadConfig fails closed. Every value that gates access is required, and a
@@ -83,6 +92,7 @@ func loadConfig(login bool) (*config, error) {
 		loginRedirect:      envOr("LOGIN_REDIRECT", "http://127.0.0.1:8766/callback"),
 		localReadAddr:      strings.TrimSpace(os.Getenv("LOCAL_READ_ADDR")),
 		sweepLabel:         strings.TrimSpace(os.Getenv("SWEEP_LABEL")),
+		keepFile:           envOr("KEEP_FILE", "/keep/Keep.md"),
 	}
 	c.oauthSubjects = csv(os.Getenv("OAUTH_ALLOWED_SUBJECTS"))
 	c.oauthClients = csv(os.Getenv("OAUTH_ALLOWED_CLIENTS"))
@@ -147,6 +157,26 @@ func loadConfig(login bool) (*config, error) {
 		return nil, err
 	}
 	c.sweepAfterDays = days
+	if c.labeller, err = parseLabeller(os.Getenv("LABELLER")); err != nil {
+		return nil, err
+	}
+	if c.labeller && c.sweepLabel == "" {
+		return nil, errors.New("LABELLER=on needs SWEEP_LABEL: the label it puts mail in")
+	}
+	// The trial length matters only to the labeller, so a bad value can't
+	// stop the server while the labeller is off.
+	if c.labeller {
+		if c.trialDays, err = parseTrialDays(os.Getenv("LABELLER_TRIAL_DAYS")); err != nil {
+			return nil, err
+		}
+		// When the trial ends, what it labelled leaves the inbox, and the
+		// sweep trashes labelled mail older than SWEEP_AFTER_DAYS outside the
+		// inbox. A longer trial would send its oldest mail straight to the
+		// trash.
+		if c.trialDays > c.sweepAfterDays {
+			return nil, fmt.Errorf("LABELLER_TRIAL_DAYS (%d) must not be longer than SWEEP_AFTER_DAYS (%d), or the sweep trashes the trial's oldest mail as soon as it is archived", c.trialDays, c.sweepAfterDays)
+		}
+	}
 	return c, nil
 }
 
@@ -419,7 +449,23 @@ func main() {
 		}
 		log.Info("digest sweep on", "label", cfg.sweepLabel, "after_days", cfg.sweepAfterDays, "first_run_in", sweepFirstDelay.String())
 		go sw.loop(ctx, sweepFirstDelay, sweepEvery)
-	} else if tokenHasModify() {
+	}
+	if cfg.labeller {
+		lb := &labeller{
+			gmail:     s.tools.gmail,
+			label:     cfg.sweepLabel,
+			account:   cfg.account,
+			trialDays: cfg.trialDays,
+			keepFile:  cfg.keepFile,
+			statePath: filepath.Join(filepath.Dir(cfg.tokenFile), labelStateName),
+			now:       time.Now,
+			log:       log,
+			ready:     tokenHasModify,
+		}
+		log.Info("digest labeller on", "label", cfg.sweepLabel, "trial_days", cfg.trialDays, "first_run_in", labelFirstDelay.String())
+		go lb.loop(ctx, labelFirstDelay, labelEvery)
+	}
+	if cfg.sweepLabel == "" && tokenHasModify() {
 		log.Warn("the stored Google token holds gmail.modify, so it can trash mail, but SWEEP_LABEL is blank; run `gmail-mcp -login` again to drop that scope")
 	}
 
