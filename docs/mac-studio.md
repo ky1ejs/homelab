@@ -544,19 +544,22 @@ test `hl status` and the apply use, and pings its own Healthchecks.io check,
 - **worker is logged in:** success. When another user is at the console,
   worker's session runs in the background and the ping's body says so.
 - **worker is not logged in:** `/fail`, which marks the check down at once
-  and emails once. The body names the console user (*the login window, with
-  nobody logged in* when it is `root`), when worker was last seen logged in,
-  and whether the mac studio has restarted since: a restart means FileVault
-  left it at the login window, and no restart means the session ended on its
-  own.
+  and emails once. The body names the console user (*the login window* when it
+  is `root`; other users may still be logged in behind it), when worker was
+  last seen logged in, and whether the mac studio has restarted since: a
+  restart means nothing logged worker back in after it, and no restart means
+  the session ended on its own.
 - **silence:** the daemon is not running, so the mac studio is off, waiting
   at the FileVault unlock (launchd starts daemons only after it), or off the
   network. The hub's *Status* alert covers those too ([Monitoring](#monitoring)).
 
 **A restart does not bring worker back.** FileVault turns auto-login off, so
-after any restart, planned or not, the Studio waits at the login window
-until worker [logs in with Screen Sharing](#logging-worker-in). Right after a
-restart this check pings `/fail`; that email is the reminder.
+after a power cut or any restart but `fdesetup authrestart`, the Studio waits
+at the login window until worker [logs in with Screen
+Sharing](#logging-worker-in). Whether `fdesetup authrestart` with worker's
+password logs worker in is not yet tested ([Restarting](#restarting)). Right
+after a restart that leaves worker logged out, this check pings `/fail`; that
+email is the reminder.
 
 Why it exists: on 2026-12-08 at 15:09 UTC the launchd watchdog killed a hung
 WindowServer, which logged worker out, and kylejs too. An unattended display

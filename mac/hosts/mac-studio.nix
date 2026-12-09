@@ -198,9 +198,10 @@ in
   system.defaults.loginwindow.GuestEnabled = false;
 
   # Locks the screen when a Screen Sharing or ARD session ends, by putting the
-  # display to sleep. macOS doesn't lock then, so the desktop would stay open
-  # to anyone at the Studio until the display sleeps on its own. After the
-  # FileVault unlock the Studio is at the login window, which needs no lock.
+  # display to sleep. macOS doesn't lock then, and the display never sleeps
+  # on its own (power.sleep.display above), so the desktop would stay open to
+  # anyone at the Studio. After the FileVault unlock the Studio is at the
+  # login window, which needs no lock.
   # mac/lock-screen says when it locks. It runs as root so it covers whichever
   # user is at the console. It only locks for a user whose
   # `sysadminctl -screenLock` is immediate (mac/bootstrap sets kylejs's).

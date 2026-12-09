@@ -27,9 +27,11 @@
 # Silence, not /fail, means this did not run: the mac studio is off, waiting
 # at the FileVault unlock (launchd starts daemons only after it), or offline.
 #
-# A restart does not log worker back in: FileVault turns auto-login off, so
+# A restart leaves worker logged out: FileVault turns auto-login off, so
 # worker logs in with Screen Sharing (docs/mac-studio.md, "Logging worker
-# in"). Right after a restart this pings /fail, which is the reminder.
+# in"). Right after such a restart this pings /fail, which is the reminder.
+# Whether `fdesetup authrestart` with worker's password logs worker in is
+# untested; if it does, this sees worker logged in and pings success.
 #
 # The ping URL is ping-url in the state folder, /var/db/console-heartbeat,
 # outside this repo. Root hands it to curl, so it is used only when it is a
@@ -38,7 +40,8 @@
 # state folder also keeps last-seen, the epoch worker was last seen logged in.
 #
 # Usage: console-heartbeat <user>. CONSOLE_HEARTBEAT_DIR moves the state
-# folder, for mac/test-console-heartbeat.
+# folder and CONSOLE_HEARTBEAT_LOG the log it trims, for
+# mac/test-console-heartbeat.
 #
 # Each run logs one line, "<UTC time> ok: ..." or "<UTC time> fail: ...",
 # with "; ping failed: <curl's error>" when the ping fails, which `hl status`
@@ -52,7 +55,7 @@ worker="${1:?usage: console-heartbeat <user>}"
 state_dir="${CONSOLE_HEARTBEAT_DIR:-/var/db/console-heartbeat}"
 ping_file="$state_dir/ping-url"
 seen_file="$state_dir/last-seen"
-log_file="/var/log/console-heartbeat.log"
+log_file="${CONSOLE_HEARTBEAT_LOG:-/var/log/console-heartbeat.log}"
 max_log_bytes=$((1024 * 1024))
 
 umask 077
@@ -63,8 +66,10 @@ stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 when() { date -r "$1" '+%Y-%m-%d %H:%M %Z'; }
 
 console="$(stat -f %Su /dev/console 2>/dev/null || true)"
+# root owns it while the login window is in front. With fast user
+# switching, users can still be logged in behind it.
 case "$console" in
-  root) console_desc="the login window, with nobody logged in" ;;
+  root) console_desc="the login window" ;;
   "") console_desc="unknown: /dev/console could not be read" ;;
   *) console_desc="$console" ;;
 esac
@@ -84,7 +89,9 @@ elif launchctl print "gui/$uid" >/dev/null 2>&1; then
   echo "$now" >"$seen_file"
   result=ok
   body="$worker is logged in"
-  if [ "$console" != "$worker" ]; then
+  if [ -z "$console" ]; then
+    body="$body; the console user could not be read"
+  elif [ "$console" != "$worker" ]; then
     body="$body; the console is at $console_desc, so $worker's session runs in the background"
   fi
 else
@@ -93,7 +100,7 @@ else
   if [ -z "$last" ]; then
     body="$body This check has not seen $worker logged in before."
   elif [ -n "$boot" ] && [ "$boot" -gt "$last" ]; then
-    body="$body $worker was last seen logged in at $(when "$last"). The mac studio restarted at $(when "$boot"), and with FileVault on a restart does not log $worker back in."
+    body="$body $worker was last seen logged in at $(when "$last"). The mac studio restarted at $(when "$boot"), and $worker has not logged in since."
   else
     body="$body $worker was last seen logged in at $(when "$last"), and the mac studio has not restarted since, so the session ended without one: a logout, or WindowServer crashing as it did on 2026-12-08."
   fi

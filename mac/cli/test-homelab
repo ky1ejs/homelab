@@ -153,7 +153,7 @@ echo "sampler line" >"$tmp/varlog/mac-usage.log"
 # mac/console-heartbeat's log: an older ok, then the latest run, a /fail.
 {
   echo "$(date -u -d @$((now_s - 600)) +%Y-%m-%dT%H:%M:%SZ) ok: wkr is logged in"
-  echo "$(date -u -d @$((now_s - 240)) +%Y-%m-%dT%H:%M:%SZ) fail: wkr is not logged in, so nothing of wkr's runs: no Remote Control, no CI runner and no host checks. The console is at the login window, with nobody logged in."
+  echo "$(date -u -d @$((now_s - 240)) +%Y-%m-%dT%H:%M:%SZ) fail: wkr is not logged in, so nothing of wkr's runs: no Remote Control, no CI runner and no host checks. The console is at the login window."
 } >"$tmp/varlog/console-heartbeat.log"
 ln -s /etc/hostname "$whome/Library/Logs/elsewhere.log"
 
