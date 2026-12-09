@@ -146,4 +146,36 @@ if [ "$(id -u)" != 0 ]; then
     ok "a Keep.md or folder the container user cannot read fails"
 fi
 
+# The summary offers --fix only for what it repairs. A missing vault folder or
+# Keep.md is not one: --fix cannot make a note in the vault.
+mkdir -m 700 "${work}/s-data"
+mkdir "${work}/s-ts"
+sum="GMAIL_ACCOUNT=k@gmail.com
+APP_UID=$(id -u)
+APP_GID=$(id -g)
+DATA_HOST_PATH=${work}/s-data
+TS_STATE_HOST_PATH=${work}/s-ts"
+out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/nowhere")"
+has "${out}" "make Keep.md in that vault folder in Obsidian" "missing folder: what to do"
+hasnt "${out}" "repairable" "missing folder only"
+mkdir "${work}/s-keep"
+out="$(run "${sum}"$'\n''LABELLER=on'$'\n''SWEEP_LABEL=Digest'$'\n'"KEEP_HOST_PATH=${work}/s-keep")"
+has "${out}" "FAIL  KEEP_HOST_PATH has no Keep.md" "missing note"
+hasnt "${out}" "repairable" "missing note only"
+chmod 755 "${work}/s-data"
+out="$(run "${sum}")"
+has "${out}" "All of these are repairable" "a wrong mode only"
+out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/nowhere")"
+has "${out}" "The ones marked (--fix) are repairable" "a wrong mode and a missing folder"
+hasnt "${out}" "All of these are repairable" "a wrong mode and a missing folder"
+ok "the summary offers --fix only for what it repairs, and not for a missing keep folder or note"
+
+if [ "$(id -u)" = 0 ]; then
+    : > "${work}/s-keep/Keep.md"
+    out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/s-keep")"
+    has "${out}" "${work}/s-keep is owned by root, so Obsidian Sync cannot update it" "root-owned folder"
+    has "${out}" "${work}/s-keep/Keep.md is owned by root" "root-owned note"
+    ok "a keep folder or note made from a root shell warns"
+fi
+
 printf '\n%d passed\n' "${pass}"

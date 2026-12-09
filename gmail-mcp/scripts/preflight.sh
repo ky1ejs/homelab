@@ -28,9 +28,11 @@ FIX=0
 
 fail=0
 warn=0
+fixable=0   # failures --fix can repair, so the summary only offers it for those
 
 ok()    { printf '  \033[32mok\033[0m    %s\n' "$*"; }
 bad()   { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail + 1)); }
+bad_fix() { bad "$*"; fixable=$((fixable + 1)); }
 note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -85,7 +87,7 @@ elif [ "${FIX}" = "1" ]; then
     chmod 600 "${ENV_FILE}"
     did ".env 0${env_mode} -> 0600"
 else
-    bad ".env is 0${env_mode}, want 0600  (--fix)"
+    bad_fix ".env is 0${env_mode}, want 0600  (--fix)"
 fi
 
 # -login refuses any other account, so a placeholder fails the sign-in.
@@ -125,7 +127,7 @@ check_dir() {
             mkdir -p "${path}"
             did "created ${path}"
         else
-            bad "${label}: ${path} does not exist  (--fix creates it)"
+            bad_fix "${label}: ${path} does not exist  (--fix creates it)"
             return 0
         fi
     fi
@@ -138,7 +140,7 @@ check_dir() {
         chown -R "${APP_UID}:${APP_GID}" "${path}"
         did "${label}: ${uid}:${gid} -> ${APP_UID}:${APP_GID}"
     else
-        bad "${label}: owned ${uid}:${gid}, want ${APP_UID}:${APP_GID}  (--fix)"
+        bad_fix "${label}: owned ${uid}:${gid}, want ${APP_UID}:${APP_GID}  (--fix)"
     fi
 
     if [ -n "${want_mode}" ]; then
@@ -149,7 +151,7 @@ check_dir() {
             chmod "${want_mode}" "${path}"
             did "${label}: 0${mode} -> 0${want_mode}"
         else
-            bad "${label}: mode 0${mode}, want 0${want_mode}  (--fix)"
+            bad_fix "${label}: mode 0${mode}, want 0${want_mode}  (--fix)"
         fi
     fi
 }
@@ -227,7 +229,9 @@ if [ -n "${KEEP}" ]; then
         done
     fi
     if [ -L "${KEEP}" ] || [ ! -d "${KEEP}" ]; then
-        bad "KEEP_HOST_PATH: ${KEEP} is not a directory"
+        # Not repairable here: the folder belongs to the vault, and Sync
+        # makes it when Keep.md is made in Obsidian.
+        bad "KEEP_HOST_PATH: ${KEEP} is not a directory - make Keep.md in that vault folder in Obsidian, and let Sync bring it to the NAS, or fix the path"
     elif [ -d "${KEEP}/.obsidian" ]; then
         bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
     elif [ -n "${keep_clash}" ]; then
@@ -248,6 +252,13 @@ if [ -n "${KEEP}" ]; then
         else
             keep_folder_ok=1
         fi
+        # Made from a root shell, the folder or note is root's, and Sync,
+        # which runs as the vault's owner, can no longer write Keep.md.
+        for owned in "${KEEP}" "${KEEP}/Keep.md"; do
+            if [ -e "${owned}" ] && [ "$(stat -c %u -- "${owned}")" = "0" ]; then
+                note "${owned} is owned by root, so Obsidian Sync cannot update it - chown it to the vault's owner"
+            fi
+        done
     fi
 fi
 
@@ -258,7 +269,7 @@ if [ "${labeller_on}" = "1" ]; then
     elif [ "${keep_folder_ok}" != "1" ]; then
         : # already reported above
     elif [ ! -e "${keep_note}" ] && [ ! -L "${keep_note}" ]; then
-        bad "KEEP_HOST_PATH has no Keep.md - the labeller will not run; make an empty one to keep no sender"
+        bad "KEEP_HOST_PATH has no Keep.md - the labeller will not run; make the note in Obsidian (empty keeps no sender) and let Sync bring it to the NAS"
     elif [ -L "${keep_note}" ] || [ ! -f "${keep_note}" ]; then
         bad "KEEP_HOST_PATH: Keep.md is not a plain file - the labeller will not run"
     elif [ "$(stat -c %h -- "${keep_note}")" -gt 1 ]; then
@@ -286,7 +297,13 @@ fi
 printf '\n'
 if [ "${fail}" -gt 0 ]; then
     printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"
-    [ "${FIX}" = "1" ] || printf 'All of these are repairable: re-run with --fix\n'
+    if [ "${FIX}" != "1" ]; then
+        if [ "${fixable}" -eq "${fail}" ]; then
+            printf 'All of these are repairable: re-run with --fix\n'
+        elif [ "${fixable}" -gt 0 ]; then
+            printf 'The ones marked (--fix) are repairable: re-run with --fix\n'
+        fi
+    fi
     exit 1
 fi
 printf '\033[32mAll checks passed\033[0m (%d warning(s)).\n' "${warn}"

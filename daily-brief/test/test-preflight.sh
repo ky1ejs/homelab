@@ -96,4 +96,33 @@ out="$(run other@gmail.com k@gmail.com 'MAILER_ACCOUNT=k@gmail.com')"
 has "${out}" "warn  BRIEF_FROM is not the mailer's MAILER_ACCOUNT" "sender mismatch"
 ok "a sender other than MAILER_ACCOUNT warns"
 
+# The summary offers --fix only for what it repairs: a placeholder recipient is
+# not one, a missing data folder is. This needs every data path set, so it
+# writes its own .env.
+s="${work}/s"
+mkdir "${s}"
+for d in issues audio podcast state personal; do mkdir -m 700 "${s}/${d}"; done
+printf 'x\n' > "${s}/interests.md"
+summary() {
+    {
+        printf 'IMAGE=x\nCLAUDE_CODE_OAUTH_TOKEN=tok\nBRIEF_FROM=k@gmail.com\nBRIEF_TO=you@example.com\n'
+        printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)"
+        for d in issues audio podcast state personal; do
+            printf '%s_HOST_PATH=%s/%s\n' "$(tr '[:lower:]' '[:upper:]' <<< "${d}")" "${s}" "${d}"
+        done
+    } > "${s}/.env"
+    chmod 600 "${s}/.env"
+    ( cd "${here}" && ENV_FILE="${s}/.env" MAILER_ENV_FILE="${s}/none" \
+        INTERESTS_FILE="${s}/interests.md" ./scripts/preflight.sh 2>&1 || true ) |
+        sed 's/\x1b\[[0-9;]*m//g'
+}
+out="$(summary)"
+has "${out}" "does not exist  (--fix creates it)" "missing data folders"
+has "${out}" "The ones marked (--fix) are repairable" "a placeholder and missing folders"
+mkdir -m 700 "${s}/podcast/days" "${s}/podcast/home"
+out="$(summary)"
+has "${out}" "FAIL  BRIEF_TO is still the placeholder" "placeholder only"
+hasnt "${out}" "repairable" "nothing --fix repairs"
+ok "the summary offers --fix only for what it repairs"
+
 printf '\n%d passed\n' "${pass}"

@@ -505,6 +505,12 @@ address nor an `@domain` is counted in the log as ignored. Edits count from
 the next run; nothing restarts. The labeller refuses to run without the
 file, so an empty `Keep.md` is how to keep no one.
 
+Make the folder and `Keep.md` in Obsidian and let Sync bring them to the
+NAS. `homelab preflight gmail-mcp --fix` does not make them, because they
+belong to the vault. A folder or note made from the NAS's root shell is
+root's, so Sync cannot update it; preflight warns about that, and
+`chown -R` to the vault's owner fixes it.
+
 Put the folder behind vault-mcp's `MCP_EXCLUDE` (for example
 `MCP_EXCLUDE=Clippings,Brief` in vault-mcp's `.env`, then
 `homelab deploy vault-mcp`). Then a model reading the vault through claude.ai
