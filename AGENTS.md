@@ -19,7 +19,7 @@ a document still describes the old behaviour.
 | File | Carries |
 |---|---|
 | `README.md` (root) | The landing page: what the homelab is, what each stack is for, and where every other document lives. Deliberately short, and deliberately silent on deploy state — see DECISIONS.md. Operational detail belongs in `docs/`, not here |
-| `docs/system-diagram.md` | The one-page Mermaid map of both hosts, every stack, the ways in and the outside services. See [Keep the system diagram current](#keep-the-system-diagram-current) |
+| `docs/system-diagram.md` | The one-page map of both hosts, every stack, the ways in and the outside services: a PNG that `docs/system-diagram/build.py` generates. See [Keep the system diagram current](#keep-the-system-diagram-current) |
 | `docs/host.md` | The NAS itself: Tailscale, the QPKG upgrade chore, the `PATH`, login-profile and volume traps. Every line was checked against the host — correct it only against the host |
 | `docs/shared-contract.md` | The rules every stack honours. Cited by name from `vault-mcp/vault.go`, `vault-mcp/stamp.go`, `obsidian-vault/scripts/hook-stamp.sh` and `bin/homelab`, so a row and its implementations change together |
 | `docs/operating.md` | `bin/homelab`'s command set, `homelab autorun` and what it leaves untested, and the initial clone onto a NAS with no host `git` |
@@ -261,11 +261,18 @@ A change inside one stack that none of those describe, such as a new
 container that talks to nothing new, leaves the diagram alone. Its boxes are
 stacks, not containers.
 
-After editing, render it and look at it. GitHub draws the Mermaid block in
-the file's preview. Locally, `npx -p @mermaid-js/mermaid-cli mmdc` draws it
-to a PNG. Keep the left-to-right order (me, ways in, hosts, outside
-services) and reuse the existing colour classes; the "Reading it" table
-says what each means, so a new class is a new row there.
+The diagram's source is `docs/system-diagram/build.py`, not the PNG: never
+edit the image. Change the script's cards and arrows, run it, look at the
+PNG it writes, and commit the script and the PNG together. Rendering needs
+Node with Playwright. The script's header has its rules. An arrow is a flow
+between two parts of the homelab and runs along a row or a column, never
+across a card. A way in from outside is a chip on a card, never an arrow. A
+new mark is a new row in the page's "Reading it" table.
+
+`build.py --canvas DIR` writes the same diagram as a Claude design canvas's
+files, where each card can be dragged and retyped. The canvas is a copy for
+looking at, not a second source: a change made there goes back into
+`build.py` by hand.
 
 ### What to check for
 
