@@ -1599,6 +1599,9 @@ distribution certificate is cloud-managed, so its private key stays with
 Apple. Both need the key's role to be Admin; Apple gives no lesser API key
 the right to make certificates or to cloud-sign.
 
+A macOS app shipped outside the App Store is signed with Developer ID
+instead, set up from the laptop: see [`macos-signing.md`](macos-signing.md).
+
 | Command | Does |
 |---|---|
 | `app-store testflight --project <p> --scheme <s>` | Checks the app has an App Store Connect record, archives, signs and uploads. `--workspace` for a workspace, `--platform tvOS` or `visionOS`, `--configuration` (Release by default), `--keep` to keep the archive. Xcode picks the next free build number itself |

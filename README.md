@@ -77,6 +77,7 @@ that cost an afternoon each the first time round.
 | [`docs/unifi.md`](docs/unifi.md) | The UniFi network: VLANs, firewall zones, the policies added by hand, and how to change them through the API |
 | [`docs/shared-contract.md`](docs/shared-contract.md) | The rules every stack honours. Read before writing anything that touches the vault |
 | [`docs/operating.md`](docs/operating.md) | `bin/homelab`, and getting the repo onto a NAS with no `git` |
+| [`docs/macos-signing.md`](docs/macos-signing.md) | Signing and notarizing a macOS app's GitHub releases, set up from the laptop with `mac/macos-signing` |
 | [`docs/ci.md`](docs/ci.md) | The per-stack workflows and what each publishes |
 | [`AGENTS.md`](AGENTS.md) | For agents working in this repo: the rule that a change carries its own documentation |
 
