@@ -66,8 +66,9 @@ services:
       # README.md#the-digest-sweep.
       SWEEP_LABEL: ${SWEEP_LABEL:-}
       SWEEP_AFTER_DAYS: ${SWEEP_AFTER_DAYS:-30}
-      # The digest labeller: puts promotions with an unsubscribe header into
-      # SWEEP_LABEL, and after LABELLER_TRIAL_DAYS also archives them. Blank,
+      # The digest labeller: puts promotions with an unsubscribe header, and
+      # mail from senders on the always list, into SWEEP_LABEL, and after
+      # LABELLER_TRIAL_DAYS also archives them. Blank,
       # the default, means off. README.md#the-digest-labeller.
       LABELLER: ${LABELLER:-}
       LABELLER_TRIAL_DAYS: ${LABELLER_TRIAL_DAYS:-7}
@@ -87,8 +88,9 @@ services:
       # and can send mail; it has no business near anything else on the NAS.
       - ${DATA_HOST_PATH:?set DATA_HOST_PATH in .env}:/data
       # The one exception: a vault folder holding only Keep.md, the
-      # labeller's keep list, read-only. Unset, it is this repo's empty
-      # keep/ folder, and the labeller refuses to run without a list. Long
+      # labeller's keep list, and Always.md, its always list, read-only.
+      # Unset, it is this repo's empty keep/ folder, and the labeller
+      # refuses to run without a keep list. Long
       # form so a mistyped path is an error, not a root-owned empty folder
       # that Docker makes inside the vault. Preflight checks the folder
       # whenever it is set, and the labeller checks it again every run.

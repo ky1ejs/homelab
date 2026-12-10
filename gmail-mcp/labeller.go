@@ -35,6 +35,15 @@ import (
 // labelled that a rule now keeps has the label taken off again, so the sweep
 // never trashes it.
 //
+// The always list, Always.md beside Keep.md, names senders whose inbox mail
+// goes to the label whatever Gmail category it is in and whether or not it
+// has an unsubscribe header: newsletters Gmail files under Updates, such as
+// LinkedIn's. It is optional. The keep rules still win over it: a sender on
+// both lists, starred mail, a conversation Kyle sent, drafted or starred a
+// message in, and Kyle's own address stay in the inbox. The one rule it beats
+// is "Kyle has sent mail to this sender", which is a guess; the list is his
+// own word.
+//
 // Gmail's Important marker keeps nothing. Gmail guesses it, and it marked
 // about 140 of Kyle's Promotions threads in three weeks Important, food
 // delivery deals among them, so mail he wants kept goes on the keep list.
@@ -74,10 +83,17 @@ const (
 	defaultTrialDays = 7
 
 	labelStateName = "labeller.json"
+
+	// The note beside Keep.md that names the always list.
+	alwaysName = "Always.md"
+	// Senders per always-list search, so no one query grows past what Gmail
+	// takes.
+	alwaysPerQuery = 20
 )
 
-// Labels that keep a message where it is. A message must also be in INBOX
-// and CATEGORY_PROMOTIONS to be a candidate at all.
+// Labels that keep a message where it is. A message must also be in INBOX,
+// and in CATEGORY_PROMOTIONS unless its sender is on the always list, to be
+// a candidate at all.
 // IMPORTANT is left out on purpose: see the comment at the top of this file.
 var labelKeepLabels = []string{"STARRED", "SENT", "DRAFT", "TRASH", "SPAM"}
 
@@ -141,49 +157,79 @@ func (k keepList) has(addr string) bool {
 func (k keepList) size() int { return len(k.addrs) + len(k.domains) }
 
 // loadKeep reads the keep list. Its folder is the only part of the vault this
-// container can see, so it must hold nothing else: a note or attachment that
-// Obsidian or Sync puts beside Keep.md after the deploy stops the run, as
-// preflight would have stopped the deploy. Only list items count ("- ", "* " or "+ "),
-// each holding one address or one @domain; any other line is prose and is
-// passed over. ignored counts the list items that are neither, so a typo
-// shows in the log. A missing, oversized or non-plain file is an error, and
-// the run stops rather than moving mail the list might have kept.
+// container can see, so it must hold nothing else but the always list: a
+// note or attachment that Obsidian or Sync puts beside Keep.md after the
+// deploy stops the run, as preflight would have stopped the deploy. A
+// missing keep list is an error, and the run stops rather than moving mail
+// the list might have kept.
 func loadKeep(path string) (k keepList, ignored int, err error) {
+	if err := checkKeepFolder(path); err != nil {
+		return k, 0, err
+	}
+	return loadSenders(path, "keep list", false)
+}
+
+// loadAlways reads the always list, which may be missing: then it names no
+// sender. It sits in the keep list's folder, which loadKeep has checked.
+func loadAlways(path string) (keepList, int, error) {
+	return loadSenders(path, "always list", true)
+}
+
+// checkKeepFolder refuses a folder that holds anything but Keep.md, the
+// always list and the Finder's .DS_Store.
+func checkKeepFolder(path string) error {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("could not read the keep list's folder: %w", err)
+	}
+	for _, e := range entries {
+		// A folder under an allowed name would put everything in it in
+		// reach of this container.
+		if e.IsDir() {
+			return fmt.Errorf("the keep list's folder holds a folder, %q; move it out, because this container can read everything in that folder", e.Name())
+		}
+		if e.Name() != filepath.Base(path) && e.Name() != alwaysName && e.Name() != ".DS_Store" {
+			return fmt.Errorf("the keep list's folder holds %q as well as %s; move it out, because this container can read everything in that folder", e.Name(), filepath.Base(path))
+		}
+	}
+	return nil
+}
+
+// loadSenders reads a list of senders. Only list items count ("- ", "* " or
+// "+ "), each holding one address or one @domain; any other line is prose and
+// is passed over. ignored counts the list items that are neither, so a typo
+// shows in the log. A missing file is an error unless optional; an oversized
+// or non-plain file always is.
+func loadSenders(path, what string, optional bool) (k keepList, ignored int, err error) {
+	k.addrs = map[string]bool{}
 	fi, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return k, 0, fmt.Errorf("there is no keep list at %s; make an empty one to keep no sender", path)
+			if optional {
+				return k, 0, nil
+			}
+			return k, 0, fmt.Errorf("there is no %s at %s; make an empty one to keep no sender", what, path)
 		}
-		return k, 0, fmt.Errorf("could not read the keep list: %w", err)
+		return k, 0, fmt.Errorf("could not read the %s: %w", what, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return k, 0, fmt.Errorf("the keep list %s is not a plain file", path)
+		return k, 0, fmt.Errorf("the %s %s is not a plain file", what, path)
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
-		return k, 0, fmt.Errorf("the keep list %s has other hard links, so a file elsewhere could change it", path)
-	}
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		return k, 0, fmt.Errorf("could not read the keep list's folder: %w", err)
-	}
-	for _, e := range entries {
-		if e.Name() != filepath.Base(path) && e.Name() != ".DS_Store" {
-			return k, 0, fmt.Errorf("the keep list's folder holds %q as well as %s; move it out, because this container can read everything in that folder", e.Name(), filepath.Base(path))
-		}
+		return k, 0, fmt.Errorf("the %s %s has other hard links, so a file elsewhere could change it", what, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return k, 0, fmt.Errorf("could not read the keep list: %w", err)
+		return k, 0, fmt.Errorf("could not read the %s: %w", what, err)
 	}
 	defer f.Close()
 	body, err := io.ReadAll(io.LimitReader(f, maxKeepBytes+1))
 	if err != nil {
-		return k, 0, fmt.Errorf("could not read the keep list: %w", err)
+		return k, 0, fmt.Errorf("could not read the %s: %w", what, err)
 	}
 	if len(body) > maxKeepBytes {
-		return k, 0, fmt.Errorf("the keep list is over %d KiB", maxKeepBytes>>10)
+		return k, 0, fmt.Errorf("the %s is over %d KiB", what, maxKeepBytes>>10)
 	}
-	k.addrs = map[string]bool{}
 	sc := bufio.NewScanner(strings.NewReader(string(body)))
 	sc.Buffer(make([]byte, 0, 4096), maxKeepBytes)
 	for sc.Scan() {
@@ -210,6 +256,30 @@ func loadKeep(path string) (k keepList, ignored int, err error) {
 	return k, ignored, sc.Err()
 }
 
+// queries returns the from: terms that find this list's senders, in groups
+// of alwaysPerQuery, sorted so a run's searches are the same each time.
+// Every entry has passed plainAddrRe or keepDomainRe, so none can change the
+// search around it. A domain is searched as from:domain, which Gmail also
+// matches inside longer addresses; decide checks each message itself.
+func (k keepList) queries() []string {
+	terms := make([]string, 0, k.size())
+	for a := range k.addrs {
+		terms = append(terms, "from:"+a)
+	}
+	for _, d := range k.domains {
+		terms = append(terms, "from:"+d)
+	}
+	slices.Sort(terms)
+	terms = slices.Compact(terms)
+	var out []string
+	for len(terms) > 0 {
+		n := min(alwaysPerQuery, len(terms))
+		out = append(out, "{"+strings.Join(terms[:n], " ")+"}")
+		terms = terms[n:]
+	}
+	return out
+}
+
 type labelState struct {
 	// When the labeller first searched the inbox: the trial counts from here.
 	// It stays zero while runs stop before that, such as with no keep list or
@@ -224,6 +294,10 @@ type labelState struct {
 	// Message ids the labeller labelled itself, so that a rule that keeps one
 	// later (a sender added to the keep list) can take the label off again.
 	Labelled map[string]time.Time `json:"labelled"`
+	// The part of Labelled that the always list moved, so that mail from a
+	// sender taken off that list can lose the label again, and a promotion
+	// that later leaves Promotions keeps it.
+	ByAlways map[string]time.Time `json:"by_always"`
 	// Message ids the catch-up has decided, so a catch-up that takes several
 	// runs pages past them. Emptied once it finishes.
 	CatchUp map[string]time.Time `json:"catch_up"`
@@ -252,12 +326,13 @@ type labeller struct {
 }
 
 type labelResult struct {
-	Archive                  bool
-	Labelled, Archived       int
-	Unlabelled               int
-	Kept, Skipped, Errors    int
-	KeepEntries, KeepIgnored int
-	Stopped                  string
+	Archive                      bool
+	Labelled, Archived           int
+	Unlabelled                   int
+	Kept, Skipped, Errors        int
+	KeepEntries, KeepIgnored     int
+	AlwaysEntries, AlwaysIgnored int
+	Stopped                      string
 }
 
 func (l *labeller) loop(ctx context.Context, first, every time.Duration) {
@@ -285,9 +360,12 @@ func (l *labeller) run(ctx context.Context) labelResult {
 	if r.Archive {
 		mode = "label and archive"
 	}
-	attrs := []any{"label", l.label, "mode", mode, "labelled", r.Labelled, "archived", r.Archived, "unlabelled", r.Unlabelled, "kept", r.Kept, "skipped", r.Skipped, "errors", r.Errors, "keep_list", r.KeepEntries}
+	attrs := []any{"label", l.label, "mode", mode, "labelled", r.Labelled, "archived", r.Archived, "unlabelled", r.Unlabelled, "kept", r.Kept, "skipped", r.Skipped, "errors", r.Errors, "keep_list", r.KeepEntries, "always_list", r.AlwaysEntries}
 	if r.KeepIgnored > 0 {
 		l.log.Warn("digest labeller: some list items in the keep list are not an address or an @domain, so they keep nothing", "items", r.KeepIgnored)
+	}
+	if r.AlwaysIgnored > 0 {
+		l.log.Warn("digest labeller: some list items in the always list are not an address or an @domain, so they move nothing", "items", r.AlwaysIgnored)
 	}
 	if r.Stopped != "" {
 		l.log.Warn("digest labeller stopped early", append(attrs, "reason", r.Stopped)...)
@@ -326,6 +404,13 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 		return r
 	}
 	r.KeepEntries, r.KeepIgnored = keep.size(), ignored
+	always, ignored, err := loadAlways(filepath.Join(filepath.Dir(l.keepFile), alwaysName))
+	if err != nil {
+		r.Stopped = err.Error()
+		return r
+	}
+	r.AlwaysEntries, r.AlwaysIgnored = always.size(), ignored
+	lists := senderLists{keep: keep, always: always}
 
 	labelID, err := userLabelID(ctx, l.gmail, l.label)
 	if err != nil {
@@ -348,7 +433,7 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 			return r
 		}
 		before := r.Errors
-		if !l.process(ctx, ids, labelID, keep, threads, true, st.CatchUp, st.Labelled, now, &r) {
+		if !l.process(ctx, ids, labelID, lists, threads, true, st.CatchUp, labelMarks{st.Labelled, st.ByAlways}, now, &r) {
 			return r
 		}
 		if !capped && r.Errors == before {
@@ -364,31 +449,52 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 	if oldest := now.Add(-labelMaxLookback); after.Before(oldest) {
 		after = oldest
 	}
-	q := fmt.Sprintf("in:inbox category:promotions -is:starred after:%d", after.Unix())
-	ids, capped, err := l.list(ctx, url.Values{"q": {q}}, st.Seen)
-	if err != nil {
-		r.Errors++
-		r.Stopped = stopReason(err, "the search failed")
-		return r
-	}
-	if st.Since.IsZero() {
-		st.Since = now
+	// Promotions first, then one search per group of always-list senders,
+	// from any category. A message both find is decided once: the first pass
+	// puts it in st.Seen, and list leaves out what is there.
+	searches := []string{fmt.Sprintf("in:inbox category:promotions -is:starred after:%d", after.Unix())}
+	for _, from := range always.queries() {
+		searches = append(searches, fmt.Sprintf("in:inbox -is:starred after:%d %s", after.Unix(), from))
 	}
 	before := r.Errors
-	if !l.process(ctx, ids, labelID, keep, threads, r.Archive, st.Seen, st.Labelled, now, &r) {
-		return r
+	complete := true
+	for i, q := range searches {
+		ids, capped, err := l.list(ctx, url.Values{"q": {q}}, st.Seen)
+		if err != nil {
+			r.Errors++
+			r.Stopped = stopReason(err, "the search failed")
+			return r
+		}
+		if i == 0 && st.Since.IsZero() {
+			st.Since = now
+		}
+		if !l.process(ctx, ids, labelID, lists, threads, r.Archive, st.Seen, labelMarks{st.Labelled, st.ByAlways}, now, &r) {
+			return r
+		}
+		complete = complete && !capped
 	}
-	if !capped && r.Errors == before {
+	if complete && r.Errors == before {
 		st.Last = now
 	}
 	return r
+}
+
+// labelMarks are the state's records of what this labeller labelled: all of
+// it, and the part the always list moved.
+type labelMarks struct {
+	all, byAlways map[string]time.Time
+}
+
+// senderLists are the two notes in the keep folder.
+type senderLists struct {
+	keep, always keepList
 }
 
 // process decides each message and labels or archives it. seen skips messages
 // already decided and records the new decisions. labelled records what this
 // labeller labelled, so a message it labelled that a rule now keeps has the
 // label taken off. It returns false when the run must stop.
-func (l *labeller) process(ctx context.Context, ids []string, labelID string, keep keepList, threads map[string]bool, archive bool, seen, labelled map[string]time.Time, now time.Time, r *labelResult) bool {
+func (l *labeller) process(ctx context.Context, ids []string, labelID string, lists senderLists, threads map[string]bool, archive bool, seen map[string]time.Time, labelled labelMarks, now time.Time, r *labelResult) bool {
 	streak := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -402,22 +508,40 @@ func (l *labeller) process(ctx context.Context, ids []string, labelID string, ke
 		if _, done := seen[id]; done {
 			continue
 		}
-		v, has, err := l.decide(ctx, id, labelID, keep, threads)
+		v, has, err := l.decide(ctx, id, labelID, lists, threads)
 		if err == nil {
 			switch v {
 			case verdictSkip:
 				r.Skipped++
 			case verdictKeep:
 				r.Kept++
-				if _, mine := labelled[id]; mine && has {
+				if _, mine := labelled.all[id]; mine && has {
 					if err = l.unlabel(ctx, id, labelID); err == nil {
 						r.Unlabelled++
-						delete(labelled, id)
+						delete(labelled.all, id)
+						delete(labelled.byAlways, id)
 					}
 				}
-			case verdictMove:
+			case verdictLapsed:
+				// Only what the always list moved loses the label: a
+				// promotion Kyle moved out of Promotions keeps it, as
+				// before the always list.
+				if _, mine := labelled.byAlways[id]; !mine || !has {
+					r.Skipped++
+					break
+				}
+				r.Kept++
+				if err = l.unlabel(ctx, id, labelID); err == nil {
+					r.Unlabelled++
+					delete(labelled.all, id)
+					delete(labelled.byAlways, id)
+				}
+			case verdictMove, verdictMoveAlways:
 				if err = l.move(ctx, id, labelID, !has, archive, r); err == nil && !has {
-					labelled[id] = now
+					labelled.all[id] = now
+					if v == verdictMoveAlways {
+						labelled.byAlways[id] = now
+					}
 				}
 			}
 		}
@@ -444,32 +568,52 @@ func (l *labeller) process(ctx context.Context, ids []string, labelID string, ke
 type verdict int
 
 const (
-	verdictSkip verdict = iota // not a candidate, or nothing left to do
-	verdictKeep                // a candidate that a rule keeps in the inbox
-	verdictMove                // label it, and archive it after the trial
+	verdictSkip       verdict = iota // not a candidate, or nothing left to do
+	verdictKeep                      // a candidate that a rule keeps in the inbox
+	verdictMove                      // label it, and archive it after the trial
+	verdictMoveAlways                // the same, because its sender is on the always list
+	verdictLapsed                    // has the label but is no longer a candidate
 )
 
 // decide reads one message and its conversation and applies the rules. has
 // says whether it already carries the label.
-func (l *labeller) decide(ctx context.Context, id, labelID string, keep keepList, threads map[string]bool) (v verdict, has bool, err error) {
+//
+// A candidate is inbox mail that is either in Promotions with an unsubscribe
+// header, or from a sender on the always list in any category. The keep
+// rules then apply to both, in this order: Kyle's own address, the keep list,
+// a conversation he sent, drafted or starred a message in. Only Promotions
+// mail is also kept when he has ever sent mail to its sender; the always list
+// is his own word and beats that guess.
+func (l *labeller) decide(ctx context.Context, id, labelID string, lists senderLists, threads map[string]bool) (v verdict, has bool, err error) {
 	var m gmailMessage
 	q := url.Values{"format": {"metadata"}, "metadataHeaders": {"From", "List-Unsubscribe"}}.Encode()
 	if err := l.gmail.call(ctx, http.MethodGet, "/messages/"+id+"?"+q, nil, &m); err != nil {
 		return verdictSkip, false, err
 	}
-	if !slices.Contains(m.LabelIDs, "INBOX") || !slices.Contains(m.LabelIDs, "CATEGORY_PROMOTIONS") || hasAny(m.LabelIDs, labelKeepLabels) {
+	if !slices.Contains(m.LabelIDs, "INBOX") || hasAny(m.LabelIDs, labelKeepLabels) {
 		return verdictSkip, false, nil
 	}
 	has = slices.Contains(m.LabelIDs, labelID)
-	if strings.TrimSpace(header(m.Payload.Headers, "List-Unsubscribe")) == "" {
-		return verdictSkip, has, nil
+	addr, plain := "", false
+	if from, err := mail.ParseAddress(header(m.Payload.Headers, "From")); err == nil {
+		addr = strings.ToLower(from.Address)
+		plain = plainAddrRe.MatchString(addr)
 	}
-	from, err := mail.ParseAddress(header(m.Payload.Headers, "From"))
-	if err != nil {
-		return verdictKeep, has, nil
+	always := plain && lists.always.has(addr)
+	if !always {
+		if !slices.Contains(m.LabelIDs, "CATEGORY_PROMOTIONS") || strings.TrimSpace(header(m.Payload.Headers, "List-Unsubscribe")) == "" {
+			// Not a candidate. With the label, process takes it off only if
+			// the always list put it there and the sender has left the list.
+			if has {
+				return verdictLapsed, has, nil
+			}
+			return verdictSkip, has, nil
+		}
+		if !plain {
+			return verdictKeep, has, nil
+		}
 	}
-	addr := strings.ToLower(from.Address)
-	if !plainAddrRe.MatchString(addr) || addr == l.account || keep.has(addr) {
+	if addr == l.account || lists.keep.has(addr) {
 		return verdictKeep, has, nil
 	}
 	if checkID("thread id", m.ThreadID) != nil {
@@ -496,6 +640,9 @@ func (l *labeller) decide(ctx context.Context, id, labelID string, keep keepList
 	}
 	if keepThread {
 		return verdictKeep, has, nil
+	}
+	if always {
+		return verdictMoveAlways, has, nil
 	}
 	wrote, err := l.wroteTo(ctx, addr)
 	if err != nil {
@@ -627,7 +774,7 @@ func (l *labeller) loadState() labelState {
 		l.log.Error("digest labeller: its state file is unreadable, so the trial starts again", "err", err)
 		st = labelState{}
 	}
-	for _, m := range []*map[string]time.Time{&st.Seen, &st.Labelled, &st.CatchUp} {
+	for _, m := range []*map[string]time.Time{&st.Seen, &st.Labelled, &st.ByAlways, &st.CatchUp} {
 		if *m == nil {
 			*m = map[string]time.Time{}
 		}
@@ -645,7 +792,7 @@ func clampState(st *labelState, now time.Time) {
 	if st.Since.After(now) {
 		st.Since = now
 	}
-	for _, m := range []map[string]time.Time{st.Seen, st.Labelled, st.CatchUp} {
+	for _, m := range []map[string]time.Time{st.Seen, st.Labelled, st.ByAlways, st.CatchUp} {
 		for id, at := range m {
 			if at.After(now) {
 				m[id] = now
@@ -658,7 +805,7 @@ func (l *labeller) prune(st *labelState, now time.Time) {
 	// What the labeller labelled matters until the trial's catch-up has run,
 	// and for as long as the overlap might list it again after that.
 	labelledFor := time.Duration(l.trialDays)*24*time.Hour + labelSeenFor
-	for m, keepFor := range map[*map[string]time.Time]time.Duration{&st.Seen: labelSeenFor, &st.Labelled: labelledFor} {
+	for m, keepFor := range map[*map[string]time.Time]time.Duration{&st.Seen: labelSeenFor, &st.Labelled: labelledFor, &st.ByAlways: labelledFor} {
 		for id, at := range *m {
 			if now.Sub(at) > keepFor || checkID("message id", id) != nil {
 				delete(*m, id)

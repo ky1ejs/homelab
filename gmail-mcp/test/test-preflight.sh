@@ -103,13 +103,38 @@ chmod 644 "${work}/keep/Keep.md"
 out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep/")"
 has "${out}" "ok    LABELLER is on; the keep list has 2 sender(s)" "good keep list"
 has "${out}" "warn  Keep.md has 3 list item(s) that are not an address or an @domain" "ignored items"
+has "${out}" "ok    no Always.md, so only Promotions mail is labelled" "no always list"
 ok "a readable Keep.md passes, and its senders are counted as the labeller reads them"
+
+printf -- '- newsletters-noreply@linkedin.com\n- @news.example.com\n- prose\n' > "${work}/keep/Always.md"
+chmod 644 "${work}/keep/Always.md"
+out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
+has "${out}" "ok    the always list has 2 sender(s)" "good always list"
+has "${out}" "warn  Always.md has 1 list item(s) that are not an address or an @domain" "ignored always items"
+hasnt "${out}" "as well as Keep.md" "Always.md beside Keep.md"
+ln "${work}/keep/Always.md" "${work}/alwayslink"
+out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
+has "${out}" "FAIL  KEEP_HOST_PATH: Always.md has other hard links" "always hard link"
+rm "${work}/alwayslink" "${work}/keep/Always.md"
+ln -s "${work}/keep/Keep.md" "${work}/keep/Always.md"
+out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
+has "${out}" "FAIL  KEEP_HOST_PATH: Always.md is not a plain file" "always symlink"
+rm "${work}/keep/Always.md"
+ok "Always.md may sit beside Keep.md, is counted, and a link or hard link fails"
 
 for extra in Other.md .hidden.md; do
     touch "${work}/keep/${extra}"
     out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
     has "${out}" "FAIL  KEEP_HOST_PATH holds ${extra} as well as Keep.md" "extra ${extra}"
     rm "${work}/keep/${extra}"
+done
+for name in Keep2 Always.md; do
+    mkdir "${work}/keep/${name}"
+    for env in "${on}" "${base}"; do
+        out="$(run "${env}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
+        has "${out}" "FAIL  KEEP_HOST_PATH holds ${name}/ as well as Keep.md" "folder ${name}"
+    done
+    rmdir "${work}/keep/${name}"
 done
 mkdir "${work}/keep/.obsidian"
 out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"

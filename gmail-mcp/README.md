@@ -254,7 +254,7 @@ opt-in [digest sweep](#the-digest-sweep) changes that for itself only: with
 `SWEEP_LABEL` set, the token also holds `gmail.modify`, and a timer in the
 server trashes old mail in that one label. The opt-in
 [digest labeller](#the-digest-labeller) uses the same scope to put
-promotions in that label and archive them. No tool on either listener can
+promotions, and mail from senders you list, in that label and archive them. No tool on either listener can
 trash, label or archive, so a model steered by hostile mail still cannot.
 
 That route is a second way for bytes to reach a message, so it is bounded on
@@ -341,7 +341,7 @@ What the server itself guarantees, and tests:
 | The sweep keeps a whole conversation when any message in it is starred, in the inbox, sent or a draft | `TestSweepKeepsWholeConversations`, `TestSweepKeepsMessagesWithoutAThread` |
 | The sweep trashes at most 500 messages a run, and stops on a refused token, on three failures in a row, or when Gmail keeps rate limiting it (a 429, or a 403 that says so) | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
 | `SWEEP_LABEL` cannot name one of Gmail's own labels; a label of that name that is not one you made is left alone | `TestSweepConfig`, `TestSweepSkipsWithoutAUserLabel` |
-| The labeller moves only inbox mail in Promotions with an unsubscribe header, whatever Gmail marked Important, and keeps starred mail, conversations with a message you sent, drafted or starred, senders you have emailed, your own address and senders on the keep list; during the trial it only labels | `TestLabellerTrialLabelsOnly` |
+| Without an always list, the labeller moves only inbox mail in Promotions with an unsubscribe header, whatever Gmail marked Important, and keeps starred mail, conversations with a message you sent, drafted or starred, senders you have emailed, your own address and senders on the keep list; during the trial it only labels | `TestLabellerTrialLabelsOnly` |
 | A From address that is not a plain address never reaches the sent-mail search, and the message stays | `TestLabellerTrialLabelsOnly` |
 | After the trial it archives, first taking what the trial labelled out of the inbox, once | `TestLabellerArchivesAfterTheTrial`, `TestLabellerArchivesAtOnceWithNoTrial` |
 | A label you take off is not put back, across restarts | `TestLabellerRemembersWhatItDecided` |
@@ -350,7 +350,10 @@ What the server itself guarantees, and tests:
 | Mail the labeller labelled that a rule now keeps loses the label at the end of the trial; a filter's label stays | `TestLabellerUnlabelsWhatItNowKeeps` |
 | A catch-up that is capped pages past what it kept, and a longer second trial gets its own catch-up | `TestLabellerCatchUpPagesPastWhatItKeeps`, `TestLabellerSecondTrialCatchesUpAgain` |
 | An unsaved state file, or times a fast clock left in the future, don't relabel or skip mail | `TestLabellerKeepsStateInMemory`, `TestLabellerUndoesFutureTimes` |
-| The keep list reads only list items, an address or an @domain (covering subdomains), and refuses a link, a hard link, a file over 64 KiB, or a folder that holds anything else but `.DS_Store` | `TestLoadKeep` |
+| The keep list reads only list items, an address or an @domain (covering subdomains), and refuses a link, a hard link, a file over 64 KiB, or a folder that holds anything but `Always.md` and `.DS_Store`, or a folder under any name | `TestLoadKeep` |
+| A promotion the trial labelled that you move out of Promotions keeps the label at the end of the trial | `TestLabellerKeepsTheLabelOnAPromotionThatLeftPromotions` |
+| The always list moves inbox mail from its senders in any category, with or without an unsubscribe header; the keep list, stars and conversations you wrote in still win, and it beats only "you have emailed this sender"; what the trial labelled from it is archived after the trial; a sender taken off loses the label at the end of the trial, except on a promotion with an unsubscribe header | `TestLabellerAlwaysList` |
+| The always list is optional, a linked one stops the run, and its senders are searched 20 to a query | `TestLabellerAlwaysListIsOptionalButChecked`, `TestAlwaysQueriesAreGrouped` |
 | `LABELLER=on` needs `SWEEP_LABEL`; a typo, or with the labeller on a trial out of range or longer than `SWEEP_AFTER_DAYS`, refuses to start | `TestLoadConfigFailsClosed`, `TestLoadConfigLabeller`, `TestParseLabellerSettings` |
 | No tool trashes, labels or deletes, on either listener | `TestEndToEnd` tool list, `TestLocalReadListener` |
 
@@ -446,16 +449,19 @@ it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
 `gmail.modify` sign-in; no new Google client or scope.
 
 - **Every 10 minutes**, first 2 minutes after the server starts, it searches
-  the inbox for Promotions mail since its last full run (an hour of overlap,
-  a week at most, the first run looks back a day).
-- **It moves a message** only when it is in the inbox, Gmail filed it under
-  Promotions, and it has a `List-Unsubscribe` header: what a newsletter or a
-  shop sends and a person does not.
+  the inbox for Promotions mail, and for mail from senders on the always
+  list, since its last full run (an hour of overlap, a week at most, the
+  first run looks back a day).
+- **It moves a message** only when it is in the inbox and either Gmail filed
+  it under Promotions and it has a `List-Unsubscribe` header (what a
+  newsletter or a shop sends and a person does not), or its sender is on
+  the [always list](#the-always-list), in any category.
 - **It keeps a message in the inbox** when it is starred; when any message
   in its conversation is sent, a draft or starred; when you have ever sent
   mail to its sender (searched once a day per sender); when its sender is
   you; when its From is not a plain address; and when its sender is on the
-  keep list.
+  keep list. All of these hold for the always list too, except one: mail
+  from a sender on it moves even when you have emailed that sender.
 - **Gmail's Important marker keeps nothing.** Gmail guesses it and puts it
   on plenty of shop mail, food delivery deals among them. Put a sender whose
   mail you want in the inbox on the keep list instead
@@ -485,7 +491,8 @@ it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
   not starred, older than `SWEEP_AFTER_DAYS`).
 - **At most 200 a pass.** The window moves on only after a pass that saw
   everything, and a catch-up that takes several runs carries on past what
-  it decided. A missing keep list, anything but `Keep.md` in its folder, a
+  it decided. A missing keep list, anything but `Keep.md` and `Always.md` in
+  its folder, an always list it can't read, a
   refused token or three failed calls in a row end the run with nothing more
   moved.
 - **No tool reaches it** ([`labeller.go`](labeller.go)), and the log records
@@ -495,7 +502,8 @@ it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
 
 `Keep.md`, in a vault folder of its own that `KEEP_HOST_PATH` names, mounted
 read-only. It is the one piece of the vault this container sees, so the
-folder must hold nothing else: preflight checks it whenever `KEEP_HOST_PATH`
+folder must hold nothing else but the optional [always list](#the-always-list),
+`Always.md`: preflight checks it whenever `KEEP_HOST_PATH`
 is set, and the labeller checks it again every run, so a pasted attachment
 saved beside the note stops it until you move the attachment out. One sender per list item,
 in any order, with any prose around the list:
@@ -536,6 +544,57 @@ To keep a sender who is already in Digest:
    it.
 
 Starring one message also keeps that conversation.
+
+#### The always list
+
+`Always.md`, beside `Keep.md` in the same folder, names senders whose inbox
+mail goes to Digest whatever Gmail category it is in and whether or not it
+has an unsubscribe header. It is for newsletters Gmail files under Updates
+or Social, such as LinkedIn's. Same format as the keep list:
+
+```markdown
+Senders whose mail always goes to Digest.
+
+- newsletters-noreply@linkedin.com
+- @substack-mail.example.com
+```
+
+It is optional: with no `Always.md`, only Promotions mail is labelled. Once
+the file is there, the labeller reads it every run like the keep list, and a
+link, a hard link or a file over 64 KiB stops the run.
+
+How it meets the keep rules:
+
+- **The keep list wins.** A sender on both lists, or covered by an `@domain`
+  on the keep list, stays in the inbox.
+- **Stars and conversations win.** Starred mail, and a conversation with a
+  message you sent, drafted or starred, stay in the inbox.
+- **It beats "you have emailed this sender".** That rule is a guess about
+  shop mail; the always list is your own word.
+- **It follows the trial.** During the trial it only labels; after it, it
+  archives too, and the end-of-trial pass archives what the trial labelled.
+  A sender you add after the trial is archived from their next email on, so
+  look in Digest after adding one.
+- **It moves new mail only.** The labeller's window starts an hour before
+  its last run, so mail already in the inbox from a sender you add stays.
+  To clear it, search `in:inbox from:` that sender in Gmail and add the
+  Digest label. During the trial, the end-of-trial pass archives it; after
+  the trial, archive it by hand too.
+- **Prefer whole addresses.** An `@domain` here moves everything that
+  domain sends, from any category: `@linkedin.com` would also take LinkedIn's
+  sign-in codes and password resets, and the sweep trashes Digest mail after
+  `SWEEP_AFTER_DAYS`. Use an `@domain` only for a domain that sends you
+  nothing else you read.
+- **Taking a sender off stops only what the always list added.** During
+  the trial, the end of the trial takes the label off what it labelled
+  from them, except their promotions with an unsubscribe header, which the
+  labeller takes anyway. To keep those too, add the sender to `Keep.md`.
+  After the trial, move their mail back by hand, as the keep list's steps
+  say.
+
+It searches one Gmail query per 20 senders (`in:inbox -is:starred after:…
+{from:… from:…}`), and re-reads each message before it moves it, so a search
+that returns more than it should moves nothing extra.
 
 ### What the log records
 
@@ -766,7 +825,8 @@ Check in this order, each step before the next:
   and modify calls follow Google's documented API and are tested against a
   stand-in. The stand-in answers every search with every message, so the
   search terms themselves are untested: `category:promotions`, `after:`,
-  `-is:starred`, and the sent-mail search
+  `-is:starred`, the always list's `{from:… from:…}` (and whether
+  `from:domain` finds that domain's subdomains), and the sent-mail search
   `in:sent {to:… cc:… bcc:…}`. The tests only check the words sent, and the
   labeller re-checks every message's labels itself. The trial week is for
   checking what it picks; watch its counts in `homelab logs gmail-mcp` too.

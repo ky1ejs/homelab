@@ -222,7 +222,7 @@ func runLogin(cfg *config, oauth *googleOAuth, store *tokenStore, stdin io.Reade
 	if cfg.sweepLabel != "" {
 		fmt.Fprintf(out, "SWEEP_LABEL is set, so this also asks Google for gmail.modify: the digest sweep trashes mail labelled %q after %d days.\n", cfg.sweepLabel, cfg.sweepAfterDays)
 		if cfg.labeller {
-			fmt.Fprintf(out, "LABELLER is on, so the same scope also lets the digest labeller label promotions %q and, after a %d-day trial, archive them.\n", cfg.sweepLabel, cfg.trialDays)
+			fmt.Fprintf(out, "LABELLER is on, so the same scope also lets the digest labeller put promotions, and mail from its always list's senders, in %q and, after a %d-day trial, archive them.\n", cfg.sweepLabel, cfg.trialDays)
 		}
 	}
 	fmt.Fprintf(out, "\nOpen this in a browser:\n\n  %s\n\n", l.authURL())

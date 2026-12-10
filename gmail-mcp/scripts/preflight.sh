@@ -237,20 +237,25 @@ if [ -n "${KEEP}" ]; then
     elif [ ! -d "${KEEP}" ]; then
         bad "KEEP_HOST_PATH: ${KEEP} is not a directory - point it at the vault folder that holds Keep.md"
     elif [ -d "${KEEP}/.obsidian" ]; then
-        bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
+        bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md and Always.md"
     elif [ -n "${keep_clash}" ]; then
         bad "KEEP_HOST_PATH is, is inside or holds ${keep_clash} - give Keep.md a folder of its own"
     else
         keep_extra=""
         for entry in "${KEEP}"/* "${KEEP}"/.[!.]* "${KEEP}"/..?*; do
             [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+            # A folder, under any name, puts what it holds in reach.
+            if [ -d "${entry}" ] && [ ! -L "${entry}" ]; then
+                keep_extra="${entry##*/}/"
+                continue
+            fi
             case "${entry##*/}" in
-                Keep.md|.DS_Store) ;;
+                Keep.md|Always.md|.DS_Store) ;;
                 *) keep_extra="${entry##*/}" ;;
             esac
         done
         if [ -n "${keep_extra}" ]; then
-            bad "KEEP_HOST_PATH holds ${keep_extra} as well as Keep.md - gmail-mcp can read the whole folder; give Keep.md a folder of its own"
+            bad "KEEP_HOST_PATH holds ${keep_extra} as well as Keep.md - gmail-mcp can read the whole folder; it may hold only Keep.md and Always.md"
         elif ! uid_can_read "${KEEP}" 5; then
             bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - the labeller will not run"
         else
@@ -258,7 +263,7 @@ if [ -n "${KEEP}" ]; then
         fi
         # Made from a root shell, the folder or note is root's, and Sync,
         # which runs as the vault's owner, can no longer write Keep.md.
-        for owned in "${KEEP}" "${KEEP}/Keep.md"; do
+        for owned in "${KEEP}" "${KEEP}/Keep.md" "${KEEP}/Always.md"; do
             if [ -e "${owned}" ] && [ "$(stat -c %u -- "${owned}")" = "0" ]; then
                 note "${owned} is owned by root, so Obsidian Sync cannot update it - chown it to the vault's owner"
             fi
@@ -293,6 +298,28 @@ if [ "${labeller_on}" = "1" ]; then
             note "Keep.md has $((keep_all - keep_items)) list item(s) that are not an address or an @domain, so they keep nothing"
         fi
         ok "LABELLER is on; the keep list has ${keep_items} sender(s)"
+        # The always list is optional: missing, it names no sender. Present,
+        # the labeller reads it as it reads Keep.md, and stops on the same
+        # faults.
+        always_note="${KEEP}/Always.md"
+        if [ ! -e "${always_note}" ] && [ ! -L "${always_note}" ]; then
+            ok "no Always.md, so only Promotions mail is labelled"
+        elif [ -L "${always_note}" ] || [ ! -f "${always_note}" ]; then
+            bad "KEEP_HOST_PATH: Always.md is not a plain file - the labeller will not run"
+        elif [ "$(stat -c %h -- "${always_note}")" -gt 1 ]; then
+            bad "KEEP_HOST_PATH: Always.md has other hard links - the labeller will not run"
+        elif ! uid_can_read "${always_note}" 4; then
+            bad "KEEP_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Always.md - the labeller will not run"
+        elif [ "$(stat -c %s -- "${always_note}")" -gt 65536 ]; then
+            bad "KEEP_HOST_PATH: Always.md is over 64 KiB - the labeller will not run"
+        else
+            always_items="$(grep -ciE -- "${sender_re}" "${always_note}" || true)"
+            always_all="$(grep -cE -- "${item_re}" "${always_note}" || true)"
+            if [ "${always_all}" -gt "${always_items}" ]; then
+                note "Always.md has $((always_all - always_items)) list item(s) that are not an address or an @domain, so they move nothing"
+            fi
+            ok "the always list has ${always_items} sender(s)"
+        fi
     fi
 fi
 

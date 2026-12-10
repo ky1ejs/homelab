@@ -3426,6 +3426,46 @@ Rejected:
 - **Keep Important, and add the shops to a block list.** A second list to
   maintain, for a marker the owner does not set.
 
+### An always list beside the keep list
+
+**2026-12-10.** The labeller only takes Promotions mail, and Gmail files
+some newsletters under Updates, LinkedIn's among them. The owner asked for
+an "always digest" list of senders ("Make the PR"). `Always.md` sits beside
+`Keep.md` in the one vault folder gmail-mcp mounts, in the same format, and
+names senders whose inbox mail is labelled from any category, with or
+without an unsubscribe header. Runbook:
+[gmail-mcp](../gmail-mcp/README.md#the-always-list).
+
+How the two lists meet: the keep list, starred mail, a conversation the
+owner sent, drafted or starred a message in, and the owner's own address
+still win, because each is something the owner did. The always list beats
+only "the owner has ever emailed this sender", which is a guess; the list
+is the owner's own word.
+
+What it costs:
+- **The folder may hold a second file.** The one-folder rule now allows
+  `Always.md`; anything else still stops the run.
+- **More of the inbox is searched.** One search per 20 senders, by `from:`,
+  and each match is read again before it moves, so a search that finds too
+  much moves nothing extra. The labeller still reads only From and
+  List-Unsubscribe.
+- **A wrong entry moves real mail from any category.** The trial only
+  covers the labeller's first week: an entry added later is archived from
+  its first match, and an `@domain` takes that domain's account and
+  security mail too. `Keep.md` overrides the list, and the runbook says to
+  prefer whole addresses and to look in Digest after adding one.
+- **It moves new mail only.** A sender's mail already in the inbox stays
+  until it is labelled by hand, as for Important mail above.
+
+Rejected:
+- **Widen the labeller to Updates as a category.** Updates also holds
+  receipts, alerts and account mail the owner reads; a named list moves
+  only what the owner chose.
+- **A setting in `.env` instead of a note.** Changing it would need a
+  deploy; the note counts from the next run, like the keep list.
+- **A second folder for the list.** Another mount into the vault, checked
+  separately, for a file with the same rules.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"

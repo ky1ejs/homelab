@@ -12,8 +12,9 @@
 // Google scopes it holds could not do most of those if there were. The one
 // exception is opt-in and has no tool: with SWEEP_LABEL set, the token also
 // holds gmail.modify and sweep.go trashes old mail in that one label on a
-// timer, and with LABELLER=on as well, labeller.go puts promotions into that
-// label and, once LABELLER_TRIAL_DAYS have passed, archives them. README.md#the-digest-sweep, README.md#the-digest-labeller.
+// timer, and with LABELLER=on as well, labeller.go puts promotions, and mail
+// from senders on its always list, into that label and, once
+// LABELLER_TRIAL_DAYS have passed, archives them. README.md#the-digest-sweep, README.md#the-digest-labeller.
 package main
 
 import (
@@ -68,8 +69,9 @@ type config struct {
 	sweepAfterDays int
 
 	// labeller turns the digest labeller on: Promotions mail with an
-	// unsubscribe header gets sweepLabel, and leaves the inbox once
-	// trialDays have passed. keepFile is the keep list. Off by default.
+	// unsubscribe header, and mail from senders on the always list (Always.md
+	// beside keepFile), gets sweepLabel, and leaves the inbox once trialDays
+	// have passed. keepFile is the keep list. Off by default.
 	labeller  bool
 	trialDays int
 	keepFile  string
