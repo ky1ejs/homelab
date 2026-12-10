@@ -103,6 +103,32 @@ mkdir -p "$ca"
 quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/ca.key" -out "$ca/ca.pem" -days 30 \
   -subj "/CN=Developer ID Certification Authority/OU=G2/O=Apple Inc./C=US"
 apple_subject='/UID=TEAM123456/CN=Developer ID Application: Test Person (TEAM123456)/OU=TEAM123456/O=Test Person (ABCDEFGHIJ)/C=US'
+# issue_expired <key> <subject> <out.cer>: a certificate that ran out in 2020.
+# x509 -req can't backdate, and LibreSSL refuses -days 0, so this uses `ca`.
+issue_expired() {
+  mkdir -p "$tmp/expired-ca"
+  : >"$tmp/expired-ca/index.txt"
+  cat >"$tmp/expired-ca/ca.cnf" <<CNF
+[ca]
+default_ca = test
+[test]
+database = $tmp/expired-ca/index.txt
+new_certs_dir = $tmp/expired-ca
+serial = $tmp/expired-ca/serial
+default_md = sha256
+policy = anything
+unique_subject = no
+[anything]
+commonName = optional
+CNF
+  echo 2001 >"$tmp/expired-ca/serial"
+  quiet openssl req -new -key "$1" -subj "$2" -out "$tmp/issue.csr"
+  quiet openssl ca -batch -config "$tmp/expired-ca/ca.cnf" -preserveDN -notext \
+    -cert "$ca/ca.pem" -keyfile "$ca/ca.key" -in "$tmp/issue.csr" \
+    -startdate 20200101000000Z -enddate 20200102000000Z -out "$tmp/expired-ca/out.pem"
+  quiet openssl x509 -in "$tmp/expired-ca/out.pem" -outform DER -out "$3"
+}
+
 serial=1000
 issue() { # issue <key> <subject> <days> <out.cer> [ca key] [ca cert]
   quiet openssl req -new -key "$1" -subj "$2" -out "$tmp/issue.csr"
@@ -176,8 +202,7 @@ issue "$store/developer-id.key" "$apple_subject" 30 "$tmp/wrong-ca.cer" "$ca/oth
 runs_not import "$tmp/wrong-ca.cer"
 err_has "Developer ID Certification Authority"
 
-issue "$store/developer-id.key" "$apple_subject" 0 "$tmp/expired.cer"
-sleep 1
+issue_expired "$store/developer-id.key" "$apple_subject" "$tmp/expired.cer"
 runs_not import "$tmp/expired.cer"
 err_has 'expired'
 [ ! -e "$store/developer-id.pem" ] && [ ! -e "$store/developer-id.p12" ] || fail "a refused certificate was stored"
