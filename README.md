@@ -71,6 +71,7 @@ that cost an afternoon each the first time round.
 
 | Where | What |
 |---|---|
+| [`docs/system-diagram.md`](docs/system-diagram.md) | The whole homelab on one page: both hosts, every stack, the ways in and the outside services |
 | [`docs/host.md`](docs/host.md) | The NAS: how to reach it, the Tailscale setup, the QPKG and `PATH` traps |
 | [`docs/mac-studio.md`](docs/mac-studio.md) | The Mac Studio: what `mac/` sets, the day-one runbook, its network and FileVault |
 | [`docs/unifi.md`](docs/unifi.md) | The UniFi network: VLANs, firewall zones, the policies added by hand, and how to change them through the API |
