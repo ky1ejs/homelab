@@ -1,0 +1,158 @@
+# Release workflow for a macOS app signed with Developer ID and notarized.
+# Made by `macos-signing workflow` from homelab's mac/macos-signing/release.yml;
+# `macos-signing github OWNER/REPO` sets the secrets it reads.
+#
+# Push a tag like v1.2.0 to publish a GitHub release with the notarized app,
+# or run it by hand from the Actions tab for a build without a release.
+#
+# The project must sign Release with "Developer ID Application", manual
+# signing and the hardened runtime: in project.yml,
+#   CODE_SIGN_STYLE: Manual, CODE_SIGN_IDENTITY: "Developer ID Application",
+#   ENABLE_HARDENED_RUNTIME: YES
+# Debug can stay ad hoc ("-").
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SCHEME: "@SCHEME@"
+  PROJECT: "@PROJECT@"
+
+jobs:
+  release:
+    runs-on: macos-latest
+    # The environment holds the signing secrets, and hands them only to runs
+    # from the default branch or a v* tag.
+    environment: release
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate the project
+        if: hashFiles('project.yml') != ''
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Install the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_pwd="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_pwd"
+          echo "KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_pwd" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_pwd" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PWD" \
+            -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pwd" "$keychain" >/dev/null
+          # Put it first in the search list, keeping the runner's own.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # The runner image may lack the Developer ID G2 intermediate.
+          if curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/g2.cer"; then
+            security import "$RUNNER_TEMP/g2.cer" -k "$keychain" >/dev/null 2>&1 || true
+          fi
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Write the notary key
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          printf '%s\n' "$NOTARY_KEY" >"$RUNNER_TEMP/notary-key.p8"
+          chmod 600 "$RUNNER_TEMP/notary-key.p8"
+
+      - name: Archive
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          case "$PROJECT" in
+            *.xcworkspace) where=(-workspace "$PROJECT") ;;
+            *) where=(-project "$PROJECT") ;;
+          esac
+          xcodebuild archive "${where[@]}" -scheme "$SCHEME" -configuration Release \
+            -destination 'generic/platform=macOS' -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN"
+
+      - name: Export
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          plist="$RUNNER_TEMP/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c 'Add :method string developer-id' "$plist"
+          /usr/libexec/PlistBuddy -c 'Add :signingStyle string manual' "$plist"
+          /usr/libexec/PlistBuddy -c 'Add :signingCertificate string Developer ID Application' "$plist"
+          /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            -exportOptionsPlist "$plist" -exportPath "$RUNNER_TEMP/export"
+          app="$(find "$RUNNER_TEMP/export" -maxdepth 1 -name '*.app' | head -n 1)"
+          [ -n "$app" ] || { echo "::error::the export made no .app"; exit 1; }
+          echo "APP=$app" >>"$GITHUB_ENV"
+          echo "APP_NAME=$(basename "$app" .app)" >>"$GITHUB_ENV"
+          codesign --verify --strict --deep --verbose=2 "$app"
+
+      - name: Notarize
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          zip="$RUNNER_TEMP/$APP_NAME-notarize.zip"
+          ditto -c -k --keepParent "$APP" "$zip"
+          xcrun notarytool submit "$zip" --wait --timeout 30m --output-format json \
+            --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" \
+            >"$RUNNER_TEMP/notary.json"
+          cat "$RUNNER_TEMP/notary.json"
+          status="$(jq -r .status "$RUNNER_TEMP/notary.json")"
+          if [ "$status" != Accepted ]; then
+            xcrun notarytool log "$(jq -r .id "$RUNNER_TEMP/notary.json")" \
+              --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true
+            echo "::error::notarization ended $status"
+            exit 1
+          fi
+          xcrun stapler staple "$APP"
+          spctl --assess --type execute --verbose=2 "$APP"
+
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = tag ] || version="$(git rev-parse --short HEAD)"
+          out="$RUNNER_TEMP/$APP_NAME-$version.zip"
+          ditto -c -k --keepParent "$APP" "$out"
+          echo "PACKAGE=$out" >>"$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}
+          path: ${{ env.PACKAGE }}
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$PACKAGE" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$PACKAGE" --generate-notes --verify-tag
+          fi
+
+      - name: Remove the keychain and the notary key
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/certificate.p12"
