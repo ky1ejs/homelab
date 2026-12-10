@@ -2,8 +2,8 @@ name: check-mac
 
 # The Mac Studio's nix-darwin config. This evaluates it, which catches type
 # errors, unknown options and failed assertions, on a Linux runner. It cannot
-# build or apply it: that needs a Mac, and a macOS runner costs money on every
-# push. docs/mac-studio.md has how it is applied.
+# build or apply it: that needs the mac studio itself. docs/mac-studio.md has
+# how it is applied.
 #
 # The checks run as parallel jobs, each on its own runner, and the check
 # job at the end gates on all of them. Put a new step in the job that
@@ -342,6 +342,12 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache jq util-linux-misc coreutils findutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/builds/test-builds'
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test app-store under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq openssl coreutils python3 && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/app-store/test-app-store'
 
       # Again under bash 3.2, which macOS runs it with, and Alpine's
       # OpenSSL 3 and busybox.
