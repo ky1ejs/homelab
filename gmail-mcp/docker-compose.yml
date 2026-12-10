@@ -66,8 +66,9 @@ services:
       # README.md#the-digest-sweep.
       SWEEP_LABEL: ${SWEEP_LABEL:-}
       SWEEP_AFTER_DAYS: ${SWEEP_AFTER_DAYS:-30}
-      # The digest labeller: puts promotions with an unsubscribe header into
-      # SWEEP_LABEL, and after LABELLER_TRIAL_DAYS also archives them. Blank,
+      # The digest labeller: puts promotions with an unsubscribe header, and
+      # mail from senders on the always list, into SWEEP_LABEL, and after
+      # LABELLER_TRIAL_DAYS also archives them. Blank,
       # the default, means off. README.md#the-digest-labeller.
       LABELLER: ${LABELLER:-}
       LABELLER_TRIAL_DAYS: ${LABELLER_TRIAL_DAYS:-7}

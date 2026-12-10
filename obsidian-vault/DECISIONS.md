@@ -3449,8 +3449,13 @@ What it costs:
   and each match is read again before it moves, so a search that finds too
   much moves nothing extra. The labeller still reads only From and
   List-Unsubscribe.
-- **A wrong entry moves real mail from any category.** The trial labels
-  only, and `Keep.md` overrides the list.
+- **A wrong entry moves real mail from any category.** The trial only
+  covers the labeller's first week: an entry added later is archived from
+  its first match, and an `@domain` takes that domain's account and
+  security mail too. `Keep.md` overrides the list, and the runbook says to
+  prefer whole addresses and to look in Digest after adding one.
+- **It moves new mail only.** A sender's mail already in the inbox stays
+  until it is labelled by hand, as for Important mail above.
 
 Rejected:
 - **Widen the labeller to Updates as a category.** Updates also holds

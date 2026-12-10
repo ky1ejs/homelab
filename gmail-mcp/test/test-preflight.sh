@@ -128,6 +128,12 @@ for extra in Other.md .hidden.md; do
     has "${out}" "FAIL  KEEP_HOST_PATH holds ${extra} as well as Keep.md" "extra ${extra}"
     rm "${work}/keep/${extra}"
 done
+for name in Keep2 Always.md; do
+    mkdir "${work}/keep/${name}"
+    out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
+    has "${out}" "FAIL  KEEP_HOST_PATH holds ${name}/ as well as Keep.md" "folder ${name}"
+    rmdir "${work}/keep/${name}"
+done
 mkdir "${work}/keep/.obsidian"
 out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
 has "${out}" "FAIL  KEEP_HOST_PATH is the whole vault" "whole vault"

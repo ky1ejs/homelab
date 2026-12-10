@@ -244,6 +244,11 @@ if [ -n "${KEEP}" ]; then
         keep_extra=""
         for entry in "${KEEP}"/* "${KEEP}"/.[!.]* "${KEEP}"/..?*; do
             [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+            # A folder, under any name, puts what it holds in reach.
+            if [ -d "${entry}" ] && [ ! -L "${entry}" ]; then
+                keep_extra="${entry##*/}/"
+                continue
+            fi
             case "${entry##*/}" in
                 Keep.md|Always.md|.DS_Store) ;;
                 *) keep_extra="${entry##*/}" ;;

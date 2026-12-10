@@ -91,8 +91,9 @@ const (
 	alwaysPerQuery = 20
 )
 
-// Labels that keep a message where it is. A message must also be in INBOX
-// and CATEGORY_PROMOTIONS to be a candidate at all.
+// Labels that keep a message where it is. A message must also be in INBOX,
+// and in CATEGORY_PROMOTIONS unless its sender is on the always list, to be
+// a candidate at all.
 // IMPORTANT is left out on purpose: see the comment at the top of this file.
 var labelKeepLabels = []string{"STARRED", "SENT", "DRAFT", "TRASH", "SPAM"}
 
@@ -182,6 +183,11 @@ func checkKeepFolder(path string) error {
 		return fmt.Errorf("could not read the keep list's folder: %w", err)
 	}
 	for _, e := range entries {
+		// A folder under an allowed name would put everything in it in
+		// reach of this container.
+		if e.IsDir() {
+			return fmt.Errorf("the keep list's folder holds a folder, %q; move it out, because this container can read everything in that folder", e.Name())
+		}
 		if e.Name() != filepath.Base(path) && e.Name() != alwaysName && e.Name() != ".DS_Store" {
 			return fmt.Errorf("the keep list's folder holds %q as well as %s; move it out, because this container can read everything in that folder", e.Name(), filepath.Base(path))
 		}
@@ -288,6 +294,10 @@ type labelState struct {
 	// Message ids the labeller labelled itself, so that a rule that keeps one
 	// later (a sender added to the keep list) can take the label off again.
 	Labelled map[string]time.Time `json:"labelled"`
+	// The part of Labelled that the always list moved, so that mail from a
+	// sender taken off that list can lose the label again, and a promotion
+	// that later leaves Promotions keeps it.
+	ByAlways map[string]time.Time `json:"by_always"`
 	// Message ids the catch-up has decided, so a catch-up that takes several
 	// runs pages past them. Emptied once it finishes.
 	CatchUp map[string]time.Time `json:"catch_up"`
@@ -423,7 +433,7 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 			return r
 		}
 		before := r.Errors
-		if !l.process(ctx, ids, labelID, lists, threads, true, st.CatchUp, st.Labelled, now, &r) {
+		if !l.process(ctx, ids, labelID, lists, threads, true, st.CatchUp, labelMarks{st.Labelled, st.ByAlways}, now, &r) {
 			return r
 		}
 		if !capped && r.Errors == before {
@@ -458,7 +468,7 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 		if i == 0 && st.Since.IsZero() {
 			st.Since = now
 		}
-		if !l.process(ctx, ids, labelID, lists, threads, r.Archive, st.Seen, st.Labelled, now, &r) {
+		if !l.process(ctx, ids, labelID, lists, threads, r.Archive, st.Seen, labelMarks{st.Labelled, st.ByAlways}, now, &r) {
 			return r
 		}
 		complete = complete && !capped
@@ -467,6 +477,12 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 		st.Last = now
 	}
 	return r
+}
+
+// labelMarks are the state's records of what this labeller labelled: all of
+// it, and the part the always list moved.
+type labelMarks struct {
+	all, byAlways map[string]time.Time
 }
 
 // senderLists are the two notes in the keep folder.
@@ -478,7 +494,7 @@ type senderLists struct {
 // already decided and records the new decisions. labelled records what this
 // labeller labelled, so a message it labelled that a rule now keeps has the
 // label taken off. It returns false when the run must stop.
-func (l *labeller) process(ctx context.Context, ids []string, labelID string, lists senderLists, threads map[string]bool, archive bool, seen, labelled map[string]time.Time, now time.Time, r *labelResult) bool {
+func (l *labeller) process(ctx context.Context, ids []string, labelID string, lists senderLists, threads map[string]bool, archive bool, seen map[string]time.Time, labelled labelMarks, now time.Time, r *labelResult) bool {
 	streak := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -499,15 +515,33 @@ func (l *labeller) process(ctx context.Context, ids []string, labelID string, li
 				r.Skipped++
 			case verdictKeep:
 				r.Kept++
-				if _, mine := labelled[id]; mine && has {
+				if _, mine := labelled.all[id]; mine && has {
 					if err = l.unlabel(ctx, id, labelID); err == nil {
 						r.Unlabelled++
-						delete(labelled, id)
+						delete(labelled.all, id)
+						delete(labelled.byAlways, id)
 					}
 				}
-			case verdictMove:
+			case verdictLapsed:
+				// Only what the always list moved loses the label: a
+				// promotion Kyle moved out of Promotions keeps it, as
+				// before the always list.
+				if _, mine := labelled.byAlways[id]; !mine || !has {
+					r.Skipped++
+					break
+				}
+				r.Kept++
+				if err = l.unlabel(ctx, id, labelID); err == nil {
+					r.Unlabelled++
+					delete(labelled.all, id)
+					delete(labelled.byAlways, id)
+				}
+			case verdictMove, verdictMoveAlways:
 				if err = l.move(ctx, id, labelID, !has, archive, r); err == nil && !has {
-					labelled[id] = now
+					labelled.all[id] = now
+					if v == verdictMoveAlways {
+						labelled.byAlways[id] = now
+					}
 				}
 			}
 		}
@@ -534,9 +568,11 @@ func (l *labeller) process(ctx context.Context, ids []string, labelID string, li
 type verdict int
 
 const (
-	verdictSkip verdict = iota // not a candidate, or nothing left to do
-	verdictKeep                // a candidate that a rule keeps in the inbox
-	verdictMove                // label it, and archive it after the trial
+	verdictSkip       verdict = iota // not a candidate, or nothing left to do
+	verdictKeep                      // a candidate that a rule keeps in the inbox
+	verdictMove                      // label it, and archive it after the trial
+	verdictMoveAlways                // the same, because its sender is on the always list
+	verdictLapsed                    // has the label but is no longer a candidate
 )
 
 // decide reads one message and its conversation and applies the rules. has
@@ -566,12 +602,10 @@ func (l *labeller) decide(ctx context.Context, id, labelID string, lists senderL
 	always := plain && lists.always.has(addr)
 	if !always {
 		if !slices.Contains(m.LabelIDs, "CATEGORY_PROMOTIONS") || strings.TrimSpace(header(m.Payload.Headers, "List-Unsubscribe")) == "" {
-			// No longer a candidate, most often because its sender left the
-			// always list. If it has the label, keeping it lets process take
-			// the label off when this labeller put it there; a filter's label
-			// stays.
+			// Not a candidate. With the label, process takes it off only if
+			// the always list put it there and the sender has left the list.
 			if has {
-				return verdictKeep, has, nil
+				return verdictLapsed, has, nil
 			}
 			return verdictSkip, has, nil
 		}
@@ -608,7 +642,7 @@ func (l *labeller) decide(ctx context.Context, id, labelID string, lists senderL
 		return verdictKeep, has, nil
 	}
 	if always {
-		return verdictMove, has, nil
+		return verdictMoveAlways, has, nil
 	}
 	wrote, err := l.wroteTo(ctx, addr)
 	if err != nil {
@@ -740,7 +774,7 @@ func (l *labeller) loadState() labelState {
 		l.log.Error("digest labeller: its state file is unreadable, so the trial starts again", "err", err)
 		st = labelState{}
 	}
-	for _, m := range []*map[string]time.Time{&st.Seen, &st.Labelled, &st.CatchUp} {
+	for _, m := range []*map[string]time.Time{&st.Seen, &st.Labelled, &st.ByAlways, &st.CatchUp} {
 		if *m == nil {
 			*m = map[string]time.Time{}
 		}
@@ -758,7 +792,7 @@ func clampState(st *labelState, now time.Time) {
 	if st.Since.After(now) {
 		st.Since = now
 	}
-	for _, m := range []map[string]time.Time{st.Seen, st.Labelled, st.CatchUp} {
+	for _, m := range []map[string]time.Time{st.Seen, st.Labelled, st.ByAlways, st.CatchUp} {
 		for id, at := range m {
 			if at.After(now) {
 				m[id] = now
@@ -771,7 +805,7 @@ func (l *labeller) prune(st *labelState, now time.Time) {
 	// What the labeller labelled matters until the trial's catch-up has run,
 	// and for as long as the overlap might list it again after that.
 	labelledFor := time.Duration(l.trialDays)*24*time.Hour + labelSeenFor
-	for m, keepFor := range map[*map[string]time.Time]time.Duration{&st.Seen: labelSeenFor, &st.Labelled: labelledFor} {
+	for m, keepFor := range map[*map[string]time.Time]time.Duration{&st.Seen: labelSeenFor, &st.Labelled: labelledFor, &st.ByAlways: labelledFor} {
 		for id, at := range *m {
 			if now.Sub(at) > keepFor || checkID("message id", id) != nil {
 				delete(*m, id)

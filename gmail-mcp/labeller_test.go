@@ -546,6 +546,19 @@ func TestLoadKeep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A folder under an allowed name would put what it holds in reach.
+	if err := os.Remove(filepath.Join(dir, alwaysName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, alwaysName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadKeep(path); err == nil || !strings.Contains(err.Error(), "holds a folder") {
+		t.Errorf("a folder named %s: %v", alwaysName, err)
+	}
+	if err := os.Remove(filepath.Join(dir, alwaysName)); err != nil {
+		t.Fatal(err)
+	}
 	hard := filepath.Join(t.TempDir(), "elsewhere.md")
 	if err := os.Link(path, hard); err != nil {
 		t.Fatal(err)
@@ -816,5 +829,31 @@ func TestAlwaysQueriesAreGrouped(t *testing.T) {
 	}
 	if (keepList{}).queries() != nil {
 		t.Error("an empty list made a search")
+	}
+}
+
+// A promotion the trial labelled that Kyle then moves out of Promotions keeps
+// the label at the end of the trial: only what the always list moved loses it
+// when it stops being a candidate.
+func TestLabellerKeepsTheLabelOnAPromotionThatLeftPromotions(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	f.add("promo", "")
+	dir := t.TempDir()
+	l := f.labeller(t, dir, "")
+	if r := l.run(context.Background()); r.Labelled != 1 {
+		t.Fatalf("trial: %+v", r)
+	}
+	f.msgs["promo"].labels = []string{"INBOX", "CATEGORY_PERSONAL", "Label_7"}
+	st := readLabelState(t, l)
+	st.Since = labelNow.Add(-8 * 24 * time.Hour)
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(l.statePath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.state = nil
+	f.modified = nil
+	r := l.run(context.Background())
+	if len(f.modified) != 0 || r.Unlabelled != 0 || r.Archived != 0 {
+		t.Errorf("after the trial: %+v, modified %+v", r, f.modified)
 	}
 }
