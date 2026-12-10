@@ -1599,13 +1599,16 @@ distribution certificate is cloud-managed, so its private key stays with
 Apple. Both need the key's role to be Admin; Apple gives no lesser API key
 the right to make certificates or to cloud-sign.
 
+A macOS app shipped outside the App Store is signed with Developer ID
+instead, set up from the laptop: see [`macos-signing.md`](macos-signing.md).
+
 | Command | Does |
 |---|---|
 | `app-store testflight --project <p> --scheme <s>` | Checks the app has an App Store Connect record, archives, signs and uploads. `--workspace` for a workspace, `--platform tvOS` or `visionOS`, `--configuration` (Release by default), `--keep` to keep the archive. Xcode picks the next free build number itself |
 | `app-store testflight --archive <path>` | Uploads an archive a failed upload kept |
 | `app-store adhoc --project <p> --scheme <s>` | Builds, signs for ad hoc and prints a link that installs it on a registered iPhone. iOS only. See [Ad hoc builds](#ad-hoc-builds) |
 | `app-store adhoc --archive <path>` | Exports and publishes an archive a failed export kept |
-| `app-store new-app <bundle-id>` | Sets up a new app for TestFlight, as far as Apple's API allows: registers the bundle ID, checks for the record (exit code 3 and the website's steps if none), makes an internal group that gets every build, and adds the testers. `--platform tvOS`, `visionOS` or `macOS`, `--name` for the name it prints for the website, `--tester <email>` once per tester (with none, the account's only user). Safe to run again. `testflight` cannot upload a Mac app yet. See [A new app](#a-new-app) |
+| `app-store new-app <bundle-id>` | Sets up a new app for TestFlight, as far as Apple's API allows: registers the bundle ID, checks for the record (exit code 3 and the website's steps if none), makes an internal group that gets every build, and adds the testers. `--platform tvOS`, `visionOS` or `macOS`, `--name` for the name it prints for the website, `--tester <email>` once per tester (with none, the account's only user). Safe to run again. `testflight` cannot upload a Mac app yet; for Developer ID, see [`macos-signing.md`](macos-signing.md). See [A new app](#a-new-app) |
 | `app-store record <bundle-id>` | Says whether the app has a record. Exit code 3 if not |
 | `app-store devices` | Lists the account's registered devices |
 | `app-store register-device <name> <udid> [--mac]` | Registers a device, for development and ad hoc profiles |

@@ -1,0 +1,583 @@
+#!/bin/bash
+# macos-signing - Developer ID signing and notarization for macOS apps, set up
+# from the laptop: no Keychain Access export and no Apple ID password.
+# `macos-signing help` prints the commands, from usage() below.
+#
+# The steps it replaces, and what is left by hand:
+#
+# - The Developer ID Application certificate. Apple's API refuses to make one
+#   ("This operation can only be performed by the Account Holder"), and
+#   cloud-managed Developer ID signing with an API key is a known Apple bug
+#   (developer.apple.com/forums/thread/776036, read 2026-12-10). So the
+#   certificate is the one step left on the website: `request` makes the
+#   private key and the signing request with openssl, you upload the request
+#   and download the certificate, and `import` builds the .p12 from them. The
+#   key never goes near Keychain Access, so there is nothing to find or export.
+#   One certificate signs every app and lasts five years; Apple allows five.
+# - Notarization. An App Store Connect API key with the Developer role, which
+#   notarytool takes in place of an Apple ID and an app-specific password.
+#   Apple's API cannot make API keys, so you make it once on the website and
+#   `notary-key` takes the downloaded file. One key serves every app.
+# - CI. `github OWNER/REPO` puts both in the repo's "release" environment
+#   with gh, and `workflow` prints a release workflow that reads them. Those
+#   two are the per-app steps.
+#
+# Everything it keeps is in STORE below, readable by you only. Every command
+# refuses to run while anyone else can read or write it. Secrets go to gh on
+# stdin, never on a command line, and are never printed.
+#
+# It runs under macOS's /bin/bash 3.2 and its LibreSSL openssl: no bash 4
+# features, and only openssl options both take. ASCII only, enforced in CI.
+# mac/macos-signing/test-macos-signing runs it on Linux against stand-ins for
+# gh, xcrun and open, by rewriting the fixed paths below.
+set -euo pipefail
+# With pipefail, `cmd | grep -q` can fail when grep exits before cmd has
+# written everything (cmd dies of SIGPIPE), so pipes here end in
+# `grep ... >/dev/null`, which reads to the end.
+
+OPENSSL=/usr/bin/openssl
+XCRUN=/usr/bin/xcrun
+OPEN=/usr/bin/open
+SECURITY=/usr/bin/security
+
+STORE="$HOME/.config/macos-signing"
+CONF="$STORE/macos-signing.conf"
+KEY="$STORE/developer-id.key"
+CSR="$STORE/developer-id.csr"
+CERT="$STORE/developer-id.pem"
+P12="$STORE/developer-id.p12"
+P12_PASS="$STORE/developer-id.p12-password"
+NOTARY_KEY="$STORE/notary-key.p8"
+
+CERT_PAGE=https://developer.apple.com/account/resources/certificates/add
+KEYS_PAGE=https://appstoreconnect.apple.com/access/integrations/api
+
+# The environment `github` fills and the workflow names.
+ENVIRONMENT=release
+
+PROG="$(basename "$0")"
+
+log() { printf '[%s] %s\n' "$PROG" "$*" >&2; }
+die() { printf '[%s] %s\n' "$PROG" "$*" >&2; exit 1; }
+
+usage() {
+  cat <<EOF
+$PROG - Developer ID signing and notarization for macOS apps, from the laptop.
+
+Once, for every app:
+  $PROG request                 make the private key and the signing request,
+                                   and say how to get the certificate
+  $PROG import <file.cer>       check the downloaded certificate against the
+                                   key and build the .p12
+  $PROG notary-key <AuthKey_<ID>.p8> [--issuer <uuid>]
+                                   check and store the notarization key
+                                   (Developer role), then delete the download
+
+For each app:
+  $PROG github <owner/repo>     put the certificate and the notary key in the
+                                   repo's "$ENVIRONMENT" environment
+                                   [--require-approval] each release waits
+                                   for your approval on GitHub
+                                   [--drop-old] deletes the Apple ID secrets
+                                   and repo-wide copies of the six
+  $PROG workflow --scheme <s> --project <path.xcodeproj|.xcworkspace>
+                                   print a release workflow that reads them
+
+Any time:
+  $PROG check                   say what is stored, and test the notary key
+  $PROG request --new           start a replacement certificate
+
+docs/macos-signing.md in the homelab repo has the detail.
+EOF
+}
+
+# --- the store ---------------------------------------------------------------
+
+# Anything in STORE that someone other than its owner can read or write.
+exposed() {
+  find "$STORE" \( -perm -040 -o -perm -004 -o -perm -020 -o -perm -002 \) -print 2>/dev/null
+}
+
+open_store() {
+  umask 077
+  mkdir -p "$STORE"
+  chmod 700 "$STORE"
+  local bad
+  bad="$(exposed)"
+  [ -z "$bad" ] || die "others can read or write the stored files; run: chmod -R go= $STORE (found: $(printf '%s' "$bad" | tr '\n' ' '))"
+}
+
+# The config is name=value lines, read by line, never sourced.
+conf_get() {
+  [ -f "$CONF" ] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    if [ "$k" = "$1" ]; then printf '%s' "$v"; return 0; fi
+  done <"$CONF"
+}
+
+conf_set() {
+  local tmp="$CONF.new" k v
+  : >"$tmp"
+  if [ -f "$CONF" ]; then
+    while IFS='=' read -r k v; do
+      if [ -n "$k" ] && [ "$k" != "$1" ]; then printf '%s=%s\n' "$k" "$v" >>"$tmp"; fi
+    done <"$CONF"
+  fi
+  printf '%s=%s\n' "$1" "$2" >>"$tmp"
+  mv "$tmp" "$CONF"
+}
+
+# grep tests each line on its own, so a value with a line break could pass
+# on its last line alone. These refuse any break first.
+one_line() {
+  case "$1" in *$'\n'* | *$'\r'*) return 1 ;; esac
+}
+matches() { one_line "$1" && printf '%s' "$1" | grep -E "$2" >/dev/null; }
+valid_key_id() { matches "$1" '^[A-Z0-9]{10}$'; }
+valid_issuer() { matches "$1" '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; }
+valid_repo() { matches "$1" '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'; }
+
+on_mac() { [ "$(uname -s)" = Darwin ]; }
+
+# LibreSSL, macOS's openssl, and OpenSSL 3 both read these, but name their
+# defaults differently: see make_p12.
+is_libressl() { "$OPENSSL" version 2>/dev/null | grep LibreSSL >/dev/null; }
+
+# App Store Connect keys are P-256.
+p256_key() {
+  "$OPENSSL" pkey -in "$1" -noout -text 2>/dev/null | grep -E 'prime256v1|P-256' >/dev/null
+}
+
+# --- the certificate ---------------------------------------------------------
+
+cert_subject() { "$OPENSSL" x509 -in "$1" -noout -subject 2>/dev/null; }
+cert_issuer() { "$OPENSSL" x509 -in "$1" -noout -issuer 2>/dev/null; }
+cert_end() { "$OPENSSL" x509 -in "$1" -noout -enddate 2>/dev/null | sed 's/^notAfter=//'; }
+cert_valid_for() { "$OPENSSL" x509 -in "$1" -noout -checkend "$2" >/dev/null 2>&1; }
+
+# The team ID from "Developer ID Application: Name (TEAMID)" in the subject.
+# OpenSSL and LibreSSL print the subject differently, so this matches the
+# common name's text, not the line's layout.
+cert_team() {
+  cert_subject "$1" | grep -oE 'Developer ID Application: [^/=]*\([A-Z0-9]{10}\)' |
+    grep -oE '\([A-Z0-9]{10}\)$' | tr -d '()'
+}
+
+pubkey_of_cert() { "$OPENSSL" x509 -in "$1" -noout -pubkey 2>/dev/null; }
+pubkey_of_key() { "$OPENSSL" pkey -in "$1" -pubout 2>/dev/null; }
+
+cmd_request() {
+  local new=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --new) new=true; shift ;;
+      *) die "unknown argument $1 ($PROG help)" ;;
+    esac
+  done
+  open_store
+
+  if [ -f "$CERT" ] && cert_valid_for "$CERT" 0 && ! $new; then
+    log "a Developer ID certificate is already stored: $(cert_subject "$CERT" | sed 's/^subject= *//')"
+    log "it lasts until $(cert_end "$CERT") and signs every app. For a new app run: $PROG github <owner/repo>"
+    die "to replace it, run: $PROG request --new"
+  fi
+
+  if $new && { [ -f "$KEY" ] || [ -f "$CERT" ]; }; then
+    local old
+    old="$STORE/replaced-$(date +%Y%m%d-%H%M%S)"
+    mkdir "$old"
+    for f in "$KEY" "$CSR" "$CERT" "$P12" "$P12_PASS"; do
+      if [ -f "$f" ]; then mv "$f" "$old/"; fi
+    done
+    log "moved the old key and certificate to $old. Repos keep the old .p12 until you run '$PROG github' for each."
+  fi
+
+  if [ -f "$KEY" ] && [ -f "$CSR" ]; then
+    log "reusing the signing request made earlier: no certificate was imported for it yet"
+  else
+    rm -f "$CSR"
+    # RSA 2048: Developer ID certificates take no other key.
+    "$OPENSSL" genrsa -out "$KEY" 2048 2>/dev/null || die "openssl could not make a key"
+    chmod 600 "$KEY"
+    # Apple writes its own subject into the certificate and ignores this one.
+    "$OPENSSL" req -new -key "$KEY" -out "$CSR" -subj "/CN=macos-signing Developer ID/" 2>/dev/null ||
+      die "openssl could not make the signing request"
+    log "made a private key and a signing request in $STORE"
+  fi
+
+  cat >&2 <<EOF
+[$PROG] Apple makes Developer ID certificates only for the Account Holder, on the website:
+[$PROG]   1. Open $CERT_PAGE
+[$PROG]   2. Choose Developer ID Application, then Continue, and keep the G2 Sub-CA.
+[$PROG]   3. Choose File, and pick $CSR
+[$PROG]   4. Continue, then Download.
+[$PROG] Then run: $PROG import ~/Downloads/developerID_application.cer
+EOF
+  if on_mac && [ -t 1 ]; then
+    "$OPEN" "$CERT_PAGE" || true
+    "$OPEN" -R "$CSR" || true
+  fi
+}
+
+# make_p12 <password file>: P12 from KEY and CERT. Encrypted with SHA1 and
+# 3DES, which `security import` reads on every macOS: OpenSSL 3's AES and
+# SHA-256 defaults fail there with "MAC verification failed". LibreSSL
+# already defaults to these and has no -macalg.
+make_p12() {
+  local args=(pkcs12 -export -inkey "$KEY" -in "$CERT" -name "Developer ID Application"
+    -passout "file:$1" -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -out "$P12")
+  is_libressl || args+=(-macalg sha1)
+  "$OPENSSL" "${args[@]}" 2>/dev/null
+}
+
+cmd_import() {
+  local file="${1:-}" pem team notary_team pass
+  [ -n "$file" ] || die "usage: $PROG import <file.cer>"
+  [ -f "$file" ] || die "no $file"
+  open_store
+  [ -f "$KEY" ] || die "no private key in $STORE: run '$PROG request' first, and upload the request it makes"
+
+  pem="$STORE/.incoming.pem"
+  # Apple's download is DER; take PEM too.
+  "$OPENSSL" x509 -inform DER -in "$file" -out "$pem" 2>/dev/null ||
+    "$OPENSSL" x509 -in "$file" -out "$pem" 2>/dev/null || {
+    rm -f "$pem"
+    die "$file is not a certificate"
+  }
+
+  team="$(cert_team "$pem" || true)"
+  if [ -z "$team" ]; then
+    local subject
+    subject="$(cert_subject "$pem" || true)"
+    rm -f "$pem"
+    die "$file is not a Developer ID Application certificate ($subject). On the website, pick Developer ID Application."
+  fi
+  if ! cert_issuer "$pem" | grep 'Developer ID Certification Authority' >/dev/null; then
+    rm -f "$pem"
+    die "$file was not issued by Apple's Developer ID Certification Authority"
+  fi
+  if [ "$(pubkey_of_cert "$pem")" != "$(pubkey_of_key "$KEY")" ]; then
+    rm -f "$pem"
+    die "$file was made for another signing request, not the one in $STORE. Upload $CSR and download the certificate it gives."
+  fi
+  if ! cert_valid_for "$pem" 0; then
+    rm -f "$pem"
+    die "$file has expired"
+  fi
+  # The issuer's name above is a check against picking the wrong download;
+  # this checks Apple signed it, with the Mac's own Apple roots. It fetches
+  # Apple's intermediate if the Mac lacks it. Off a Mac there are no Apple
+  # roots to check against.
+  if on_mac; then
+    "$SECURITY" verify-cert -c "$pem" >/dev/null 2>&1 || {
+      rm -f "$pem"
+      die "$file does not chain to Apple's root: macOS's 'security verify-cert' refused it"
+    }
+  else
+    log "not on a Mac, so Apple's signature on $file was not checked; '$PROG import' on the laptop does"
+  fi
+  notary_team="$(conf_get team_id)"
+  if [ -n "$notary_team" ] && [ "$notary_team" != "$team" ]; then
+    rm -f "$pem"
+    die "$file is for team $team, but $CONF has team $notary_team"
+  fi
+
+  mv "$pem" "$CERT"
+  pass="$STORE/.incoming-password"
+  "$OPENSSL" rand -hex 24 >"$pass"
+  make_p12 "$pass" || { rm -f "$pass" "$P12"; die "openssl could not build the .p12"; }
+  # Read back, as the workflow's `security import` will.
+  "$OPENSSL" pkcs12 -in "$P12" -passin "file:$pass" -noout 2>/dev/null ||
+    { rm -f "$pass" "$P12"; die "the .p12 openssl built does not open with its password"; }
+  mv "$pass" "$P12_PASS"
+  rm -f "$CSR"
+  conf_set team_id "$team"
+  log "stored the Developer ID certificate for team $team, until $(cert_end "$CERT")"
+  if [ -f "$NOTARY_KEY" ]; then
+    log "next, for each app: $PROG github <owner/repo>"
+  else
+    log "next, once: $PROG notary-key <AuthKey_<ID>.p8> (docs/macos-signing.md says how to make it)"
+  fi
+}
+
+# --- the notary key ----------------------------------------------------------
+
+# notarytool's history is the cheapest call that proves the key works.
+notary_works() {
+  "$XCRUN" notarytool history --key "$1" --key-id "$2" --issuer "$3" --output-format json >/dev/null
+}
+
+cmd_notary_key() {
+  local file="" issuer="" key_id base
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --issuer) [ $# -ge 2 ] || die "--issuer needs the issuer ID"; issuer="$2"; shift 2 ;;
+      -*) die "unknown argument $1 ($PROG help)" ;;
+      *) [ -z "$file" ] || die "give one key file"; file="$1"; shift ;;
+    esac
+  done
+  [ -n "$file" ] || die "usage: $PROG notary-key <AuthKey_<ID>.p8> [--issuer <uuid>]"
+  [ -f "$file" ] || die "no $file"
+  open_store
+
+  base="$(basename "$file")"
+  key_id="$(printf '%s' "$base" | sed -n 's/^AuthKey_\([A-Z0-9]\{10\}\)\.p8$/\1/p')"
+  valid_key_id "$key_id" || die "$base is not named AuthKey_<Key ID>.p8, as App Store Connect names its downloads"
+  p256_key "$file" || die "$file is not an App Store Connect key (a P-256 private key)"
+
+  if [ -z "$issuer" ]; then
+    [ -t 0 ] || die "give --issuer <uuid>: the Issuer ID above the list of keys at $KEYS_PAGE"
+    printf 'Issuer ID (the UUID above the list of keys): ' >&2
+    read -r issuer
+  fi
+  issuer="$(printf '%s' "$issuer" | tr 'A-F' 'a-f')"
+  valid_issuer "$issuer" || die "that is not an issuer ID: a UUID such as 57246542-96fe-1a63-e053-0824d011072a"
+
+  # Checked before anything is stored or deleted, so a wrong issuer leaves
+  # the download where it was.
+  if on_mac; then
+    notary_works "$file" "$key_id" "$issuer" ||
+      die "notarytool refused key $key_id with that issuer ID. Check the Issuer ID, and that the key is a Team Key with the Developer role or higher. Nothing was stored."
+    log "notarytool accepts key $key_id"
+  else
+    log "not on a Mac, so notarytool could not test the key; '$PROG check' on the laptop does"
+  fi
+
+  cp "$file" "$NOTARY_KEY.new"
+  chmod 600 "$NOTARY_KEY.new"
+  mv "$NOTARY_KEY.new" "$NOTARY_KEY"
+  conf_set notary_key_id "$key_id"
+  conf_set notary_issuer_id "$issuer"
+  rm -f "$file"
+  log "stored notary key $key_id in $STORE and deleted $file"
+  if [ -f "$P12" ]; then
+    log "next, for each app: $PROG github <owner/repo>"
+  else
+    log "next, once: $PROG request"
+  fi
+}
+
+# --- GitHub ------------------------------------------------------------------
+
+need_all() {
+  if ! { [ -f "$CERT" ] && [ -f "$P12" ] && [ -f "$P12_PASS" ]; }; then
+    die "no Developer ID certificate stored: run '$PROG request', then '$PROG import'"
+  fi
+  if ! { [ -f "$NOTARY_KEY" ] && valid_key_id "$(conf_get notary_key_id)" && valid_issuer "$(conf_get notary_issuer_id)"; }; then
+    die "no notary key stored: run '$PROG notary-key <AuthKey_<ID>.p8>'"
+  fi
+  valid_key_id "$(conf_get team_id)" || die "no team ID in $CONF: run '$PROG import' again"
+  cert_valid_for "$CERT" 0 || die "the stored certificate expired on $(cert_end "$CERT"): run '$PROG request --new'"
+  cert_valid_for "$CERT" $((30 * 86400)) || log "warning: the certificate expires on $(cert_end "$CERT"); run '$PROG request --new' soon"
+}
+
+# put_secret <repo> <name>: the value comes on stdin, which gh reads when it
+# has no --body. It never reaches a command line.
+put_secret() {
+  gh secret set "$2" --repo "$1" --env "$ENVIRONMENT" >/dev/null || die "gh could not set $2 on $1"
+  log "  $2"
+}
+
+# The release environment hands its secrets only to runs from the default
+# branch or a v* tag, so a workflow pushed on another branch cannot read them.
+# Any other rule the environment had is deleted. With approve set, each run
+# also waits for the gh account's approval on GitHub.
+lock_environment() {
+  local repo="$1" approve="$2" branch me body policies id type name kept=""
+  branch="$(gh api "repos/$repo" --jq .default_branch)" || die "gh could not read $repo"
+  body='{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}'
+  if $approve; then
+    me="$(gh api user --jq .id)" || die "gh could not read its own account"
+    body="$body,\"prevent_self_review\":false,\"reviewers\":[{\"type\":\"User\",\"id\":$me}]"
+  fi
+  printf '%s}' "$body" | gh api -X PUT "repos/$repo/environments/$ENVIRONMENT" --input - >/dev/null ||
+    die "gh could not set up the $ENVIRONMENT environment on $repo. It needs a token that can administer the repo; on a private repo, environments need GitHub Pro, and required reviewers need GitHub Enterprise."
+  policies="$(gh api "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" \
+    --jq '.branch_policies[] | "\(.id) \(.type) \(.name)"')" ||
+    die "gh could not read $ENVIRONMENT's branch rules on $repo"
+  while read -r id type name; do
+    [ -n "$id" ] || continue
+    if { [ "$type" = branch ] && [ "$name" = "$branch" ]; } || { [ "$type" = tag ] && [ "$name" = 'v*' ]; }; then
+      kept="$kept|$type $name"
+    else
+      gh api -X DELETE "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies/$id" >/dev/null ||
+        die "gh could not delete the rule for $type $name from $ENVIRONMENT"
+      log "deleted $ENVIRONMENT's rule for $type $name"
+    fi
+  done <<<"$policies"
+  case "$kept" in *"|branch $branch"*) ;; *)
+    gh api -X POST "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies" \
+      -f name="$branch" -f type=branch >/dev/null || die "gh could not allow $branch in $ENVIRONMENT"
+    ;;
+  esac
+  case "$kept" in *"|tag v*"*) ;; *)
+    gh api -X POST "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies" \
+      -f name='v*' -f type=tag >/dev/null || die "gh could not allow v* tags in $ENVIRONMENT"
+    ;;
+  esac
+  log "$ENVIRONMENT environment on $repo: secrets go to runs from $branch and v* tags only"
+  if $approve; then
+    log "each run waits for your approval on GitHub before it gets them"
+  else
+    log "warning: anyone who can push to $repo can push a v* tag, and so run a workflow that reads them. That includes any token with write access you gave an agent. '$PROG github $repo --require-approval' makes each run wait for your approval."
+  fi
+}
+
+# The secrets `github` sets, and the Apple ID ones the notary key replaces.
+SECRETS="MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_TEAM_ID NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID"
+APPLE_ID_SECRETS="APPLE_ID APPLE_APP_SPECIFIC_PASSWORD"
+
+cmd_github() {
+  local repo="" drop=false approve=false env_names repo_names name stale=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --drop-old) drop=true; shift ;;
+      --require-approval) approve=true; shift ;;
+      -*) die "unknown argument $1 ($PROG help)" ;;
+      *) [ -z "$repo" ] || die "give one repo"; repo="$1"; shift ;;
+    esac
+  done
+  valid_repo "$repo" || die "usage: $PROG github <owner/repo> [--require-approval] [--drop-old]"
+  command -v gh >/dev/null 2>&1 || die "no gh: install it and run 'gh auth login'"
+  open_store
+  need_all
+
+  lock_environment "$repo" "$approve"
+  log "setting $ENVIRONMENT's secrets on $repo:"
+  "$OPENSSL" base64 -A -in "$P12" | tr -d '\n' | put_secret "$repo" MACOS_CERTIFICATE
+  tr -d '\n' <"$P12_PASS" | put_secret "$repo" MACOS_CERTIFICATE_PWD
+  conf_get team_id | put_secret "$repo" APPLE_TEAM_ID
+  put_secret "$repo" NOTARY_KEY <"$NOTARY_KEY"
+  conf_get notary_key_id | put_secret "$repo" NOTARY_KEY_ID
+  conf_get notary_issuer_id | put_secret "$repo" NOTARY_ISSUER_ID
+
+  # Old copies: the Apple ID secrets anywhere, and repo-level copies of the
+  # six, which every branch's workflows can read.
+  env_names="$(gh secret list --repo "$repo" --env "$ENVIRONMENT" --json name --jq '.[].name' 2>/dev/null || true)"
+  repo_names="$(gh secret list --repo "$repo" --json name --jq '.[].name' 2>/dev/null || true)"
+  for name in $APPLE_ID_SECRETS; do
+    if printf '%s\n' "$env_names" | grep -xF "$name" >/dev/null; then stale="$stale $name@env"; fi
+  done
+  for name in $APPLE_ID_SECRETS $SECRETS; do
+    if printf '%s\n' "$repo_names" | grep -xF "$name" >/dev/null; then stale="$stale $name@repo"; fi
+  done
+  if [ -z "$stale" ]; then
+    :
+  elif $drop; then
+    for name in $stale; do
+      if [ "${name%@env}" != "$name" ]; then
+        gh secret delete "${name%@env}" --repo "$repo" --env "$ENVIRONMENT" >/dev/null ||
+          die "gh could not delete ${name%@env} from the $ENVIRONMENT environment"
+        log "deleted ${name%@env} from the $ENVIRONMENT environment"
+      else
+        gh secret delete "${name%@repo}" --repo "$repo" >/dev/null || die "gh could not delete ${name%@repo} repo-wide"
+        log "deleted ${name%@repo} repo-wide"
+      fi
+    done
+    case "$stale" in *APPLE_APP_SPECIFIC_PASSWORD*)
+      log "revoke the app-specific password at account.apple.com if nothing else uses it" ;;
+    esac
+  else
+    for name in $stale; do
+      if [ "${name%@env}" != "$name" ]; then
+        log "$repo's $ENVIRONMENT environment still has ${name%@env}, which the new workflow does not read"
+      else
+        log "$repo still has ${name%@repo} repo-wide, where workflows on every branch can read it"
+      fi
+    done
+    log "once the workflow from '$PROG workflow' has made a release, run: $PROG github $repo --drop-old"
+  fi
+  log "done. If $repo has no release workflow that reads these, run: $PROG workflow --scheme <s> --project <p>"
+}
+
+# --- the workflow ------------------------------------------------------------
+
+# The template's folder, following the link if this script is run through one.
+here() {
+  local src="${BASH_SOURCE[0]}" dir
+  while [ -L "$src" ]; do
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+cmd_workflow() {
+  local scheme="" project="" template
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --scheme) [ $# -ge 2 ] || die "--scheme needs a name"; scheme="$2"; shift 2 ;;
+      --project | --workspace) [ $# -ge 2 ] || die "$1 needs a path"; project="$2"; shift 2 ;;
+      *) die "unknown argument $1 ($PROG help)" ;;
+    esac
+  done
+  [ -n "$scheme" ] && [ -n "$project" ] || die "usage: $PROG workflow --scheme <s> --project <path.xcodeproj|.xcworkspace>"
+  # Both go into the workflow's YAML, so only plain names and paths, checked
+  # whole: a line break would start a YAML key of its own.
+  matches "$scheme" '^[A-Za-z0-9][A-Za-z0-9 ._-]*$' || die "--scheme takes letters, digits, spaces, '.', '_' and '-'"
+  matches "$project" '^[A-Za-z0-9._][A-Za-z0-9 ._/-]*\.(xcodeproj|xcworkspace)$' ||
+    die "--project takes a relative path ending in .xcodeproj or .xcworkspace"
+  case "$project" in *..*) die "--project cannot go up a folder" ;; esac
+  template="$(here)/release.yml"
+  [ -f "$template" ] || die "no $template"
+  # The values are quoted in the template; '|' and '&' never pass the checks
+  # above, so sed takes them literally.
+  sed -e "s|@SCHEME@|$scheme|" -e "s|@PROJECT@|$project|" "$template"
+}
+
+# --- check -------------------------------------------------------------------
+
+cmd_check() {
+  open_store
+  local ok=true
+  if [ -f "$CERT" ]; then
+    log "certificate: $(cert_subject "$CERT" | sed 's/^subject= *//')"
+    if cert_valid_for "$CERT" 0; then log "  valid until $(cert_end "$CERT")"; else log "  EXPIRED on $(cert_end "$CERT")"; ok=false; fi
+    if [ "$(pubkey_of_cert "$CERT")" = "$(pubkey_of_key "$KEY")" ]; then log "  matches the stored private key"; else log "  does NOT match the stored private key"; ok=false; fi
+    if [ -f "$P12" ] && "$OPENSSL" pkcs12 -in "$P12" -passin "file:$P12_PASS" -noout 2>/dev/null; then
+      log "  .p12 opens with its password"
+    else
+      log "  .p12 missing or does not open: run '$PROG import' again"; ok=false
+    fi
+  elif [ -f "$CSR" ]; then
+    log "certificate: requested, not imported. Upload $CSR at $CERT_PAGE, then '$PROG import <file.cer>'"; ok=false
+  else
+    log "certificate: none. Run '$PROG request'"; ok=false
+  fi
+
+  if [ -f "$NOTARY_KEY" ]; then
+    log "notary key: $(conf_get notary_key_id), issuer $(conf_get notary_issuer_id)"
+    if on_mac; then
+      if notary_works "$NOTARY_KEY" "$(conf_get notary_key_id)" "$(conf_get notary_issuer_id)"; then
+        log "  notarytool accepts it"
+      else
+        log "  notarytool refuses it"; ok=false
+      fi
+    fi
+  else
+    log "notary key: none. Run '$PROG notary-key <AuthKey_<ID>.p8>'"; ok=false
+  fi
+  $ok
+}
+
+main() {
+  local cmd="${1:-help}"
+  [ $# -eq 0 ] || shift
+  case "$cmd" in
+    request) cmd_request "$@" ;;
+    import) cmd_import "$@" ;;
+    notary-key) cmd_notary_key "$@" ;;
+    github) cmd_github "$@" ;;
+    workflow) cmd_workflow "$@" ;;
+    check) cmd_check ;;
+    help | -h | --help) usage ;;
+    *) usage >&2; exit 1 ;;
+  esac
+}
+
+# Sourced by the test for its functions alone.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

@@ -26,6 +26,7 @@ a document still describes the old behaviour.
 | `docs/mac-studio.md` | The Mac Studio: what `mac/` sets and leaves out, the day-one runbook, its network and FileVault. Correct it only against the host, the same rule as `docs/host.md` |
 | `docs/unifi.md` | The UniFi gateway: networks, zones, hand-made policies, and the read-first loop for changing them through the API. Correct it only against the gateway. Its policy table and `docs/mac-studio.md`'s The network section describe the same rules, so a policy change is a change to both |
 | `dotfiles/profile.sh` | Login-shell setup that `homelab install` sources from the NAS profile: `PATH`, `hl`, `homelab cd`. POSIX sh, for busybox `ash` |
+| `docs/macos-signing.md` | Developer ID signing and notarization for macOS apps from the laptop: the two steps left on Apple's websites, the commands, the `release` environment's secrets, which `mac/macos-signing/release.yml` reads by name |
 | `docs/ci.md` | The per-stack workflows and what each publishes. A new workflow or a new published image belongs in its table |
 | `obsidian-vault/README.md` | Operating runbook — numbered setup steps, restore procedure, service table |
 | `obsidian-vault/ARCHITECTURE.md` | Mermaid diagrams, component tables, data flow |

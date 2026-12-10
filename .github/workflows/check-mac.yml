@@ -209,7 +209,7 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
             mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
 
       # The usage collector's parsers and cost model (mac/usage). Python's
       # standard library only, as on the Mac.
@@ -277,6 +277,23 @@ jobs:
         run: |
           mac/builds/test-builds
 
+      # macos-signing's key, request and certificate checks against a
+      # made-up Apple CA, its store's permissions, what it hands gh and on
+      # which channel, and the workflow it prints, against stand-ins for gh,
+      # xcrun and open.
+      - name: test macos-signing
+        run: |
+          mac/macos-signing/test-macos-signing
+
+      # The release workflow macos-signing prints, filled in as it fills it
+      # in, through actionlint and the shellcheck in its image.
+      - name: actionlint the macos-signing release workflow
+        run: |
+          mkdir -p "$RUNNER_TEMP/wf"
+          sed -e 's/@SCHEME@/My App/' -e 's|@PROJECT@|MyApp.xcodeproj|' \
+            mac/macos-signing/release.yml > "$RUNNER_TEMP/wf/release.yml"
+          docker run --rm -v "$RUNNER_TEMP/wf:/wf" -w /wf rhysd/actionlint:1.7.12 -color release.yml
+
       # -I skips binary files: mac/wallpaper's PNG is not text.
       - name: ascii only
         run: |
@@ -287,7 +304,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -332,12 +349,49 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache jq openssl coreutils python3 && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/app-store/test-app-store'
 
+      # Again under bash 3.2, which macOS runs it with, and Alpine's
+      # OpenSSL 3 and busybox.
+      - name: test macos-signing under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache openssl && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/macos-signing/test-macos-signing'
+
+  # macos-signing runs on the laptop, with macOS's /bin/bash 3.2 and
+  # LibreSSL, so its test runs here with both, and the .p12 it builds goes
+  # through security import as the release workflow's does. On a macOS
+  # runner, which is free for this public repo.
+  macos:
+    name: macos-signing on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: test macos-signing with macOS's bash and LibreSSL
+        env:
+          TEST_OPENSSL: /usr/bin/openssl
+        run: |
+          /bin/bash --version | head -1
+          /usr/bin/openssl version
+          mkdir -p "$RUNNER_TEMP/p12"
+          TEST_KEEP_P12="$RUNNER_TEMP/p12" /bin/bash mac/macos-signing/test-macos-signing
+
+      # The test's certificate is from a made-up CA, so the identity is not
+      # trusted: this checks the import, not the chain.
+      - name: security import reads the .p12
+        run: |
+          keychain="$RUNNER_TEMP/test.keychain-db"
+          security create-keychain -p test "$keychain"
+          security import "$RUNNER_TEMP/p12/developer-id.p12" -k "$keychain" -f pkcs12 \
+            -P "$(cat "$RUNNER_TEMP/p12/developer-id.p12-password")"
+          security find-identity "$keychain" | grep -q 'Developer ID Application: Test Person (TEAM123456)'
+          security delete-keychain "$keychain"
+
   # One check that passes only when every job above passed, under the
   # job name the workflow had when it was one job, so a required status
   # check on it keeps working.
   check:
     if: always()
-    needs: [eval, go, nix-build, scripts, bash32]
+    needs: [eval, go, nix-build, scripts, bash32, macos]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed
