@@ -645,7 +645,7 @@ cmd_new_app() {
     done
   fi
   if [ "$platform" = MAC_OS ]; then
-    log "$id is set up for TestFlight. '$PROG testflight' cannot upload a Mac app yet. A Mac app shipped outside the App Store is signed with Developer ID from the laptop: see docs/macos-signing.md."
+    log "$id is set up for TestFlight. '$PROG testflight' cannot upload a Mac app yet. A Mac app shipped outside the App Store is signed with Developer ID from the laptop: see docs/macos-signing.md in the homelab repo."
   else
     log "$id is ready for TestFlight: '$PROG testflight' uploads, and each build reaches the group once Apple has processed it."
   fi
