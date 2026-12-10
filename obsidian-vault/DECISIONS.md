@@ -3400,6 +3400,32 @@ Rejected:
   owner would not write them.
 - **The model labels.** One planted email could then move real mail.
 
+### Reversed: Gmail's Important marker no longer keeps mail
+
+**2026-12-10.** The labeller kept starred *and Important* mail. Gmail
+guesses Important, and in the owner's inbox it had marked about 140
+Promotions threads from three weeks Important, food delivery deals among
+them, so they stayed in the inbox and out of Digest. The owner chose to
+drop the rule ("make the PR"). Starred mail, conversations the owner wrote
+in, senders the owner has emailed, the owner's own address and the keep
+list still keep mail.
+
+What it costs:
+- **That mail now reaches the sweep.** A shop or service whose mail the
+  owner reads only because Gmail flagged it is now labelled, archived after
+  the trial, and trashed by the sweep after `SWEEP_AFTER_DAYS` unless
+  starred. The keep list is the way to hold it back, and the trial week
+  shows what moves.
+- **Mail from before the change stays put.** The labeller looks back only
+  an hour past its last run, so Important Promotions mail it skipped
+  earlier is never listed again. Labelling it Digest by hand before the
+  trial ends lets the trial's one catch-up archive it; after that, it has
+  to be archived by hand too.
+
+Rejected:
+- **Keep Important, and add the shops to a block list.** A second list to
+  maintain, for a marker the owner does not set.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"

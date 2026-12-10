@@ -28,12 +28,16 @@ import (
 // it picks; after that it also takes the mail out of the inbox, starting with
 // what the trial labelled.
 //
-// Mail stays in the inbox when it is starred or marked Important, when any
-// message in its conversation is one Kyle sent, drafted or starred, when Kyle
-// has ever sent mail to its sender, or when its sender is on the keep list: a
-// note Kyle edits in Obsidian, mounted read-only (KEEP_FILE). Mail the labeller
+// Mail stays in the inbox when it is starred, when any message in its
+// conversation is one Kyle sent, drafted or starred, when Kyle has ever sent
+// mail to its sender, or when its sender is on the keep list: a note Kyle
+// edits in Obsidian, mounted read-only (KEEP_FILE). Mail the labeller
 // labelled that a rule now keeps has the label taken off again, so the sweep
 // never trashes it.
+//
+// Gmail's Important marker keeps nothing. Gmail guesses it, and it marked
+// about 140 of Kyle's Promotions threads in three weeks Important, food
+// delivery deals among them, so mail he wants kept goes on the keep list.
 //
 // Like the sweep it is plain code on a timer. No MCP tool reaches it, no model
 // chooses what it moves, and the only words of a stranger it reads are two
@@ -74,7 +78,8 @@ const (
 
 // Labels that keep a message where it is. A message must also be in INBOX
 // and CATEGORY_PROMOTIONS to be a candidate at all.
-var labelKeepLabels = []string{"STARRED", "IMPORTANT", "SENT", "DRAFT", "TRASH", "SPAM"}
+// IMPORTANT is left out on purpose: see the comment at the top of this file.
+var labelKeepLabels = []string{"STARRED", "SENT", "DRAFT", "TRASH", "SPAM"}
 
 // Labels on any message of a conversation that keep the whole conversation:
 // a newsletter Kyle replied to, starred or drafted a reply to stays.
@@ -359,7 +364,7 @@ func (l *labeller) label1(ctx context.Context) labelResult {
 	if oldest := now.Add(-labelMaxLookback); after.Before(oldest) {
 		after = oldest
 	}
-	q := fmt.Sprintf("in:inbox category:promotions -is:starred -is:important after:%d", after.Unix())
+	q := fmt.Sprintf("in:inbox category:promotions -is:starred after:%d", after.Unix())
 	ids, capped, err := l.list(ctx, url.Values{"q": {q}}, st.Seen)
 	if err != nil {
 		r.Errors++
