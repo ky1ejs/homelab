@@ -1605,7 +1605,7 @@ the right to make certificates or to cloud-sign.
 | `app-store testflight --archive <path>` | Uploads an archive a failed upload kept |
 | `app-store adhoc --project <p> --scheme <s>` | Builds, signs for ad hoc and prints a link that installs it on a registered iPhone. iOS only. See [Ad hoc builds](#ad-hoc-builds) |
 | `app-store adhoc --archive <path>` | Exports and publishes an archive a failed export kept |
-| `app-store new-app <bundle-id>` | Sets up a new app for TestFlight, as far as Apple's API allows: registers the bundle ID, checks for the record (exit code 3 and the website's steps if none), makes an internal group that gets every build, and adds the testers. `--platform tvOS`, `visionOS` or `macOS`, `--name` for the name it prints for the website, `--tester <email>` once per tester (with none, the account's only user). Safe to run again. See [A new app](#a-new-app) |
+| `app-store new-app <bundle-id>` | Sets up a new app for TestFlight, as far as Apple's API allows: registers the bundle ID, checks for the record (exit code 3 and the website's steps if none), makes an internal group that gets every build, and adds the testers. `--platform tvOS`, `visionOS` or `macOS`, `--name` for the name it prints for the website, `--tester <email>` once per tester (with none, the account's only user). Safe to run again. `testflight` cannot upload a Mac app yet. See [A new app](#a-new-app) |
 | `app-store record <bundle-id>` | Says whether the app has a record. Exit code 3 if not |
 | `app-store devices` | Lists the account's registered devices |
 | `app-store register-device <name> <udid> [--mac]` | Registers a device, for development and ad hoc profiles |
@@ -1716,7 +1716,8 @@ capabilities come from Xcode's automatic signing at the first archive. What
 it does, each step skipped when already done:
 
 1. **The bundle ID**, registered as `IOS` (iOS, tvOS and visionOS apps) or
-   `MAC_OS`. One already registered is left as it is.
+   `MAC_OS`. One already registered is left as it is, with a warning when
+   it is registered for the other platform, which Apple cannot change.
 2. **The record.** With none, it prints the values for the website's form,
    with the bundle ID as the SKU, and exits 3. The one step only you can do:
    in [App Store Connect's apps](https://appstoreconnect.apple.com/apps),
@@ -1728,8 +1729,9 @@ it does, each step skipped when already done:
    yours without access to every build is left alone.
 4. **The testers**, from `--tester`, or the account's only user when there is
    one. An internal tester must be a user of the App Store Connect account, so
-   it stops, changing nothing, on an email that is not one. Inviting users is
-   left to you, in Users and Access.
+   it stops, changing nothing, on an email that is not one. With several
+   users and no `--tester`, it asks for them, unless the group already has
+   testers. Inviting users is left to you, in Users and Access.
 
 If Apple refuses the group or the tester, it stops with the website's steps
 for that part: the app's TestFlight tab, the + beside Internal Testing,

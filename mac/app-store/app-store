@@ -103,7 +103,8 @@ $PROG - build, sign and ship apps with the mac studio's App Store Connect key.
                                    its bundle ID, check its record (exit 3 and
                                    the website steps if none), make an
                                    internal group that gets every build and
-                                   add the testers. Safe to run again
+                                   add the testers. Safe to run again.
+                                   testflight cannot upload a Mac app yet
   $PROG record <bundle-id>         say whether the app has an App Store
                                    Connect record (exit 3 if not)
   $PROG devices                    list the account's registered devices
@@ -281,13 +282,16 @@ bundle_platform() {
 # ensure_bundle_id <id> [IOS|MAC_OS]: registers the bundle ID if the account
 # lacks it, so it is there to pick when the record is made. Xcode would
 # register it too, but only after a build. An ID already registered is left
-# as it is, whatever its platform.
+# as it is: Apple cannot change its platform, so a different one is a warning.
 ensure_bundle_id() {
   local id="$1" platform="${2:-IOS}" body found name
   body="$(api GET "/v1/bundleIds?filter[identifier]=$id&fields[bundleIds]=identifier,platform&limit=200")" || return 1
   found="$(printf '%s' "$body" | "$JQ" -r --arg b "$id" '[.data[] | select(.attributes.identifier == $b) | .attributes.platform][0] // empty')"
   if [ -n "$found" ]; then
     log "bundle ID $id is registered ($found)"
+    if [ -n "${2:-}" ] && [ "$found" != "$platform" ] && [ "$found" != UNIVERSAL ]; then
+      log "warning: $id is registered for $found, not $platform. Apple cannot change that, so this app needs another bundle ID."
+    fi
     return 0
   fi
   # Apple takes letters, digits and spaces in the name.
@@ -480,6 +484,8 @@ cmd_register_device() {
 #      build;
 #   4. puts each tester in that group. An internal tester must be a user of
 #      the App Store Connect account; with no --tester and one user, that user.
+#      With several users and no --tester, a group that has testers keeps them.
+# It reads and checks the testers before its first write.
 # Certificates, profiles and capabilities are not here: Xcode's automatic
 # signing makes them with the key at the first archive.
 
@@ -494,12 +500,27 @@ valid_email() { printf '%s' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@
 # The app's internal group with access to every build, made if there is
 # none: its ID on stdout. An internal group without that access is the
 # owner's own and is left alone.
+# find_internal_group <appId>: the first internal group that gets every
+# build, as "id<TAB>name", or nothing. Reads only.
+find_internal_group() {
+  local body
+  body="$(api GET "/v1/betaGroups?filter[app]=$1&fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds&limit=200")" || return 1
+  printf '%s' "$body" | "$JQ" -r '[.data[] | select(.attributes.isInternalGroup == true and .attributes.hasAccessToAllBuilds == true)][0] // empty | [.id, (.attributes.name // "")] | @tsv'
+}
+
+# group_testers <groupId>: how many testers the group has.
+group_testers() {
+  local body
+  body="$(api GET "/v1/betaGroups/$1/betaTesters?fields[betaTesters]=email&limit=200")" || return 1
+  printf '%s' "$body" | "$JQ" -r '.data | length'
+}
+
 ensure_internal_group() {
-  local app="$1" body gid
-  body="$(api GET "/v1/betaGroups?filter[app]=$app&fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds&limit=200")" || return 1
-  gid="$(printf '%s' "$body" | "$JQ" -r '[.data[] | select(.attributes.isInternalGroup == true and .attributes.hasAccessToAllBuilds == true) | .id][0] // empty')"
-  if [ -n "$gid" ]; then
-    log "TestFlight group $(printf '%s' "$body" | "$JQ" -r --arg g "$gid" '.data[] | select(.id == $g) | .attributes.name') gets every build"
+  local app="$1" body gid found
+  found="$(find_internal_group "$app")" || return 1
+  if [ -n "$found" ]; then
+    gid="$(printf '%s' "$found" | cut -f 1)"
+    log "TestFlight group $(printf '%s' "$found" | cut -f 2) gets every build"
     printf '%s' "$gid"
     return 0
   fi
@@ -548,7 +569,7 @@ add_tester() {
 }
 
 new_app_record_steps() {
-  local id="$1" name="$2"
+  local id="$1" name="$2" again="$3"
   cat >&2 <<EOF
 [$PROG] $id has no App Store Connect record, and Apple's API cannot make one.
 [$PROG] Its owner makes it once, on the website (about a minute):
@@ -556,18 +577,18 @@ new_app_record_steps() {
 [$PROG]   2. Platforms: $NEW_APP_PLATFORM. Name: $name (any name not taken on the App Store).
 [$PROG]      Primary language: any. Bundle ID: $id. SKU: $id. User access: Full Access.
 [$PROG]   3. Choose Create.
-[$PROG] Then run '$PROG new-app $id' again: it sets up TestFlight.
+[$PROG] Then run '$again' again: it sets up TestFlight.
 EOF
 }
 
 NEW_APP_PLATFORM=iOS
 cmd_new_app() {
-  local id="" name="" testers=() platform rec gid users count t
+  local id="" name="" testers=() platform rec found gid users count t again
   while [ $# -gt 0 ]; do
     case "$1" in
       --platform) [ $# -ge 2 ] || die "--platform needs iOS, tvOS, visionOS or macOS"; NEW_APP_PLATFORM="$2"; shift 2 ;;
       --name) [ $# -ge 2 ] || die "--name needs a name"; name="$2"; shift 2 ;;
-      --tester) [ $# -ge 2 ] || die "--tester needs an email"; valid_email "$2" || die "$2 is not an email"; testers+=("$2"); shift 2 ;;
+      --tester) [ $# -ge 2 ] || die "--tester needs an email"; valid_email "$2" || die "$2 is not an email"; testers+=("$(lower "$2")"); shift 2 ;;
       -*) die "unknown argument $1 ($PROG help)" ;;
       *) [ -z "$id" ] || die "give one bundle ID"; id="$1"; shift ;;
     esac
@@ -578,34 +599,56 @@ cmd_new_app() {
   [ -n "$name" ] || name="$(printf '%s' "${id##*.}" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')"
   load_key
 
-  ensure_bundle_id "$id" "$platform" || die "could not check or register bundle ID $id"
+  # Everything is read and checked before the first write, so a wrong
+  # --tester or a missing one changes nothing.
+  users="$(account_users)" || die "could not list the account's users"
+  if [ "${#testers[@]}" -gt 0 ]; then
+    for t in "${testers[@]}"; do
+      printf '%s\n' "$users" | cut -f 1 | grep -qxF "$t" ||
+        die "$t is not a user of this App Store Connect account, and an internal tester must be. Its owner invites them in Users and Access, then runs this again. Nothing was changed."
+    done
+  fi
   rec="$(record_id "$id")" || die "could not ask App Store Connect about $id"
+  found=""
+  if [ -n "$rec" ]; then
+    found="$(find_internal_group "$rec")" || die "could not list $id's TestFlight groups"
+  fi
+  if [ "${#testers[@]}" -eq 0 ]; then
+    count="$(printf '%s\n' "$users" | grep -c . || true)"
+    if [ "$count" -eq 1 ]; then
+      testers=("$(printf '%s' "$users" | cut -f 1)")
+    elif [ -n "$found" ] && [ "$(group_testers "$(printf '%s' "$found" | cut -f 1)")" -gt 0 ] 2>/dev/null; then
+      log "the account has $count users and no --tester was named, so the group's testers stay as they are"
+    else
+      die "the account has $count users; name the testers with --tester <email>: $(printf '%s\n' "$users" | cut -f 1 | tr '\n' ' ')Nothing was changed."
+    fi
+  fi
+
+  ensure_bundle_id "$id" "$platform" || die "could not check or register bundle ID $id"
   if [ -z "$rec" ]; then
-    new_app_record_steps "$id" "$name"
+    again="$PROG new-app $id"
+    [ "$NEW_APP_PLATFORM" = iOS ] || again="$again --platform $NEW_APP_PLATFORM"
+    if [ "${#testers[@]}" -gt 0 ] && [ "$(printf '%s\n' "$users" | grep -c . || true)" -gt 1 ]; then
+      for t in "${testers[@]}"; do again="$again --tester $t"; done
+    fi
+    new_app_record_steps "$id" "$name" "$again"
     exit "$EXIT_NO_RECORD"
   fi
   log "$id has an App Store Connect record ($rec)"
 
-  # Testers before the group, so a wrong --tester changes nothing.
-  users="$(account_users)" || die "could not list the account's users"
-  if [ "${#testers[@]}" -eq 0 ]; then
-    count="$(printf '%s\n' "$users" | grep -c . || true)"
-    [ "$count" -eq 1 ] ||
-      die "the account has $count users; name the testers with --tester <email>: $(printf '%s\n' "$users" | cut -f 1 | tr '\n' ' ')"
-    testers=("$(printf '%s' "$users" | cut -f 1)")
-  fi
-  for t in "${testers[@]}"; do
-    printf '%s\n' "$users" | cut -f 1 | grep -qxF "$(lower "$t")" ||
-      die "$t is not a user of this App Store Connect account, and an internal tester must be. Its owner invites them in Users and Access, then runs this again. Nothing was changed."
-  done
-
   gid="$(ensure_internal_group "$rec")" ||
     die "could not make the TestFlight group. Its owner makes it on the website: the app's TestFlight tab, the + beside Internal Testing, \"$NEW_APP_GROUP\" with Enable automatic distribution on."
-  for t in "${testers[@]}"; do
-    add_tester "$gid" "$t" "$users" ||
-      die "could not add $t to the group. Its owner adds them on the website: the app's TestFlight tab, the group, then the + beside Testers."
-  done
-  log "$id is ready for TestFlight: '$PROG testflight' uploads, and each build reaches the group once Apple has processed it."
+  if [ "${#testers[@]}" -gt 0 ]; then
+    for t in "${testers[@]}"; do
+      add_tester "$gid" "$t" "$users" ||
+        die "could not add $t to the group. Its owner adds them on the website: the app's TestFlight tab, the group, then the + beside Testers."
+    done
+  fi
+  if [ "$platform" = MAC_OS ]; then
+    log "$id is set up for TestFlight. '$PROG testflight' cannot upload a Mac app yet, so its builds need another way up."
+  else
+    log "$id is ready for TestFlight: '$PROG testflight' uploads, and each build reaches the group once Apple has processed it."
+  fi
   log "for an app that uses no encryption beyond Apple's, set INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO in the project, or each build waits at Missing Compliance."
 }
 

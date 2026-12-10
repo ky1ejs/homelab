@@ -385,6 +385,7 @@ reset
 route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
 route POST 'https://asc.test/v1/bundleIds' 201 created.json
 route GET 'https://asc.test/v1/apps?filter*' 200 near.json
+route GET 'https://asc.test/v1/users?*' 200 one-user.json
 code=0; "$script" new-app dev.kylejs.demo >"$tmp/out" 2>&1 || code=$?
 [ "$code" -eq 3 ] || fail "new-app without a record exited $code: $(cat "$tmp/out")"
 jq -e '.data.attributes == {identifier: "dev.kylejs.demo", name: "dev kylejs demo", platform: "IOS"}' "$tmp/bodies.log" >/dev/null ||
@@ -392,13 +393,46 @@ jq -e '.data.attributes == {identifier: "dev.kylejs.demo", name: "dev kylejs dem
 for want in 'appstoreconnect.apple.com/apps' 'Name: Demo' 'Bundle ID: dev.kylejs.demo' 'SKU: dev.kylejs.demo' 'Platforms: iOS'; do
   grep -qF "$want" "$tmp/out" || fail "new-app's record steps lack $want: $(cat "$tmp/out")"
 done
-grep -q 'betaGroups\|users' "$tmp/curl.log" && fail "new-app went past a missing record: $(cat "$tmp/curl.log")"
+grep -q 'betaGroups' "$tmp/curl.log" && fail "new-app went past a missing record: $(cat "$tmp/curl.log")"
+grep -qF "run 'app-store new-app dev.kylejs.demo' again" "$tmp/out" || fail "new-app's rerun line: $(cat "$tmp/out")"
 pass "new-app without a record registers the bundle ID, prints the website's values and exits 3"
+
+# A fresh app with a tester who is not a user, or with several users and no
+# --tester: refused before the bundle ID is registered.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
+route POST 'https://asc.test/v1/bundleIds' 201 created.json
+route GET 'https://asc.test/v1/apps?filter*' 200 empty.json
+route GET 'https://asc.test/v1/users?*' 200 one-user.json
+if out="$("$script" new-app dev.kylejs.demo --tester typo@example.com 2>&1)"; then fail "new-app took a tester who is not a user on a fresh app"; fi
+case "$out" in *"typo@example.com"*"Nothing was changed"*) ;; *) fail "fresh-app non-user message: $out" ;; esac
+[ -z "$(writes)" ] || fail "new-app wrote before refusing a fresh app's tester: $(writes)"
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
+route POST 'https://asc.test/v1/bundleIds' 201 created.json
+route GET 'https://asc.test/v1/apps?filter*' 200 empty.json
+route GET 'https://asc.test/v1/users?*' 200 two-users.json
+if out="$("$script" new-app dev.kylejs.demo 2>&1)"; then fail "new-app picked one of two users on a fresh app"; fi
+[ -z "$(writes)" ] || fail "new-app wrote before refusing a fresh app's testers: $(writes)"
+pass "new-app checks a fresh app's testers before it registers anything"
+
+# Several users and a named tester: the rerun line keeps the flags.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
+route POST 'https://asc.test/v1/bundleIds' 201 created.json
+route GET 'https://asc.test/v1/apps?filter*' 200 empty.json
+route GET 'https://asc.test/v1/users?*' 200 two-users.json
+code=0; "$script" new-app dev.kylejs.demo --platform tvOS --tester Sam@example.com >"$tmp/out" 2>&1 || code=$?
+[ "$code" -eq 3 ] || fail "new-app --platform tvOS --tester exited $code: $(cat "$tmp/out")"
+grep -qF "run 'app-store new-app dev.kylejs.demo --platform tvOS --tester sam@example.com' again" "$tmp/out" ||
+  fail "the rerun line drops the flags: $(cat "$tmp/out")"
+pass "new-app's rerun line keeps --platform and --tester"
 
 reset
 route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
 route POST 'https://asc.test/v1/bundleIds' 201 created.json
 route GET 'https://asc.test/v1/apps?filter*' 200 empty.json
+route GET 'https://asc.test/v1/users?*' 200 one-user.json
 code=0; "$script" new-app dev.kylejs.demo --platform macOS --name "Demo Mac" >"$tmp/out" 2>&1 || code=$?
 [ "$code" -eq 3 ] || fail "new-app --platform macOS exited $code: $(cat "$tmp/out")"
 jq -e '.data.attributes.platform == "MAC_OS"' "$tmp/bodies.log" >/dev/null || fail "a Mac app's bundle ID was sent as $(cat "$tmp/bodies.log")"
@@ -444,6 +478,32 @@ route GET 'https://asc.test/v1/betaGroups/G1/betaTesters?*' 200 tester.json
 "$script" new-app dev.kylejs.demo >"$tmp/out" 2>&1 || fail "new-app again: $(cat "$tmp/out")"
 [ -z "$(writes)" ] || fail "a second new-app wrote: $(writes)"
 pass "new-app run again changes nothing"
+
+# Run again on an account with several users and no --tester: the group
+# already has its testers, so it passes and writes nothing.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 bundle.json
+route GET 'https://asc.test/v1/apps?filter*' 200 app.json
+route GET 'https://asc.test/v1/users?*' 200 two-users.json
+route GET 'https://asc.test/v1/betaGroups?filter*' 200 group.json
+route GET 'https://asc.test/v1/betaGroups/G1/betaTesters?*' 200 tester.json
+"$script" new-app dev.kylejs.demo >"$tmp/out" 2>&1 || fail "new-app again with two users: $(cat "$tmp/out")"
+[ -z "$(writes)" ] || fail "new-app again with two users wrote: $(writes)"
+pass "new-app run again with several users keeps the group's testers"
+
+# A Mac app on an iOS bundle ID: warned, and the end says testflight cannot
+# upload it.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 bundle.json
+route GET 'https://asc.test/v1/apps?filter*' 200 app.json
+route GET 'https://asc.test/v1/users?*' 200 one-user.json
+route GET 'https://asc.test/v1/betaGroups?filter*' 200 group.json
+route GET 'https://asc.test/v1/betaGroups/G1/betaTesters?*' 200 tester.json
+"$script" new-app dev.kylejs.demo --platform macOS >"$tmp/out" 2>&1 || fail "new-app --platform macOS with a record: $(cat "$tmp/out")"
+grep -qF 'registered for IOS, not MAC_OS' "$tmp/out" || fail "no warning for a bundle ID on another platform: $(cat "$tmp/out")"
+grep -qF 'cannot upload a Mac app yet' "$tmp/out" || fail "a Mac app is called ready for testflight: $(cat "$tmp/out")"
+grep -qF 'is ready for TestFlight' "$tmp/out" && fail "a Mac app is called ready for testflight: $(cat "$tmp/out")"
+pass "new-app warns about a bundle ID on another platform, and does not send a Mac app to testflight"
 
 # A tester the account already has, from another app: linked, not made.
 reset
