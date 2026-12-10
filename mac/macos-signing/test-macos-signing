@@ -103,10 +103,13 @@ mkdir -p "$ca"
 quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/ca.key" -out "$ca/ca.pem" -days 30 \
   -subj "/CN=Developer ID Certification Authority/OU=G2/O=Apple Inc./C=US"
 apple_subject='/UID=TEAM123456/CN=Developer ID Application: Test Person (TEAM123456)/OU=TEAM123456/O=Test Person (ABCDEFGHIJ)/C=US'
+serial=1000
 issue() { # issue <key> <subject> <days> <out.cer> [ca key] [ca cert]
   quiet openssl req -new -key "$1" -subj "$2" -out "$tmp/issue.csr"
+  # LibreSSL has no default serial: it wants a serial file beside the CA.
+  serial=$((serial + 1))
   quiet openssl x509 -req -in "$tmp/issue.csr" -CA "${6:-$ca/ca.pem}" -CAkey "${5:-$ca/ca.key}" \
-    -days "$3" -outform DER -out "$4"
+    -set_serial "$serial" -days "$3" -outform DER -out "$4"
 }
 
 # --- help ----------------------------------------------------------------------
