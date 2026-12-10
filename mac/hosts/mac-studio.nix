@@ -152,11 +152,20 @@ in
     ThrottleInterval = 10;
   };
 
+  # The display never sleeps on its own either. On 2026-12-08 an unattended
+  # display wake started a display reconfiguration that hung WindowServer for
+  # 40 seconds; launchd's watchdog killed it, which logged worker out
+  # (docs/mac-studio.md, "The console check"). The display had
+  # woken on four other days without a crash, so this lowers the odds rather
+  # than ruling it out: mac/lock-screen still sleeps the display to lock it
+  # after Screen Sharing, so a wake can still follow.
+  # nix-darwin sets it with `systemsetup -setDisplaySleep Never`, which reads
+  # back as `pmset -g`'s displaysleep 0.
   power = {
     sleep = {
       computer = "never";
       harddisk = "never";
-      display = 10;
+      display = "never";
     };
     restartAfterPowerFailure = true;
     restartAfterFreeze = true;
@@ -189,9 +198,10 @@ in
   system.defaults.loginwindow.GuestEnabled = false;
 
   # Locks the screen when a Screen Sharing or ARD session ends, by putting the
-  # display to sleep. macOS doesn't lock then, so the desktop would stay open
-  # to anyone at the Studio until the display sleeps on its own. After the
-  # FileVault unlock the Studio is at the login window, which needs no lock.
+  # display to sleep. macOS doesn't lock then, and the display never sleeps
+  # on its own (power.sleep.display above), so the desktop would stay open to
+  # anyone at the Studio. After the FileVault unlock the Studio is at the
+  # login window, which needs no lock.
   # mac/lock-screen says when it locks. It runs as root so it covers whichever
   # user is at the console. It only locks for a user whose
   # `sysadminctl -screenLock` is immediate (mac/bootstrap sets kylejs's).
@@ -202,6 +212,21 @@ in
     ThrottleInterval = 10;
     StandardOutPath = "/var/log/lock-screen.log";
     StandardErrorPath = "/var/log/lock-screen.log";
+  };
+
+  # Pings Healthchecks.io's "Mac Studio console" check: success while
+  # worker's login session exists, /fail with the reason while it does not.
+  # The other heartbeats run in worker's session and stop with it, so this is
+  # the one that says worker was logged out. Root, so it runs with nobody
+  # logged in; it reads its ping URL from a root-only file
+  # (mac/console-heartbeat, docs/mac-studio.md, "The console check").
+  # mac/cli/homelab copies its 5-minute interval and its /var/log name.
+  launchd.daemons.console-heartbeat.serviceConfig = {
+    ProgramArguments = [ "/bin/bash" "${../console-heartbeat}" "worker" ];
+    RunAtLoad = true;
+    StartInterval = 300;
+    StandardOutPath = "/var/log/console-heartbeat.log";
+    StandardErrorPath = "/var/log/console-heartbeat.log";
   };
 
   # The Dock, reset to this list on every apply: an app dragged in by hand is

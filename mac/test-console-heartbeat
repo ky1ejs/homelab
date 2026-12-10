@@ -1,0 +1,160 @@
+#!/bin/bash
+# mac/test-console-heartbeat - runs ./console-heartbeat against stand-ins for
+# macOS's id, launchctl, stat, sysctl, date and curl, so CI on Linux checks
+# which Healthchecks.io URL it pings with what, and when it refuses the ping
+# URL file. It cannot check that macOS prints what the stand-ins do: each
+# copies the format of the real command's output.
+#
+# Usage: mac/test-console-heartbeat. Exits 1 on the first failed check.
+#
+# The stand-ins are scripts written in single quotes, to expand when they run.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+fake="$tmp/bin"
+state="$tmp/state"
+calls="$tmp/calls"
+mkdir -p "$fake"
+stub() { printf '#!/bin/bash\n%s\n' "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
+
+# The fixtures each stand-in reads, set per case below.
+export FX_CONSOLE FX_SESSION FX_BOOT FX_OWNER FX_MODE FX_CURL_FAIL
+export CALLS="$calls"
+
+# id -u wkr answers; any other user is unknown.
+stub id 'if [ "$1" = -u ] && [ "$2" = wkr ]; then echo 502; exit 0; fi; exit 1'
+# launchctl print gui/502 succeeds only while FX_SESSION is yes.
+stub launchctl '[ "$1 $2" = "print gui/502" ] && [ "$FX_SESSION" = yes ] && exit 0
+echo "Could not find domain for" >&2; exit 113'
+# stat -f %Su /dev/console, stat -f "%u %Lp" <file> and stat -f %z <file>.
+stub stat 'case "$2" in
+  %Su) echo "$FX_CONSOLE" ;;
+  "%u %Lp") echo "$FX_OWNER $FX_MODE" ;;
+  %z) wc -c <"$3" | tr -d " " ;;
+  *) exit 1 ;;
+esac'
+stub sysctl '[ "$2" = kern.boottime ] && echo "{ sec = $FX_BOOT, usec = 0 } Mon Dec  8 10:00:00 2026"'
+# date +%s, date -u +<format> and BSD date -r <epoch> <format>.
+stub date 'if [ "${1:-}" = -r ]; then exec /bin/date -u -d "@$2" "$3"; fi
+exec /bin/date "$@"'
+# curl: records the body and the URL, its last two arguments.
+stub curl 'n=$#; body="${@:n-1:1}"; url="${@:n:1}"
+printf "%s\t%s\n" "$url" "$body" >>"$CALLS"
+if [ "$FX_CURL_FAIL" = yes ]; then echo "curl: (6) Could not resolve host: hc-ping.com" >&2; exit 6; fi'
+export PATH="$fake:$PATH"
+export CONSOLE_HEARTBEAT_DIR="$state"
+export CONSOLE_HEARTBEAT_LOG="$tmp/console-heartbeat.log"
+
+now="$(date +%s)"
+FX_CONSOLE=wkr FX_SESSION=yes FX_BOOT=$((now - 86400)) FX_OWNER=0 FX_MODE=600 FX_CURL_FAIL=no
+
+run() { : >"$calls"; out="$(/bin/bash "$here/console-heartbeat" wkr)"; }
+expect() { # description pattern text
+  printf '%s\n' "$3" | grep -qE -- "$2" || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
+}
+pinged() { # description url-pattern body-pattern, matched from the body's start
+  [ "$(wc -l <"$calls")" -eq 1 ] || { cat "$calls" >&2; fail "$1: pinged $(wc -l <"$calls") times, not once"; }
+  expect "$1 (URL)" "^$2"$'\t' "$(cat "$calls")"
+  expect "$1 (body)" $'\t'"$3" "$(cat "$calls")"
+}
+
+# No ping URL yet: it logs, says why, and pings nothing.
+run
+expect "no URL" '^[0-9-]{10}T[0-9:]{8}Z ok: wkr is logged in \(not pinged: no .*/ping-url\)$' "$out"
+[ -s "$calls" ] && fail "pinged with no URL file"
+[ "$(cat "$state/last-seen")" = "$now" ] || [ "$(cat "$state/last-seen")" = "$((now + 1))" ] || fail "last-seen not written"
+
+printf 'https://hc-ping.com/abc\n' >"$state/ping-url"
+
+# Logged in at the console: success, nothing else to say.
+run
+expect "ok" ' ok: wkr is logged in$' "$out"
+pinged "ok" 'https://hc-ping.com/abc' 'wkr is logged in$'
+
+# Logged in, with kylejs at the console: still success, with a note.
+FX_CONSOLE=kylejs
+run
+expect "background" ' ok: wkr is logged in; the console is at kylejs, so wkr.s session runs in the background$' "$out"
+pinged "background" 'https://hc-ping.com/abc' '.*runs in the background'
+
+# Logged out with no restart since: /fail, a session that ended on its own.
+FX_CONSOLE=root FX_SESSION=no
+echo $((now - 3600)) >"$state/last-seen"
+run
+expect "logged out" ' fail: wkr is not logged in, .*The console is at the login window\. wkr was last seen logged in at .* and the mac studio has not restarted since' "$out"
+pinged "logged out" 'https://hc-ping.com/abc/fail' '.*a logout, or WindowServer crashing'
+[ "$(cat "$state/last-seen")" = $((now - 3600)) ] || fail "last-seen changed while logged out"
+
+# Logged out after a restart: says so.
+FX_BOOT=$((now - 600))
+run
+expect "restarted" 'The mac studio restarted at .*, and wkr has not logged in since\.' "$out"
+pinged "restarted" 'https://hc-ping.com/abc/fail' '.*Log wkr in with Screen Sharing'
+
+# Never seen: says so, and a last-seen that is not a number counts as none.
+echo 'garbage' >"$state/last-seen"
+run
+expect "never seen" 'has not seen wkr logged in before' "$out"
+
+# Logged in with the console user unreadable: says only that.
+FX_SESSION=yes FX_CONSOLE=
+run
+expect "console unknown" ' ok: wkr is logged in; the console user could not be read$' "$out"
+FX_SESSION=no FX_CONSOLE=root
+
+# No such user.
+out="$(/bin/bash "$here/console-heartbeat" nobody-here)"
+expect "no user" ' fail: there is no nobody-here user on this Mac' "$out"
+
+# A failed ping goes on the line, which still says what was wrong.
+FX_SESSION=yes FX_CURL_FAIL=yes
+run
+expect "ping failed" ' ok: wkr is logged in; .*; ping failed: curl: \(6\) Could not resolve host' "$out"
+FX_CURL_FAIL=no
+
+# The URL file must be root's, writable by root alone, a regular file and https.
+FX_OWNER=502
+run
+expect "not root's" '\(not pinged: .*ping-url must be root.s and writable by root alone\)$' "$out"
+[ -s "$calls" ] && fail "pinged a URL from a file that is not root's"
+FX_OWNER=0 FX_MODE=620
+run
+expect "group writable" 'must be root.s and writable by root alone' "$out"
+[ -s "$calls" ] && fail "pinged a URL from a group-writable file"
+FX_MODE=602
+run
+expect "world writable" 'must be root.s and writable by root alone' "$out"
+FX_MODE=644
+run
+pinged "readable by others is fine" 'https://hc-ping.com/abc' '.*is logged in'
+printf 'file:///etc/master.passwd\n' >"$state/ping-url"
+run
+expect "not https" '\(not pinged: .*holds no https URL\)$' "$out"
+[ -s "$calls" ] && fail "pinged a URL that is not https"
+rm "$state/ping-url"
+ln -s "$tmp/elsewhere" "$state/ping-url"
+printf 'https://hc-ping.com/abc\n' >"$tmp/elsewhere"
+run
+expect "symlink" '\(not pinged: .*is not a regular file\)$' "$out"
+[ -s "$calls" ] && fail "pinged a URL through a symlink"
+
+# The log is trimmed to its newest 2,000 lines once it passes 1 MB, and left
+# alone below that.
+FX_SESSION=yes
+for _ in $(seq 1 1100); do printf 'line %01000d\n' 0; done >"$CONSOLE_HEARTBEAT_LOG"
+run
+[ "$(wc -l <"$CONSOLE_HEARTBEAT_LOG")" -eq 1100 ] || fail "trimmed a log under 1 MB"
+for _ in $(seq 1 3000); do printf 'old %01000d\n' 0; done >"$CONSOLE_HEARTBEAT_LOG"
+echo newest >>"$CONSOLE_HEARTBEAT_LOG"
+run
+[ "$(wc -l <"$CONSOLE_HEARTBEAT_LOG")" -eq 2000 ] || fail "log over 1 MB not trimmed to 2000 lines: $(wc -l <"$CONSOLE_HEARTBEAT_LOG")"
+[ "$(tail -n 1 "$CONSOLE_HEARTBEAT_LOG")" = newest ] || fail "trimming lost the newest line"
+[ -e "$state/log.tail" ] && fail "trimming left log.tail behind"
+
+echo "ok: mac/console-heartbeat"
