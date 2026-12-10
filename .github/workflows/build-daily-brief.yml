@@ -1,9 +1,9 @@
 name: build-daily-brief
 
 # Path-filtered like every other stack: a change here must not rebuild or
-# republish another. agent-instructions.md is Markdown but ships in the image
-# as the agent's instructions, so it is put back after the exclusion; GitHub
-# applies these patterns in order.
+# republish another. agent-instructions.md and personal-instructions.md are
+# Markdown but ship in the image as the writers' instructions, so they are
+# put back after the exclusion; GitHub applies these patterns in order.
 on:
   push:
     branches: [main]
@@ -11,12 +11,14 @@ on:
       - 'daily-brief/**'
       - '!daily-brief/**.md'
       - 'daily-brief/agent-instructions.md'
+      - 'daily-brief/personal-instructions.md'
       - '.github/workflows/build-daily-brief.yml'
   pull_request:
     paths:
       - 'daily-brief/**'
       - '!daily-brief/**.md'
       - 'daily-brief/agent-instructions.md'
+      - 'daily-brief/personal-instructions.md'
       - '.github/workflows/build-daily-brief.yml'
   workflow_dispatch:
 
@@ -45,9 +47,11 @@ jobs:
   # and MIME encoding, and the at-most-once state machines of the podcast job
   # and the publisher.
   # test-write.sh is the writer's: the flags the agent runs with, the fix-up
-  # loop, and the deletion of planted instruction files. The voice job's tests
+  # loop, and the deletion of planted instruction files. test-personal.sh is
+  # the same for the personal writer, plus its read-only Gmail and notes. The voice job's tests
   # need the pinned numpy, so they run inside the image build instead, with a
-  # real render after them.
+  # real render after them; the build job renders again under brief-voice's
+  # runtime settings.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -107,6 +111,20 @@ jobs:
           go build -o "$RUNNER_TEMP/bin/daily-brief" .
           PATH="$RUNNER_TEMP/bin:$PATH" test/test-write.sh
 
+      - name: test-personal.sh
+        working-directory: daily-brief
+        run: PATH="$RUNNER_TEMP/bin:$PATH" test/test-personal.sh
+
+      # The address checks in preflight.sh, against scratch .env files.
+      - name: test-preflight.sh
+        working-directory: daily-brief
+        run: test/test-preflight.sh
+
+      # redo.sh against a fake docker, on scratch volumes.
+      - name: test-redo.sh
+        working-directory: daily-brief
+        run: test/test-redo.sh
+
   build:
     needs: [test, shellcheck]
     runs-on: ubuntu-latest
@@ -138,17 +156,51 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long
 
-      - id: push
+      # Built and loaded into the runner's Docker, not pushed: an image is
+      # pushed only after the runtime check below passes.
+      - name: Build
         uses: docker/build-push-action@v6
         with:
           context: ./daily-brief
           # Single platform: the NAS is a Celeron J4125, x86-64.
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          load: true
+          tags: daily-brief:ci
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # The image build already runs the voice self-test, but on a writable
+      # root with an exec /tmp. This runs it again through docker-compose.yml,
+      # so brief-voice's user, read-only root, noexec /tmp, temp mount, missing
+      # network and dropped capabilities all apply. An espeak-ng that cannot
+      # load under them reached the NAS once: the build passed and the first
+      # morning's render failed.
+      - name: Voice self-test under brief-voice's runtime settings
+        working-directory: daily-brief
+        env:
+          IMAGE: daily-brief:ci
+          ISSUES_HOST_PATH: ${{ runner.temp }}/brief/issues
+          AUDIO_HOST_PATH: ${{ runner.temp }}/brief/audio
+          PODCAST_HOST_PATH: ${{ runner.temp }}/brief/podcast
+          STATE_HOST_PATH: ${{ runner.temp }}/brief/state
+          PERSONAL_HOST_PATH: ${{ runner.temp }}/brief/personal
+        run: |
+          mkdir -p "$ISSUES_HOST_PATH" "$AUDIO_HOST_PATH" "$PODCAST_HOST_PATH" "$STATE_HOST_PATH" "$PERSONAL_HOST_PATH"
+          docker compose run --rm --no-deps brief-voice \
+            /opt/venv/bin/python -I /usr/local/lib/daily-brief/voice/voice.py --self-test
+
+      # Same inputs as Build, so every layer comes from the builder's cache.
+      - id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./daily-brief
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
 
       # Same provenance attestation as the other images, checkable with
       # `gh attestation verify` before pinning a digest in .env.

@@ -227,9 +227,21 @@ func withSubject(ctx context.Context, sub string) context.Context {
 	return context.WithValue(ctx, subjectKey{}, sub)
 }
 
+// localCallerKey marks a call on the local read listener, which has no OAuth
+// subject. It is a key of its own, not a subject, so signedInSubject (uploads)
+// can never mistake it for a signed-in one.
+type localCallerKey struct{}
+
+func withLocalCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localCallerKey{}, true)
+}
+
 func subjectFrom(ctx context.Context) string {
 	if s, ok := ctx.Value(subjectKey{}).(string); ok && s != "" {
 		return s
+	}
+	if ctx.Value(localCallerKey{}) == true {
+		return "local-read"
 	}
 	return "unknown"
 }

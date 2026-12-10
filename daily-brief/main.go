@@ -2,6 +2,8 @@
 // agent's issue, uploads each day's podcast and emails each day's brief.
 //
 //	daily-brief validate FILE DATE   check an issue; exit 1 with the problems
+//	daily-brief validate-personal FILE DATE
+//	                                 check brief-personal's "your day" file
 //	daily-brief podcast              one tick of the upload job (brief-podcast)
 //	daily-brief publish              one tick of the email job (brief-publisher)
 //	daily-brief version
@@ -45,6 +47,14 @@ type config struct {
 	podcastWait  time.Duration
 	lookbackDays int
 	hcPingURL    string
+
+	// The "your day" section (personal.go). Off unless BRIEF_PERSONAL is on.
+	personal     bool
+	personalDir  string
+	personalWait time.Duration
+	// RECORD_RETENTION_DAYS: state/issues/<date>.json goes once it is this
+	// old and its issue is gone (records.go). 0 keeps them all.
+	recordRetentionDays int
 }
 
 func env(k, def string) string {
@@ -92,7 +102,22 @@ func loadConfig(getenv func(string, string) string) (*config, error) {
 	if c.podcastWait, err = time.ParseDuration(getenv("PODCAST_WAIT", "4h")); err != nil || c.podcastWait < 0 || c.podcastWait > 24*time.Hour {
 		errs = append(errs, errors.New("PODCAST_WAIT must be a duration from 0 to 24h, like 4h"))
 	}
-	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, 7)
+	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, maxLookbackDays)
+	c.recordRetentionDays = recordRetentionVar(getenv, &errs)
+
+	c.personalDir = getenv("PERSONAL_DIR", "/personal")
+	if c.personal, err = personalOn(getenv("BRIEF_PERSONAL", "off")); err != nil {
+		errs = append(errs, err)
+	}
+	if c.personalWait, err = parsePersonalWait(getenv("PERSONAL_WAIT", "90m")); err != nil {
+		errs = append(errs, err)
+	}
+	// Both waits count from the news issue, and the voice job renders only
+	// once the personal wait is over, so the episode could never arrive in
+	// time for the email. A PODCAST_WAIT of 0 means the email never waits for it.
+	if c.podcasts && c.personal && c.podcastWait > 0 && c.personalWait >= c.podcastWait {
+		errs = append(errs, errors.New("PERSONAL_WAIT must be shorter than PODCAST_WAIT, or the email stops waiting for the episode before it can be rendered"))
+	}
 
 	if c.hcPingURL = strings.TrimSpace(getenv("HC_PING_URL", "")); c.hcPingURL != "" {
 		if u, err := url.Parse(c.hcPingURL); err != nil || u.Scheme != "https" || u.Host == "" {
@@ -125,11 +150,35 @@ func loadPodConfig(getenv func(string, string) string) (*podConfig, error) {
 	// Spotify's Free tier keeps 30 episodes per show; 21 leaves room for the
 	// days the job is down and catches up.
 	c.retentionDays = intVar(getenv, &errs, "RETENTION_DAYS", "21", 0, 365)
-	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, 7)
+	c.lookbackDays = intVar(getenv, &errs, "LOOKBACK_DAYS", "2", 1, maxLookbackDays)
+	c.recordRetentionDays = recordRetentionVar(getenv, &errs)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// personalOn reads BRIEF_PERSONAL. Anything but on or off is refused, so a
+// typo cannot quietly turn the section off or on.
+func personalOn(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on":
+		return true, nil
+	case "off", "":
+		return false, nil
+	}
+	return false, errors.New("BRIEF_PERSONAL must be on or off")
+}
+
+// parsePersonalWait reads PERSONAL_WAIT: how long after the news issue the
+// email and the podcast wait for the "your day" section before going without
+// it.
+func parsePersonalWait(raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 || d > 6*time.Hour {
+		return 0, errors.New("PERSONAL_WAIT must be a duration from 0 to 6h, like 90m")
+	}
+	return d, nil
 }
 
 func intVar(getenv func(string, string) string, errs *[]error, name, def string, lo, hi int) int {
@@ -157,8 +206,20 @@ func main() {
 			os.Exit(2)
 		}
 		err = cmdValidate(os.Args[2], os.Args[3], os.Stdout)
+	case "validate-personal":
+		if len(os.Args) != 4 {
+			usage(os.Stderr)
+			os.Exit(2)
+		}
+		err = cmdValidatePersonal(os.Args[2], os.Args[3], os.Stdout)
 	case "podcast":
 		err = cmdPodcast(ctx)
+	case "podcast-delete":
+		if len(os.Args) != 3 {
+			usage(os.Stderr)
+			os.Exit(2)
+		}
+		err = cmdPodcastDelete(ctx, os.Args[2])
 	case "publish":
 		err = cmdPublish(ctx)
 	case "version":
@@ -174,7 +235,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | podcast | publish | version")
+	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | validate-personal FILE DATE | podcast | podcast-delete DATE | publish | version")
 }
 
 // cmdValidate prints the problems one per line on failure, which is what
@@ -190,6 +251,23 @@ func cmdValidate(path, date string, out io.Writer) error {
 			fmt.Fprintln(out, p)
 		}
 		return errors.New("issue is not valid")
+	}
+	return err
+}
+
+// cmdValidatePersonal is cmdValidate for personal.sh. The problems never quote
+// the file, so printing them is safe.
+func cmdValidatePersonal(path, date string, out io.Writer) error {
+	if !validDate(date) {
+		return errors.New("DATE must be YYYY-MM-DD")
+	}
+	_, err := LoadPersonal(path, date)
+	var ve *ValidationError
+	if errors.As(err, &ve) {
+		for _, p := range ve.Problems {
+			fmt.Fprintln(out, p)
+		}
+		return errors.New("personal file is not valid")
 	}
 	return err
 }
@@ -228,4 +306,21 @@ func cmdPodcast(ctx context.Context) error {
 		log:     log.New(os.Stderr, "", 0),
 	}
 	return p.Tick(ctx)
+}
+
+// cmdPodcastDelete takes one day's episodes off the show, and removes its
+// record, before scripts/redo.sh writes that day again. It runs whatever
+// SPOTIFY_SHOW_ID says: an episode the record names is deleted by its id.
+func cmdPodcastDelete(ctx context.Context, date string) error {
+	cfg, err := loadPodConfig(env)
+	if err != nil {
+		return err
+	}
+	p := &podcaster{
+		cfg:     cfg,
+		spotify: newSpotifyCLI(cfg.spotifyBin, os.Environ()),
+		now:     time.Now,
+		log:     log.New(os.Stderr, "", 0),
+	}
+	return p.DeleteDay(ctx, date)
 }

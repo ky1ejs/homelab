@@ -65,6 +65,11 @@ header comments carry the rationale, not just the mechanics:
   the deletions is a change to the test. The writer must never mount `/state`,
   `/podcast` or `/audio`: `write.sh` refuses to start if it does, and the
   README's trust boundary table says why
+- `daily-brief/records.go` — why a day's small records may only go after
+  its issue: they are also what stops a second email, upload or render. A
+  new per-day file in any of the four volumes needs deleting under
+  `RECORD_RETENTION_DAYS` by the job that owns it, only once that day's issue
+  is gone, with a test that runs days forward and checks nothing is redone
 - `daily-brief/issue.go` — the validator both the writer and the publisher
   run. A rule added here is a rule `agent-instructions.md` must state, or the
   agent learns it only from a refused draft

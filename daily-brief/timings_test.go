@@ -117,3 +117,45 @@ func TestBuildTimelineDropsLoneChapter(t *testing.T) {
 		}
 	}
 }
+
+func TestTimingsWithPersonal(t *testing.T) {
+	is := sampleIssue("2026-11-28")
+	tm := sampleTimings()
+	tm.Personal = &SpanTiming{StartMS: 3_000, EndMS: 12_000}
+	if err := tm.Check(is); err != nil {
+		t.Fatal(err)
+	}
+	var chapters []Chapter
+	for _, it := range BuildTimeline(is, tm).Items {
+		if it.Chapter != nil {
+			chapters = append(chapters, *it.Chapter)
+		}
+	}
+	want := []Chapter{{"Your day", 0}, {"The news", 12_000}, {"Business and markets", 20_000}, {"AI and software", 62_000}}
+	if len(chapters) != len(want) {
+		t.Fatalf("chapters = %+v", chapters)
+	}
+	for i := range want {
+		if chapters[i] != want[i] {
+			t.Fatalf("chapter %d = %+v, want %+v", i, chapters[i], want[i])
+		}
+	}
+
+	for name, p := range map[string]SpanTiming{
+		"reversed":       {StartMS: 12_000, EndMS: 3_000},
+		"past the end":   {StartMS: 3_000, EndMS: 130_000},
+		"overlaps news":  {StartMS: 3_000, EndMS: 21_000},
+		"negative start": {StartMS: -1, EndMS: 3_000},
+	} {
+		tm := sampleTimings()
+		tm.Personal = &p
+		if tm.Check(is) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	raw := []byte(`{"duration_ms":120000,"personal":{"start_ms":3000,"end_ms":12000,"url":"x"},"sections":[]}`)
+	if _, err := ParseTimings(raw, &Issue{}); err == nil {
+		t.Error("unknown field in personal accepted")
+	}
+}

@@ -9,6 +9,7 @@
 #   homelab deploy <stack> [args]    pull + verify provenance + recreate
 #   homelab restart <stack> [svc]    recreate without pulling
 #   homelab preflight <stack> [--fix]
+#   homelab redo daily-brief [-y] [DATE]  write a day's brief again; DATE defaults to today
 #   homelab setup monitoring [--password]  configure the hub from the repo; re-runnable
 #   homelab env check|get|set <stack> [KEY [VALUE]]
 #   homelab url [stack]              a connector URL (default vault-mcp)
@@ -168,6 +169,17 @@ env_key_optional() {
         # base writes are validated either way. An .env predating it is fine.
         vault-mcp:BASES_DOC)              return 0 ;;
         gmail-mcp:TS_EXTRA_ARGS)          return 0 ;;
+        # Blank starts no local read listener: the daily brief's personal
+        # section is off, which is a working setup.
+        gmail-mcp:LOCAL_READ_ADDR)        return 0 ;;
+        # Blank means no digest sweep, and SWEEP_AFTER_DAYS defaults to 30
+        # in docker-compose.yml: an .env predating the sweep is fine.
+        gmail-mcp:SWEEP_LABEL)            return 0 ;;
+        gmail-mcp:SWEEP_AFTER_DAYS)       return 0 ;;
+        # Blank means no digest labeller, and LABELLER_TRIAL_DAYS defaults
+        # to 7 in docker-compose.yml.
+        gmail-mcp:LABELLER)               return 0 ;;
+        gmail-mcp:LABELLER_TRIAL_DAYS)    return 0 ;;
         obsidian-vault:VAULT_STAMP)       return 0 ;;
         obsidian-vault:VAULT_AGENT_NAME)  return 0 ;;
         # Defaults to 1 (the repo's settings.json AND .mcp.json are installed
@@ -1023,6 +1035,17 @@ cmd_preflight() {
     ( cd "${dir}" && ./scripts/preflight.sh "$@" )
 }
 
+# Only daily-brief has one: it stops three of the stack's services, deletes
+# the day's podcast episode, moves the day's records aside and runs the
+# writers again (daily-brief/scripts/redo.sh says what it cannot do).
+cmd_redo() {
+    local stack dir
+    stack="${1:-}"; dir="$(stack_dir "${stack}")"; shift
+    if [ ! -x "${dir}/scripts/redo.sh" ]; then die "${stack} has no redo.sh"; fi
+    require_env "${dir}"
+    ( cd "${dir}" && ./scripts/redo.sh "$@" )
+}
+
 # The secret for setup, into cmd_setup's pw. $1 is 1 on a hub
 # with no account yet, where the password is new and is typed twice.
 setup_ask_password() {
@@ -1851,6 +1874,7 @@ main() {
         deploy)    cmd_deploy "$@" ;;
         restart)   cmd_restart "$@" ;;
         preflight) cmd_preflight "$@" ;;
+        redo)      cmd_redo "$@" ;;
         setup)     cmd_setup "$@" ;;
         env)       cmd_env "$@" ;;
         url)       cmd_url "$@" ;;

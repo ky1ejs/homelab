@@ -57,7 +57,7 @@ func TestBuildBrief(t *testing.T) {
 	is.Title = "Rates hold, café owners worry"
 	is.Sections[0].Items[0].Text = `<script>alert(1)</script> & "quotes"`
 	day := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
-	raw, err := buildBrief("you@example.com", "you@example.com", is, day, Podcast{URL: "https://open.spotify.com/episode/abc"}, day)
+	raw, err := buildBrief("you@example.com", "you@example.com", is, day, Podcast{URL: "https://open.spotify.com/episode/abc"}, Personal{}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestBuildBrief(t *testing.T) {
 func TestBuildBriefNote(t *testing.T) {
 	is := sampleIssue("2026-11-28")
 	day := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
-	raw, err := buildBrief("a@b.co", "a@b.co", is, day, Podcast{Note: "No podcast today: the voice render failed."}, day)
+	raw, err := buildBrief("a@b.co", "a@b.co", is, day, Podcast{Note: "No podcast today: the voice render failed."}, Personal{}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
