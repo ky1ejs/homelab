@@ -368,6 +368,111 @@ case "$out" in *"dev.kylejs.demo, dev.kylejs.other"*) ;; *) fail "two-app messag
 [ ! -s "$tmp/curl.log" ] || fail "it called the API for a scheme with two apps"
 pass "testflight skips App Clips and watch apps, and stops at a scheme with two apps"
 
+# --- new-app ------------------------------------------------------------------------
+
+echo '{"data":[{"id":"U1","attributes":{"username":"Kyle+asc@Example.com","firstName":"Kyle","lastName":"S"}}]}' >"$tmp/one-user.json"
+echo '{"data":[{"id":"U1","attributes":{"username":"kyle+asc@example.com","firstName":"Kyle","lastName":"S"}},{"id":"U2","attributes":{"username":"sam@example.com","firstName":"Sam","lastName":"T"}}]}' >"$tmp/two-users.json"
+echo '{"data":[{"id":"G0","attributes":{"name":"Hand picked","isInternalGroup":true,"hasAccessToAllBuilds":false}},{"id":"G9","attributes":{"name":"Public","isInternalGroup":false,"hasAccessToAllBuilds":false}}]}' >"$tmp/other-groups.json"
+echo '{"data":[{"id":"G1","attributes":{"name":"Team","isInternalGroup":true,"hasAccessToAllBuilds":true}}]}' >"$tmp/group.json"
+echo '{"data":{"id":"G2","attributes":{"name":"Internal builds"}}}' >"$tmp/new-group.json"
+echo '{"data":[{"id":"T1","attributes":{"email":"KYLE+asc@example.com"}}]}' >"$tmp/tester.json"
+echo '{"data":[{"id":"B9","attributes":{"identifier":"dev.kylejs.demo","platform":"IOS"}}]}' >"$tmp/bundle.json"
+writes() { grep -v '^GET ' "$tmp/curl.log" || true; }
+
+# No record: registers the bundle ID for the platform, prints the form's
+# values and exits 3, before any TestFlight call.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
+route POST 'https://asc.test/v1/bundleIds' 201 created.json
+route GET 'https://asc.test/v1/apps?filter*' 200 near.json
+code=0; "$script" new-app dev.kylejs.demo >"$tmp/out" 2>&1 || code=$?
+[ "$code" -eq 3 ] || fail "new-app without a record exited $code: $(cat "$tmp/out")"
+jq -e '.data.attributes == {identifier: "dev.kylejs.demo", name: "dev kylejs demo", platform: "IOS"}' "$tmp/bodies.log" >/dev/null ||
+  fail "new-app's bundle ID registration sent $(cat "$tmp/bodies.log")"
+for want in 'appstoreconnect.apple.com/apps' 'Name: Demo' 'Bundle ID: dev.kylejs.demo' 'SKU: dev.kylejs.demo' 'Platforms: iOS'; do
+  grep -qF "$want" "$tmp/out" || fail "new-app's record steps lack $want: $(cat "$tmp/out")"
+done
+grep -q 'betaGroups\|users' "$tmp/curl.log" && fail "new-app went past a missing record: $(cat "$tmp/curl.log")"
+pass "new-app without a record registers the bundle ID, prints the website's values and exits 3"
+
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 empty.json
+route POST 'https://asc.test/v1/bundleIds' 201 created.json
+route GET 'https://asc.test/v1/apps?filter*' 200 empty.json
+code=0; "$script" new-app dev.kylejs.demo --platform macOS --name "Demo Mac" >"$tmp/out" 2>&1 || code=$?
+[ "$code" -eq 3 ] || fail "new-app --platform macOS exited $code: $(cat "$tmp/out")"
+jq -e '.data.attributes.platform == "MAC_OS"' "$tmp/bodies.log" >/dev/null || fail "a Mac app's bundle ID was sent as $(cat "$tmp/bodies.log")"
+grep -qF 'Name: Demo Mac' "$tmp/out" || fail "--name not used: $(cat "$tmp/out")"
+if "$script" new-app dev.kylejs.demo --platform watchOS 2>/dev/null; then fail "new-app took --platform watchOS"; fi
+if "$script" new-app 'dev kylejs' 2>/dev/null; then fail "new-app took a bad bundle ID"; fi
+if "$script" new-app dev.kylejs.demo --tester nobody 2>/dev/null; then fail "new-app took a bad email"; fi
+pass "new-app registers a Mac app's bundle ID as MAC_OS, and checks its arguments"
+
+# A record and one user: the group is made with access to every build, and
+# the user added as a new tester. An internal group without that access is
+# not reused.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 bundle.json
+route GET 'https://asc.test/v1/apps?filter*' 200 app.json
+route GET 'https://asc.test/v1/users?*' 200 one-user.json
+route GET 'https://asc.test/v1/betaGroups?filter*' 200 other-groups.json
+route POST 'https://asc.test/v1/betaGroups' 201 new-group.json
+route GET 'https://asc.test/v1/betaGroups/G2/betaTesters?*' 200 empty.json
+route GET 'https://asc.test/v1/betaTesters?*' 200 empty.json
+route POST 'https://asc.test/v1/betaTesters' 201 created.json
+"$script" new-app dev.kylejs.demo >"$tmp/out" 2>&1 || fail "new-app: $(cat "$tmp/out")"
+grep -q 'POST https://asc.test/v1/bundleIds$' "$tmp/curl.log" && fail "new-app registered a bundle ID that exists"
+grep -q 'filter\[app\]=6400000001&' "$tmp/curl.log" || fail "the groups query: $(cat "$tmp/curl.log")"
+grep -q 'filter\[email\]=kyle%2Basc%40example\.com&' "$tmp/curl.log" || fail "the tester query does not encode the email: $(cat "$tmp/curl.log")"
+sed -n 1p "$tmp/bodies.log" | jq -e '.data == {type: "betaGroups",
+  attributes: {name: "Internal builds", isInternalGroup: true, hasAccessToAllBuilds: true},
+  relationships: {app: {data: {type: "apps", id: "6400000001"}}}}' >/dev/null || fail "the group sent $(sed -n 1p "$tmp/bodies.log")"
+sed -n 2p "$tmp/bodies.log" | jq -e '.data == {type: "betaTesters",
+  attributes: {email: "kyle+asc@example.com", firstName: "Kyle", lastName: "S"},
+  relationships: {betaGroups: {data: [{type: "betaGroups", id: "G2"}]}}}' >/dev/null || fail "the tester sent $(sed -n 2p "$tmp/bodies.log")"
+[ "$(writes | wc -l)" -eq 2 ] || fail "new-app wrote more than the group and the tester: $(writes)"
+grep -q 'Missing Compliance' "$tmp/out" || fail "new-app does not mention export compliance"
+pass "new-app makes an internal group that gets every build, and adds the account's one user"
+
+# Run again: the group and the tester are there, so nothing is written.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 bundle.json
+route GET 'https://asc.test/v1/apps?filter*' 200 app.json
+route GET 'https://asc.test/v1/users?*' 200 one-user.json
+route GET 'https://asc.test/v1/betaGroups?filter*' 200 group.json
+route GET 'https://asc.test/v1/betaGroups/G1/betaTesters?*' 200 tester.json
+"$script" new-app dev.kylejs.demo >"$tmp/out" 2>&1 || fail "new-app again: $(cat "$tmp/out")"
+[ -z "$(writes)" ] || fail "a second new-app wrote: $(writes)"
+pass "new-app run again changes nothing"
+
+# A tester the account already has, from another app: linked, not made.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 bundle.json
+route GET 'https://asc.test/v1/apps?filter*' 200 app.json
+route GET 'https://asc.test/v1/users?*' 200 two-users.json
+route GET 'https://asc.test/v1/betaGroups?filter*' 200 group.json
+route GET 'https://asc.test/v1/betaGroups/G1/betaTesters?*' 200 empty.json
+route GET 'https://asc.test/v1/betaTesters?*' 200 tester.json
+route POST 'https://asc.test/v1/betaGroups/G1/relationships/betaTesters' 204 empty.json
+"$script" new-app dev.kylejs.demo --tester Kyle+ASC@example.com >"$tmp/out" 2>&1 || fail "new-app --tester: $(cat "$tmp/out")"
+[ "$(writes)" = 'POST https://asc.test/v1/betaGroups/G1/relationships/betaTesters' ] || fail "new-app --tester wrote: $(writes)"
+jq -e '.data == [{type: "betaTesters", id: "T1"}]' "$tmp/bodies.log" >/dev/null || fail "the link sent $(cat "$tmp/bodies.log")"
+pass "new-app puts an existing tester in the group by ID"
+
+# Several users and no --tester, or a tester who is not a user: stops
+# before any write.
+reset
+route GET 'https://asc.test/v1/bundleIds?*' 200 bundle.json
+route GET 'https://asc.test/v1/apps?filter*' 200 app.json
+route GET 'https://asc.test/v1/users?*' 200 two-users.json
+route GET 'https://asc.test/v1/betaGroups?filter*' 200 empty.json
+if out="$("$script" new-app dev.kylejs.demo 2>&1)"; then fail "new-app picked one of two users"; fi
+case "$out" in *"--tester"*"sam@example.com"*) ;; *) fail "two-user message: $out" ;; esac
+if out="$("$script" new-app dev.kylejs.demo --tester someone@example.com 2>&1)"; then fail "new-app took a tester who is not a user"; fi
+case "$out" in *"Users and Access"*) ;; *) fail "non-user message: $out" ;; esac
+[ -z "$(writes)" ] || fail "new-app wrote before refusing its testers: $(writes)"
+pass "new-app asks for --tester when the account has several users, and refuses one who is not a user"
+
 # --- adhoc --------------------------------------------------------------------------
 
 echo '{"data":[{"id":"D1","attributes":{"name":"Kyle iPhone","deviceClass":"IPHONE"}},{"id":"D2","attributes":{"name":"Mac","deviceClass":"MAC"}}]}' >"$tmp/devices.json"

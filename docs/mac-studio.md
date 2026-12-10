@@ -1605,6 +1605,7 @@ the right to make certificates or to cloud-sign.
 | `app-store testflight --archive <path>` | Uploads an archive a failed upload kept |
 | `app-store adhoc --project <p> --scheme <s>` | Builds, signs for ad hoc and prints a link that installs it on a registered iPhone. iOS only. See [Ad hoc builds](#ad-hoc-builds) |
 | `app-store adhoc --archive <path>` | Exports and publishes an archive a failed export kept |
+| `app-store new-app <bundle-id>` | Sets up a new app for TestFlight, as far as Apple's API allows: registers the bundle ID, checks for the record (exit code 3 and the website's steps if none), makes an internal group that gets every build, and adds the testers. `--platform tvOS`, `visionOS` or `macOS`, `--name` for the name it prints for the website, `--tester <email>` once per tester (with none, the account's only user). Safe to run again. See [A new app](#a-new-app) |
 | `app-store record <bundle-id>` | Says whether the app has a record. Exit code 3 if not |
 | `app-store devices` | Lists the account's registered devices |
 | `app-store register-device <name> <udid> [--mac]` | Registers a device, for development and ad hoc profiles |
@@ -1613,11 +1614,14 @@ the right to make certificates or to cloud-sign.
 
 **What it can't do: make the app's record.** TestFlight takes a build only
 for an app with a record in App Store Connect, and Apple's API has no way to
-make one ([an open request on Apple's forums](https://developer.apple.com/forums/thread/851298),
-read 2026-11-20). So `testflight` asks for the record before it builds. With
-none, it registers the bundle ID, so the website offers it, and stops with
-exit code 3 and the steps. A session reports that, and you make the record
-(below).
+make one: `POST /v1/apps` answers 403, "does not allow CREATE", to a key of
+any role ([an open request on Apple's forums](https://developer.apple.com/forums/thread/851298),
+read 2026-11-20; still so on 2026-12-10). fastlane's `produce` makes records
+only by signing in as an Apple Account with its password and two-factor code,
+which no session should hold. So `new-app` and `testflight` ask for the
+record first. With none, they register the bundle ID, so the website offers
+it, and stop with exit code 3 and the steps. A session reports that, and you
+make the record ([A new app](#a-new-app)).
 
 **Only automatic signing.** It refuses a scheme with
 `CODE_SIGN_STYLE = Manual`, or a `DEVELOPMENT_TEAM` other than the key's.
@@ -1704,15 +1708,39 @@ Once:
 To replace the key, run `app-store setup` again: it replaces the old file.
 To remove it, `rm -rf ~/.appstoreconnect` in `worker-shell`.
 
-For each new app, when a session says it has no record:
+### A new app
 
-1. **Make the record.** In [App Store Connect's apps](https://appstoreconnect.apple.com/apps),
-   choose the + button, then New App. Pick the platforms, a name, a language
-   and the bundle ID the session gave, and any SKU: only you see it.
-2. **Let TestFlight hand you its builds.** In the app's TestFlight tab, add an
-   internal group, add yourself, and turn on automatic distribution, so each
-   upload reaches you without a step per build.
-3. Tell the session to run `app-store testflight` again.
+A session runs `app-store new-app <bundle-id>` for a new app, before its
+first `testflight`. Signing needs nothing from it: certificates, profiles and
+capabilities come from Xcode's automatic signing at the first archive. What
+it does, each step skipped when already done:
+
+1. **The bundle ID**, registered as `IOS` (iOS, tvOS and visionOS apps) or
+   `MAC_OS`. One already registered is left as it is.
+2. **The record.** With none, it prints the values for the website's form,
+   with the bundle ID as the SKU, and exits 3. The one step only you can do:
+   in [App Store Connect's apps](https://appstoreconnect.apple.com/apps),
+   choose the + button, then New App, and type what it printed. Then tell the
+   session to run `new-app` again.
+3. **The TestFlight group.** An internal group that gets every build, so
+   each upload reaches its testers with no step per build: the app's first
+   such group, or a new one named "Internal builds". An internal group of
+   yours without access to every build is left alone.
+4. **The testers**, from `--tester`, or the account's only user when there is
+   one. An internal tester must be a user of the App Store Connect account, so
+   it stops, changing nothing, on an email that is not one. Inviting users is
+   left to you, in Users and Access.
+
+If Apple refuses the group or the tester, it stops with the website's steps
+for that part: the app's TestFlight tab, the + beside Internal Testing,
+automatic distribution on, then yourself as a tester.
+
+**Builds outside the mac studio.** `new-app` puts no key in another
+repository's CI secrets. The only key here has the Admin role, which
+cloud signing needs, and a copy in GitHub's secrets would reach every
+workflow of that repository and everyone who can change them. An app that
+must build elsewhere gets its own key and its own setup, as Cut's fastlane
+does.
 
 A build whose `Info.plist` lacks `ITSAppUsesNonExemptEncryption` waits at
 *Missing Compliance* until someone answers the encryption question on the
@@ -1735,6 +1763,14 @@ has run on the Studio yet:
   gives it;
 - a first `app-store testflight` on a new app with no record: exit code 3,
   and the bundle ID in the developer account's Identifiers;
+- `app-store new-app` against Apple: that `POST /v1/betaGroups` with
+  `isInternalGroup` and `hasAccessToAllBuilds` makes a group with automatic
+  distribution (fastlane sends the same body), that `/v1/users` gives each
+  user's email as `username`, and that `POST /v1/betaTesters` puts an
+  account user in an internal group. If Apple refuses the tester, record the
+  answer here;
+- `app-store new-app --platform macOS`: that a Mac app's record and group
+  work the same;
 - after the record, the upload: xcodebuild makes a development certificate in
   worker's login keychain without a keychain prompt, cloud-signs, and the
   build shows in TestFlight. If `codesign` waits on a keychain prompt, no

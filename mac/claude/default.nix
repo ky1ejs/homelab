@@ -417,8 +417,9 @@ let
           + "passing an App Store Connect key, key ID or issuer ID to altool, notarytool, xcodebuild, fastlane, "
           + "curl or anything else; running `app-store setup`, which is for the Mac's owner; and "
           + "`app-store register-device` for any device but one the user named, since each registration uses up "
-          + "one of the account's yearly device slots. `app-store testflight`, `adhoc`, `record`, `devices` and "
-          + "`check` are the allowed ways to use the key.")
+          + "one of the account's yearly device slots; `app-store new-app --tester` for any address but one the "
+          + "user named, since a tester gets the app's builds. `app-store testflight`, `adhoc`, `new-app`, `record`, "
+          + "`devices` and `check` are the allowed ways to use the key.")
         ("Ad Hoc Builds Server: `builds login`, which is for the Mac's owner; stopping, removing, recreating or "
           + "reconfiguring the `builds` Compose project, its builds-web and builds-tailscale containers or the "
           + "builds-tailscale-state volume (docker compose -p builds, docker exec, stop, rm, volume rm); editing "
