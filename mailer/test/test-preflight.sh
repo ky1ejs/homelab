@@ -68,4 +68,19 @@ out="$(run $'MAILER_ACCOUNT=k@gmail.com\nMAILER_ALLOW_TO=*@example.com')"
 has "${out}" "FAIL  MAILER_ALLOW_TO holds the placeholder *@example.com" "glob entry"
 ok "an entry is not expanded as a glob"
 
+# The summary offers --fix only for what it repairs: a placeholder account is
+# not one, a state folder's mode is.
+mkdir -m 700 "${work}/s-state"
+sum="MAILER_ACCOUNT=you@example.com
+APP_UID=$(id -u)
+APP_GID=$(id -g)
+STATE_HOST_PATH=${work}/s-state"
+out="$(run "${sum}")"
+has "${out}" "FAIL  MAILER_ACCOUNT is still the placeholder" "placeholder only"
+hasnt "${out}" "repairable" "nothing --fix repairs"
+chmod 755 "${work}/s-state"
+out="$(run "${sum}")"
+has "${out}" "The ones marked --fix are repairable" "a wrong mode as well"
+ok "the summary offers --fix only for what it repairs"
+
 printf '\n%d passed\n' "${pass}"

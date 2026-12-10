@@ -24,10 +24,12 @@ FIX=0
 [ "${1:-}" = "--fix" ] && FIX=1 || true   # `|| true` is load-bearing under set -e
 
 fail=0
+fixable=0   # failures --fix can repair, so the summary only offers it for those
 warn=0
 
 ok()    { printf '  \033[32mok\033[0m    %s\n' "$*"; }
 bad()   { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail + 1)); }
+bad_fix() { bad "$*"; fixable=$((fixable + 1)); }
 note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -100,7 +102,7 @@ elif [ "${FIX}" = "1" ]; then
     chmod 600 "${ENV_FILE}"
     did ".env 0${env_mode} -> 0600"
 else
-    bad ".env is 0${env_mode}, want 0600  (--fix)"
+    bad_fix ".env is 0${env_mode}, want 0600  (--fix)"
 fi
 
 for key in IMAGE MAILER_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET MAILER_TOKEN_KEY; do
@@ -178,7 +180,7 @@ else
             mkdir -p "${STATE}"
             did "created ${STATE}"
         else
-            bad "state: ${STATE} does not exist  (--fix creates it)"
+            bad_fix "state: ${STATE} does not exist  (--fix creates it)"
         fi
     fi
     if [ -d "${STATE}" ]; then
@@ -189,7 +191,7 @@ else
             chown -R "${APP_UID}:${APP_GID}" "${STATE}"
             did "state: ${owner} -> ${APP_UID}:${APP_GID}"
         else
-            bad "state: owned ${owner}, want ${APP_UID}:${APP_GID}  (--fix)"
+            bad_fix "state: owned ${owner}, want ${APP_UID}:${APP_GID}  (--fix)"
         fi
         mode="$(stat -c '%a' "${STATE}")"
         if [ "${mode}" = "700" ]; then
@@ -198,7 +200,7 @@ else
             chmod 700 "${STATE}"
             did "state: 0${mode} -> 0700"
         else
-            bad "state: mode 0${mode}, want 0700  (--fix)"
+            bad_fix "state: mode 0${mode}, want 0700  (--fix)"
         fi
         # Written by `login`, so on a fresh NAS its absence is expected.
         if [ -f "${STATE}/google-token.json" ]; then
@@ -214,7 +216,13 @@ fi
 printf '\n'
 if [ "${fail}" -gt 0 ]; then
     printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"
-    [ "${FIX}" = "1" ] || printf 'Directory problems are repairable: re-run with --fix\n'
+    if [ "${FIX}" != "1" ]; then
+        if [ "${fixable}" -eq "${fail}" ]; then
+            printf 'All of these are repairable: re-run with --fix\n'
+        elif [ "${fixable}" -gt 0 ]; then
+            printf 'The ones marked --fix are repairable: re-run with --fix\n'
+        fi
+    fi
     exit 1
 fi
 printf '\033[32mAll checks passed\033[0m (%d warning(s)).\n' "${warn}"
