@@ -719,6 +719,7 @@ func TestLabellerAlwaysList(t *testing.T) {
 	f.add("li", "LinkedIn <Newsletters-Noreply@LinkedIn.com>", updates...).unsub = ""
 	f.add("lidomain", "News <x@mail.news.example.com>", "INBOX", "CATEGORY_SOCIAL")
 	f.add("lipromo", "Editors <editors-noreply@linkedin.com>").unsub = "" // Promotions, no unsubscribe header
+	f.add("lideal", "LinkedIn <newsletters-noreply@linkedin.com>")        // Promotions with an unsubscribe header
 	f.add("notlisted", "Updates <alerts@linkedin.com>", updates...)
 	f.add("both", "Both <a@keepboth.com>", updates...)
 	f.add("starred", "LinkedIn <newsletters-noreply@linkedin.com>", "INBOX", "CATEGORY_UPDATES", "STARRED")
@@ -740,10 +741,10 @@ func TestLabellerAlwaysList(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := l.run(context.Background())
-	if want := []string{"li", "lidomain", "lipromo", "emailed"}; !slices.Equal(f.modifiedIDs(), want) {
+	if want := []string{"li", "lidomain", "lipromo", "lideal", "emailed"}; !slices.Equal(f.modifiedIDs(), want) {
 		t.Errorf("modified %v, want %v", f.modifiedIDs(), want)
 	}
-	if r.Labelled != 4 || r.Kept != 3 || r.Errors != 0 || r.Stopped != "" || r.AlwaysEntries != 4 || r.AlwaysIgnored != 1 {
+	if r.Labelled != 5 || r.Kept != 3 || r.Errors != 0 || r.Stopped != "" || r.AlwaysEntries != 4 || r.AlwaysIgnored != 1 {
 		t.Errorf("result = %+v", r)
 	}
 	after := strconv.FormatInt(labelNow.Add(-labelFirstLookback).Unix(), 10)
@@ -762,7 +763,8 @@ func TestLabellerAlwaysList(t *testing.T) {
 
 	// After the trial, what the trial labelled from the always list is
 	// archived with the rest, and what it labelled from a sender since taken
-	// off the list loses the label.
+	// off the list loses the label, unless it is a promotion the labeller
+	// takes anyway: lideal stays in Digest and is archived.
 	always = strings.Replace(always, "- newsletters-noreply@linkedin.com\n", "", 1)
 	if err := os.WriteFile(filepath.Join(dir, "keep", alwaysName), []byte(always), 0o600); err != nil {
 		t.Fatal(err)
@@ -776,12 +778,15 @@ func TestLabellerAlwaysList(t *testing.T) {
 	l.state = nil
 	f.modified = nil
 	r = l.run(context.Background())
-	if r.Archived != 3 || r.Unlabelled != 1 || r.Errors != 0 || r.Stopped != "" {
+	if r.Archived != 4 || r.Unlabelled != 1 || r.Errors != 0 || r.Stopped != "" {
 		t.Errorf("after the trial: %+v, modified %v", r, f.modifiedIDs())
 	}
 	for _, c := range f.modified {
 		if c.ID == "li" && (!slices.Equal(c.Remove, []string{"Label_7"}) || len(c.Add) != 0) {
 			t.Errorf("li: add %v remove %v, want the label taken off", c.Add, c.Remove)
+		}
+		if c.ID == "lideal" && !slices.Contains(c.Remove, "INBOX") {
+			t.Errorf("lideal: add %v remove %v, want it archived", c.Add, c.Remove)
 		}
 	}
 }

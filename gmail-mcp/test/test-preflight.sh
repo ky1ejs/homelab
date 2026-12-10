@@ -130,8 +130,10 @@ for extra in Other.md .hidden.md; do
 done
 for name in Keep2 Always.md; do
     mkdir "${work}/keep/${name}"
-    out="$(run "${on}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
-    has "${out}" "FAIL  KEEP_HOST_PATH holds ${name}/ as well as Keep.md" "folder ${name}"
+    for env in "${on}" "${base}"; do
+        out="$(run "${env}"$'\n'"KEEP_HOST_PATH=${work}/keep")"
+        has "${out}" "FAIL  KEEP_HOST_PATH holds ${name}/ as well as Keep.md" "folder ${name}"
+    done
     rmdir "${work}/keep/${name}"
 done
 mkdir "${work}/keep/.obsidian"

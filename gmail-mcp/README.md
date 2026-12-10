@@ -352,7 +352,7 @@ What the server itself guarantees, and tests:
 | An unsaved state file, or times a fast clock left in the future, don't relabel or skip mail | `TestLabellerKeepsStateInMemory`, `TestLabellerUndoesFutureTimes` |
 | The keep list reads only list items, an address or an @domain (covering subdomains), and refuses a link, a hard link, a file over 64 KiB, or a folder that holds anything but `Always.md` and `.DS_Store`, or a folder under any name | `TestLoadKeep` |
 | A promotion the trial labelled that you move out of Promotions keeps the label at the end of the trial | `TestLabellerKeepsTheLabelOnAPromotionThatLeftPromotions` |
-| The always list moves inbox mail from its senders in any category, with or without an unsubscribe header; the keep list, stars and conversations you wrote in still win, and it beats only "you have emailed this sender"; what the trial labelled from it is archived after the trial; a sender taken off loses the label at the end of the trial | `TestLabellerAlwaysList` |
+| The always list moves inbox mail from its senders in any category, with or without an unsubscribe header; the keep list, stars and conversations you wrote in still win, and it beats only "you have emailed this sender"; what the trial labelled from it is archived after the trial; a sender taken off loses the label at the end of the trial, except on a promotion with an unsubscribe header | `TestLabellerAlwaysList` |
 | The always list is optional, a linked one stops the run, and its senders are searched 20 to a query | `TestLabellerAlwaysListIsOptionalButChecked`, `TestAlwaysQueriesAreGrouped` |
 | `LABELLER=on` needs `SWEEP_LABEL`; a typo, or with the labeller on a trial out of range or longer than `SWEEP_AFTER_DAYS`, refuses to start | `TestLoadConfigFailsClosed`, `TestLoadConfigLabeller`, `TestParseLabellerSettings` |
 | No tool trashes, labels or deletes, on either listener | `TestEndToEnd` tool list, `TestLocalReadListener` |
@@ -502,7 +502,8 @@ it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
 
 `Keep.md`, in a vault folder of its own that `KEEP_HOST_PATH` names, mounted
 read-only. It is the one piece of the vault this container sees, so the
-folder must hold nothing else: preflight checks it whenever `KEEP_HOST_PATH`
+folder must hold nothing else but the optional [always list](#the-always-list),
+`Always.md`: preflight checks it whenever `KEEP_HOST_PATH`
 is set, and the labeller checks it again every run, so a pasted attachment
 saved beside the note stops it until you move the attachment out. One sender per list item,
 in any order, with any prose around the list:
@@ -584,10 +585,12 @@ How it meets the keep rules:
   sign-in codes and password resets, and the sweep trashes Digest mail after
   `SWEEP_AFTER_DAYS`. Use an `@domain` only for a domain that sends you
   nothing else you read.
-- **Taking a sender off works like adding one to `Keep.md`.** During the
-  trial, the end of the trial takes the label off what it labelled from
-  them. After the trial, move their mail back by hand, as the keep list's
-  steps say.
+- **Taking a sender off stops only what the always list added.** During
+  the trial, the end of the trial takes the label off what it labelled
+  from them, except their promotions with an unsubscribe header, which the
+  labeller takes anyway. To keep those too, add the sender to `Keep.md`.
+  After the trial, move their mail back by hand, as the keep list's steps
+  say.
 
 It searches one Gmail query per 20 senders (`in:inbox -is:starred after:…
 {from:… from:…}`), and re-reads each message before it moves it, so a search

@@ -237,7 +237,7 @@ if [ -n "${KEEP}" ]; then
     elif [ ! -d "${KEEP}" ]; then
         bad "KEEP_HOST_PATH: ${KEEP} is not a directory - point it at the vault folder that holds Keep.md"
     elif [ -d "${KEEP}/.obsidian" ]; then
-        bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md"
+        bad "KEEP_HOST_PATH is the whole vault - point it at a folder that holds only Keep.md and Always.md"
     elif [ -n "${keep_clash}" ]; then
         bad "KEEP_HOST_PATH is, is inside or holds ${keep_clash} - give Keep.md a folder of its own"
     else
