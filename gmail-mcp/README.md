@@ -341,7 +341,7 @@ What the server itself guarantees, and tests:
 | The sweep keeps a whole conversation when any message in it is starred, in the inbox, sent or a draft | `TestSweepKeepsWholeConversations`, `TestSweepKeepsMessagesWithoutAThread` |
 | The sweep trashes at most 500 messages a run, and stops on a refused token, on three failures in a row, or when Gmail keeps rate limiting it (a 429, or a 403 that says so) | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
 | `SWEEP_LABEL` cannot name one of Gmail's own labels; a label of that name that is not one you made is left alone | `TestSweepConfig`, `TestSweepSkipsWithoutAUserLabel` |
-| The labeller moves only inbox mail in Promotions with an unsubscribe header, and keeps starred and Important mail, conversations with a message you sent, drafted or starred, senders you have emailed, your own address and senders on the keep list; during the trial it only labels | `TestLabellerTrialLabelsOnly` |
+| The labeller moves only inbox mail in Promotions with an unsubscribe header, whatever Gmail marked Important, and keeps starred mail, conversations with a message you sent, drafted or starred, senders you have emailed, your own address and senders on the keep list; during the trial it only labels | `TestLabellerTrialLabelsOnly` |
 | A From address that is not a plain address never reaches the sent-mail search, and the message stays | `TestLabellerTrialLabelsOnly` |
 | After the trial it archives, first taking what the trial labelled out of the inbox, once | `TestLabellerArchivesAfterTheTrial`, `TestLabellerArchivesAtOnceWithNoTrial` |
 | A label you take off is not put back, across restarts | `TestLabellerRemembersWhatItDecided` |
@@ -451,11 +451,15 @@ it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
 - **It moves a message** only when it is in the inbox, Gmail filed it under
   Promotions, and it has a `List-Unsubscribe` header: what a newsletter or a
   shop sends and a person does not.
-- **It keeps a message in the inbox** when it is starred or marked
-  Important; when any message in its conversation is sent, a draft or
-  starred; when you have ever sent mail to its sender (searched once a day
-  per sender); when its sender is you; when its From is not a plain address;
-  and when its sender is on the keep list.
+- **It keeps a message in the inbox** when it is starred; when any message
+  in its conversation is sent, a draft or starred; when you have ever sent
+  mail to its sender (searched once a day per sender); when its sender is
+  you; when its From is not a plain address; and when its sender is on the
+  keep list.
+- **Gmail's Important marker keeps nothing.** Gmail guesses it and puts it
+  on plenty of shop mail, food delivery deals among them. Put a sender whose
+  mail you want in the inbox on the keep list instead
+  ([why](../obsidian-vault/DECISIONS.md#reversed-gmails-important-marker-no-longer-keeps-mail)).
 - **For the first `LABELLER_TRIAL_DAYS` (default 7, no longer than
   `SWEEP_AFTER_DAYS`) it only labels.** The days count from its first run
   that searches the inbox, so days it spends stopped (no `Keep.md`, no
@@ -758,7 +762,7 @@ Check in this order, each step before the next:
   and modify calls follow Google's documented API and are tested against a
   stand-in. The stand-in answers every search with every message, so the
   search terms themselves are untested: `category:promotions`, `after:`,
-  `-is:starred -is:important`, and the sent-mail search
+  `-is:starred`, and the sent-mail search
   `in:sent {to:… cc:… bcc:…}`. The tests only check the words sent, and the
   labeller re-checks every message's labels itself. The trial week is for
   checking what it picks; watch its counts in `homelab logs gmail-mcp` too.

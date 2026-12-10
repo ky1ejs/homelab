@@ -232,6 +232,7 @@ func TestLabellerTrialLabelsOnly(t *testing.T) {
 	f.add("promo2", "Deals <DEALS@Other.com>")
 	f.add("labelled", "", "INBOX", "CATEGORY_PROMOTIONS", "Label_7")
 	f.add("starred", "", "INBOX", "CATEGORY_PROMOTIONS", "STARRED")
+	// Gmail's Important guess keeps nothing: shop mail gets it too.
 	f.add("important", "", "INBOX", "CATEGORY_PROMOTIONS", "IMPORTANT")
 	f.add("updates", "", "INBOX", "CATEGORY_UPDATES")
 	f.add("archived", "", "CATEGORY_PROMOTIONS")
@@ -259,7 +260,7 @@ func TestLabellerTrialLabelsOnly(t *testing.T) {
 
 	l := f.labeller(t, t.TempDir(), keepNote)
 	r := l.run(context.Background())
-	if want := []string{"promo", "promo2", "notkept", "prose"}; !slices.Equal(f.modifiedIDs(), want) {
+	if want := []string{"promo", "promo2", "important", "notkept", "prose"}; !slices.Equal(f.modifiedIDs(), want) {
 		t.Errorf("modified %v, want %v", f.modifiedIDs(), want)
 	}
 	for _, c := range f.modified {
@@ -267,14 +268,14 @@ func TestLabellerTrialLabelsOnly(t *testing.T) {
 			t.Errorf("%s: add %v remove %v, want the label only during the trial", c.ID, c.Add, c.Remove)
 		}
 	}
-	if r.Archive || r.Labelled != 4 || r.Archived != 0 || r.Kept != 9 || r.Errors != 0 || r.Stopped != "" {
+	if r.Archive || r.Labelled != 5 || r.Archived != 0 || r.Kept != 9 || r.Errors != 0 || r.Stopped != "" {
 		t.Errorf("result = %+v", r)
 	}
 	if r.KeepEntries != 2 || r.KeepIgnored != 1 {
 		t.Errorf("keep list: %d entries, %d ignored", r.KeepEntries, r.KeepIgnored)
 	}
 	after := labelNow.Add(-labelFirstLookback).Unix()
-	if want := "|in:inbox category:promotions -is:starred -is:important after:" + strconv.FormatInt(after, 10); len(f.queries) != 1 || f.queries[0] != want {
+	if want := "|in:inbox category:promotions -is:starred after:" + strconv.FormatInt(after, 10); len(f.queries) != 1 || f.queries[0] != want {
 		t.Errorf("queries %q, want %q", f.queries, want)
 	}
 	for _, q := range f.sentQueries {
@@ -302,6 +303,7 @@ func TestLabellerArchivesAfterTheTrial(t *testing.T) {
 	f := newFakeLabelGmail(t)
 	f.add("trial", "", "INBOX", "CATEGORY_PROMOTIONS", "Label_7")
 	f.add("trialstarred", "", "INBOX", "CATEGORY_PROMOTIONS", "Label_7", "STARRED")
+	f.add("trialimportant", "", "INBOX", "CATEGORY_PROMOTIONS", "Label_7", "IMPORTANT")
 	f.add("filtered", "", "INBOX", "Label_7") // Kyle's own label on non-promotion mail
 	f.add("new", "")
 	dir := t.TempDir()
@@ -313,11 +315,12 @@ func TestLabellerArchivesAfterTheTrial(t *testing.T) {
 	}
 
 	r := l.run(context.Background())
-	if !r.Archive || r.Archived != 2 || r.Labelled != 1 || r.Stopped != "" {
+	if !r.Archive || r.Archived != 3 || r.Labelled != 1 || r.Stopped != "" {
 		t.Errorf("result = %+v", r)
 	}
 	want := []modifyCall{
 		{ID: "trial", Remove: []string{"INBOX"}},
+		{ID: "trialimportant", Remove: []string{"INBOX"}},
 		{ID: "new", Add: []string{"Label_7"}, Remove: []string{"INBOX"}},
 	}
 	if len(f.modified) != len(want) {
