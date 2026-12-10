@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -522,9 +523,12 @@ func TestLoadKeep(t *testing.T) {
 	if k, _, err := loadKeep(path); err != nil || k.size() != 0 {
 		t.Errorf("empty: %v, %d", err, k.size())
 	}
-	// .DS_Store may sit beside it; anything else in the folder stops the run,
-	// because the container can read the whole folder.
+	// .DS_Store and the always list may sit beside it; anything else in the
+	// folder stops the run, because the container can read the whole folder.
 	if err := os.WriteFile(filepath.Join(dir, ".DS_Store"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, alwaysName), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := loadKeep(path); err != nil {
@@ -693,5 +697,124 @@ func TestDropOldest(t *testing.T) {
 	dropOldest(m, 2)
 	if _, ok := m["b"]; ok || len(m) != 2 {
 		t.Errorf("kept %v", m)
+	}
+}
+
+func TestLabellerAlwaysList(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	updates := []string{"INBOX", "CATEGORY_UPDATES"}
+	f.add("li", "LinkedIn <Newsletters-Noreply@LinkedIn.com>", updates...).unsub = ""
+	f.add("lidomain", "News <x@mail.news.example.com>", "INBOX", "CATEGORY_SOCIAL")
+	f.add("lipromo", "Editors <editors-noreply@linkedin.com>").unsub = "" // Promotions, no unsubscribe header
+	f.add("notlisted", "Updates <alerts@linkedin.com>", updates...)
+	f.add("both", "Both <a@keepboth.com>", updates...)
+	f.add("starred", "LinkedIn <newsletters-noreply@linkedin.com>", "INBOX", "CATEGORY_UPDATES", "STARRED")
+	f.add("archived", "LinkedIn <newsletters-noreply@linkedin.com>", "CATEGORY_UPDATES")
+	f.add("conv", "LinkedIn <newsletters-noreply@linkedin.com>", updates...)
+	f.msgs["conv"].thread = "tconv"
+	f.msgs["reply"] = &labelMsg{thread: "tconv", labels: []string{"SENT"}}
+	f.add("emailed", "Pat <pat@news.example.com>", updates...)
+	f.wrote["pat@news.example.com"] = true
+	f.add("emailedpromo", "Shop <sam@shop.com>")
+	f.wrote["sam@shop.com"] = true
+	f.add("lookalike", "Fake <x@news.example.com.evil.com>", updates...)
+	f.order = append(f.order, "reply")
+
+	dir := t.TempDir()
+	l := f.labeller(t, dir, "- @keepboth.com\n")
+	always := "Always in Digest.\n\n- newsletters-noreply@linkedin.com\n- editors-noreply@linkedin.com\n- @news.example.com\n- a@keepboth.com\n- not an address\n"
+	if err := os.WriteFile(filepath.Join(dir, "keep", alwaysName), []byte(always), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := l.run(context.Background())
+	if want := []string{"li", "lidomain", "lipromo", "emailed"}; !slices.Equal(f.modifiedIDs(), want) {
+		t.Errorf("modified %v, want %v", f.modifiedIDs(), want)
+	}
+	if r.Labelled != 4 || r.Kept != 3 || r.Errors != 0 || r.Stopped != "" || r.AlwaysEntries != 4 || r.AlwaysIgnored != 1 {
+		t.Errorf("result = %+v", r)
+	}
+	after := strconv.FormatInt(labelNow.Add(-labelFirstLookback).Unix(), 10)
+	want := []string{
+		"|in:inbox category:promotions -is:starred after:" + after,
+		"|in:inbox -is:starred after:" + after + " {from:a@keepboth.com from:editors-noreply@linkedin.com from:news.example.com from:newsletters-noreply@linkedin.com}",
+	}
+	if !slices.Equal(f.queries, want) {
+		t.Errorf("queries %q, want %q", f.queries, want)
+	}
+	// Kyle has emailed sam@shop.com, so that promotion stays; pat@ is on the
+	// always list by domain, which beats that rule.
+	if slices.Contains(f.modifiedIDs(), "emailedpromo") {
+		t.Error("a promotion from a sender Kyle emailed was moved")
+	}
+
+	// After the trial, what the trial labelled from the always list is
+	// archived with the rest, and what it labelled from a sender since taken
+	// off the list loses the label.
+	always = strings.Replace(always, "- newsletters-noreply@linkedin.com\n", "", 1)
+	if err := os.WriteFile(filepath.Join(dir, "keep", alwaysName), []byte(always), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := readLabelState(t, l)
+	st.Since = labelNow.Add(-8 * 24 * time.Hour)
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(l.statePath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.state = nil
+	f.modified = nil
+	r = l.run(context.Background())
+	if r.Archived != 3 || r.Unlabelled != 1 || r.Errors != 0 || r.Stopped != "" {
+		t.Errorf("after the trial: %+v, modified %v", r, f.modifiedIDs())
+	}
+	for _, c := range f.modified {
+		if c.ID == "li" && (!slices.Equal(c.Remove, []string{"Label_7"}) || len(c.Add) != 0) {
+			t.Errorf("li: add %v remove %v, want the label taken off", c.Add, c.Remove)
+		}
+	}
+}
+
+func TestLabellerAlwaysListIsOptionalButChecked(t *testing.T) {
+	f := newFakeLabelGmail(t)
+	f.add("promo", "")
+	dir := t.TempDir()
+	l := f.labeller(t, dir, "")
+	if r := l.run(context.Background()); r.Stopped != "" || r.Labelled != 1 || r.AlwaysEntries != 0 || len(f.queries) != 1 {
+		t.Errorf("no always list: %+v, queries %q", r, f.queries)
+	}
+	target := filepath.Join(t.TempDir(), "elsewhere.md")
+	if err := os.WriteFile(target, []byte("- a@b.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "keep", alwaysName)); err != nil {
+		t.Fatal(err)
+	}
+	f.modified = nil
+	if r := l.run(context.Background()); !strings.Contains(r.Stopped, "always list") || len(f.modified) != 0 {
+		t.Errorf("linked always list: %+v", r)
+	}
+}
+
+func TestAlwaysQueriesAreGrouped(t *testing.T) {
+	k := keepList{addrs: map[string]bool{}}
+	for i := range 45 {
+		k.addrs[fmt.Sprintf("n%02d@x.com", i)] = true
+	}
+	k.domains = []string{"y.com", "y.com"}
+	qs := k.queries()
+	if len(qs) != 3 {
+		t.Fatalf("%d queries: %q", len(qs), qs)
+	}
+	total := 0
+	for _, q := range qs {
+		total += strings.Count(q, "from:")
+		if !strings.HasPrefix(q, "{") || !strings.HasSuffix(q, "}") || strings.Count(q, "from:") > alwaysPerQuery {
+			t.Errorf("query %q", q)
+		}
+	}
+	if total != 46 {
+		t.Errorf("%d senders searched, want 46", total)
+	}
+	if (keepList{}).queries() != nil {
+		t.Error("an empty list made a search")
 	}
 }

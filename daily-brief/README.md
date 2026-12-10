@@ -244,9 +244,10 @@ It has three parts, and the brief decides none of what gets cleared:
 1. **The labeller in gmail-mcp, or your own Gmail filters,** move newsletters
    and marketing past the inbox into one label, `Digest` by default
    (`PERSONAL_DIGEST_LABEL`). The labeller takes inbox mail that Gmail filed
-   under Promotions and that has an unsubscribe header, keeps senders you
-   have emailed and senders on a keep list in your vault, and only labels for
-   its first week. See
+   under Promotions and that has an unsubscribe header, plus mail from
+   senders on an always list in your vault from any category, keeps senders
+   you have emailed and senders on a keep list in your vault, and only labels
+   for its first week. See
    [gmail-mcp](../gmail-mcp/README.md#the-digest-labeller). Plain rules decide,
    not the brief, so a planted email cannot hide real mail. Filters you write
    ("Skip the Inbox" and "Apply the label") work beside it.
