@@ -50,8 +50,8 @@ Run these on the laptop, from the homelab checkout.
    **G2 Sub-CA**, choose the request file, then **Continue** and
    **Download**.
 
-3. Import the certificate. This checks it was made for your key and builds
-   the .p12:
+3. Import the certificate. This checks it was made for your key, that it
+   chains to Apple's root, and builds the .p12:
 
    ```sh
    mac/macos-signing/macos-signing import ~/Downloads/developerID_application.cer
@@ -121,11 +121,13 @@ Run these on the laptop, from the homelab checkout.
 ### Moving an app off the Apple ID secrets
 
 An app that notarized with `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`
-keeps them until you say. `github` names them when it finds them. Once the
-new workflow has made a release, delete them:
+keeps them until you say. `github` names them when it finds them, and any
+repo-wide copy of the six secrets below, which workflows on every branch can
+read. Once the new workflow has made a release, delete them, from the
+environment and repo-wide:
 
 ```sh
-mac/macos-signing/macos-signing github ky1ejs/pr-bar --drop-apple-id
+mac/macos-signing/macos-signing github ky1ejs/pr-bar --drop-old
 ```
 
 Then revoke the app-specific password at account.apple.com, unless
@@ -139,7 +141,25 @@ signing while you switch it to the notary key.
 `github` creates the repo's `release` environment, or changes it, so that
 only runs from the default branch or a `v*` tag get its secrets. A workflow
 pushed on any other branch, or from a pull request, cannot read the
-certificate. It replaces any branch rule the environment already had.
+certificate. It deletes any other branch or tag rule the environment had,
+and says which.
+
+**Anyone who can push to the repo can still reach the certificate**, by
+pushing a `v*` tag on a commit whose workflow prints or sends the secrets.
+That includes any token with write access you gave an agent, such as
+worker's `ky1ejs` token for the repos picked for it. To close that, make
+each release wait for your approval on GitHub:
+
+```sh
+mac/macos-signing/macos-signing github ky1ejs/pr-bar --require-approval
+```
+
+Each release run then waits in the Actions tab for you to press
+**Approve and deploy**. `github` warns until you choose it. On a public
+repo this works on every GitHub plan. On a private repo, environments need a
+paid plan and required reviewers may need GitHub Enterprise (GitHub's
+"Managing environments for deployment" page, read 2026-12-10); where the
+plan lacks one, `github` stops with GitHub's refusal.
 
 | Secret | Holds |
 |---|---|
@@ -151,7 +171,9 @@ certificate. It replaces any branch rule the environment already had.
 | `NOTARY_ISSUER_ID` | The team's issuer ID |
 
 Every value goes to `gh` on stdin, never on a command line, and none is
-printed.
+printed. One exception is on the runner: `security import` takes the .p12's
+password only as an argument, so the release workflow passes it there, on a
+runner GitHub discards after the job.
 
 ## Where it keeps things
 
@@ -203,13 +225,14 @@ read it. So it lives on the laptop, used by you.
 
 ## What is not tested
 
-`mac/macos-signing/test-macos-signing` runs on Linux in CI, under bash 3.2
-too, against OpenSSL 3 and a made-up Apple CA, with stand-ins for `gh`,
-`xcrun` and `open`. It cannot check:
+`mac/macos-signing/test-macos-signing` runs in CI three ways: on Linux, under
+bash 3.2 with Alpine's OpenSSL 3, and on a macOS runner with macOS's own
+bash and LibreSSL, where `security import` then reads the .p12 it built. It
+uses a made-up Apple CA and stand-ins for `gh`, `xcrun`, `security` and
+`open`. It cannot check:
 
 - Apple's certificate page taking the request, or the certificate it gives
-- macOS's LibreSSL building the .p12 (the options are ones LibreSSL takes),
-  and `security import` on the runner reading it
+- `security verify-cert` finding Apple's chain for a real certificate
 - notarytool accepting a Developer-role key
 - the workflow itself on a macOS runner: `actionlint` checks it in CI, but
   it has not yet made a release

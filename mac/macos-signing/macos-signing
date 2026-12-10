@@ -35,6 +35,7 @@ set -euo pipefail
 OPENSSL=/usr/bin/openssl
 XCRUN=/usr/bin/xcrun
 OPEN=/usr/bin/open
+SECURITY=/usr/bin/security
 
 STORE="$HOME/.config/macos-signing"
 CONF="$STORE/macos-signing.conf"
@@ -72,8 +73,10 @@ Once, for every app:
 For each app:
   $PROG github <owner/repo>     put the certificate and the notary key in the
                                    repo's "$ENVIRONMENT" environment
-                                   [--drop-apple-id] also deletes the old
-                                   APPLE_ID and APPLE_APP_SPECIFIC_PASSWORD
+                                   [--require-approval] each release waits
+                                   for your approval on GitHub
+                                   [--drop-old] deletes the Apple ID secrets
+                                   and repo-wide copies of the six
   $PROG workflow --scheme <s> --project <path.xcodeproj|.xcworkspace>
                                    print a release workflow that reads them
 
@@ -122,9 +125,15 @@ conf_set() {
   mv "$tmp" "$CONF"
 }
 
-valid_key_id() { printf '%s' "$1" | grep -Eq '^[A-Z0-9]{10}$'; }
-valid_issuer() { printf '%s' "$1" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; }
-valid_repo() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'; }
+# grep tests each line on its own, so a value with a line break could pass
+# on its last line alone. These refuse any break first.
+one_line() {
+  case "$1" in *$'\n'* | *$'\r'*) return 1 ;; esac
+}
+matches() { one_line "$1" && printf '%s' "$1" | grep -Eq "$2"; }
+valid_key_id() { matches "$1" '^[A-Z0-9]{10}$'; }
+valid_issuer() { matches "$1" '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; }
+valid_repo() { matches "$1" '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'; }
 
 on_mac() { [ "$(uname -s)" = Darwin ]; }
 
@@ -236,8 +245,10 @@ cmd_import() {
 
   team="$(cert_team "$pem" || true)"
   if [ -z "$team" ]; then
+    local subject
+    subject="$(cert_subject "$pem" || true)"
     rm -f "$pem"
-    die "$file is not a Developer ID Application certificate ($(cert_subject "$file" 2>/dev/null || true)). On the website, pick Developer ID Application."
+    die "$file is not a Developer ID Application certificate ($subject). On the website, pick Developer ID Application."
   fi
   if ! cert_issuer "$pem" | grep -q 'Developer ID Certification Authority'; then
     rm -f "$pem"
@@ -250,6 +261,18 @@ cmd_import() {
   if ! cert_valid_for "$pem" 0; then
     rm -f "$pem"
     die "$file has expired"
+  fi
+  # The issuer's name above is a check against picking the wrong download;
+  # this checks Apple signed it, with the Mac's own Apple roots. It fetches
+  # Apple's intermediate if the Mac lacks it. Off a Mac there are no Apple
+  # roots to check against.
+  if on_mac; then
+    "$SECURITY" verify-cert -c "$pem" >/dev/null 2>&1 || {
+      rm -f "$pem"
+      die "$file does not chain to Apple's root: macOS's 'security verify-cert' refused it"
+    }
+  else
+    log "not on a Mac, so Apple's signature on $file was not checked; '$PROG import' on the laptop does"
   fi
   notary_team="$(conf_get team_id)"
   if [ -n "$notary_team" ] && [ "$notary_team" != "$team" ]; then
@@ -355,40 +378,69 @@ put_secret() {
 
 # The release environment hands its secrets only to runs from the default
 # branch or a v* tag, so a workflow pushed on another branch cannot read them.
+# Any other rule the environment had is deleted. With approve set, each run
+# also waits for the gh account's approval on GitHub.
 lock_environment() {
-  local repo="$1" branch policies
+  local repo="$1" approve="$2" branch me body policies id type name kept=""
   branch="$(gh api "repos/$repo" --jq .default_branch)" || die "gh could not read $repo"
-  printf '%s' '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' |
-    gh api -X PUT "repos/$repo/environments/$ENVIRONMENT" --input - >/dev/null ||
-    die "gh could not create the $ENVIRONMENT environment on $repo (it needs a token that can administer the repo)"
-  policies="$(gh api "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies" \
-    --jq '.branch_policies[] | .type + " " + .name')" || die "gh could not read $ENVIRONMENT's branch rules on $repo"
-  if ! printf '%s\n' "$policies" | grep -qxF "branch $branch"; then
+  body='{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}'
+  if $approve; then
+    me="$(gh api user --jq .id)" || die "gh could not read its own account"
+    body="$body,\"prevent_self_review\":false,\"reviewers\":[{\"type\":\"User\",\"id\":$me}]"
+  fi
+  printf '%s}' "$body" | gh api -X PUT "repos/$repo/environments/$ENVIRONMENT" --input - >/dev/null ||
+    die "gh could not set up the $ENVIRONMENT environment on $repo. It needs a token that can administer the repo; on a private repo, environments need GitHub Pro, and required reviewers need GitHub Enterprise."
+  policies="$(gh api "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" \
+    --jq '.branch_policies[] | "\(.id) \(.type) \(.name)"')" ||
+    die "gh could not read $ENVIRONMENT's branch rules on $repo"
+  while read -r id type name; do
+    [ -n "$id" ] || continue
+    if { [ "$type" = branch ] && [ "$name" = "$branch" ]; } || { [ "$type" = tag ] && [ "$name" = 'v*' ]; }; then
+      kept="$kept|$type $name"
+    else
+      gh api -X DELETE "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies/$id" >/dev/null ||
+        die "gh could not delete the rule for $type $name from $ENVIRONMENT"
+      log "deleted $ENVIRONMENT's rule for $type $name"
+    fi
+  done <<<"$policies"
+  case "$kept" in *"|branch $branch"*) ;; *)
     gh api -X POST "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies" \
       -f name="$branch" -f type=branch >/dev/null || die "gh could not allow $branch in $ENVIRONMENT"
-  fi
-  if ! printf '%s\n' "$policies" | grep -qxF 'tag v*'; then
+    ;;
+  esac
+  case "$kept" in *"|tag v*"*) ;; *)
     gh api -X POST "repos/$repo/environments/$ENVIRONMENT/deployment-branch-policies" \
       -f name='v*' -f type=tag >/dev/null || die "gh could not allow v* tags in $ENVIRONMENT"
-  fi
+    ;;
+  esac
   log "$ENVIRONMENT environment on $repo: secrets go to runs from $branch and v* tags only"
+  if $approve; then
+    log "each run waits for your approval on GitHub before it gets them"
+  else
+    log "warning: anyone who can push to $repo can push a v* tag, and so run a workflow that reads them. That includes any token with write access you gave an agent. '$PROG github $repo --require-approval' makes each run wait for your approval."
+  fi
 }
 
+# The secrets `github` sets, and the Apple ID ones the notary key replaces.
+SECRETS="MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_TEAM_ID NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID"
+APPLE_ID_SECRETS="APPLE_ID APPLE_APP_SPECIFIC_PASSWORD"
+
 cmd_github() {
-  local repo="" drop=false names
+  local repo="" drop=false approve=false env_names repo_names name stale=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --drop-apple-id) drop=true; shift ;;
+      --drop-old) drop=true; shift ;;
+      --require-approval) approve=true; shift ;;
       -*) die "unknown argument $1 ($PROG help)" ;;
       *) [ -z "$repo" ] || die "give one repo"; repo="$1"; shift ;;
     esac
   done
-  valid_repo "$repo" || die "usage: $PROG github <owner/repo> [--drop-apple-id]"
+  valid_repo "$repo" || die "usage: $PROG github <owner/repo> [--require-approval] [--drop-old]"
   command -v gh >/dev/null 2>&1 || die "no gh: install it and run 'gh auth login'"
   open_store
   need_all
 
-  lock_environment "$repo"
+  lock_environment "$repo" "$approve"
   log "setting $ENVIRONMENT's secrets on $repo:"
   "$OPENSSL" base64 -A -in "$P12" | tr -d '\n' | put_secret "$repo" MACOS_CERTIFICATE
   tr -d '\n' <"$P12_PASS" | put_secret "$repo" MACOS_CERTIFICATE_PWD
@@ -397,21 +449,41 @@ cmd_github() {
   conf_get notary_key_id | put_secret "$repo" NOTARY_KEY_ID
   conf_get notary_issuer_id | put_secret "$repo" NOTARY_ISSUER_ID
 
-  # The Apple ID secrets the notary key replaces, if the repo has them.
-  names="$( { gh secret list --repo "$repo" --env "$ENVIRONMENT" --json name --jq '.[].name'
-    gh secret list --repo "$repo" --json name --jq '.[].name'; } 2>/dev/null || true)"
-  local old found=""
-  for old in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD; do
-    printf '%s\n' "$names" | grep -qxF "$old" && found="$found $old"
+  # Old copies: the Apple ID secrets anywhere, and repo-level copies of the
+  # six, which every branch's workflows can read.
+  env_names="$(gh secret list --repo "$repo" --env "$ENVIRONMENT" --json name --jq '.[].name' 2>/dev/null || true)"
+  repo_names="$(gh secret list --repo "$repo" --json name --jq '.[].name' 2>/dev/null || true)"
+  for name in $APPLE_ID_SECRETS; do
+    if printf '%s\n' "$env_names" | grep -qxF "$name"; then stale="$stale $name@env"; fi
   done
-  if [ -n "$found" ] && $drop; then
-    for old in $found; do
-      gh secret delete "$old" --repo "$repo" --env "$ENVIRONMENT" >/dev/null 2>&1 ||
-        gh secret delete "$old" --repo "$repo" >/dev/null 2>&1 || log "could not delete $old"
+  for name in $APPLE_ID_SECRETS $SECRETS; do
+    if printf '%s\n' "$repo_names" | grep -qxF "$name"; then stale="$stale $name@repo"; fi
+  done
+  if [ -z "$stale" ]; then
+    :
+  elif $drop; then
+    for name in $stale; do
+      if [ "${name%@env}" != "$name" ]; then
+        gh secret delete "${name%@env}" --repo "$repo" --env "$ENVIRONMENT" >/dev/null ||
+          die "gh could not delete ${name%@env} from the $ENVIRONMENT environment"
+        log "deleted ${name%@env} from the $ENVIRONMENT environment"
+      else
+        gh secret delete "${name%@repo}" --repo "$repo" >/dev/null || die "gh could not delete ${name%@repo} repo-wide"
+        log "deleted ${name%@repo} repo-wide"
+      fi
     done
-    log "deleted$found. Revoke the app-specific password at account.apple.com if nothing else uses it."
-  elif [ -n "$found" ]; then
-    log "$repo still has$found. The workflow from '$PROG workflow' does not read them: once it is in, run '$PROG github $repo --drop-apple-id'."
+    case "$stale" in *APPLE_APP_SPECIFIC_PASSWORD*)
+      log "revoke the app-specific password at account.apple.com if nothing else uses it" ;;
+    esac
+  else
+    for name in $stale; do
+      if [ "${name%@env}" != "$name" ]; then
+        log "$repo's $ENVIRONMENT environment still has ${name%@env}, which the new workflow does not read"
+      else
+        log "$repo still has ${name%@repo} repo-wide, where workflows on every branch can read it"
+      fi
+    done
+    log "once the workflow from '$PROG workflow' has made a release, run: $PROG github $repo --drop-old"
   fi
   log "done. If $repo has no release workflow that reads these, run: $PROG workflow --scheme <s> --project <p>"
 }
@@ -439,10 +511,10 @@ cmd_workflow() {
     esac
   done
   [ -n "$scheme" ] && [ -n "$project" ] || die "usage: $PROG workflow --scheme <s> --project <path.xcodeproj|.xcworkspace>"
-  # Both go into YAML and a shell line unquoted by the template's author, so
-  # only plain names and paths.
-  printf '%s' "$scheme" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9 ._-]*$' || die "--scheme takes letters, digits, spaces, '.', '_' and '-'"
-  printf '%s' "$project" | grep -Eq '^[A-Za-z0-9._][A-Za-z0-9 ._/-]*\.(xcodeproj|xcworkspace)$' ||
+  # Both go into the workflow's YAML, so only plain names and paths, checked
+  # whole: a line break would start a YAML key of its own.
+  matches "$scheme" '^[A-Za-z0-9][A-Za-z0-9 ._-]*$' || die "--scheme takes letters, digits, spaces, '.', '_' and '-'"
+  matches "$project" '^[A-Za-z0-9._][A-Za-z0-9 ._/-]*\.(xcodeproj|xcworkspace)$' ||
     die "--project takes a relative path ending in .xcodeproj or .xcworkspace"
   case "$project" in *..*) die "--project cannot go up a folder" ;; esac
   template="$(here)/release.yml"

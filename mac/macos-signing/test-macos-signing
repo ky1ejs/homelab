@@ -9,7 +9,9 @@
 # is untested.
 #
 # Usage: mac/macos-signing/test-macos-signing. Exits 1 on the first failed
-# check.
+# check. TEST_OPENSSL picks the openssl the script and the checks use (on a
+# Mac, /usr/bin/openssl is LibreSSL); TEST_KEEP_P12 names a folder to copy
+# the built .p12 and its password into, for CI to try with security import.
 #
 # The stand-ins are scripts written in single quotes, to expand when they run.
 # shellcheck disable=SC2016
@@ -22,6 +24,13 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
+ssl="${TEST_OPENSSL:-$(command -v openssl)}"
+openssl() { "$ssl" "$@"; }
+libressl=false
+if openssl version | grep -q LibreSSL; then libressl=true; fi
+# A file's permission bits, from GNU stat or BSD stat.
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
 fake="$tmp/bin"
 mkdir -p "$fake"
 export HOME="$tmp/home"
@@ -31,15 +40,15 @@ store="$HOME/.config/macos-signing"
 # The script fixes the tools that see the key; check it still does, then
 # point exactly those lines at this test's openssl and stand-ins. Its
 # template is read from beside it, so the copy goes beside a copy of that.
-for line in 'OPENSSL=/usr/bin/openssl' 'XCRUN=/usr/bin/xcrun' 'OPEN=/usr/bin/open' \
+for line in 'OPENSSL=/usr/bin/openssl' 'XCRUN=/usr/bin/xcrun' 'OPEN=/usr/bin/open' 'SECURITY=/usr/bin/security' \
   'STORE="$HOME/.config/macos-signing"'; do
   grep -qxF "$line" "$here/macos-signing" || fail "macos-signing no longer has the line $line"
 done
 mkdir -p "$tmp/tool"
 cp "$here/release.yml" "$tmp/tool/"
 script="$tmp/tool/macos-signing"
-sed -e "s|^OPENSSL=.*|OPENSSL=$(command -v openssl)|" -e "s|^XCRUN=.*|XCRUN=$fake/xcrun|" \
-  -e "s|^OPEN=.*|OPEN=$fake/open|" "$here/macos-signing" >"$script"
+sed -e "s|^OPENSSL=.*|OPENSSL=$ssl|" -e "s|^XCRUN=.*|XCRUN=$fake/xcrun|" \
+  -e "s|^OPEN=.*|OPEN=$fake/open|" -e "s|^SECURITY=.*|SECURITY=$fake/security|" "$here/macos-signing" >"$script"
 chmod +x "$script"
 # Run through a link, as a PATH entry would, to check it finds release.yml.
 ln -s "$script" "$fake/macos-signing"
@@ -54,23 +63,28 @@ stub uname 'cat "$T/os"'
 stub open 'echo "$*" >>"$T/open.log"'
 # notarytool: logs its arguments, and fails when $T/notary-fails exists.
 stub xcrun 'echo "$*" >>"$T/xcrun.log"; [ ! -e "$T/notary-fails" ]'
+# security verify-cert: fails when $T/chain-fails exists.
+stub security 'echo "$*" >>"$T/security.log"; [ ! -e "$T/chain-fails" ]'
 
 # gh: logs each call's arguments to gh.log, keeps each secret's stdin in
 # secrets/, and answers the reads the script makes from files in $T.
 mkdir -p "$tmp/secrets"
 : >"$tmp/policies"
-: >"$tmp/existing"
+: >"$tmp/existing-env"
+: >"$tmp/existing-repo"
 stub gh '
 echo "$*" >>"$T/gh.log"
 case "$*" in
   "api repos/"*"--jq .default_branch") echo main ;;
+  "api user --jq .id") echo 4242 ;;
   "api -X PUT repos/"*"/environments/release --input -") cat >"$T/environment.json" ;;
-  *"deployment-branch-policies --jq"*) cat "$T/policies" ;;
+  *"deployment-branch-policies?per_page=100 --jq"*) cat "$T/policies" ;;
   "api -X POST repos/"*"deployment-branch-policies"*) ;;
+  "api -X DELETE repos/"*"deployment-branch-policies/"*) echo "${4##*/}" >>"$T/deleted-policies" ;;
   "secret set "*) cat >"$T/secrets/$3" ;;
-  "secret list "*"--env"*) cat "$T/existing" ;;
-  "secret list "*) ;;
-  "secret delete "*) echo "$3" >>"$T/deleted" ;;
+  "secret list "*"--env"*) cat "$T/existing-env" ;;
+  "secret list "*) cat "$T/existing-repo" ;;
+  "secret delete "*) echo "$*" >>"$T/deleted" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac'
 
@@ -102,8 +116,8 @@ pass "help, and an unknown command fails"
 
 run request || fail "request"
 [ -f "$store/developer-id.key" ] && [ -f "$store/developer-id.csr" ] || fail "request made no key or request"
-[ "$(stat -c %a "$store")" = 700 ] || fail "the store is not 700"
-[ "$(stat -c %a "$store/developer-id.key")" = 600 ] || fail "the key is not 600"
+[ "$(mode "$store")" = 700 ] || fail "the store is not 700"
+[ "$(mode "$store/developer-id.key")" = 600 ] || fail "the key is not 600"
 openssl req -in "$store/developer-id.csr" -noout -verify 2>/dev/null || fail "the request does not verify"
 [ "$(openssl req -in "$store/developer-id.csr" -noout -pubkey)" = "$(openssl pkey -in "$store/developer-id.key" -pubout)" ] ||
   fail "the request is not for the stored key"
@@ -128,7 +142,7 @@ err_has 'chmod -R go='
 chmod 600 "$store/developer-id.key"
 chmod 755 "$store"
 run request || fail "request after the store was 755"
-[ "$(stat -c %a "$store")" = 700 ] || fail "the store was left 755"
+[ "$(mode "$store")" = 700 ] || fail "the store was left 755"
 pass "a file others can read stops every command; the folder itself is tightened"
 
 # --- import --------------------------------------------------------------------
@@ -147,6 +161,7 @@ err_has 'another signing request'
 issue "$store/developer-id.key" '/UID=TEAM123456/CN=Apple Development: Test Person (TEAM123456)/OU=TEAM123456/C=US' 30 "$tmp/dev.cer"
 runs_not import "$tmp/dev.cer"
 err_has 'not a Developer ID Application certificate'
+err_has 'Apple Development: Test Person'
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/other-ca.key" -out "$ca/other-ca.pem" -days 30 \
   -subj "/CN=Someone Else CA" 2>/dev/null
@@ -166,7 +181,7 @@ issue "$store/developer-id.key" "$apple_subject" 30 "$tmp/developerID_applicatio
 run import "$tmp/developerID_application.cer" || { cat "$tmp/err" >&2; fail "import"; }
 grep -qx 'team_id=TEAM123456' "$store/macos-signing.conf" || fail "import stored no team ID"
 for f in developer-id.pem developer-id.p12 developer-id.p12-password; do
-  [ "$(stat -c %a "$store/$f")" = 600 ] || fail "$f is not 600"
+  [ "$(mode "$store/$f")" = 600 ] || fail "$f is not 600"
 done
 [ ! -e "$store/developer-id.csr" ] || fail "import kept the used request"
 openssl pkcs12 -in "$store/developer-id.p12" -passin "file:$store/developer-id.p12-password" -nodes 2>/dev/null >"$tmp/p12.pem" ||
@@ -175,9 +190,25 @@ grep -q 'Developer ID Application: Test Person' "$tmp/p12.pem" || fail "the .p12
 grep -q 'PRIVATE KEY' "$tmp/p12.pem" || fail "the .p12 holds no key"
 openssl pkcs12 -in "$store/developer-id.p12" -passin "file:$store/developer-id.p12-password" -noout -info >"$tmp/info" 2>&1
 grep -q 'Shrouded Keybag: pbeWithSHA1And3-KeyTripleDES-CBC' "$tmp/info" || fail "the .p12's key is not SHA1-3DES, which security import reads"
-grep -q '^MAC: sha1' "$tmp/info" || fail "the .p12's MAC is not SHA1, which security import reads"
+# LibreSSL prints no MAC algorithm, and uses SHA1 for it.
+$libressl || grep -q '^MAC: sha1' "$tmp/info" || fail "the .p12's MAC is not SHA1, which security import reads"
 [ "$(wc -c <"$store/developer-id.p12-password")" -ge 32 ] || fail "the .p12 password is short"
 pass "import stores the certificate, the team ID and a .p12 that opens"
+
+if [ -n "${TEST_KEEP_P12:-}" ]; then
+  cp "$store/developer-id.p12" "$store/developer-id.p12-password" "$TEST_KEEP_P12/"
+fi
+
+# On a Mac, macOS must find Apple's chain to the certificate.
+echo Darwin >"$tmp/os"
+touch "$tmp/chain-fails"
+runs_not import "$tmp/developerID_application.cer"
+err_has "does not chain to Apple's root"
+rm "$tmp/chain-fails"
+run import "$tmp/developerID_application.cer" || { cat "$tmp/err" >&2; fail "import on a Mac"; }
+grep -q '^verify-cert -c ' "$tmp/security.log" || fail "import on a Mac did not ask security verify-cert"
+echo Linux >"$tmp/os"
+pass "on a Mac, import checks the certificate chains to Apple's root"
 
 # PEM, as from openssl or a browser.
 openssl x509 -inform DER -in "$tmp/developerID_application.cer" -out "$tmp/cert.pem"
@@ -221,7 +252,7 @@ run notary-key "$tmp/AuthKey_ABCDE12345.p8" --issuer "$(printf '%s' "$issuer" | 
   { cat "$tmp/err" >&2; fail "notary-key"; }
 [ ! -e "$tmp/AuthKey_ABCDE12345.p8" ] || fail "notary-key kept the download"
 cmp -s "$store/notary-key.p8" "$tmp/notary-copy.p8" || fail "the stored notary key differs from the download"
-[ "$(stat -c %a "$store/notary-key.p8")" = 600 ] || fail "the notary key is not 600"
+[ "$(mode "$store/notary-key.p8")" = 600 ] || fail "the notary key is not 600"
 grep -qx 'notary_key_id=ABCDE12345' "$store/macos-signing.conf" || fail "no notary key ID stored"
 grep -qx "notary_issuer_id=$issuer" "$store/macos-signing.conf" || fail "no issuer stored"
 grep -qx 'team_id=TEAM123456' "$store/macos-signing.conf" || fail "notary-key lost the team ID"
@@ -239,13 +270,21 @@ pass "check passes with everything stored"
 
 runs_not github
 runs_not github 'owner/repo;rm'
-printf 'APPLE_ID\nAPPLE_APP_SPECIFIC_PASSWORD\nOTHER\n' >"$tmp/existing"
+runs_not github "$(printf 'x/y\nowner/repo')"
+
+# A new app's repo: nothing set before, and an environment that let every
+# branch and tag in.
+printf '11 branch *\n12 tag *\n13 branch main\n' >"$tmp/policies"
 run github ky1ejs/example || { cat "$tmp/err" >&2; fail "github"; }
 
 grep -q '"custom_branch_policies":true' "$tmp/environment.json" || fail "the environment is not limited to set branches"
 grep -q 'protected_branches":false' "$tmp/environment.json" || fail "the environment's branch rule is not custom"
-grep -qF 'deployment-branch-policies -f name=main -f type=branch' "$tmp/gh.log" || fail "the default branch was not allowed"
+! grep -q reviewers "$tmp/environment.json" || fail "github set reviewers unasked"
+[ "$(sort "$tmp/deleted-policies" | tr '\n' ' ')" = '11 12 ' ] || fail "github did not delete the other branch rules: $(cat "$tmp/deleted-policies" 2>/dev/null)"
+! grep -qF 'deployment-branch-policies -f name=main -f type=branch' "$tmp/gh.log" || fail "github allowed main twice"
 grep -qF 'deployment-branch-policies -f name=v* -f type=tag' "$tmp/gh.log" || fail "v* tags were not allowed"
+err_has 'deleted release'"'"'s rule for branch *'
+err_has '--require-approval'
 
 for name in MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_TEAM_ID NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID; do
   [ -f "$tmp/secrets/$name" ] || fail "$name was not set"
@@ -253,7 +292,7 @@ for name in MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_TEAM_ID NOTARY_KEY NOT
 done
 openssl base64 -d -A -in "$tmp/secrets/MACOS_CERTIFICATE" -out "$tmp/decoded.p12"
 cmp -s "$tmp/decoded.p12" "$store/developer-id.p12" || fail "MACOS_CERTIFICATE is not the .p12"
-! grep -q . <(tr -d 'A-Za-z0-9+/=' <"$tmp/secrets/MACOS_CERTIFICATE") || fail "MACOS_CERTIFICATE is not one line of base64"
+[ -z "$(tr -d 'A-Za-z0-9+/=' <"$tmp/secrets/MACOS_CERTIFICATE")" ] || fail "MACOS_CERTIFICATE is not one line of base64"
 [ "$(cat "$tmp/secrets/MACOS_CERTIFICATE_PWD")" = "$(tr -d '\n' <"$store/developer-id.p12-password")" ] || fail "MACOS_CERTIFICATE_PWD is wrong"
 [ "$(cat "$tmp/secrets/APPLE_TEAM_ID")" = TEAM123456 ] || fail "APPLE_TEAM_ID is wrong"
 cmp -s "$tmp/secrets/NOTARY_KEY" "$store/notary-key.p8" || fail "NOTARY_KEY is not the key"
@@ -266,16 +305,35 @@ for secret in "$(cat "$store/developer-id.p12-password")" "$(sed -n 2p "$store/n
   ! grep -qF -- "$secret" "$tmp/gh.log" || fail "a secret was on gh's command line"
   ! grep -qF -- "$secret" "$tmp/err" || fail "a secret was printed"
 done
-[ ! -e "$tmp/deleted" ] || fail "github deleted the Apple ID secrets unasked"
-err_has 'drop-apple-id'
-pass "github locks the release environment and sets six secrets, all on stdin"
+[ ! -e "$tmp/deleted" ] || fail "github deleted secrets in a repo that had none"
+! grep -q 'drop-old' "$tmp/err" || fail "github named old secrets in a repo that had none"
+pass "github deletes other branch rules, warns about tags, and sets six secrets, all on stdin"
 
+# A repo moving off the Apple ID: old secrets in the environment and repo-wide.
 : >"$tmp/gh.log"
-printf 'branch main\ntag v*\n' >"$tmp/policies"
-run github ky1ejs/example --drop-apple-id || fail "github --drop-apple-id"
+: >"$tmp/deleted-policies"
+printf '13 branch main\n14 tag v*\n' >"$tmp/policies"
+printf 'APPLE_ID\nAPPLE_APP_SPECIFIC_PASSWORD\n' >"$tmp/existing-env"
+printf 'APPLE_ID\nMACOS_CERTIFICATE\nOTHER\n' >"$tmp/existing-repo"
+run github ky1ejs/example --require-approval || { cat "$tmp/err" >&2; fail "github --require-approval"; }
 ! grep -q 'POST' "$tmp/gh.log" || fail "github added branch rules the environment already had"
-[ "$(sort "$tmp/deleted" | tr '\n' ' ')" = 'APPLE_APP_SPECIFIC_PASSWORD APPLE_ID ' ] || fail "the Apple ID secrets were not deleted"
-pass "a second run adds no branch rules again; --drop-apple-id deletes the old Apple ID secrets"
+[ ! -s "$tmp/deleted-policies" ] || fail "github deleted a rule it keeps"
+grep -q '"reviewers":\[{"type":"User","id":4242}\]' "$tmp/environment.json" || fail "--require-approval did not make you the reviewer"
+grep -q '"prevent_self_review":false' "$tmp/environment.json" || fail "--require-approval stops you approving your own release"
+! grep -q 'warning: anyone' "$tmp/err" || fail "github warned about tags with approval on"
+[ ! -e "$tmp/deleted" ] || fail "github deleted old secrets unasked"
+err_has 'MACOS_CERTIFICATE repo-wide'
+err_has "environment still has APPLE_ID"
+err_has '--drop-old'
+! grep -q 'OTHER' "$tmp/err" || fail "github named a secret it does not own"
+
+run github ky1ejs/example --drop-old || fail "github --drop-old"
+sort "$tmp/deleted" >"$tmp/deleted.sorted"
+printf '%s\n' 'secret delete APPLE_APP_SPECIFIC_PASSWORD --repo ky1ejs/example --env release' \
+  'secret delete APPLE_ID --repo ky1ejs/example' 'secret delete APPLE_ID --repo ky1ejs/example --env release' \
+  'secret delete MACOS_CERTIFICATE --repo ky1ejs/example' | sort >"$tmp/deleted.want"
+cmp -s "$tmp/deleted.sorted" "$tmp/deleted.want" || { diff "$tmp/deleted.want" "$tmp/deleted.sorted" >&2; fail "--drop-old deleted the wrong secrets"; }
+pass "--require-approval makes you the reviewer; --drop-old deletes the Apple ID secrets and repo-wide copies, both places"
 
 # --- workflow ------------------------------------------------------------------
 
@@ -293,6 +351,9 @@ runs_not workflow --scheme 'App"; rm -rf /' --project App.xcodeproj
 runs_not workflow --scheme App --project ../App.xcodeproj
 runs_not workflow --scheme App --project App.txt
 runs_not workflow --scheme App
+runs_not workflow --scheme "$(printf 'x\nApp')" --project App.xcodeproj
+runs_not workflow --scheme App --project "$(printf 'x"\ndefaults:\nApp.xcodeproj')"
+runs_not workflow --scheme "$(printf 'App\r')" --project App.xcodeproj
 pass "workflow fills in the scheme and project, and refuses names that would break out"
 
 # --- request --new -------------------------------------------------------------
