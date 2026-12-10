@@ -31,6 +31,9 @@
 # mac/macos-signing/test-macos-signing runs it on Linux against stand-ins for
 # gh, xcrun and open, by rewriting the fixed paths below.
 set -euo pipefail
+# With pipefail, `cmd | grep -q` can fail when grep exits before cmd has
+# written everything (cmd dies of SIGPIPE), so pipes here end in
+# `grep ... >/dev/null`, which reads to the end.
 
 OPENSSL=/usr/bin/openssl
 XCRUN=/usr/bin/xcrun
@@ -130,7 +133,7 @@ conf_set() {
 one_line() {
   case "$1" in *$'\n'* | *$'\r'*) return 1 ;; esac
 }
-matches() { one_line "$1" && printf '%s' "$1" | grep -Eq "$2"; }
+matches() { one_line "$1" && printf '%s' "$1" | grep -E "$2" >/dev/null; }
 valid_key_id() { matches "$1" '^[A-Z0-9]{10}$'; }
 valid_issuer() { matches "$1" '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; }
 valid_repo() { matches "$1" '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'; }
@@ -139,11 +142,11 @@ on_mac() { [ "$(uname -s)" = Darwin ]; }
 
 # LibreSSL, macOS's openssl, and OpenSSL 3 both read these, but name their
 # defaults differently: see make_p12.
-is_libressl() { "$OPENSSL" version 2>/dev/null | grep -q LibreSSL; }
+is_libressl() { "$OPENSSL" version 2>/dev/null | grep LibreSSL >/dev/null; }
 
 # App Store Connect keys are P-256.
 p256_key() {
-  "$OPENSSL" pkey -in "$1" -noout -text 2>/dev/null | grep -Eq 'prime256v1|P-256'
+  "$OPENSSL" pkey -in "$1" -noout -text 2>/dev/null | grep -E 'prime256v1|P-256' >/dev/null
 }
 
 # --- the certificate ---------------------------------------------------------
@@ -250,7 +253,7 @@ cmd_import() {
     rm -f "$pem"
     die "$file is not a Developer ID Application certificate ($subject). On the website, pick Developer ID Application."
   fi
-  if ! cert_issuer "$pem" | grep -q 'Developer ID Certification Authority'; then
+  if ! cert_issuer "$pem" | grep 'Developer ID Certification Authority' >/dev/null; then
     rm -f "$pem"
     die "$file was not issued by Apple's Developer ID Certification Authority"
   fi
@@ -454,10 +457,10 @@ cmd_github() {
   env_names="$(gh secret list --repo "$repo" --env "$ENVIRONMENT" --json name --jq '.[].name' 2>/dev/null || true)"
   repo_names="$(gh secret list --repo "$repo" --json name --jq '.[].name' 2>/dev/null || true)"
   for name in $APPLE_ID_SECRETS; do
-    if printf '%s\n' "$env_names" | grep -qxF "$name"; then stale="$stale $name@env"; fi
+    if printf '%s\n' "$env_names" | grep -xF "$name" >/dev/null; then stale="$stale $name@env"; fi
   done
   for name in $APPLE_ID_SECRETS $SECRETS; do
-    if printf '%s\n' "$repo_names" | grep -qxF "$name"; then stale="$stale $name@repo"; fi
+    if printf '%s\n' "$repo_names" | grep -xF "$name" >/dev/null; then stale="$stale $name@repo"; fi
   done
   if [ -z "$stale" ]; then
     :

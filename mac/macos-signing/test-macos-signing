@@ -27,7 +27,7 @@ pass() { echo "ok: $*"; }
 ssl="${TEST_OPENSSL:-$(command -v openssl)}"
 openssl() { "$ssl" "$@"; }
 libressl=false
-if openssl version | grep -q LibreSSL; then libressl=true; fi
+if openssl version | grep LibreSSL >/dev/null; then libressl=true; fi
 # A file's permission bits, from GNU stat or BSD stat.
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
@@ -53,6 +53,10 @@ chmod +x "$script"
 # Run through a link, as a PATH entry would, to check it finds release.yml.
 ln -s "$script" "$fake/macos-signing"
 pass "the tools that see the key are fixed in the script"
+
+# Runs a command that makes a test file, and stops the test with its error
+# if it fails.
+quiet() { "$@" 2>"$tmp/quiet.err" || { cat "$tmp/quiet.err" >&2; fail "could not make a test file: $*"; }; }
 
 stub() { printf '#!/bin/bash\nT=%q\n%s\n' "$tmp" "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
 export PATH="$fake:$PATH"
@@ -96,13 +100,13 @@ err_has() { grep -qF -- "$1" "$tmp/err" || { cat "$tmp/err" >&2; fail "expected 
 # request by writing Apple's subject over it, as Apple does.
 ca="$tmp/ca"
 mkdir -p "$ca"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/ca.key" -out "$ca/ca.pem" -days 30 \
-  -subj "/CN=Developer ID Certification Authority/OU=G2/O=Apple Inc./C=US" 2>/dev/null
+quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/ca.key" -out "$ca/ca.pem" -days 30 \
+  -subj "/CN=Developer ID Certification Authority/OU=G2/O=Apple Inc./C=US"
 apple_subject='/UID=TEAM123456/CN=Developer ID Application: Test Person (TEAM123456)/OU=TEAM123456/O=Test Person (ABCDEFGHIJ)/C=US'
 issue() { # issue <key> <subject> <days> <out.cer> [ca key] [ca cert]
-  openssl req -new -key "$1" -subj "$2" -out "$tmp/issue.csr" 2>/dev/null
-  openssl x509 -req -in "$tmp/issue.csr" -CA "${6:-$ca/ca.pem}" -CAkey "${5:-$ca/ca.key}" \
-    -days "$3" -outform DER -out "$4" 2>/dev/null
+  quiet openssl req -new -key "$1" -subj "$2" -out "$tmp/issue.csr"
+  quiet openssl x509 -req -in "$tmp/issue.csr" -CA "${6:-$ca/ca.pem}" -CAkey "${5:-$ca/ca.key}" \
+    -days "$3" -outform DER -out "$4"
 }
 
 # --- help ----------------------------------------------------------------------
@@ -121,7 +125,7 @@ run request || fail "request"
 openssl req -in "$store/developer-id.csr" -noout -verify 2>/dev/null || fail "the request does not verify"
 [ "$(openssl req -in "$store/developer-id.csr" -noout -pubkey)" = "$(openssl pkey -in "$store/developer-id.key" -pubout)" ] ||
   fail "the request is not for the stored key"
-openssl pkey -in "$store/developer-id.key" -noout -text 2>/dev/null | grep -q 'Private-Key: (2048 bit' ||
+openssl pkey -in "$store/developer-id.key" -noout -text 2>/dev/null | grep 'Private-Key: (2048 bit' >/dev/null ||
   fail "the key is not RSA 2048"
 err_has 'Developer ID Application'
 err_has "macos-signing import"
@@ -153,7 +157,7 @@ echo 'not a certificate' >"$tmp/junk.cer"
 runs_not import "$tmp/junk.cer"
 err_has 'is not a certificate'
 
-openssl genrsa -out "$tmp/other.key" 2048 2>/dev/null
+quiet openssl genrsa -out "$tmp/other.key" 2048
 issue "$tmp/other.key" "$apple_subject" 30 "$tmp/other.cer"
 runs_not import "$tmp/other.cer"
 err_has 'another signing request'
@@ -163,8 +167,8 @@ runs_not import "$tmp/dev.cer"
 err_has 'not a Developer ID Application certificate'
 err_has 'Apple Development: Test Person'
 
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/other-ca.key" -out "$ca/other-ca.pem" -days 30 \
-  -subj "/CN=Someone Else CA" 2>/dev/null
+quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ca/other-ca.key" -out "$ca/other-ca.pem" -days 30 \
+  -subj "/CN=Someone Else CA"
 issue "$store/developer-id.key" "$apple_subject" 30 "$tmp/wrong-ca.cer" "$ca/other-ca.key" "$ca/other-ca.pem"
 runs_not import "$tmp/wrong-ca.cer"
 err_has "Developer ID Certification Authority"
@@ -222,13 +226,14 @@ pass "request refuses while a valid certificate is stored"
 # --- notary-key ----------------------------------------------------------------
 
 issuer=57246542-96fe-1a63-e053-0824d011072a
-openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$tmp/AuthKey_ABCDE12345.p8"
+quiet openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/ec.pem"
+quiet openssl pkcs8 -topk8 -nocrypt -in "$tmp/ec.pem" -out "$tmp/AuthKey_ABCDE12345.p8"
 cp "$tmp/AuthKey_ABCDE12345.p8" "$tmp/notary-copy.p8"
 
 cp "$tmp/notary-copy.p8" "$tmp/key.p8"
 runs_not notary-key "$tmp/key.p8" --issuer "$issuer"
 err_has 'AuthKey_'
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/AuthKey_RSA0000000.p8" 2>/dev/null
+quiet openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/AuthKey_RSA0000000.p8"
 runs_not notary-key "$tmp/AuthKey_RSA0000000.p8" --issuer "$issuer"
 err_has 'P-256'
 runs_not notary-key "$tmp/AuthKey_ABCDE12345.p8" </dev/null
