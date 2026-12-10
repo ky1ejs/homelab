@@ -460,6 +460,10 @@ it itself. It needs `SWEEP_LABEL` (the label it fills) and so the same
   on plenty of shop mail, food delivery deals among them. Put a sender whose
   mail you want in the inbox on the keep list instead
   ([why](../obsidian-vault/DECISIONS.md#reversed-gmails-important-marker-no-longer-keeps-mail)).
+  Before 2026-12-10 it did keep Important mail, and the window never reaches
+  back to what it skipped then: search `in:inbox category:promotions
+  is:important` and label it Digest by hand. Before the trial ends, its
+  catch-up archives what you labelled; after it, archive it by hand too.
 - **For the first `LABELLER_TRIAL_DAYS` (default 7, no longer than
   `SWEEP_AFTER_DAYS`) it only labels.** The days count from its first run
   that searches the inbox, so days it spends stopped (no `Keep.md`, no
