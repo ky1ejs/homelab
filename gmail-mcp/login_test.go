@@ -80,9 +80,13 @@ func testLogin(t *testing.T, g *fakeGoogle) (*login, string) {
 // The scopes -login asks for come from the config it loads: gmail.modify
 // exactly when SWEEP_LABEL is set.
 func TestNewLoginScopes(t *testing.T) {
-	for label, wantModify := range map[string]bool{"": false, "Digest": true} {
+	for label, wantModify := range map[string]bool{"": false, "Digest": true, "feedback:Brief feedback": true} {
 		setGoodEnv(t)
-		t.Setenv("SWEEP_LABEL", label)
+		if fb, ok := strings.CutPrefix(label, "feedback:"); ok {
+			t.Setenv("BRIEF_FEEDBACK_LABEL", fb)
+		} else {
+			t.Setenv("SWEEP_LABEL", label)
+		}
 		cfg, err := loadConfig(true)
 		if err != nil {
 			t.Fatal(err)

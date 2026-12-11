@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,6 +25,8 @@ func setGoodEnv(t *testing.T) {
 		"LABELLER":               "",
 		"LABELLER_TRIAL_DAYS":    "",
 		"KEEP_FILE":              "",
+		"BRIEF_FEEDBACK_LABEL":   "",
+		"BRIEF_FEEDBACK_TO":      "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -130,5 +133,47 @@ func TestLoadConfigLabeller(t *testing.T) {
 	t.Setenv("LABELLER", "off")
 	if c, err = loadConfig(false); err != nil || c.labeller {
 		t.Errorf("off: labeller %v, err %v", c != nil && c.labeller, err)
+	}
+}
+
+func TestLoadConfigFeedback(t *testing.T) {
+	setGoodEnv(t)
+	c, err := loadConfig(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.feedbackLabel != "" || c.needsModify() {
+		t.Errorf("defaults: label %q, needs modify %v", c.feedbackLabel, c.needsModify())
+	}
+	t.Setenv("BRIEF_FEEDBACK_LABEL", "Brief feedback")
+	t.Setenv("BRIEF_FEEDBACK_TO", " Me+Brief@Example.com ")
+	if c, err = loadConfig(false); err != nil {
+		t.Fatal(err)
+	}
+	if c.feedbackLabel != "Brief feedback" || c.feedbackTo != "me+brief@example.com" || !c.needsModify() {
+		t.Errorf("label %q, to %q, needs modify %v", c.feedbackLabel, c.feedbackTo, c.needsModify())
+	}
+	if s := scopesFor(c.needsModify()); !slices.Contains(s, modifyScope) {
+		t.Errorf("login would not ask for gmail.modify: %v", s)
+	}
+	for name, env := range map[string]map[string]string{
+		"system label":        {"BRIEF_FEEDBACK_LABEL": "inbox"},
+		"category label":      {"BRIEF_FEEDBACK_LABEL": "CATEGORY_UPDATES"},
+		"bad label":           {"BRIEF_FEEDBACK_LABEL": "a\"b"},
+		"the digest label":    {"BRIEF_FEEDBACK_LABEL": "digest", "SWEEP_LABEL": "Digest"},
+		"plus without label":  {"BRIEF_FEEDBACK_LABEL": ""},
+		"plus is the account": {"BRIEF_FEEDBACK_TO": "me@example.com"},
+		"plus not an address": {"BRIEF_FEEDBACK_TO": "me+brief"},
+		"plus with a search":  {"BRIEF_FEEDBACK_TO": "x@y.com OR from:z@y.com"},
+	} {
+		setGoodEnv(t)
+		t.Setenv("BRIEF_FEEDBACK_LABEL", "Brief feedback")
+		t.Setenv("BRIEF_FEEDBACK_TO", "me+brief@example.com")
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		if _, err := loadConfig(false); err == nil {
+			t.Errorf("%s: started", name)
+		}
 	}
 }

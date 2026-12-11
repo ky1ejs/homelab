@@ -7,7 +7,8 @@
 #
 # Preflight also checks Docker networks and NAS directories, which do not
 # exist here, so it always exits 1 in this test. Only the lines about
-# BRIEF_FROM and BRIEF_TO are checked.
+# BRIEF_FROM, BRIEF_TO, the feedback settings and the folders' places are
+# checked.
 
 set -euo pipefail
 
@@ -25,6 +26,7 @@ run() {
     {
         printf 'IMAGE=x\nCLAUDE_CODE_OAUTH_TOKEN=tok\n'
         printf 'BRIEF_FROM=%s\nBRIEF_TO=%s\n' "$1" "$2"
+        printf '%s\n' "${EXTRA-}"
     } > "${env}"
     chmod 600 "${env}"
     rm -f -- "${mailer}"
@@ -96,12 +98,26 @@ out="$(run other@gmail.com k@gmail.com 'MAILER_ACCOUNT=k@gmail.com')"
 has "${out}" "warn  BRIEF_FROM is not the mailer's MAILER_ACCOUNT" "sender mismatch"
 ok "a sender other than MAILER_ACCOUNT warns"
 
+EXTRA='BRIEF_FEEDBACK_TO=k+brief@gmail.com' out="$(run k@gmail.com k@gmail.com)"
+has "${out}" "ok    BRIEF_FEEDBACK_TO set" "a plus address"
+for addr in K@gmail.com 'Kyle <k+brief@gmail.com>' 'a@gmail.com b@gmail.com'; do
+    EXTRA="BRIEF_FEEDBACK_TO=${addr}" out="$(run k@gmail.com k@gmail.com)"
+    has "${out}" "FAIL  BRIEF_FEEDBACK_TO must" "feedback address ${addr}"
+done
+for days in 0 366 ninety; do
+    EXTRA="FEEDBACK_DAYS=${days}" out="$(run k@gmail.com k@gmail.com)"
+    has "${out}" "FAIL  FEEDBACK_DAYS must" "FEEDBACK_DAYS=${days}"
+done
+EXTRA='FEEDBACK_DAYS=30' out="$(run k@gmail.com k@gmail.com)"
+hasnt "${out}" "FEEDBACK_DAYS must" "FEEDBACK_DAYS=30"
+ok "BRIEF_FEEDBACK_TO must be a bare address other than the brief's, and FEEDBACK_DAYS 1 to 365"
+
 # The summary offers --fix only for what it repairs: a placeholder recipient is
 # not one, a missing data folder is. This needs every data path set, so it
 # writes its own .env.
 s="${work}/s"
 mkdir "${s}"
-for d in issues audio podcast state personal; do mkdir -m 700 "${s}/${d}"; done
+for d in issues audio podcast state personal news-feedback; do mkdir -m 700 "${s}/${d}"; done
 printf 'x\n' > "${s}/interests.md"
 summary() {
     {
@@ -110,6 +126,7 @@ summary() {
         for d in issues audio podcast state personal; do
             printf '%s_HOST_PATH=%s/%s\n' "$(tr '[:lower:]' '[:upper:]' <<< "${d}")" "${s}" "${d}"
         done
+        printf 'NEWS_FEEDBACK_HOST_PATH=%s\n' "${FEEDBACK_AT-${s}/news-feedback}"
     } > "${s}/.env"
     chmod 600 "${s}/.env"
     ( cd "${here}" && ENV_FILE="${s}/.env" MAILER_ENV_FILE="${s}/none" \
@@ -124,5 +141,13 @@ out="$(summary)"
 has "${out}" "FAIL  BRIEF_TO is still the placeholder" "placeholder only"
 hasnt "${out}" "repairable" "nothing --fix repairs"
 ok "the summary offers --fix only for what it repairs"
+
+for at in "${s}/personal" "${s}/personal/feedback" "${s}"; do
+    out="$(FEEDBACK_AT="${at}" summary)"
+    has "${out}" "FAIL  NEWS_FEEDBACK_HOST_PATH" "news feedback at ${at}"
+done
+out="$(summary)"
+hasnt "${out}" "FAIL  NEWS_FEEDBACK_HOST_PATH" "its own folder"
+ok "the news feedback folder must be none of the other volumes, nor inside or around one"
 
 printf '\n%d passed\n' "${pass}"

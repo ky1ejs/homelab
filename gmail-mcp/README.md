@@ -254,8 +254,10 @@ opt-in [digest sweep](#the-digest-sweep) changes that for itself only: with
 `SWEEP_LABEL` set, the token also holds `gmail.modify`, and a timer in the
 server trashes old mail in that one label. The opt-in
 [digest labeller](#the-digest-labeller) uses the same scope to put
-promotions in that label and archive them. No tool on either listener can
-trash, label or archive, so a model steered by hostile mail still cannot.
+promotions in that label and archive them, and the opt-in
+[feedback filer](#the-feedback-filer) uses it to label and archive your
+replies to the daily brief. No tool on either listener can trash, label or
+archive, so a model steered by hostile mail still cannot.
 
 That route is a second way for bytes to reach a message, so it is bounded on
 its own terms:
@@ -336,7 +338,7 @@ What the server itself guarantees, and tests:
 | The local read listener offers only `search_threads` and `read_thread`, makes only GET calls to Gmail, and serves no uploads or OAuth metadata | `TestLocalReadListener` |
 | The local read listener cannot share the public port | `TestLocalReadAddrConfig` |
 | The local read listener answers only the read network's subnet, never its gateway, and refuses to start without a valid range | `TestLocalReadRefusesOtherCallers`, `TestLocalCallerAllowed`, `TestLocalReadAllowConfig` |
-| `-login` asks for `gmail.modify` only when `SWEEP_LABEL` is set, requires it then, and refuses it otherwise | `TestLoginScopesFollowTheSweep`, `TestNewLoginScopes` |
+| `-login` asks for `gmail.modify` only when `SWEEP_LABEL` or `BRIEF_FEEDBACK_LABEL` is set, requires it then, and refuses it otherwise | `TestLoginScopesFollowTheSweep`, `TestNewLoginScopes`, `TestLoadConfigFeedback` |
 | The sweep trashes only mail it has read again and found in the label, not starred, in the inbox, sent or a draft, and older than `SWEEP_AFTER_DAYS`; it never deletes | `TestSweepTrashesOnlyWhatPassesTheCheck` |
 | The sweep keeps a whole conversation when any message in it is starred, in the inbox, sent or a draft | `TestSweepKeepsWholeConversations`, `TestSweepKeepsMessagesWithoutAThread` |
 | The sweep trashes at most 500 messages a run, and stops on a refused token, on three failures in a row, or when Gmail keeps rate limiting it (a 429, or a 403 that says so) | `TestSweepCapsEachRun`, `TestSweepStopsOnErrors` |
@@ -352,6 +354,9 @@ What the server itself guarantees, and tests:
 | An unsaved state file, or times a fast clock left in the future, don't relabel or skip mail | `TestLabellerKeepsStateInMemory`, `TestLabellerUndoesFutureTimes` |
 | The keep list reads only list items, an address or an @domain (covering subdomains), and refuses a link, a hard link, a file over 64 KiB, or a folder that holds anything else but `.DS_Store` | `TestLoadKeep` |
 | `LABELLER=on` needs `SWEEP_LABEL`; a typo, or with the labeller on a trial out of range or longer than `SWEEP_AFTER_DAYS`, refuses to start | `TestLoadConfigFailsClosed`, `TestLoadConfigLabeller`, `TestParseLabellerSettings` |
+| The feedback filer files only mail in the inbox that you sent, from this account, to this account or `BRIEF_FEEDBACK_TO` alone, as a reply to a brief or to `BRIEF_FEEDBACK_TO`; it labels and archives, never trashes | `TestFilerFilesTheReadersReplies`, `TestFilerPlusAddress` |
+| The feedback filer stops on a missing label, a refused token or three failures in a row | `TestFilerStops` |
+| `BRIEF_FEEDBACK_LABEL` cannot be one of Gmail's own labels or `SWEEP_LABEL`, and `BRIEF_FEEDBACK_TO` must be a plain address other than `GMAIL_ACCOUNT` | `TestLoadConfigFeedback` |
 | No tool trashes, labels or deletes, on either listener | `TestEndToEnd` tool list, `TestLocalReadListener` |
 
 ### The local read listener
@@ -537,6 +542,41 @@ To keep a sender who is already in Digest:
 
 Starring one message also keeps that conversation.
 
+### The feedback filer
+
+The daily brief reads your replies to it as feedback
+([daily-brief](../daily-brief/README.md#feedback)). A reply goes to your own
+address, so Gmail puts it in your inbox as well as in Sent. With
+`BRIEF_FEEDBACK_LABEL` set (blank, the default, means off), the server files
+those replies away:
+
+- **Every 10 minutes**, first 3 minutes after the server starts, it searches
+  the inbox for mail you sent in the last 7 days whose subject has "daily
+  brief for", or that went to `BRIEF_FEEDBACK_TO`, the brief's optional plus
+  address (such as `you+brief@gmail.com`).
+- **Every result is read again** and filed only when it carries `SENT` and
+  `INBOX`; its From is `GMAIL_ACCOUNT`; every To, Cc and Bcc address is
+  `GMAIL_ACCOUNT` or `BRIEF_FEEDBACK_TO`; and its subject is a reply to a
+  brief (`Re: Daily brief for Fri 11 Dec: …`) or it went to
+  `BRIEF_FEEDBACK_TO`. A reply you copied to someone else stays in the inbox.
+- **It adds the label and takes the reply out of the inbox**, in one call.
+  The brief it answers stays where it is.
+- **It never trashes.** The label is not `SWEEP_LABEL` (that is refused at
+  start), so the sweep never empties it either. The brief reads the last
+  `FEEDBACK_DAYS` (90) of replies from Sent, and older ones stay in Gmail
+  until you delete them.
+- **Move one back to the inbox to keep it there.** The search looks back a
+  week, so a reply you move back after that stays.
+- **At most 50 a run**, no state file, and it stops on a missing label, a
+  refused token or three failed calls in a row. **No tool reaches it**
+  ([`filer.go`](filer.go)), and the log records counts only.
+
+Make the label in Gmail first, with exactly the name in
+`BRIEF_FEEDBACK_LABEL` (say `Brief feedback`): the filer files nothing
+until it exists. It needs `gmail.modify`, so with no `SWEEP_LABEL` set,
+**run `-login` again** after setting it. With the digest sweep on, the token
+already has it.
+
 ### What the log records
 
 One line per tool call: the tool, the WorkOS subject, counts (attachments and
@@ -595,9 +635,10 @@ address that only exists while `-login` runs. See
 
 Scopes: `openid`, `email` (so `-login` can check which account consented),
 `gmail.readonly` and `gmail.compose`. `gmail.compose` covers drafts and
-sending. `gmail.modify` is added only when `SWEEP_LABEL` is set, for the
-[digest sweep](#the-digest-sweep) and the
-[digest labeller](#the-digest-labeller); nothing here ever asks for full
+sending. `gmail.modify` is added only when `SWEEP_LABEL` or
+`BRIEF_FEEDBACK_LABEL` is set, for the [digest sweep](#the-digest-sweep),
+the [digest labeller](#the-digest-labeller) and the
+[feedback filer](#the-feedback-filer); nothing here ever asks for full
 `mail.google.com`.
 
 ## Setup
@@ -770,6 +811,10 @@ Check in this order, each step before the next:
   `in:sent {to:… cc:… bcc:…}`. The tests only check the words sent, and the
   labeller re-checks every message's labels itself. The trial week is for
   checking what it picks; watch its counts in `homelab logs gmail-mcp` too.
+- **The feedback filer has not met real Gmail.** Its search
+  (`in:inbox in:sent newer_than:7d …`) is tested only for the words sent;
+  each result's labels and headers are checked again in code. Watch for
+  `feedback filer` in `homelab logs gmail-mcp` after your first reply.
 - **Memory under load has not been measured.** The 200 MiB `GOMEMLIMIT` and
   the two-call limit come from arithmetic on message sizes, not from a run in
   the container.

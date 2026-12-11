@@ -4,6 +4,10 @@
 //	daily-brief validate FILE DATE   check an issue; exit 1 with the problems
 //	daily-brief validate-personal FILE DATE
 //	                                 check brief-personal's "your day" file
+//	daily-brief feedback             the reader's replies to the brief, for
+//	                                 brief-personal (feedback.go)
+//	daily-brief check-news-feedback FILE
+//	                                 the checked News: lines, for brief-agent
 //	daily-brief podcast              one tick of the upload job (brief-podcast)
 //	daily-brief publish              one tick of the email job (brief-publisher)
 //	daily-brief version
@@ -212,6 +216,18 @@ func main() {
 			os.Exit(2)
 		}
 		err = cmdValidatePersonal(os.Args[2], os.Args[3], os.Stdout)
+	case "feedback":
+		if len(os.Args) != 2 {
+			usage(os.Stderr)
+			os.Exit(2)
+		}
+		err = cmdFeedback(ctx, os.Stdout)
+	case "check-news-feedback":
+		if len(os.Args) != 3 {
+			usage(os.Stderr)
+			os.Exit(2)
+		}
+		err = cmdCheckNewsFeedback(os.Args[2], os.Stdout)
 	case "podcast":
 		err = cmdPodcast(ctx)
 	case "podcast-delete":
@@ -235,7 +251,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | validate-personal FILE DATE | podcast | podcast-delete DATE | publish | version")
+	fmt.Fprintln(w, "usage: daily-brief validate FILE DATE | validate-personal FILE DATE | feedback | check-news-feedback FILE | podcast | podcast-delete DATE | publish | version")
 }
 
 // cmdValidate prints the problems one per line on failure, which is what

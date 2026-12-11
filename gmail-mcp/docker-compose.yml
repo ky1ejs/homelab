@@ -73,6 +73,12 @@ services:
       LABELLER_TRIAL_DAYS: ${LABELLER_TRIAL_DAYS:-7}
       # Fixed: the keep list, in the read-only folder mounted below.
       KEEP_FILE: /keep/Keep.md
+      # The feedback filer: labels your replies to the daily brief and takes
+      # them out of the inbox; never trashes. Blank, the default, means off.
+      # -login reads it too, to ask for gmail.modify.
+      # README.md#the-feedback-filer.
+      BRIEF_FEEDBACK_LABEL: ${BRIEF_FEEDBACK_LABEL:-}
+      BRIEF_FEEDBACK_TO: ${BRIEF_FEEDBACK_TO:-}
     # Nothing to write but /data. Read-only root, no capabilities, no setuid
     # escalation: the process that parses strangers' mail gets as little as
     # the kernel allows.
