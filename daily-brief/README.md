@@ -347,7 +347,9 @@ read and the `News:` lines age out after 90 days.
   inbox too. gmail-mcp's [feedback filer](../gmail-mcp/README.md#the-feedback-filer),
   with `BRIEF_FEEDBACK_LABEL` set there, labels it and takes it out of the
   inbox within 10 minutes. Nothing trashes it: it stays in Sent and under
-  that label, and the brief reads it back from Sent.
+  that label, and the brief reads it back from Sent. The filer can see a
+  Bcc and leaves a reply with one in the inbox, though the brief still
+  reads it.
 - **If Gmail can't be read**, the brief is written without feedback and the
   log says so, and yesterday's `News:` lines stay for brief-agent.
 
