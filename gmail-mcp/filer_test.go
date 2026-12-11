@@ -148,21 +148,18 @@ func TestFilerFilesTheReadersReplies(t *testing.T) {
 	f.add("bad id!", nil)
 
 	r := f.filer("").run(context.Background())
-	if got, want := f.filed(), []string{"good", "again", "labelled"}; !slices.Equal(got, want) {
+	// "labelled" was filed before and moved back to the inbox: it stays.
+	if got, want := f.filed(), []string{"good", "again"}; !slices.Equal(got, want) {
 		t.Errorf("filed %v, want %v", got, want)
 	}
-	if r.Filed != 3 || r.Skipped != 15 || r.Errors != 0 || r.Stopped != "" {
+	if r.Filed != 2 || r.Skipped != 16 || r.Errors != 0 || r.Stopped != "" {
 		t.Errorf("result = %+v", r)
 	}
 	for _, c := range f.modified {
 		if !slices.Equal(c.Remove, []string{"INBOX"}) {
 			t.Errorf("%s: removed %v, want INBOX only", c.ID, c.Remove)
 		}
-		want := []string{"Label_9"}
-		if c.ID == "labelled" {
-			want = nil
-		}
-		if !slices.Equal(c.Add, want) {
+		if want := []string{"Label_9"}; !slices.Equal(c.Add, want) {
 			t.Errorf("%s: added %v, want %v", c.ID, c.Add, want)
 		}
 	}

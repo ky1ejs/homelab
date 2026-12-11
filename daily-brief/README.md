@@ -136,8 +136,10 @@ out; brief-agent, which has a way out, never sees personal data, including
 yesterday's "your day", which lives in its own volume rather than in issues.
 The one channel between them is `news-feedback/`: the `News:` lines of your
 own replies, which `daily-brief feedback` writes outside the personal
-session and both sides check for anything that could carry personal data
-or a way out. See [Feedback](#feedback).
+session. Both sides refuse a line with an `@`, a link, a domain, a long
+number or a code, but they can't tell a private matter from a news topic:
+what you write after `News:` goes to the writer that has the web, so keep
+names and private matters out of it. See [Feedback](#feedback).
 
 - **The agent** runs with `--restricted` and the tools Read, Glob, Grep, Write,
   Edit, WebSearch and WebFetch only: no Bash, no MCP servers, no subagents, and
@@ -317,7 +319,8 @@ read and the `News:` lines age out after 90 days.
   can't change the writer's rules, its file or the checks.
 - **The news.** brief-agent has the web, so it never sees your mail. A line
   in a reply that starts `News:` ("News: more F1, less crypto") is the one
-  thing that crosses: `daily-brief feedback` takes those lines out, checks
+  thing that crosses, so keep names and private matters out of a `News:`
+  line. `daily-brief feedback` takes those lines out, checks
   each as the validator checks your day (no `@`, link, domain, long number
   or code; 300 characters at most) and writes the ones that pass, dated, to
   `news-feedback/news-feedback.md`. brief-agent mounts that folder read-only,
@@ -351,7 +354,9 @@ read and the `News:` lines age out after 90 days.
   Bcc and leaves a reply with one in the inbox, though the brief still
   reads it.
 - **If Gmail can't be read**, the brief is written without feedback and the
-  log says so, and yesterday's `News:` lines stay for brief-agent.
+  log says so, and yesterday's `News:` lines stay for brief-agent. If the
+  news feedback folder can't be written, your day still gets your replies
+  and the log says the news kept its last file.
 
 Setting it up:
 

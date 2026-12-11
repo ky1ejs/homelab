@@ -533,12 +533,14 @@ func runFeedback(ctx context.Context, c fbConfig, stdout io.Writer) error {
 	}
 	sort.SliceStable(replies, func(i, j int) bool { return replies[i].sent.After(replies[j].sent) })
 
-	if err := writeNewsFeedback(c.newsPath, replies, c.loc); err != nil {
-		return err
-	}
 	block, shown := personalFeedback(replies, c.loc)
 	if _, err := io.WriteString(stdout, block); err != nil {
 		return err
+	}
+	// A news file that can't be written costs the news its feedback, not
+	// your day: brief-agent keeps the last file it was given.
+	if err := writeNewsFeedback(c.newsPath, replies, c.loc); err != nil {
+		log.Printf("feedback: could not write the news feedback file, so the news keeps the last one: %v", err)
 	}
 	log.Printf("feedback: %d replies in the last %d days, %d for your day, %d news lines refused by the checks, %d without a date, %d too long to read in their thread",
 		len(replies), c.days, shown, dropped, undated, omitted)

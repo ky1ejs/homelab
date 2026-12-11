@@ -22,7 +22,8 @@
 # the first prompt as marked data, newest first. Their "News:" lines go to
 # NEWS_FEEDBACK_FILE instead, checked like "your day", for brief-agent: the
 # only thing this container writes that brief-agent reads. If the replies
-# cannot be read, the day is written without them.
+# cannot be read, the day is written without them; if only that file cannot
+# be written, the day still gets them.
 #
 # The prompt also names the reader's digest label (PERSONAL_DIGEST_LABEL,
 # "Digest" by default), the label their own Gmail filters move newsletters

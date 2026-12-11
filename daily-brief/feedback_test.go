@@ -278,6 +278,18 @@ func TestFeedbackEmptiesStaleNews(t *testing.T) {
 	}
 }
 
+func TestFeedbackUnwritableNewsKeepsYourDay(t *testing.T) {
+	f := &fakeReadListener{t: t, pages: [][]string{{"t1"}}, threads: map[string][]fbMessage{"t1": {
+		fbReply("m1", "Thu, 10 Dec 2026 09:00:00 +0000", "Re: "+fbBriefSubject, "Shorter please.\nNews: less crypto"),
+	}}}
+	c := fbTestConfig(t, "", "")
+	c.newsPath = filepath.Join(t.TempDir(), "missing", "news-feedback.md")
+	out, err := runFB(t, f, c)
+	if err != nil || !strings.Contains(out, "Shorter please.") {
+		t.Errorf("stdout = %q, %v", out, err)
+	}
+}
+
 func TestFeedbackFailureLeavesNewsAlone(t *testing.T) {
 	for _, tool := range []string{"search_threads", "read_thread"} {
 		f := &fakeReadListener{t: t, pages: [][]string{{"t1"}}, threads: map[string][]fbMessage{"t1": {}}, fail: tool}

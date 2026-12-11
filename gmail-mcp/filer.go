@@ -24,6 +24,8 @@ import (
 // A message is filed only when all of these hold, all read from Gmail's own
 // labels and headers:
 //   - it carries SENT and INBOX, so Kyle sent it and it is still in the inbox;
+//   - it does not have the label yet: one that does was filed before and
+//     moved back by Kyle, who wants it there;
 //   - its From is this account;
 //   - every To, Cc and Bcc address is this account or BRIEF_FEEDBACK_TO;
 //   - its subject is a reply to a brief ("Re: Daily brief for Fri 11 Dec: …"),
@@ -164,7 +166,7 @@ func (f *filer) file(ctx context.Context) filerResult {
 			r.Skipped++
 			continue
 		}
-		ok, has, err := f.decide(ctx, m.ID, labelID)
+		ok, err := f.decide(ctx, m.ID, labelID)
 		if err == nil {
 			if !ok {
 				r.Skipped++
@@ -172,12 +174,9 @@ func (f *filer) file(ctx context.Context) filerResult {
 				continue
 			}
 			body := struct {
-				Add    []string `json:"addLabelIds,omitempty"`
+				Add    []string `json:"addLabelIds"`
 				Remove []string `json:"removeLabelIds"`
-			}{Remove: []string{"INBOX"}}
-			if !has {
-				body.Add = []string{labelID}
-			}
+			}{Add: []string{labelID}, Remove: []string{"INBOX"}}
 			if err = f.gmail.call(ctx, http.MethodPost, "/messages/"+m.ID+"/modify", body, &struct{}{}); err == nil {
 				r.Filed++
 				streak = 0
@@ -200,20 +199,23 @@ func (f *filer) file(ctx context.Context) filerResult {
 }
 
 // decide reads one message's labels and headers and applies the rules at
-// the top of this file. has says whether it already carries the label.
-func (f *filer) decide(ctx context.Context, id, labelID string) (ok, has bool, err error) {
+// the top of this file. A reply that already has the label was filed before
+// and moved back to the inbox by the reader, so it is left there.
+func (f *filer) decide(ctx context.Context, id, labelID string) (bool, error) {
 	var m gmailMessage
 	q := url.Values{"format": {"metadata"}, "metadataHeaders": {"From", "To", "Cc", "Bcc", "Subject"}}.Encode()
 	if err := f.gmail.call(ctx, http.MethodGet, "/messages/"+id+"?"+q, nil, &m); err != nil {
-		return false, false, err
+		return false, err
 	}
-	has = slices.Contains(m.LabelIDs, labelID)
+	if slices.Contains(m.LabelIDs, labelID) {
+		return false, nil
+	}
 	if !slices.Contains(m.LabelIDs, "SENT") || !slices.Contains(m.LabelIDs, "INBOX") || hasAny(m.LabelIDs, []string{"TRASH", "SPAM", "DRAFT"}) {
-		return false, has, nil
+		return false, nil
 	}
 	from, err := mail.ParseAddress(header(m.Payload.Headers, "From"))
 	if err != nil || !strings.EqualFold(from.Address, f.account) {
-		return false, has, nil
+		return false, nil
 	}
 	toPlus, recipients := false, 0
 	for _, name := range []string{"To", "Cc", "Bcc"} {
@@ -223,7 +225,7 @@ func (f *filer) decide(ctx context.Context, id, labelID string) (ok, has bool, e
 		}
 		addrs, err := mail.ParseAddressList(raw)
 		if err != nil {
-			return false, has, nil
+			return false, nil
 		}
 		for _, a := range addrs {
 			addr := strings.ToLower(a.Address)
@@ -232,16 +234,16 @@ func (f *filer) decide(ctx context.Context, id, labelID string) (ok, has bool, e
 			case f.to != "" && addr == f.to:
 				toPlus = true
 			default:
-				return false, has, nil
+				return false, nil
 			}
 			recipients++
 		}
 	}
 	if recipients == 0 {
-		return false, has, nil
+		return false, nil
 	}
 	if !toPlus && !filerReplyRe.MatchString(header(m.Payload.Headers, "Subject")) {
-		return false, has, nil
+		return false, nil
 	}
-	return true, has, nil
+	return true, nil
 }

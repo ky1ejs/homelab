@@ -39,11 +39,12 @@ needs them when you could not look.
    - last, and short: a delivery they must be in for, sign for or collect
      gets a short headline and one sentence of text, with no list of what is
      in the parcel and no order details;
-   - last of all: a notice that something waits for them in an account or
-     portal is one item whose headline is "A portal notice" and whose text
-     is "Something is waiting for you in a portal." Name nothing else: not
-     the portal, the sender, the account or what the notice says. The reader
-     knows where to look, and a portal can be about their health or money.
+   - last of all: notices that something waits for them in an account or
+     portal, however many, are one item whose headline is "A portal notice"
+     and whose text is "Something is waiting for you in a portal." Name
+     nothing else: not the portal, the sender, the account or what the
+     notice says. The reader knows where to look, and a portal can be about
+     their health or money.
    Leave out newsletters, marketing, receipts for things already done, a
    parcel that has only shipped, notifications nobody needs to act on, and
    anything the reader sent that needs nothing back.

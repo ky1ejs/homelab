@@ -565,8 +565,8 @@ those replies away:
   start), so the sweep never empties it either. The brief reads the last
   `FEEDBACK_DAYS` (90) of replies from Sent, and older ones stay in Gmail
   until you delete them.
-- **Move one back to the inbox to keep it there.** The search looks back a
-  week, so a reply you move back after that stays.
+- **Move one back to the inbox to keep it there.** A reply that already has
+  the label is never filed again.
 - **At most 50 a run**, no state file, and it stops on a missing label, a
   refused token or three failed calls in a row. **No tool reaches it**
   ([`filer.go`](filer.go)), and the log records counts only.
