@@ -50,6 +50,23 @@ cat > "${good}" <<JSON
 JSON
 
 mkdir -p "${work}/bin"
+# daily-brief, but `feedback` answers from FAKE_FEEDBACK (or fails with
+# FAKE_FEEDBACK_FAIL) instead of asking a read listener.
+REAL_DAILY_BRIEF="$(command -v daily-brief)" || { echo "FAIL: daily-brief is not on PATH" >&2; exit 1; }
+export REAL_DAILY_BRIEF
+cat > "${work}/bin/daily-brief" <<'FAKE'
+#!/usr/bin/env bash
+if [ "${1:-}" = feedback ]; then
+    if [ -n "${FAKE_FEEDBACK_FAIL:-}" ]; then
+        echo "feedback: the read listener did not answer" >&2
+        exit 1
+    fi
+    printf '%s' "${FAKE_FEEDBACK:-}"
+    exit 0
+fi
+exec "${REAL_DAILY_BRIEF}" "$@"
+FAKE
+chmod +x "${work}/bin/daily-brief"
 cat > "${work}/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -104,6 +121,7 @@ run() {
         PERSONAL_TIMEOUT=30s CLAUDE_CODE_OAUTH_TOKEN="${TOKEN-fake-token}" \
         PERSONAL_DIGEST_LABEL="${LABEL-Digest}" GMAIL_READ_PROBE="${PROBE_AT-${PROBE}}" \
         FAKE_DIR="${fake}" FAKE_SCRIPT="${script}" FAKE_DAY="${DAY}" FAKE_GOOD="${good}" \
+        FAKE_FEEDBACK="${FB-}" FAKE_FEEDBACK_FAIL="${FBFAIL-}" \
         PATH="${work}/bin:${PATH}" \
         "${here}/scripts/personal.sh" "$@" > "${fake}/out" 2>&1
     status=$?
@@ -156,6 +174,28 @@ ok "the session gets the restricted flags, the read listener, today's draft only
 home="$(sed -n 's/^HOME=//p' "${fake}/env.1")"
 [ ! -e "${home}" ] || die "the temp HOME was not removed"
 ok "the temp HOME is removed afterwards"
+
+grep -q -- '--- feedback start ---' "${fake}/prompt.1" && die "feedback: a block with no replies"
+jq -e '.permissions.deny | index("Edit(//news-feedback/**)")' "${here}/personal-settings.json" >/dev/null \
+    || die "policy: the session may write the news feedback folder"
+
+# --- The reader's replies go into the first prompt, between markers --------------
+setup feedback
+FB=$'- Sent Fri 11 Dec 2026, in reply to the brief for Fri 11 Dec:\n  Fewer parcels please.\n' run "good" "${DAY}"
+[ "${status}" -eq 0 ] || { cat "${fake}/out"; die "feedback: exit ${status}"; }
+grep -qx -- '--- feedback start ---' "${fake}/prompt.1" || die "feedback: not marked as data"
+grep -qx -- '--- feedback end ---' "${fake}/prompt.1" || die "feedback: no end marker"
+grep -q 'Fewer parcels please.' "${fake}/prompt.1" || die "feedback: the reply is missing"
+grep -q 'Fewer parcels please.' "${fake}/args.1" && die "feedback: the reply is in the system prompt"
+ok "the reader's replies go into the first prompt as marked data"
+
+# --- Replies that cannot be read cost the feedback, not the day ------------------
+setup nofeedback
+FBFAIL=1 run "good" "${DAY}"
+[ "${status}" -eq 0 ] && [ -f "${personal}/published/${DAY}/personal.json" ] || die "nofeedback: exit ${status}"
+grep -q -- '--- feedback start ---' "${fake}/prompt.1" && die "nofeedback: a feedback block"
+grep -q 'writing without them' "${fake}/out" || die "nofeedback: did not say so"
+ok "unreadable replies are logged and the day is written without them"
 
 # --- Already published: nothing runs ---------------------------------------------
 run "good" "${DAY}"

@@ -16,6 +16,11 @@ today and what changed. A second writer with read-only mail and no web
 access writes it, and the news writer never sees it. See
 [Your day](#your-day).
 
+To steer it, reply to the email. With `BRIEF_PERSONAL=on`, each morning
+the brief reads your replies from the last 90 days and weighs your day by
+them; a line that starts `News:` steers the news too. See
+[Feedback](#feedback).
+
 ## How it works
 
 Five containers from one image, each running one job on a schedule with
@@ -40,7 +45,10 @@ supercronic (brief-personal only when `BRIEF_PERSONAL=on`):
    [mailer](../mailer/README.md): the brief as text and HTML, with a
    "Listen on Spotify" link once `podcast/days/` has one.
 5. **brief-personal** runs `scripts/personal.sh` at 05:00, and again at 06:30
-   if that failed. It starts `claude -p` with two tools on your Gmail,
+   if that failed. It first runs `daily-brief feedback`, which reads your
+   replies to earlier briefs from Sent and writes the checked `News:` lines
+   to `news-feedback/news-feedback.md` for brief-agent. Then it starts
+   `claude -p` with two tools on your Gmail,
    `search_threads` and `read_thread`, and writes "your day" and the digest
    to `personal/published/<date>/personal.json` after
    `daily-brief validate-personal` passes it.
@@ -81,6 +89,8 @@ Spotify's free tier keeps 30 per show.
 | Timings, `failed.txt`, attempt count | `audio/` | `brief-voice` | the same, once the issue is gone |
 | The podcast job's progress | `podcast/days/<date>.json` | `brief-podcast` | the same, once the issue is gone |
 | The email's record | `state/issues/<date>.json` | `brief-publisher` | the same, once the issue is gone |
+| Your `News:` lines | `news-feedback/news-feedback.md`, one file | `brief-personal` | rewritten every run from the last `FEEDBACK_DAYS` (90) |
+| Your replies | Gmail: Sent, and the feedback label | you | never deleted by the brief or gmail-mcp |
 
 The small records are a few KB a day. They are also what stops each step
 happening twice, so they go in a fixed order: the writer deletes the issue,
@@ -114,8 +124,8 @@ is kept away from the first.
 
 | Container | Reads | Writes | Network | Holds |
 |---|---|---|---|---|
-| `brief-agent` | issues, `interests.md`, one vault folder holding only `Interests.md` (read-only, optional) | `issues/drafts/` only | yes | a model-only token |
-| `brief-personal` | your mail (read-only), personal, one notes folder (read-only) | `personal/drafts/` only | Anthropic's API and gmail-mcp's read listener; no web tools | a model-only token |
+| `brief-agent` | issues, `interests.md`, one vault folder holding only `Interests.md` (read-only, optional), `news-feedback/` (read-only, checked again) | `issues/drafts/` only | yes | a model-only token |
+| `brief-personal` | your mail (read-only), personal, one notes folder (read-only) | `personal/drafts/` only; `daily-brief feedback`, not the session, writes `news-feedback/` | Anthropic's API and gmail-mcp's read listener; no web tools | a model-only token |
 | `brief-voice` | issues, personal | audio | **none** | nothing |
 | `brief-podcast` | issues, audio | podcast | yes | the Spotify login |
 | `brief-publisher` | issues, personal, `podcast/days/`, state | state | the mailer, Healthchecks.io | nothing |
@@ -124,6 +134,12 @@ brief-personal is brief-agent turned round. It has private data (your mail)
 and untrusted content (mail strangers wrote), so it is kept from every way
 out; brief-agent, which has a way out, never sees personal data, including
 yesterday's "your day", which lives in its own volume rather than in issues.
+The one channel between them is `news-feedback/`: the `News:` lines of your
+own replies, which `daily-brief feedback` writes outside the personal
+session. Both sides refuse a line with an `@`, a link, a domain, a long
+number or a code, but they can't tell a private matter from a news topic:
+what you write after `News:` goes to the writer that has the web, so keep
+names and private matters out of it. See [Feedback](#feedback).
 
 - **The agent** runs with `--restricted` and the tools Read, Glob, Grep, Write,
   Edit, WebSearch and WebFetch only: no Bash, no MCP servers, no subagents, and
@@ -144,7 +160,8 @@ yesterday's "your day", which lives in its own volume rather than in issues.
   sends, labels or deletes. No WebSearch, no WebFetch, no Bash. It reaches
   gmail-mcp over the internal `homelab-gmail-read` network, which has no route
   out; it reaches Anthropic's API over the default one, as brief-agent does.
-  `personal-settings.json` narrows writes to `drafts/`. `personal.sh` refuses
+  `personal-settings.json` narrows writes to `drafts/` and denies reading or
+  writing `/news-feedback`. `personal.sh` refuses
   to start if issues, `/config`, state, podcast or audio is mounted, and
   cleans up the same way `write.sh` does.
 - **Its output is checked harder than the news**, because a planted email is
@@ -285,6 +302,74 @@ To write only your day again before the voice job renders, move
 `docker compose exec brief-personal /usr/local/lib/daily-brief/personal.sh <date>`.
 Once the episode exists, `homelab redo daily-brief` writes the whole day again
 ([When something goes wrong](#when-something-goes-wrong)).
+
+## Feedback
+
+Reply to the brief's email and say what worked and what didn't: "less on
+parcels", "more on who's waiting on me", "the F1 story was great". You can
+reply to any day's brief, as often as you like. Feedback is read by
+brief-personal, so it needs `BRIEF_PERSONAL=on`; with it off, no reply is
+read and the `News:` lines age out after 90 days.
+
+- **Your day.** Each morning `daily-brief feedback` reads your replies from
+  the last `FEEDBACK_DAYS` (90, from 1 to 90) out of Sent, newest first, and
+  hands your own words to the personal writer as marked data. Quoted text and
+  signatures are cut off. They decide what it picks, how much room each item
+  gets and the order. A newer reply wins over an older one, and a reply
+  can't change the writer's rules, its file or the checks.
+- **The news.** brief-agent has the web, so it never sees your mail. A line
+  in a reply that starts `News:` ("News: more F1, less crypto") is the one
+  thing that crosses, so keep names and private matters out of a `News:`
+  line. `daily-brief feedback` takes those lines out, checks
+  each as the validator checks your day (no `@`, link, domain, long number
+  or code; 300 characters at most) and writes the ones that pass, dated, to
+  `news-feedback/news-feedback.md`. brief-agent mounts that folder read-only,
+  checks every line again with `daily-brief check-news-feedback`, and puts
+  them between markers in its instructions. A line that fails, or is older
+  than 90 days, is dropped and counted in the log, never quoted. The personal session itself cannot read
+  or write that folder.
+- **What counts as a reply.** A message in Sent, not in Trash, Spam or
+  Drafts, from `BRIEF_TO` or `BRIEF_FROM`, with every To and Cc address one
+  of the brief's own, whose subject is `Re: Daily brief for <day>: …`.
+  Forwards, replies with anyone else in To or Cc, and replies to the failure
+  notice are not feedback. Gmail's thread reader gives no Bcc, so a Bcc is
+  not checked. Delete a reply to take it back. In a thread long enough that
+  gmail-mcp cuts older messages to a snippet, those replies are left out
+  and counted in the log, because a snippet's quote can't be told from your
+  words.
+- **Sent means sent from your account**, by you or by anything that can send
+  as you, such as an assistant with a Gmail send tool. A reply's words reach
+  the personal writer as data, never as rules, and a `News:` line passes the
+  checks above, but the checks can't tell your wording from someone else's.
+  If an agent can send as you, it can write feedback.
+- **A plus address**, optional. Set `BRIEF_FEEDBACK_TO`, say
+  `you+brief@gmail.com`, and mail you send there counts too, whatever its
+  subject, so you can write feedback without finding a brief. It must differ
+  from `BRIEF_TO` and `BRIEF_FROM`.
+- **Your inbox.** A reply goes to your own address, so Gmail puts it in your
+  inbox too. gmail-mcp's [feedback filer](../gmail-mcp/README.md#the-feedback-filer),
+  with `BRIEF_FEEDBACK_LABEL` set there, labels it and takes it out of the
+  inbox within 10 minutes. Nothing trashes it: it stays in Sent and under
+  that label, and the brief reads it back from Sent. The filer can see a
+  Bcc and leaves a reply with one in the inbox, though the brief still
+  reads it.
+- **If Gmail can't be read**, the brief is written without feedback and the
+  log says so, and yesterday's `News:` lines stay for brief-agent. If the
+  news feedback folder can't be written, your day still gets your replies
+  and the log says the news kept its last file.
+
+Setting it up:
+
+1. Set `NEWS_FEEDBACK_HOST_PATH` in this stack's `.env`. The stack needs it
+   even if you never reply, because the compose file refuses to start
+   without it. Set `BRIEF_FEEDBACK_TO` too if you want a plus
+   address. Run `./scripts/preflight.sh --fix`, which makes the folder, and
+   redeploy.
+2. In Gmail, make a label for the filed replies, say `Brief feedback`. Set
+   `BRIEF_FEEDBACK_LABEL` to that name in `gmail-mcp/.env`, and
+   `BRIEF_FEEDBACK_TO` to the same plus address if you set one, then
+   redeploy gmail-mcp. With its digest sweep on, the token already has the
+   scope the filer needs; otherwise run its `-login` again.
 
 ## Sending it
 
@@ -458,6 +543,13 @@ Or from the repo root: `bin/homelab deploy daily-brief` and
   pinned 2.1.308, and `test/test-write.sh` checks they are passed, but how
   `--restricted`, `dontAsk` and the policy behave together is unverified.
   The first manual run is that test.
+- **Feedback has met a real MCP server, not real mail.** `daily-brief
+  feedback` was run against the go-sdk server gmail-mcp uses, answering
+  with fixed threads. Gmail's handling of its search
+  (`in:sent newer_than:… subject:"daily brief for"`) is untested; every
+  result is checked again in code, so a search that returns too much counts
+  nothing it should not, but one that returns too little would miss
+  replies. The log's count of replies read is the first check.
 - **No real email or Spotify call has been made.** Both are tested against
   stand-ins: a fake mailer, and a fake CLI that records what it is
   asked. The mailer's own Gmail side is tested against a fake Google server.

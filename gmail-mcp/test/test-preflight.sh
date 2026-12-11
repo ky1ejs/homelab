@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# test-preflight.sh: the GMAIL_ACCOUNT and labeller checks in
+# test-preflight.sh: the GMAIL_ACCOUNT, labeller and feedback filer checks in
 # scripts/preflight.sh, run against scratch .env files. Needs nothing but bash and coreutils:
 #
 #   cd gmail-mcp && test/test-preflight.sh
@@ -190,5 +190,23 @@ has "${out}" "is a symlink - point it at the real folder" "symlinked keep folder
 out="$(run "${sum}"$'\n'"KEEP_HOST_PATH=${work}/keep-file")"
 has "${out}" "${work}/keep-file is not a directory" "keep path is a file"
 ok "a root-owned keep folder or note warns, and a symlink or file in its place says so"
+
+out="$(run "${base}")"
+has "${out}" "ok    BRIEF_FEEDBACK_LABEL is blank" "filer off"
+out="$(run "${base}"$'\n''BRIEF_FEEDBACK_TO=k+brief@gmail.com')"
+has "${out}" "FAIL  BRIEF_FEEDBACK_TO needs BRIEF_FEEDBACK_LABEL" "plus address without a label"
+out="$(run "${base}"$'\n''BRIEF_FEEDBACK_LABEL=Brief feedback'$'\n''BRIEF_FEEDBACK_TO=K+Brief@gmail.com')"
+has "${out}" "ok    BRIEF_FEEDBACK_LABEL set" "label and plus address"
+has "${out}" "run -login again" "no sweep, so a new sign-in"
+out="$(run "${base}"$'\n''BRIEF_FEEDBACK_LABEL=Brief feedback'$'\n''SWEEP_LABEL=Digest')"
+hasnt "${out}" "run -login again" "the sweep already has gmail.modify"
+for bad_env in 'BRIEF_FEEDBACK_LABEL=Inbox' 'BRIEF_FEEDBACK_LABEL=category_updates' 'BRIEF_FEEDBACK_LABEL=a"b' \
+    $'BRIEF_FEEDBACK_LABEL=digest\nSWEEP_LABEL=Digest' $'BRIEF_FEEDBACK_LABEL=Brief\nBRIEF_FEEDBACK_TO=K@gmail.com' \
+    $'BRIEF_FEEDBACK_LABEL=Brief\nBRIEF_FEEDBACK_TO=k+brief'; do
+    out="$(run "${base}"$'\n'"${bad_env}")"
+    has "${out}" "the server will not start" "${bad_env}"
+    hasnt "${out}" "ok    BRIEF_FEEDBACK_LABEL set" "${bad_env}"
+done
+ok "the feedback filer's label and plus address are checked as main.go checks them"
 
 printf '\n%d passed\n' "${pass}"

@@ -13,7 +13,11 @@
 // exception is opt-in and has no tool: with SWEEP_LABEL set, the token also
 // holds gmail.modify and sweep.go trashes old mail in that one label on a
 // timer, and with LABELLER=on as well, labeller.go puts promotions into that
-// label and, once LABELLER_TRIAL_DAYS have passed, archives them. README.md#the-digest-sweep, README.md#the-digest-labeller.
+// label and, once LABELLER_TRIAL_DAYS have passed, archives them. With
+// BRIEF_FEEDBACK_LABEL set, the token holds gmail.modify too and filer.go
+// labels Kyle's replies to the daily brief and archives them; it never
+// trashes. README.md#the-digest-sweep, README.md#the-digest-labeller,
+// README.md#the-feedback-filer.
 package main
 
 import (
@@ -73,6 +77,12 @@ type config struct {
 	labeller  bool
 	trialDays int
 	keepFile  string
+
+	// feedbackLabel turns the feedback filer on: Kyle's replies to the
+	// daily brief get this user label and leave the inbox. feedbackTo is
+	// the brief's optional plus address. Blank, the default, means off.
+	feedbackLabel string
+	feedbackTo    string
 }
 
 // loadConfig fails closed. Every value that gates access is required, and a
@@ -92,6 +102,8 @@ func loadConfig(login bool) (*config, error) {
 		loginRedirect:      envOr("LOGIN_REDIRECT", "http://127.0.0.1:8766/callback"),
 		localReadAddr:      strings.TrimSpace(os.Getenv("LOCAL_READ_ADDR")),
 		sweepLabel:         strings.TrimSpace(os.Getenv("SWEEP_LABEL")),
+		feedbackLabel:      strings.TrimSpace(os.Getenv("BRIEF_FEEDBACK_LABEL")),
+		feedbackTo:         strings.ToLower(strings.TrimSpace(os.Getenv("BRIEF_FEEDBACK_TO"))),
 		keepFile:           envOr("KEEP_FILE", "/keep/Keep.md"),
 	}
 	c.oauthSubjects = csv(os.Getenv("OAUTH_ALLOWED_SUBJECTS"))
@@ -177,8 +189,16 @@ func loadConfig(login bool) (*config, error) {
 			return nil, fmt.Errorf("LABELLER_TRIAL_DAYS (%d) must not be longer than SWEEP_AFTER_DAYS (%d), or the sweep trashes the trial's oldest mail as soon as it is archived", c.trialDays, c.sweepAfterDays)
 		}
 	}
+	if err := checkFeedbackConfig(c.feedbackLabel, c.feedbackTo, c.sweepLabel, c.account); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
+
+// needsModify reports whether anything on a timer changes labels, so the
+// token needs gmail.modify: the sweep (and the labeller, which needs it) or
+// the feedback filer.
+func (c *config) needsModify() bool { return c.sweepLabel != "" || c.feedbackLabel != "" }
 
 // checkLocalReadAddr refuses a LOCAL_READ_ADDR that is malformed or that
 // shares the public listener's port, which would put the tokenless read tools
@@ -465,8 +485,20 @@ func main() {
 		log.Info("digest labeller on", "label", cfg.sweepLabel, "trial_days", cfg.trialDays, "first_run_in", labelFirstDelay.String())
 		go lb.loop(ctx, labelFirstDelay, labelEvery)
 	}
-	if cfg.sweepLabel == "" && tokenHasModify() {
-		log.Warn("the stored Google token holds gmail.modify, so it can trash mail, but SWEEP_LABEL is blank; run `gmail-mcp -login` again to drop that scope")
+	if cfg.feedbackLabel != "" {
+		fl := &filer{
+			gmail:   s.tools.gmail,
+			label:   cfg.feedbackLabel,
+			account: cfg.account,
+			to:      cfg.feedbackTo,
+			log:     log,
+			ready:   tokenHasModify,
+		}
+		log.Info("feedback filer on", "label", cfg.feedbackLabel, "plus_address", cfg.feedbackTo != "", "first_run_in", filerFirstDelay.String())
+		go fl.loop(ctx, filerFirstDelay, filerEvery)
+	}
+	if !cfg.needsModify() && tokenHasModify() {
+		log.Warn("the stored Google token holds gmail.modify, so it can trash mail, but SWEEP_LABEL and BRIEF_FEEDBACK_LABEL are blank; run `gmail-mcp -login` again to drop that scope")
 	}
 
 	var localSrv *http.Server

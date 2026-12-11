@@ -131,6 +131,26 @@ for key in BRIEF_FROM BRIEF_TO; do
     fi
 done
 
+# Optional: an address for feedback that is not a reply (README.md#feedback).
+# `daily-brief feedback` refuses one that is BRIEF_TO or BRIEF_FROM, because
+# every brief would then count as feedback, and reads none at all that day.
+feedback_to="$(trim "$(env_get BRIEF_FEEDBACK_TO)")"
+if [ -n "${feedback_to}" ]; then
+    lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
+    if ! bare_address "${feedback_to}"; then
+        bad "BRIEF_FEEDBACK_TO must be one bare email address, like you+brief@gmail.com  (README.md#feedback)"
+    elif [ "$(lower "${feedback_to}")" = "$(lower "$(trim "$(env_get BRIEF_TO)")")" ] \
+        || [ "$(lower "${feedback_to}")" = "$(lower "$(trim "$(env_get BRIEF_FROM)")")" ]; then
+        bad "BRIEF_FEEDBACK_TO must differ from BRIEF_TO and BRIEF_FROM, such as a plus address  (README.md#feedback)"
+    else
+        ok "BRIEF_FEEDBACK_TO set: mail you send there is feedback"
+    fi
+fi
+feedback_days="$(trim "$(env_get FEEDBACK_DAYS)")"
+if [ -n "${feedback_days}" ] && ! { [[ "${feedback_days}" =~ ^[0-9]{1,3}$ ]] && [ "${feedback_days}" -ge 1 ] && [ "${feedback_days}" -le 90 ]; }; then
+    bad "FEEDBACK_DAYS must be a whole number of days from 1 to 90"
+fi
+
 # The mailer sends only as its MAILER_ACCOUNT, and only to that address and
 # MAILER_ALLOW_TO. Its .env is another stack's, which may change before the
 # mailer is redeployed, so a mismatch here is a warning rather than a stop.
@@ -254,9 +274,10 @@ AUDIO="$(env_get AUDIO_HOST_PATH)"
 PODCAST="$(env_get PODCAST_HOST_PATH)"
 STATE="$(env_get STATE_HOST_PATH)"
 PERSONAL="$(env_get PERSONAL_HOST_PATH)"
+FEEDBACK="$(env_get NEWS_FEEDBACK_HOST_PATH)"
 
-if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ] || [ -z "${PERSONAL}" ]; then
-    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH, STATE_HOST_PATH and PERSONAL_HOST_PATH must all be set in .env"
+if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ] || [ -z "${PERSONAL}" ] || [ -z "${FEEDBACK}" ]; then
+    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH, STATE_HOST_PATH, PERSONAL_HOST_PATH and NEWS_FEEDBACK_HOST_PATH must all be set in .env"
     printf '\nCannot check directories without them.\n'
     exit 2
 fi
@@ -304,10 +325,34 @@ check_dir() {
     fi
 }
 
-# Five directories, not one, because each container may see only its own:
+# QTS has busybox, whose realpath has no -m: resolve a folder that exists with
+# cd and pwd -P, and leave a missing one as written.
+canonical() {
+    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
+}
+
+# The news feedback folder is mounted into both brief-personal and
+# brief-agent, so it must be none of the other volumes or the notes folder,
+# nor inside or around one: around the personal folder or the notes,
+# brief-agent would see your mail or your notes. This runs before check_dir,
+# so --fix never changes a folder that clashes.
+feedback_clash=""
+for other in "${ISSUES}" "${AUDIO}" "${PODCAST}" "${STATE}" "${PERSONAL}" "$(env_get PERSONAL_NOTES_HOST_PATH)"; do
+    [ -n "${other}" ] || continue
+    a="$(canonical "${FEEDBACK}")/"
+    b="$(canonical "${other}")/"
+    case "${a}" in "${b}"*) feedback_clash=1; bad "NEWS_FEEDBACK_HOST_PATH is or is inside ${other} - give it a folder of its own" ;; esac
+    if [ "${a}" != "${b}" ]; then
+        case "${b}" in "${a}"*) feedback_clash=1; bad "NEWS_FEEDBACK_HOST_PATH holds ${other} - give it a folder of its own" ;; esac
+    fi
+done
+
+# Six directories, not one, because each container may see only its own:
 # the agent reads the web, so it must never see /state, where each day's
 # email is kept, /podcast, where the Spotify login is, or /personal, where
-# what your mail said is. 0700 on all of them: one account reads them all.
+# what your mail said is. news-feedback is the one brief-personal writes and
+# brief-agent reads: the checked News: lines of your replies. 0700 on all of
+# them: one account reads them all.
 check_dir "${ISSUES}"       "700" "issues"
 check_dir "${AUDIO}"        "700" "audio"
 check_dir "${PODCAST}"      "700" "podcast"
@@ -315,14 +360,10 @@ check_dir "${PODCAST}/days" "700" "podcast/days"
 check_dir "${PODCAST}/home" "700" "podcast/home"
 check_dir "${STATE}"        "700" "state"
 check_dir "${PERSONAL}"     "700" "personal"
+[ -n "${feedback_clash}" ] || check_dir "${FEEDBACK}" "700" "news-feedback"
 
 # The personal volume must not be inside the issues one, or brief-agent, which
 # has web access, could read what your mail said.
-# QTS has busybox, whose realpath has no -m: resolve a folder that exists with
-# cd and pwd -P, and leave a missing one as written.
-canonical() {
-    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
-}
 case "$(canonical "${PERSONAL}")/" in
     "$(canonical "${ISSUES}")/"*) bad "PERSONAL_HOST_PATH is inside ISSUES_HOST_PATH, which brief-agent reads - move it out" ;;
 esac
@@ -368,7 +409,7 @@ uid_can_read() {
 NEWS="$(env_get BRIEF_INTERESTS_HOST_PATH)"
 news_clash=""
 if [ -n "${NEWS}" ] && [ -d "${NEWS}" ]; then
-    for other in "${NOTES}" "${ISSUES}" "${AUDIO}" "${PODCAST}" "${STATE}" "${PERSONAL}"; do
+    for other in "${NOTES}" "${ISSUES}" "${AUDIO}" "${PODCAST}" "${STATE}" "${PERSONAL}" "${FEEDBACK}"; do
         [ -n "${other}" ] || continue
         a="$(canonical "${NEWS}")/"
         b="$(canonical "${other}")/"
