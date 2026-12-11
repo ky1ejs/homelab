@@ -16,9 +16,10 @@ today and what changed. A second writer with read-only mail and no web
 access writes it, and the news writer never sees it. See
 [Your day](#your-day).
 
-To steer it, reply to the email. Each morning the brief reads your replies
-from the last 90 days and weighs your day by them; a line that starts
-`News:` steers the news too. See [Feedback](#feedback).
+To steer it, reply to the email. With `BRIEF_PERSONAL=on`, each morning
+the brief reads your replies from the last 90 days and weighs your day by
+them; a line that starts `News:` steers the news too. See
+[Feedback](#feedback).
 
 ## How it works
 
@@ -133,6 +134,10 @@ brief-personal is brief-agent turned round. It has private data (your mail)
 and untrusted content (mail strangers wrote), so it is kept from every way
 out; brief-agent, which has a way out, never sees personal data, including
 yesterday's "your day", which lives in its own volume rather than in issues.
+The one channel between them is `news-feedback/`: the `News:` lines of your
+own replies, which `daily-brief feedback` writes outside the personal
+session and both sides check for anything that could carry personal data
+or a way out. See [Feedback](#feedback).
 
 - **The agent** runs with `--restricted` and the tools Read, Glob, Grep, Write,
   Edit, WebSearch and WebFetch only: no Bash, no MCP servers, no subagents, and
@@ -300,10 +305,12 @@ Once the episode exists, `homelab redo daily-brief` writes the whole day again
 
 Reply to the brief's email and say what worked and what didn't: "less on
 parcels", "more on who's waiting on me", "the F1 story was great". You can
-reply to any day's brief, as often as you like.
+reply to any day's brief, as often as you like. Feedback is read by
+brief-personal, so it needs `BRIEF_PERSONAL=on`; with it off, no reply is
+read and the `News:` lines age out after 90 days.
 
 - **Your day.** Each morning `daily-brief feedback` reads your replies from
-  the last `FEEDBACK_DAYS` (90, from 1 to 365) out of Sent, newest first, and
+  the last `FEEDBACK_DAYS` (90, from 1 to 90) out of Sent, newest first, and
   hands your own words to the personal writer as marked data. Quoted text and
   signatures are cut off. They decide what it picks, how much room each item
   gets and the order. A newer reply wins over an older one, and a reply
@@ -315,13 +322,23 @@ reply to any day's brief, as often as you like.
   or code; 300 characters at most) and writes the ones that pass, dated, to
   `news-feedback/news-feedback.md`. brief-agent mounts that folder read-only,
   checks every line again with `daily-brief check-news-feedback`, and puts
-  them between markers in its instructions. A line that fails is dropped and
-  counted in the log, never quoted. The personal session itself cannot read
+  them between markers in its instructions. A line that fails, or is older
+  than 90 days, is dropped and counted in the log, never quoted. The personal session itself cannot read
   or write that folder.
-- **What counts as a reply.** A message in Sent, from you, with every
-  recipient one of the brief's own addresses (`BRIEF_TO` and `BRIEF_FROM`),
-  whose subject is `Re: Daily brief for <day>: …`. Forwards, replies copied
-  to anyone else, and replies to the failure notice are not feedback.
+- **What counts as a reply.** A message in Sent, not in Trash, Spam or
+  Drafts, from `BRIEF_TO` or `BRIEF_FROM`, with every To and Cc address one
+  of the brief's own, whose subject is `Re: Daily brief for <day>: …`.
+  Forwards, replies with anyone else in To or Cc, and replies to the failure
+  notice are not feedback. Gmail's thread reader gives no Bcc, so a Bcc is
+  not checked. Delete a reply to take it back. In a thread long enough that
+  gmail-mcp cuts older messages to a snippet, those replies are left out
+  and counted in the log, because a snippet's quote can't be told from your
+  words.
+- **Sent means sent from your account**, by you or by anything that can send
+  as you, such as an assistant with a Gmail send tool. A reply's words reach
+  the personal writer as data, never as rules, and a `News:` line passes the
+  checks above, but the checks can't tell your wording from someone else's.
+  If an agent can send as you, it can write feedback.
 - **A plus address**, optional. Set `BRIEF_FEEDBACK_TO`, say
   `you+brief@gmail.com`, and mail you send there counts too, whatever its
   subject, so you can write feedback without finding a brief. It must differ

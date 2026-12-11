@@ -104,13 +104,13 @@ for addr in K@gmail.com 'Kyle <k+brief@gmail.com>' 'a@gmail.com b@gmail.com'; do
     EXTRA="BRIEF_FEEDBACK_TO=${addr}" out="$(run k@gmail.com k@gmail.com)"
     has "${out}" "FAIL  BRIEF_FEEDBACK_TO must" "feedback address ${addr}"
 done
-for days in 0 366 ninety; do
+for days in 0 91 ninety; do
     EXTRA="FEEDBACK_DAYS=${days}" out="$(run k@gmail.com k@gmail.com)"
     has "${out}" "FAIL  FEEDBACK_DAYS must" "FEEDBACK_DAYS=${days}"
 done
-EXTRA='FEEDBACK_DAYS=30' out="$(run k@gmail.com k@gmail.com)"
-hasnt "${out}" "FEEDBACK_DAYS must" "FEEDBACK_DAYS=30"
-ok "BRIEF_FEEDBACK_TO must be a bare address other than the brief's, and FEEDBACK_DAYS 1 to 365"
+EXTRA='FEEDBACK_DAYS=90' out="$(run k@gmail.com k@gmail.com)"
+hasnt "${out}" "FEEDBACK_DAYS must" "FEEDBACK_DAYS=90"
+ok "BRIEF_FEEDBACK_TO must be a bare address other than the brief's, and FEEDBACK_DAYS 1 to 90"
 
 # The summary offers --fix only for what it repairs: a placeholder recipient is
 # not one, a missing data folder is. This needs every data path set, so it
@@ -127,10 +127,11 @@ summary() {
             printf '%s_HOST_PATH=%s/%s\n' "$(tr '[:lower:]' '[:upper:]' <<< "${d}")" "${s}" "${d}"
         done
         printf 'NEWS_FEEDBACK_HOST_PATH=%s\n' "${FEEDBACK_AT-${s}/news-feedback}"
+        if [ -n "${NOTES_AT-}" ]; then printf 'PERSONAL_NOTES_HOST_PATH=%s\n' "${NOTES_AT}"; fi
     } > "${s}/.env"
     chmod 600 "${s}/.env"
     ( cd "${here}" && ENV_FILE="${s}/.env" MAILER_ENV_FILE="${s}/none" \
-        INTERESTS_FILE="${s}/interests.md" ./scripts/preflight.sh 2>&1 || true ) |
+        INTERESTS_FILE="${s}/interests.md" ./scripts/preflight.sh ${FIX:+--fix} 2>&1 || true ) |
         sed 's/\x1b\[[0-9;]*m//g'
 }
 out="$(summary)"
@@ -149,5 +150,12 @@ done
 out="$(summary)"
 hasnt "${out}" "FAIL  NEWS_FEEDBACK_HOST_PATH" "its own folder"
 ok "the news feedback folder must be none of the other volumes, nor inside or around one"
+
+mkdir -m 755 "${s}/vault" "${s}/vault/Brief"
+printf 'notes\n' > "${s}/vault/Brief/Notes.md"
+out="$(FIX=1 FEEDBACK_AT="${s}/vault" NOTES_AT="${s}/vault/Brief" summary)"
+has "${out}" "FAIL  NEWS_FEEDBACK_HOST_PATH holds ${s}/vault/Brief" "notes inside the news feedback folder"
+[ "$(stat -c %a "${s}/vault")" = 755 ] || die "--fix changed a news feedback folder that clashes"
+ok "the news feedback folder must not hold the notes, and --fix leaves a clashing one alone"
 
 printf '\n%d passed\n' "${pass}"

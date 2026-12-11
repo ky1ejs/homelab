@@ -7,9 +7,11 @@
 #
 #   brief-agent      reads the open web and writes the issue. Sees only
 #                    the issues volume and your interests (interests.md, and
-#                    the vault folder holding only Interests.md if you set one).
+#                    the vault folder holding only Interests.md if you set one),
+#                    and the checked News: lines of your replies (read-only).
 #   brief-personal   reads your mail (read-only, through gmail-mcp) and writes
-#                    "your day". No web. Idle unless BRIEF_PERSONAL=on.
+#                    "your day", and writes those News: lines. No web. Idle
+#                    unless BRIEF_PERSONAL=on.
 #   brief-voice      reads each issue aloud with Kokoro. No network at all.
 #   brief-podcast    uploads the episode with Spotify's CLI. Holds the
 #                    Spotify login and nothing else.

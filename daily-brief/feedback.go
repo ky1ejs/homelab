@@ -5,12 +5,16 @@ package main
 // their phone. brief-personal runs it from personal.sh before the writer's
 // first session.
 //
-// Only mail the reader sent counts: a message must carry Gmail's SENT label,
-// and every address it went to must be one of the brief's own (BRIEF_TO,
-// BRIEF_FROM, or the optional plus address BRIEF_FEEDBACK_TO). It must be a
-// reply to the brief (its subject starts "Re: Daily brief for") or be sent to
-// BRIEF_FEEDBACK_TO. A stranger's mail never has SENT, so a stranger cannot
-// write feedback, and the brief itself has no "Re:".
+// Only mail sent from the account counts: a message must carry Gmail's SENT
+// label and not TRASH, SPAM or DRAFT, its From must be BRIEF_TO or
+// BRIEF_FROM, and every To and Cc address must be one of the brief's own (BRIEF_TO, BRIEF_FROM, or the optional plus address
+// BRIEF_FEEDBACK_TO). It must be a reply to the brief (its subject starts "Re:
+// Daily brief for") or be sent to BRIEF_FEEDBACK_TO. A stranger's mail never
+// has SENT, so a stranger cannot write feedback, and the brief itself has no
+// "Re:". SENT means sent from the account by anything that can send as it,
+// an agent with a send tool included: README.md#feedback says so. read_thread
+// returns no Bcc, so a Bcc is not checked. A reply the reader deletes stops
+// counting.
 //
 // Two outputs, for two readers on two sides of the trust boundary
 // (README.md#feedback):
@@ -50,7 +54,11 @@ import (
 const (
 	defaultGmailReadURL = "http://gmail-mcp:8090/mcp"
 	defaultFeedbackDays = 90
-	maxFeedbackDays     = 365
+	// Each brief, and each failure notice, is a thread in Sent that the
+	// search finds, so maxFeedbackPages pages of 25 cover about 100 days.
+	// The window stays inside that, and a search that still has pages left
+	// is logged.
+	maxFeedbackDays = 90
 	// Search pages of 25, gmail-mcp's most.
 	feedbackPageSize = 25
 	maxFeedbackPages = 4
@@ -265,6 +273,7 @@ type fbSearch struct {
 
 type fbMessage struct {
 	ID          string   `json:"id"`
+	From        string   `json:"from"`
 	To          string   `json:"to"`
 	Cc          string   `json:"cc"`
 	Date        string   `json:"date"`
@@ -294,16 +303,27 @@ var (
 	// The day is held to the shape email.go writes ("Mon 2 Jan"), so it can
 	// go into the prompt as it is.
 	replySubjectRe = regexp.MustCompile(`(?i)^\s*(?:re\s*:\s*)+daily brief for ((?:mon|tue|wed|thu|fri|sat|sun) [0-9]{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b`)
-	// A line for the news writer: "News: less crypto", "news - more F1".
-	newsLineRe = regexp.MustCompile(`(?i)^news\s*[:-]\s*(.+)$`)
+	// A line for the news writer: "News: less crypto". A colon only, so
+	// "News-worthy: ..." stays with the personal writer.
+	newsLineRe = regexp.MustCompile(`(?i)^news\s*:\s*(.+)$`)
 	// Where a reply's own words end and the quote of what it answers starts.
 	quoteStartRe  = regexp.MustCompile(`(?i)^(-+ ?original message ?-+|begin forwarded message:|-+ ?forwarded message ?-+|_{5,}|from: .+@.+)$`)
 	attributionRe = regexp.MustCompile(`(?i)^on .*\bwrote:$`)
+	// Outlook's quote header: "From:" then, within a few lines, "Sent:" or
+	// "Date:" and "Subject:". Its From may have no address.
+	headerFromRe    = regexp.MustCompile(`(?i)^from:\s`)
+	headerSentRe    = regexp.MustCompile(`(?i)^(sent|date):\s`)
+	headerSubjectRe = regexp.MustCompile(`(?i)^subject:\s`)
 )
 
 // counts says whether m is feedback, and if so which brief it answers.
 func (c *fbConfig) counts(m fbMessage) (brief string, ok bool) {
-	if !slices.Contains(m.Labels, "SENT") {
+	if !slices.Contains(m.Labels, "SENT") || slices.ContainsFunc(m.Labels, func(l string) bool {
+		return l == "TRASH" || l == "SPAM" || l == "DRAFT"
+	}) {
+		return "", false
+	}
+	if from, err := mail.ParseAddress(m.From); err != nil || !c.ownAddrs[strings.ToLower(from.Address)] || strings.EqualFold(from.Address, c.plusAddr) {
 		return "", false
 	}
 	addrs, err := mail.ParseAddressList(joinNonEmpty(m.To, m.Cc))
@@ -349,26 +369,7 @@ func ownWords(body string) string {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	body = strings.TrimSuffix(body, "\n[truncated]")
 	lines := strings.Split(body, "\n")
-	var kept []string
-	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, ">") || quoteStartRe.MatchString(t) || t == "--" {
-			break
-		}
-		kept = append(kept, line)
-	}
-	// "On Fri, 11 Dec 2026 at 05:45, Kyle <...> wrote:" can be wrapped over
-	// up to three lines just above the quote.
-	for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
-		kept = kept[:len(kept)-1]
-	}
-	for n := 1; n <= 3 && n <= len(kept); n++ {
-		tail := strings.Join(trimEach(kept[len(kept)-n:]), " ")
-		if attributionRe.MatchString(strings.TrimSpace(tail)) {
-			kept = kept[:len(kept)-n]
-			break
-		}
-	}
+	kept := lines[:quoteStart(lines)]
 	var out []string
 	for _, line := range kept {
 		t := strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -390,6 +391,36 @@ func ownWords(body string) string {
 		text = strings.TrimSpace(string(r[:maxFeedbackReply])) + " [cut short]"
 	}
 	return text
+}
+
+// quoteStart is the index of the first line that belongs to the quote of
+// what the reply answers, or len(lines). The quote may have no ">" at all:
+// gmail-mcp flattens an HTML reply's blockquote, and some apps indent.
+func quoteStart(lines []string) int {
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, ">") || quoteStartRe.MatchString(t) || t == "--" {
+			return i
+		}
+		// "On Fri, 11 Dec 2026 at 05:45, Kyle <...> wrote:", wrapped over up
+		// to three lines.
+		for n := 1; n <= 3 && i+n <= len(lines); n++ {
+			if attributionRe.MatchString(strings.Join(trimEach(lines[i:i+n]), " ")) {
+				return i
+			}
+		}
+		if headerFromRe.MatchString(t) {
+			sent, subject := false, false
+			for _, l := range trimEach(lines[i+1 : min(i+6, len(lines))]) {
+				sent = sent || headerSentRe.MatchString(l)
+				subject = subject || headerSubjectRe.MatchString(l)
+			}
+			if sent && subject {
+				return i
+			}
+		}
+	}
+	return len(lines)
 }
 
 func trimEach(lines []string) []string {
@@ -440,7 +471,7 @@ func runFeedback(ctx context.Context, c fbConfig, stdout io.Writer) error {
 		q = fmt.Sprintf(`in:sent newer_than:%dd {subject:"daily brief for" to:%s}`, c.days, c.plusAddr)
 	}
 	var threadIDs []string
-	token := ""
+	token, more := "", false
 	for page := 0; page < maxFeedbackPages; page++ {
 		var s fbSearch
 		args := map[string]any{"query": q, "max_results": feedbackPageSize}
@@ -456,11 +487,12 @@ func runFeedback(ctx context.Context, c fbConfig, stdout io.Writer) error {
 		if token = s.NextPageToken; token == "" {
 			break
 		}
+		more = page == maxFeedbackPages-1
 	}
 
 	seen := map[string]bool{}
 	var replies []feedbackReply
-	dropped, undated := 0, 0
+	dropped, undated, omitted := 0, 0, 0
 	oldest := c.now().AddDate(0, 0, -c.days)
 	for _, tid := range threadIDs {
 		var th fbThread
@@ -484,11 +516,14 @@ func runFeedback(ctx context.Context, c fbConfig, stdout io.Writer) error {
 			if sent.Before(oldest) {
 				continue
 			}
-			body := m.Body
+			// gmail-mcp cuts older messages in a long thread to their
+			// snippet: one flattened line in which the quote can't be told
+			// from the reply. Such a reply is left out rather than guessed at.
 			if m.BodyOmitted {
-				body = m.Snippet
+				omitted++
+				continue
 			}
-			text, news, d := splitNews(ownWords(body))
+			text, news, d := splitNews(ownWords(m.Body))
 			dropped += d
 			if text == "" && len(news) == 0 {
 				continue
@@ -505,8 +540,11 @@ func runFeedback(ctx context.Context, c fbConfig, stdout io.Writer) error {
 	if _, err := io.WriteString(stdout, block); err != nil {
 		return err
 	}
-	log.Printf("feedback: %d replies in the last %d days, %d for your day, %d news lines refused by the checks, %d without a date",
-		len(replies), c.days, shown, dropped, undated)
+	log.Printf("feedback: %d replies in the last %d days, %d for your day, %d news lines refused by the checks, %d without a date, %d too long to read in their thread",
+		len(replies), c.days, shown, dropped, undated, omitted)
+	if more {
+		log.Printf("feedback: the search found more than %d threads, so older replies were not read; lower FEEDBACK_DAYS", maxFeedbackPages*feedbackPageSize)
+	}
 	return nil
 }
 
@@ -589,14 +627,17 @@ func writeNewsFeedback(path string, replies []feedbackReply, loc *time.Location)
 
 // newsFileLineRe is a line of the news feedback file as writeNewsFeedback
 // writes it.
-var newsFileLineRe = regexp.MustCompile(`^- [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4}: (.+)$`)
+var newsFileLineRe = regexp.MustCompile(`^- ([0-9]{1,2} [A-Z][a-z]{2} [0-9]{4}): (.+)$`)
 
 // cmdCheckNewsFeedback is `daily-brief check-news-feedback FILE`, run by
 // write.sh in brief-agent. It prints the lines of the news feedback file that
 // pass the same checks feedback.go applied when it wrote them, and drops the
 // rest. brief-agent has the web, so it checks again rather than trust the
 // container that reads the mail. A missing file prints nothing.
-func cmdCheckNewsFeedback(path string, w io.Writer) error {
+// Lines dated more than maxFeedbackDays before now are dropped, so a file
+// that brief-personal stops rewriting (BRIEF_PERSONAL turned off, or Gmail
+// failing for weeks) ages out rather than steering the news for ever.
+func cmdCheckNewsFeedback(path string, now time.Time, w io.Writer) error {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -620,20 +661,31 @@ func cmdCheckNewsFeedback(path string, w io.Writer) error {
 		return fmt.Errorf("the news feedback file is over %d bytes", maxNewsBytes)
 	}
 	var out strings.Builder
-	dropped := 0
+	dropped, old := 0, 0
+	oldest := now.AddDate(0, 0, -maxFeedbackDays-1)
 	for _, line := range strings.Split(string(raw), "\n") {
 		if line == "" {
 			continue
 		}
 		m := newsFileLineRe.FindStringSubmatch(line)
-		if m == nil || checkText(m[1], maxNewsLine) != "" || checkPrivate(m[1]) != "" {
+		if m == nil || checkText(m[2], maxNewsLine) != "" || checkPrivate(m[2]) != "" {
 			dropped++
+			continue
+		}
+		if day, err := time.Parse("2 Jan 2006", m[1]); err != nil {
+			dropped++
+			continue
+		} else if day.Before(oldest) {
+			old++
 			continue
 		}
 		out.WriteString(line + "\n")
 	}
 	if dropped > 0 {
 		log.Printf("check-news-feedback: dropped %d lines that did not pass the checks", dropped)
+	}
+	if old > 0 {
+		log.Printf("check-news-feedback: dropped %d lines older than %d days", old, maxFeedbackDays)
 	}
 	_, err = io.WriteString(w, out.String())
 	return err

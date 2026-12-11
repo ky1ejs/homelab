@@ -227,7 +227,7 @@ func main() {
 			usage(os.Stderr)
 			os.Exit(2)
 		}
-		err = cmdCheckNewsFeedback(os.Args[2], os.Stdout)
+		err = cmdCheckNewsFeedback(os.Args[2], time.Now(), os.Stdout)
 	case "podcast":
 		err = cmdPodcast(ctx)
 	case "podcast-delete":
