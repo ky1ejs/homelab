@@ -1,6 +1,8 @@
-# Dependabot's pull requests are reviewed, never auto-merged. Each one is a
-# prompt to read the release notes and adopt what the new version makes
-# possible, not only to move a version number. docs/ci.md says what is
+# Majors, and every GitHub Actions update, wait for a person: a major to
+# adopt what the new version makes possible, an action because its code runs
+# with this repo's secrets. Minor and patch updates to Go modules and images
+# merge on their own once this repo has kstack's review gate and approver
+# app; until then a person merges every update. docs/ci.md says what is
 # covered here, and what is left out on purpose and why.
 version: 2
 updates:

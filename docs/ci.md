@@ -35,8 +35,13 @@ asks for `pages: write` and `id-token: write`. A new job that needs more than
 `.github/dependabot.yml` checks weekly and proposes a release only once it is
 a week old, so a release pulled in its first days never reaches a PR.
 Security updates skip that wait, once Dependabot security updates are turned
-on in the repository's settings. Every update is reviewed, never auto-merged:
-read the release notes and adopt what the new version makes possible.
+on in the repository's settings.
+
+A person merges every major, to read its release notes and adopt what the new
+version makes possible, and every GitHub Actions update, even a patch, because
+an action's code runs with this repo's secrets. Minor and patch updates to Go
+modules and images merge on their own once this repo has kstack's review gate
+and approver app. Until then, a person merges those too.
 
 | Ecosystem | Covers |
 |---|---|
