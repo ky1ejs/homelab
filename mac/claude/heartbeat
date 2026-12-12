@@ -35,7 +35,8 @@
 #   runs on the host instead, for any user, nor listens on one of their ports
 #   for worker;
 # - worker has installed no tools for itself: no Nix profile, no commands in
-#   ~/.local/bin and the like, no version manager, shell startup file or
+#   ~/.local/bin and the like, no version manager but mise, no mise config
+#   file above many sessions' folders, and no shell startup file or
 #   LaunchAgent not from homelab. Only a new one pings /fail; ones already
 #   reported go with the success ping;
 # - no process with no parent has run in a kept session folder for over a
@@ -389,10 +390,38 @@ if [ -n "$cut_pin" ]; then
 fi
 
 # Version managers, which install whole toolchains under worker's home.
+# mise is not one of them: it is the Nix config's, for the versions a repo
+# pins (mac/claude/default.nix), and keeps them in ~/.local/share/mise.
 for dir in .nvm .volta .fnm "Library/Application Support/fnm" .nodenv .pyenv .rbenv .asdf \
-  .local/share/mise .rustup .sdkman; do
+  .rustup .sdkman; do
   if [ -d "$dir" ]; then add_tool "$dir" "a version manager's folder exists: ~/$dir"; fi
 done
+
+# mise reads config files from a session's folder up to ~/code. A file in a
+# folder above many sessions' folders pins a tool for all of them, where a
+# repo's own pin belongs in its checkout: ~/code/any and its sessions folder,
+# above every any-repo session's, and a repo server's main checkout, its
+# .claude folder and .claude/worktrees, above every session of that repo. A
+# file the main checkout's repo commits, unchanged, is that repo's own pin
+# and stays. The names mise reads there.
+mise_dirs=(code/any code/any/sessions)
+for repo in code/*/.git; do
+  [ -d "$repo" ] || continue
+  repo="${repo%/.git}"
+  mise_dirs+=("$repo" "$repo/.claude" "$repo/.claude/worktrees")
+done
+for dir in "${mise_dirs[@]}"; do
+  for f in .tool-versions mise.toml .mise.toml mise.local.toml .mise.local.toml \
+    .rtx.toml .rtx.local.toml .config/mise.toml .config/mise.local.toml \
+    .config/mise .mise mise; do
+    [ -e "$dir/$f" ] || continue
+    if git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 \
+      && [ -z "$(git -C "$dir" status --porcelain --ignored -- "$f" 2>/dev/null)" ]; then
+      continue
+    fi
+    add_tool "$dir/$f" "a mise config file pins tools for every session below it: ~/$dir/$f"
+  done
+done # mise config files
 
 # Shell startup files, which installers write to put the folders above on
 # PATH. Sessions' shells build PATH from nix-darwin's profiles, so these are

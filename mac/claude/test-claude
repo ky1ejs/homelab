@@ -53,6 +53,7 @@ stub() { printf '#!/bin/bash\n%s\n' "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
 # --- the sweep -------------------------------------------------------------------
 
 export HOME="$tmp/home"
+unset MISE_STATE_DIR XDG_STATE_HOME
 code="$HOME/code"
 projects="$HOME/.claude/projects"
 caches="$HOME/Library/Caches/claude-rc"
@@ -142,7 +143,20 @@ stub xcrun 'exit 1'
 # Docker, which the sweep must not touch.
 stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
+stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls; printf "%s\n" "${MISE_TRUSTED_CONFIG_PATHS-unset}" >>'"$tmp"'/mise-trust'
 stub sleep 'exec '"$real_sleep"' 0.1'
+
+# The config files mise recorded: the prune trusts only the plain
+# .tool-versions files that still exist.
+pins="$tmp/pins"
+mkdir -p "$pins/a" "$pins/b" "$pins/c" "$pins/d" "$HOME/.local/state/mise/tracked-configs"
+echo "jq 1.7.1" >"$pins/a/.tool-versions"
+echo "go 1.26.1" >"$pins/b/.tool-versions"
+echo 'go {{ exec(command="true") }}' >"$pins/c/.tool-versions"
+printf '[tools]\njq = "1.7.1"\n' >"$pins/d/mise.toml"
+for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.tool-versions; do
+  ln -s "$pins/$f" "$HOME/.local/state/mise/tracked-configs/${f%%/*}"
+done
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
 
@@ -337,6 +351,16 @@ grep -qx "image prune --force" "$tmp/docker-calls" || fail "sweep: did not prune
 grep -q "volume\|system\|--all\|-a\b" "$tmp/docker-calls" && fail "sweep: pruned more than it should: $(cat "$tmp/docker-calls")"
 grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did not trim Colima's VM"
 
+# mise's unused tool versions go, and a failed prune is reported.
+[ "$(sort -u "$tmp/mise-calls")" = "prune --yes" ] || fail "sweep: asked mise for more than a prune: $(cat "$tmp/mise-calls")"
+grep -q "mise prune" "$caches/sweep-failed" 2>/dev/null && fail "sweep: reported a prune that worked"
+[ "$(cat "$tmp/mise-trust")" = "$pins/a/.tool-versions:$pins/b/.tool-versions" ] \
+  || fail "sweep: mise trusted the wrong files: $(cat "$tmp/mise-trust")"
+stub mise 'exit 1'
+PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+grep -qx "mise prune failed" "$caches/sweep-failed" || fail "sweep: did not report a failed mise prune"
+stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls'
+
 # A Docker that fails, or hangs, is left alone, and the run still ends.
 stub docker '[ "$1" = info ] && exit 1; printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 rm -f "$tmp/docker-calls" "$tmp/colima-calls"
@@ -406,7 +430,7 @@ gone "$xd/Cut-b"
 gone "$xd/Cut-c"
 kept "$xd/Cut-e"
 
-echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cache and Xcode's DerivedData, and trims Docker"
+echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cache and Xcode's DerivedData, prunes mise, and trims Docker"
 
 # --- the sweep's drop of Cut's databases and Redis keys --------------------------
 
@@ -643,6 +667,43 @@ ping https://rc https://host-down "" "" "2026-11-17 06:00 stopped bun (pid 1)"
 grep -q "stopped bun" "$tmp/hb/state/stopped-processes.reading" 2>/dev/null \
   || fail "heartbeat: notes lost after a failed ping"
 echo "ok   heartbeat keeps stop notes until a ping carries them"
+
+# --- the heartbeat's mise config check ---------------------------------------------
+
+# The check, from the script itself, run in a home with a repo server's
+# checkout and the any-repo folders.
+part="$tmp/heartbeat-mise"
+{
+  echo 'allowed_tools=""; tools=""'
+  sed -n '/^add_tool() {/,/^}/p' "$here/heartbeat"
+  sed -n "/^# mise reads config files from a session's folder/,/^done # mise config files\$/p" "$here/heartbeat"
+  echo 'printf "%s" "$tools"'
+} >"$part"
+grep -q 'mise_dirs' "$part" || fail "heartbeat: could not cut out the mise config check"
+
+hm="$tmp/hb-mise"
+mkdir -p "$hm/code/any/sessions/s1/clone" "$hm/code/cut/.claude/worktrees/w1"
+git -C "$hm/code/cut" init -q
+echo "go 1.27.3" >"$hm/code/cut/.tool-versions"
+echo "worktrees/" >"$hm/code/cut/.claude/.gitignore"
+git -C "$hm/code/cut" add .tool-versions .claude/.gitignore
+git -C "$hm/code/cut" -c user.name=t -c user.email=t@t commit -qm pin
+echo "jq 1.7.1" >"$hm/code/any/sessions/s1/clone/.tool-versions"
+mise_check() { (cd "$hm" && bash "$part"); }
+[ -z "$(mise_check)" ] || fail "heartbeat: flagged a repo's own pin or a session's: $(mise_check)"
+echo "node 22" >"$hm/code/any/.tool-versions"
+touch "$hm/code/any/sessions/mise.toml" "$hm/code/cut/.claude/.tool-versions"
+mkdir -p "$hm/code/cut/.claude/worktrees/.config"
+touch "$hm/code/cut/.claude/worktrees/.config/mise.toml"
+echo "go 1.26" >"$hm/code/cut/.tool-versions"
+touch "$hm/code/cut/mise.toml"
+got="$(mise_check | sed 's/.*: //' | sort)"
+# shellcheck disable=SC2088 # the literal ~ the heartbeat prints
+want="$(printf '~/code/%s\n' any/.tool-versions any/sessions/mise.toml \
+  cut/.claude/.tool-versions cut/.claude/worktrees/.config/mise.toml \
+  cut/.tool-versions cut/mise.toml | sort)"
+[ "$got" = "$want" ] || fail "heartbeat: mise config files flagged: $got, not: $want"
+echo "ok   heartbeat flags mise config above many sessions, not a repo's own pin"
 
 # --- the heartbeat's server logs --------------------------------------------------
 
