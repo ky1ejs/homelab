@@ -7,9 +7,11 @@
 #
 #   brief-agent      reads the open web and writes the issue. Sees only
 #                    the issues volume and your interests (interests.md, and
-#                    the vault folder holding only Interests.md if you set one).
+#                    the vault folder holding only Interests.md if you set one),
+#                    and the checked News: lines of your replies (read-only).
 #   brief-personal   reads your mail (read-only, through gmail-mcp) and writes
-#                    "your day". No web. Idle unless BRIEF_PERSONAL=on.
+#                    "your day", and writes those News: lines. No web. Idle
+#                    unless BRIEF_PERSONAL=on.
 #   brief-voice      reads each issue aloud with Kokoro. No network at all.
 #   brief-podcast    uploads the episode with Spotify's CLI. Holds the
 #                    Spotify login and nothing else.
@@ -79,6 +81,16 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # The News: lines of your replies to the brief, which brief-personal
+      # checks and writes (README.md#feedback). write.sh checks them again
+      # with `daily-brief check-news-feedback`. Nothing else from your mail
+      # is in this folder.
+      - type: bind
+        source: ${NEWS_FEEDBACK_HOST_PATH:?set NEWS_FEEDBACK_HOST_PATH in .env}
+        target: /config/news-feedback
+        read_only: true
+        bind:
+          create_host_path: false
       # DELIBERATELY ABSENT: the audio, podcast, state and personal volumes,
       # and every other stack's. write.sh refuses to start if /state,
       # /podcast, /audio or /personal is mounted. /personal above all: it
@@ -110,6 +122,12 @@ services:
       PERSONAL_RETRY: ${PERSONAL_RETRY-30 6 * * *}
       PERSONAL_TIMEOUT: ${PERSONAL_TIMEOUT:-20m}
       PERSONAL_DIGEST_LABEL: ${PERSONAL_DIGEST_LABEL:-Digest}
+      # `daily-brief feedback` counts only mail you sent to these addresses
+      # (README.md#feedback).
+      BRIEF_FROM: ${BRIEF_FROM:-}
+      BRIEF_TO: ${BRIEF_TO:-}
+      BRIEF_FEEDBACK_TO: ${BRIEF_FEEDBACK_TO:-}
+      FEEDBACK_DAYS: ${FEEDBACK_DAYS:-90}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       BRIEF_MODEL: ${BRIEF_MODEL:-}
       # The claude.ai account's own connectors include Gmail with send.
@@ -129,6 +147,14 @@ services:
         source: ${PERSONAL_NOTES_HOST_PATH:-./no-notes}
         target: /notes
         read_only: true
+        bind:
+          create_host_path: false
+      # Where `daily-brief feedback` writes the checked News: lines of your
+      # replies for brief-agent. The writing session cannot reach it: its
+      # policy allows edits to today's draft only.
+      - type: bind
+        source: ${NEWS_FEEDBACK_HOST_PATH:?set NEWS_FEEDBACK_HOST_PATH in .env}
+        target: /news-feedback
         bind:
           create_host_path: false
       # DELIBERATELY ABSENT: the issues volume and interests.md (brief-agent's),

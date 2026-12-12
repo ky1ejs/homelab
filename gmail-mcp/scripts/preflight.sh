@@ -298,6 +298,37 @@ fi
 
 # ---------------------------------------------------------------------------
 
+head_ "Feedback filer"
+
+# The same rules as checkFeedbackConfig in filer.go.
+trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
+fb_label="$(trim "$(env_get BRIEF_FEEDBACK_LABEL)")"
+fb_to="$(trim "$(env_get BRIEF_FEEDBACK_TO)" | tr '[:upper:]' '[:lower:]')"
+sweep_label="$(trim "$(env_get SWEEP_LABEL)")"
+if [ -z "${fb_label}" ]; then
+    if [ -n "${fb_to}" ]; then
+        bad "BRIEF_FEEDBACK_TO needs BRIEF_FEEDBACK_LABEL, the label the filer puts feedback in - the server will not start"
+    else
+        ok "BRIEF_FEEDBACK_LABEL is blank: the feedback filer is off"
+    fi
+else
+    fb_up="$(printf '%s' "${fb_label}" | tr '[:lower:]' '[:upper:]')"
+    if ! [[ "${fb_label}" =~ ^[A-Za-z0-9\ _/.-]{1,64}$ ]]; then
+        bad "BRIEF_FEEDBACK_LABEL must be 1 to 64 letters, digits, spaces or _ / . - - the server will not start"
+    elif [[ "${fb_up}" =~ ^(INBOX|STARRED|IMPORTANT|SENT|DRAFT|SPAM|TRASH|UNREAD|CHAT|CATEGORY_.*)$ ]]; then
+        bad "BRIEF_FEEDBACK_LABEL must be a label you made, not Gmail's own - the server will not start"
+    elif [ -n "${sweep_label}" ] && [ "${fb_up}" = "$(printf '%s' "${sweep_label}" | tr '[:lower:]' '[:upper:]')" ]; then
+        bad "BRIEF_FEEDBACK_LABEL is SWEEP_LABEL, whose old mail the sweep trashes - the server will not start"
+    elif [ -n "${fb_to}" ] && { ! [[ "${fb_to}" =~ ^[a-z0-9._%+=-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$ ]] || [ "${fb_to}" = "$(printf '%s' "${account}" | tr '[:upper:]' '[:lower:]')" ]; }; then
+        bad "BRIEF_FEEDBACK_TO must be a plain address other than GMAIL_ACCOUNT, such as you+brief@gmail.com - the server will not start"
+    else
+        ok "BRIEF_FEEDBACK_LABEL set: your replies to the daily brief are filed under it; make that label in Gmail if you have not"
+        if [ -z "${sweep_label}" ]; then
+            note "with no SWEEP_LABEL, the token needs gmail.modify for the filer: run -login again (README.md#the-feedback-filer)"
+        fi
+    fi
+fi
+
 printf '\n'
 if [ "${fail}" -gt 0 ]; then
     printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"

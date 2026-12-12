@@ -37,7 +37,7 @@ a document still describes the old behaviour.
 | `gmail-mcp/README.md` | Gmail connector: tools, the send-as rule, auth, the `-login` flow |
 | `mailer/README.md` | Mailer: the reply contract callers depend on (an unknown outcome is a closed connection, never a guess), its trust boundary, the one Google client, adding a sender |
 | `mailer/.env.example` | The mailer's account, recipient list, Google client and send limits. A new sender's From must be `MAILER_ACCOUNT` and its recipients on `MAILER_ALLOW_TO` |
-| `daily-brief/README.md` | Daily brief: the four containers and their trust boundary table, the setup steps, what is not tested |
+| `daily-brief/README.md` | Daily brief: the five containers and their trust boundary table, the setup steps, what is not tested |
 | `daily-brief/.env.example` | Every daily-brief tunable. Like monitoring's, its compose file names each variable per service, and the writer's service must never be given a publisher one |
 | `daily-brief/agent-instructions.md` | The writing agent's standing instructions, shipped in the image. Its JSON schema and rules must match the validator in `daily-brief/issue.go` |
 | `dashboard/README.md` | Dashboard design, its trust boundary, and what it deliberately cannot do |

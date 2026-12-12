@@ -41,7 +41,7 @@ type login struct {
 	account     string
 	redirectURI string
 	// scopes is what to ask for and accept back: googleScopes, plus
-	// gmail.modify when the digest sweep is on.
+	// gmail.modify when the digest sweep or the feedback filer is on.
 	scopes []string
 
 	state    string
@@ -63,11 +63,11 @@ func randomString(n int) string {
 }
 
 // newLogin takes its account, redirect and scopes from cfg: gmail.modify is
-// asked for exactly when cfg turns the digest sweep on.
+// asked for exactly when cfg turns the digest sweep or the feedback filer on.
 func newLogin(oauth *googleOAuth, store *tokenStore, cfg *config) *login {
 	return &login{
 		oauth: oauth, store: store, account: cfg.account, redirectURI: cfg.loginRedirect,
-		scopes: scopesFor(cfg.sweepLabel != ""),
+		scopes: scopesFor(cfg.needsModify()),
 		state:  randomString(24), verifier: randomString(48),
 		result: make(chan loginResult, 1),
 	}
@@ -185,7 +185,7 @@ func (l *login) finish(ctx context.Context, code string) error {
 }
 
 // allowedScope is scopes as Google writes them back: "email" comes back as
-// its full URL. gmail.modify passes only when the sweep asked for it.
+// its full URL. gmail.modify passes only when the login asked for it.
 func allowedScope(s string, scopes []string) bool {
 	if s == "https://www.googleapis.com/auth/userinfo.email" {
 		return true
@@ -224,6 +224,9 @@ func runLogin(cfg *config, oauth *googleOAuth, store *tokenStore, stdin io.Reade
 		if cfg.labeller {
 			fmt.Fprintf(out, "LABELLER is on, so the same scope also lets the digest labeller label promotions %q and, after a %d-day trial, archive them.\n", cfg.sweepLabel, cfg.trialDays)
 		}
+	}
+	if cfg.feedbackLabel != "" {
+		fmt.Fprintf(out, "BRIEF_FEEDBACK_LABEL is set, so this asks Google for gmail.modify: the feedback filer labels your replies to the daily brief %q and takes them out of the inbox. It never trashes them.\n", cfg.feedbackLabel)
 	}
 	fmt.Fprintf(out, "\nOpen this in a browser:\n\n  %s\n\n", l.authURL())
 	fmt.Fprintf(out, "After consent the browser goes to %s and most likely shows a page that cannot load.\n", cfg.loginRedirect)

@@ -28,11 +28,12 @@ var googleScopes = []string{
 }
 
 // modifyScope is what the digest sweep needs to move mail to the trash. It is
-// asked for only when SWEEP_LABEL is set. With it, the token CAN trash mail
-// and change labels: no MCP tool on either listener exposes that, and the
-// only code that uses it is sweep.go, on a timer, against one label. It still
-// cannot delete mail outright (that needs mail.google.com) or change filters
-// and forwarding (gmail.settings.*). README.md#the-digest-sweep.
+// asked for only when SWEEP_LABEL or BRIEF_FEEDBACK_LABEL is set. With it,
+// the token CAN trash mail and change labels: no MCP tool on either listener
+// exposes that, and the only code that uses it is sweep.go, labeller.go and
+// filer.go, on timers. It still cannot delete mail outright (that needs
+// mail.google.com) or change filters and forwarding (gmail.settings.*).
+// README.md#the-digest-sweep.
 const modifyScope = "https://www.googleapis.com/auth/gmail.modify"
 
 // scopesFor is the scope list -login asks for and accepts back.
