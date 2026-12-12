@@ -1,12 +1,12 @@
 # Sessions on the Mac Studio's any-repo server
 
-Each session here starts in its own empty folder under `~/code/any/sessions/`.
+Each session here starts in its own empty folder under `~/code/mac-studio-any/sessions/`.
 Nothing is checked out yet.
 
-The one exception is the server's standing session, titled "mac-studio any
-repo folder", which works in `~/code/any` itself. It exists to keep the
+The one exception is the server's standing session, titled "mac-studio-any
+repo folder", which works in `~/code/mac-studio-any` itself. It exists to keep the
 server's environment across restarts. If your working directory is
-`~/code/any` itself, clone nothing and change nothing here: the sweep never
+`~/code/mac-studio-any` itself, clone nothing and change nothing here: the sweep never
 looks at this folder, and nothing deletes what is left in it. Say that the
 task needs a new session from the Claude app, on this environment.
 
@@ -25,7 +25,7 @@ task needs a new session from the Claude app, on this environment.
    untouched for 14 days has its unsaved work saved to `~/code/salvage` and
    is then deleted.
 
-How this differs from a session on a repo's own server (the environment named after the repo, such as `cut`):
+How this differs from a session on a repo's own server (the environment named after the repo, such as `mac-studio-cut`):
 
 - The clone's instruction files, rules and skills load once you read a file
   inside it. Its agent settings (hooks, permission rules, plugins, `env`) and

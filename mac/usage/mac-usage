@@ -101,12 +101,13 @@ FAILED_CONCLUSIONS = ("failure", "timed_out")
 # pay as you go: $0.06 a minute ($0.04 prepaid on its $100-a-month Team
 # plan), namespace.so/pricing, read 16 November 2026. A floor on the rate:
 # Cut's CI VMs get 6 vCPU and 8 GB, and Namespace's 6 vCPU, 14 GB machine is
-# $0.09. Only Cut's Remote Control server: the "any" server's repos build on
-# Linux, so a Cut session started there is left out. Only sessions that
+# $0.09. Only Cut's Remote Control server: the any-repo server's repos build
+# on Linux, so a Cut session started there is left out. Its folder was
+# ~/code/cut until 2026-12-05, so both names count while older weeks report. Only sessions that
 # used Xcode or a simulator: the rest would run on Linux too. The time
 # between turns, which a hosted Mac would still bill, doesn't count.
 HOSTED_MAC_SESSION_USD_PER_MIN = 0.06
-MAC_SESSION_SERVERS = ("cut",)
+MAC_SESSION_SERVERS = ("mac-studio-cut", "cut")
 # Con Edison, New York City, all-in: about 34 to 35 cents (EIA's 2024
 # average, utility-rates.com, read 14 November 2026).
 ELECTRICITY_USD_PER_KWH = 0.35
@@ -440,9 +441,11 @@ def read_small_plist(path, max_bytes=256 * 1024, root=None):
 
 
 # A session's ID, as worker-CLAUDE.md and session-cleanup name it: NAME/X for
-# a worktree ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X.
+# a worktree ~/code/NAME/.claude/worktrees/X, mac-studio-any/X for
+# ~/code/mac-studio-any/sessions/X. The any-repo folder was ~/code/any until
+# 2026-12-05, which older transcripts name.
 SESSION_PATH_RES = (re.compile(r"/code/([^/\s\"']+)/\.claude/worktrees/([^/\s\"']+)"),
-                    re.compile(r"/code/(any)/sessions/([^/\s\"']+)"))
+                    re.compile(r"/code/(mac-studio-any|any)/sessions/([^/\s\"']+)"))
 UDID = r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}"
 # A simulator's folder: CoreSimulator/Devices for the default set, and
 # XCTestDevices for the clones xcodebuild makes to test in parallel.
@@ -942,7 +945,7 @@ def parse_transcript(path):
         "spans": [[iso(s), iso(e)] for s, e in active_intervals(times)],
         # First entry to last, idle included.
         "open": [iso(min(times)), iso(max(times))] if times else None,
-        # The server folder only: ~/code/<repo> or ~/code/any.
+        # The server folder only: ~/code/<repo> or ~/code/mac-studio-any.
         "server": server_of(cwd),
         "worktree": worktree,
     }
@@ -1004,7 +1007,7 @@ def log_manifests():
     whose info.plist names the project. sweep-sessions deletes a session's
     DerivedData a day after its last use; the cache keeps what was read."""
     code = os.path.join(WORKER_HOME, "code")
-    roots = [os.path.join(code, "*", ".claude", "worktrees", "*"), os.path.join(code, "any", "sessions", "*")]
+    roots = [os.path.join(code, "*", ".claude", "worktrees", "*"), os.path.join(code, "mac-studio-any", "sessions", "*")]
     paths = set()
     for root in roots:
         for mid in ("", "*"):

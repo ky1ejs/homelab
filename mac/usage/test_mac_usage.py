@@ -457,6 +457,8 @@ def write_lines(path, recs):
 class SessionDetail(unittest.TestCase):
     def test_session_ids_from_folders(self):
         self.assertEqual(mu.session_id_of(WT + "/ios"), "cut/otter")
+        self.assertEqual(mu.session_id_of("/Users/worker/code/mac-studio-any/sessions/fox/repo"), "mac-studio-any/fox")
+        # The any-repo folder's name until 2026-12-05, which older transcripts carry.
         self.assertEqual(mu.session_id_of("/Users/worker/code/any/sessions/fox/repo"), "any/fox")
         self.assertIsNone(mu.session_id_of("/Users/worker/code/cut"))
         self.assertIsNone(mu.session_id_of(None))
@@ -860,6 +862,17 @@ class Money(unittest.TestCase):
         self.assertEqual(m["sessions_all_high_usd"], round(60 * mu.HOSTED_MAC_SESSION_USD_PER_MIN, 2))
         self.assertEqual({k: s["agents"]["by_server"]["any"][k] for k in ("sessions", "hours", "busy_hours")},
                          {"sessions": 8, "hours": 80.0, "busy_hours": 10.0})
+
+    def test_cut_sessions_count_under_both_folder_names(self):
+        # The Cut server's folder was ~/code/cut until 2026-12-05.
+        state = {"jobs": mac_jobs(20), "last_collect": "2026-11-15T00:00:00Z", "sessions": {
+            "old": {"server": "cut", "xcode_cmds": 1, "spans": [["2026-11-14T10:00:00Z", "2026-11-14T10:30:00Z"]]},
+            "new": {"server": "mac-studio-cut", "xcode_cmds": 1,
+                    "spans": [["2026-11-14T12:00:00Z", "2026-11-14T12:30:00Z"]]},
+            "any": {"server": "mac-studio-any", "xcode_cmds": 1,
+                    "spans": [["2026-11-14T14:00:00Z", "2026-11-14T14:30:00Z"]]}}}
+        m = mu.build_summary(state, [], t(SINCE), t(NOW))["money"]
+        self.assertEqual(m["sessions_high_minutes"], 60)
 
     def test_a_session_across_the_first_job_is_cut_there(self):
         # The first Mac Studio job starts at 08:00.
