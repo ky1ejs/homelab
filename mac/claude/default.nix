@@ -331,18 +331,21 @@ let
   # has (docs/mac-studio.md, "Tool versions a repo pins"). A session gets the
   # pinned versions through Claude Code's env file, not mise's shims: the
   # SessionStart hook below writes one line there, which every Bash command
-  # of the session runs first. `mise hook-env` puts on PATH the versions the
-  # .tool-versions files from the command's folder up to ~/code ask for, and
+  # of the session runs first. The line is mise's own shell activation. It
+  # puts on PATH the versions the .tool-versions files from the current
+  # folder up to ~/code ask for, and again after each cd, pushd or popd
+  # within the command, so `cd clone && go build` gets the clone's pins. It
   # changes nothing in a folder that pins nothing, so Nix's copies stay
   # first there. A shim would instead fail ("No version is set") where no
-  # config names its tool. Claude Code runs Bash commands in bash or zsh,
+  # config names its tool. A script run as its own process keeps the PATH
+  # it started with. Claude Code runs Bash commands in bash or zsh,
   # depending on what it finds, so the line asks for whichever is running.
   # The hook is in the Nix store, as the settings are; the line runs the
   # mise in /run/current-system, so a later apply's mise takes over.
   miseSessionStart = pkgs.writeShellScript "mise-session-start" ''
     [ -n "''${CLAUDE_ENV_FILE:-}" ] || exit 0
     cat >>"$CLAUDE_ENV_FILE" <<'EOF'
-    if [ -n "''${ZSH_VERSION:-}" ]; then eval "$(/run/current-system/sw/bin/mise hook-env -s zsh)"; else eval "$(/run/current-system/sw/bin/mise hook-env -s bash)"; fi
+    if [ -n "''${ZSH_VERSION:-}" ]; then eval "$(/run/current-system/sw/bin/mise activate zsh)"; else eval "$(/run/current-system/sw/bin/mise activate bash)"; fi
     EOF
   '';
 
@@ -533,8 +536,9 @@ in
     # - the global config is the empty file in the Nix store;
     # - config files are looked for from a folder up to ~/code, not in
     #   ~/code or ~ itself, so a file there cannot pin a tool for every
-    #   session. The heartbeat flags one in ~/code/any or its sessions
-    #   folder, which every any-repo session's walk passes;
+    #   session. The heartbeat flags one in a folder above many sessions'
+    #   folders: ~/code/any, its sessions folder, and a repo's main
+    #   checkout, unless the repo commits it, and its .claude/worktrees;
     # - a tool named the short way (`go`, `jq`) never comes from an asdf or
     #   vfox plugin, a script from someone's plugin repo run at install, but
     #   from mise's own installer or the tool's own release files. A config

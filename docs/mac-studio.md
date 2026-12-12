@@ -965,12 +965,16 @@ version pins it, and mise installs that version in worker's home:
 
 How a session gets the pinned versions: both servers' settings run a
 `SessionStart` hook that adds one line to Claude Code's env file, which every
-Bash command of the session runs first. The line runs `mise hook-env` for
-bash or zsh, whichever is running, which puts on `PATH` the versions the
-`.tool-versions` files from the command's folder up to `~/code` name, and
-changes nothing elsewhere. mise's shims are not on `PATH`: a shim fails with
-*No version is set* in a folder that pins nothing, where Nix's copy should
-run.
+Bash command of the session runs first. The line is mise's own shell
+activation (`mise activate`) for bash or zsh, whichever is running. It puts
+on `PATH` the versions the `.tool-versions` files from the command's folder
+up to `~/code` name, again after each `cd`, `pushd` or `popd` in the
+command, so `cd clone && go build` uses the clone's pins and `cd ..` drops
+them. It changes nothing in a folder that pins nothing. A script run as its
+own process keeps the `PATH` it started with, so a script that changes
+folder into a clone gets the clone's pins only if it was started there.
+mise's shims are not on `PATH`: a shim fails with *No version is set* in a
+folder that pins nothing, where Nix's copy should run.
 
 What keeps one session's pin from reaching the others, set in
 `homelab.worker.environment` for the servers, their sessions, worker-shell,
@@ -979,7 +983,7 @@ the heartbeat, sync and sweep:
 | Variable | Value | Why |
 |---|---|---|
 | `MISE_GLOBAL_CONFIG_FILE` | an empty file in the Nix store | `mise use --global` and `mise settings set` fail, as worker can't write the store |
-| `MISE_CEILING_PATHS` | `~worker/code` | mise reads config files from a session's folder up to, not including, `~/code`, so none in `~/code` or `~` applies. The heartbeat flags one in `~/code/any` or `~/code/any/sessions`, which every any-repo session's walk passes ([Tools installed outside the Nix config](#tools-installed-outside-the-nix-config)) |
+| `MISE_CEILING_PATHS` | `~worker/code` | mise reads config files from a session's folder up to, not including, `~/code`, so none in `~/code` or `~` applies. The heartbeat flags one in a folder above many sessions' folders: `~/code/any`, `~/code/any/sessions`, and a repo server's main checkout (unless the repo commits it), its `.claude` and `.claude/worktrees` ([Tools installed outside the Nix config](#tools-installed-outside-the-nix-config)) |
 | `MISE_DISABLE_BACKENDS` | `asdf,vfox` | A tool named the short way (`go`, `jq`) comes from mise's own installer or the tool's release files, never from an asdf or vfox plugin, which is a script from someone's plugin repo run at install. mise still installs a plugin a config names outright (`asdf:URL`) |
 
 mise reads a `.tool-versions` without asking, but a `mise.toml` only once
@@ -995,7 +999,15 @@ Installed versions stay in `~worker/.local/share/mise`. The hourly sweep
 runs `mise prune`, which deletes the versions no config file that still
 exists names, so a version goes once the last checkout pinning it is swept
 ([Fresh main, and any repo](#fresh-main-and-any-repo)). A later session that
-needs it installs it again.
+needs it installs it again. `mise prune` reads only config files it trusts,
+so the sweep tells it to trust the `.tool-versions` files mise recorded that
+still exist. Not a `mise.toml`, nor a `.tool-versions` with template syntax
+(`{{`): to read one, mise renders its templates, which can run commands, so
+their versions are pruned and installed again when needed.
+
+Go's module cache and the toolchains it downloads (`~worker/go`) and uv's
+Pythons and cache (`~worker/.local/share/uv`, `~worker/.cache/uv`) are not
+pruned. The sweep records their size for the heartbeat's low-disk report.
 
 worker's `~/.claude/CLAUDE.md` ("Tool versions") and
 `mac/claude/any-AGENTS.md` tell sessions all this. Cut pins nothing in
@@ -1343,8 +1355,8 @@ unmounted for now, as after a restart; that is a step of the Xcode move in
 [Keeping it current](#keeping-it-current). Each run deletes the tool
 versions mise installed that no checkout still pins
 ([Tool versions a repo pins](#tool-versions-a-repo-pins)), and ends by
-recording the size of worker's biggest folders, mise's among them, for the
-heartbeat's low-disk report.
+recording the size of worker's biggest folders, mise's, Go's and uv's
+among them, for the heartbeat's low-disk report.
 
 To get work back, in `worker-shell`, from a clone of the same repo:
 
@@ -1655,12 +1667,14 @@ Before 2026-11-21, the end of the return window:
   a stand-in for an installed tool, not on the Mac. In an `any` session:
   `type -a go` shows Nix's Go first; in a clone with a `.tool-versions` of
   `jq 1.7.1`, `mise install` then `type -a jq` shows mise's jq first, and
-  `cd ..` then `type -a jq` shows Nix's again; `mise use --global jq@1.7.1`
-  fails. That shows Claude Code gives a Remote Control session's
+  `cd ..` then `type -a jq` shows Nix's again; from the session's folder,
+  the one command `cd clone && type -a jq` shows mise's jq;
+  `mise use --global jq@1.7.1` fails. That shows Claude Code gives a Remote Control session's
   `SessionStart` hook `CLAUDE_ENV_FILE` and runs the file before each
   command. In a Go module whose `go.mod` asks for a newer Go than 1.27,
   `go version` downloads and reports that release. After a sweep with no
-  checkout pinning jq, `mise ls` lists no jq.
+  checkout pinning jq, `mise ls` lists no jq, and with one, it still lists
+  jq.
 
 ## Building and shipping apps
 
@@ -2569,8 +2583,11 @@ can then run it at a version no repo chose. The heartbeat reports:
   `~/.asdf`, `~/.rustup` or `~/.sdkman`. mise is the config's own, and its
   `~/.local/share/mise` is expected
   ([Tool versions a repo pins](#tool-versions-a-repo-pins));
-- a `.tool-versions` or mise config file in `~/code/any` or
-  `~/code/any/sessions`, which would pin a tool for every any-repo session;
+- a `.tool-versions` or mise config file in a folder above many sessions'
+  folders, which would pin a tool for all of them: `~/code/any`,
+  `~/code/any/sessions`, and a repo server's main checkout, its `.claude`
+  and `.claude/worktrees`. A file the main checkout's repo commits,
+  unchanged, is that repo's own pin and is not flagged;
 - a shell startup file (`~/.zshrc`, `~/.bash_profile`, fish's config and the
   like), and an `~/.npmrc` that sets npm's global `prefix`. These are what
   put the folders above on `PATH` for every later session;

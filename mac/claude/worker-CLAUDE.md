@@ -31,9 +31,9 @@ Every session on this Mac runs as the same user, worker, so worker's permissions
 
 This Mac's Nix config puts Go, Node, Bun, uv and shellcheck on `PATH`. Go switches itself to the release a `go.mod` asks for, downloading it the first time.
 
-- When your checkout has a `.tool-versions` file, run `mise install` in it. Every command you run inside the checkout then uses the versions it pins, and Nix's copies everywhere else. `mise current` shows what is in use.
+- When your checkout has a `.tool-versions` file, run `mise install` in it. Every command inside the checkout then uses the versions it pins, also after a `cd` into it in the same command, and Nix's copies everywhere else. A script started outside the checkout keeps Nix's copies even if it changes into it. `mise current` shows what is in use.
 - To pin a tool for a repo, add it to that repo's `.tool-versions` and commit it. mise skips a `mise.toml` until it is trusted in each checkout, and reports an error on every command until then.
-- Never pin or install a tool for every session: no `mise use --global` (it fails here), no `.tool-versions` or mise config in `~/code`, `~/code/any` or `~/code/any/sessions`, and no `uv tool install`, `go install`, `npm install -g` or other global installs. If a tool can't be pinned in the repo, say so: it gets added to the Mac's config.
+- Never pin or install a tool for every session: no `mise use --global` (it fails here), no `.tool-versions` or mise config in `~/code`, `~/code/any`, `~/code/any/sessions`, a repo's main checkout under `~/code` or its `.claude/worktrees`, and no `uv tool install`, `go install`, `npm install -g` or other global installs. If a tool can't be pinned in the repo, say so: it gets added to the Mac's config.
 
 ## Slim simulators
 

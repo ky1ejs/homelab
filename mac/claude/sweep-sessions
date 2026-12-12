@@ -177,8 +177,14 @@
 # ~/.local/share/mise, and records each config file it read. Each run
 # deletes the versions no config file that still exists asks for (`mise
 # prune`), so a version goes once the last checkout pinning it is swept. A
-# session that needs it again installs it again. The prune is stopped after
-# 5 minutes, and a failure is reported like a kept folder.
+# session that needs it again installs it again. The prune reads only the
+# config files it trusts, and nothing in ~/code is trusted (mac/claude/
+# default.nix), so it is told to trust the .tool-versions files it recorded
+# that still exist. Not a mise.toml, nor a .tool-versions with template
+# syntax: to read one, mise renders its templates, which can run commands.
+# Their versions go, and a session that needs them installs them again. The
+# prune is stopped after 5 minutes, and a failure is reported like a kept
+# folder.
 #
 # Colima's disk only grows (mac/colima): on 2026-11-28 it took 61 GB on the
 # host with 43 GB used inside. So each run deletes Docker's build cache
@@ -1168,8 +1174,20 @@ cap_cache "$periphery_cache" "Periphery's cache" "$periphery_max_kb" \
 cap_cache "$derived_data" "Xcode's DerivedData" "$derived_data_max_kb" \
   "$derived_data_keep_hours" "$derived_data_busy_minutes" --open
 if command -v mise >/dev/null 2>&1; then
+  # MISE_TRUSTED_CONFIG_PATHS is split at colons, so a path with one is left
+  # out.
+  mise_pins=""
+  for link in "${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}"/tracked-configs/*; do
+    pin="$(readlink "$link" 2>/dev/null)" || continue
+    case "$pin" in */.tool-versions) ;; *) continue ;; esac
+    case "$pin" in *:*) continue ;; esac
+    [ -f "$pin" ] || continue
+    grep -qE '\{\{|\{%|\{#' "$pin" 2>/dev/null && continue
+    mise_pins="${mise_pins:+$mise_pins:}$pin"
+  done
   mise_rc=0
-  run_for "$mise_prune_wait_seconds" mise prune --yes || mise_rc=$?
+  run_for "$mise_prune_wait_seconds" env MISE_TRUSTED_CONFIG_PATHS="$mise_pins" mise prune --yes \
+    || mise_rc=$?
   case "$mise_rc" in
     0) ;;
     124) fail "mise prune was stopped after $mise_prune_wait_seconds seconds" ;;
@@ -1194,8 +1212,10 @@ date +%s >"$state_dir/sweep-last"
 # For the heartbeat's low-disk report, largest first, in KB. du counts a CI
 # job's VM clone in full, though it shares most of its blocks with the image,
 # so ~/.tart reads high while a job runs. A missing folder is left out.
+# mise's, Go's and uv's folders hold the toolchains, modules and packages
+# sessions download; only mise's are pruned (above).
 for d in "$HOME/.tart" "$code" "$HOME/Library/Developer" "$HOME/Library/Caches" "$HOME/.colima" \
-  "$HOME/.local/share/mise"; do
+  "$HOME/.local/share/mise" "$HOME/go" "$HOME/.local/share/uv" "$HOME/.cache/uv"; do
   [ -d "$d" ] && du -xsk "$d" 2>/dev/null
 done | sort -rn >"$state_dir/disk-usage.new"
 mv "$state_dir/disk-usage.new" "$state_dir/disk-usage"
