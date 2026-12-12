@@ -10,7 +10,8 @@ updates:
       interval: weekly
     # Wait before proposing a new release, so a release that is pulled or
     # found to be compromised in its first days never reaches a PR. Security
-    # updates ignore this and arrive at once.
+    # updates skip the wait, once Dependabot security updates are turned on
+    # in the repository's settings.
     cooldown:
       default-days: 7
     groups:

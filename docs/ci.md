@@ -34,8 +34,9 @@ asks for `pages: write` and `id-token: write`. A new job that needs more than
 
 `.github/dependabot.yml` checks weekly and proposes a release only once it is
 a week old, so a release pulled in its first days never reaches a PR.
-Security updates come at once. They are reviewed, never auto-merged: read the
-release notes and adopt what the new version makes possible.
+Security updates skip that wait, once Dependabot security updates are turned
+on in the repository's settings. Every update is reviewed, never auto-merged:
+read the release notes and adopt what the new version makes possible.
 
 | Ecosystem | Covers |
 |---|---|
@@ -51,7 +52,13 @@ Left out on purpose:
 - **`daily-brief/voice/requirements.txt`.** It pins one wheel per package, by
   hash, resolved for one Python and platform with `pip download`, as its header
   says. A per-package bump would not keep that set consistent.
-- **`mac/flake.lock`.** Updated monthly on the Studio, where `mac/apply build`
-  can build it, as `docs/mac-studio.md` describes. CI cannot build the config,
-  and nixpkgs comes from the channel server, which Dependabot does not fetch.
+- **`mac/flake.lock`.** Updated monthly on the mac studio, where
+  `mac/apply build` can build it, as `docs/mac-studio.md` describes. CI cannot
+  build the config, so a Dependabot PR to it could not be tested before merge.
+- **Images run with `docker run` in workflows** (`koalaman/shellcheck`,
+  `bash`, `rhysd/actionlint`). Dependabot reads images only from Dockerfiles
+  and Compose files, so bump these tags by hand.
+- **`mac/macos-signing/release.yml`.** It is a template that the signing script
+  prints for other repos, not a workflow here, so Dependabot does not read its
+  action pins. Each repo that copies it gets its own updates.
 - **The stdlib-only Go modules**, which have nothing to update.
