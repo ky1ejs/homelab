@@ -3072,6 +3072,50 @@ How `--restricted`, `dontAsk` and the policy behave together has not been run
 with a real token. `test/test-write.sh` checks the flags are passed; the first
 manual run on the NAS is the test of what they do.
 
+### Old records go after their issue
+
+**2026-12-06.** Until this date the stack deleted only the large files: each
+MP3 after `AUDIO_RETENTION_DAYS` (30) and each Spotify episode after
+`RETENTION_DAYS` (21). Every day's small records stayed for ever: the issue,
+the timings and attempt count, the podcast job's progress and the email's
+record. A few KB a day, so this is tidiness, not space. `RECORD_RETENTION_DAYS`
+(365) now deletes them.
+
+Those small records are also what keeps each step to once a day: the email
+record stops a second email, the podcast record a second upload, the audio
+folder a second render. Deleting one is only safe if no job can then meet that
+day again. Every job acts on a day only while `issues/published/<date>/`
+exists, and only `write.sh` deletes that. So the issue goes first, and each
+job deletes its own record of a day only once that day is past the cutoff and
+its issue is gone. No job can find an issue without its record, whatever order
+the four containers run in or however late the writer is. Each job's tests run
+a day forward through both retentions, with the writer on time and late, and
+check that nothing is sent, uploaded or rendered twice.
+
+- **Each container deletes its own.** Compose gives each write access to its
+  own volume only, and a cleanup container mounting all four would be the one
+  container that could touch the Spotify login, the email record and the
+  web-reading agent's output together.
+- **A record that still points at something stays.** A podcast record whose
+  episode is still on the show is the only note of that episode's id, which
+  retention, or a person after retention gave up, needs to delete it. An audio
+  folder that still holds its MP3 is `AUDIO_RETENTION_DAYS`'s to decide.
+- **A clock that goes back stops the writer.** It could otherwise reach a
+  day whose records are gone and write it again, and the other jobs would do
+  that day a second time. While the clock is right no issue is dated after
+  today, so the writer refuses a scheduled run when one is. A clock that went
+  forward for a day and came back costs that day's brief, which is cheaper
+  than a second email and upload a year on.
+- **A failed delete is logged and skipped.** Under `set -e` it would have
+  stopped the writer every day until fixed by hand.
+- **The floor is 30 days**, four times the longest `LOOKBACK_DAYS`, so a typo
+  cannot reach a day a job is still working on. 0 keeps everything. A bad
+  value stops the two Go jobs, as their other settings do, and makes the voice
+  job and the writer delete nothing and say so, rather than stop the day's
+  brief over a cleanup setting.
+- **Rejected: age by file time.** The jobs already key every record by its
+  date, and a file's time changes when someone moves a day aside to redo it.
+
 ### `claude setup-token`, not an interactive login
 
 `setup-token` prints a long-lived token that can make model requests on the
@@ -3127,6 +3171,9 @@ by `brief-podcast`, which has no Gmail variable to leak.
   Since 2026-12-05 that project is the mailer's, shared by every sender.
 - **Spotify's free tier keeps 30 episodes per show**, so episodes older than
   `RETENTION_DAYS` (21) are deleted.
+- **A year of issues, then none.** `RECORD_RETENTION_DAYS` (365) deletes each
+  day's issue with its other records, so the brief is no archive past that.
+  Set it to 0 to keep them.
 - **The Spotify login sits in plain text** in the CLI's own `token.json`, in a
   0700 directory only `brief-podcast` mounts.
 - **A send with an unknown outcome skips that day's email** rather than risk
@@ -3254,6 +3301,130 @@ callers get `451 not sent` until `login` runs again, and nothing else breaks.
   stand-in in the tests, and Beszel's mail through the mailer is checked only
   as far as the hub's settings. The first real alert, or the hub's test email
   button, is that test.
+
+## Your day, the digest and the sweep
+
+**2026-12-06.** The daily brief opens with "your day", written from the
+owner's own mail, and a digest of the newsletters and offers their Gmail
+filters moved out of the inbox. gmail-mcp can trash that digest mail after 30
+days. The runbooks are [daily-brief](../daily-brief/README.md#your-day) and
+[gmail-mcp](../gmail-mcp/README.md#the-digest-sweep).
+
+The owner listened to the first episode and expected more of their own
+information in it, then said the point of the brief was to consume less mail
+and news: clear out the newsletters and marketing, keep an overview of what
+they follow, and maybe draw on Obsidian.
+
+### A second writer, not more for the first
+
+- **brief-agent reads the web, so it never sees private data.** A prompt
+  injection needs private data, untrusted content and a way out together;
+  brief-agent has the last two. The personal section is a second Claude Code
+  run, brief-personal, with read-only Gmail and no web tools, and its output
+  lives in its own volume that brief-agent cannot read.
+- **Read-only Gmail through gmail-mcp's local listener,** on an internal
+  Docker network, with two tools: search and read. Same token, no new OAuth
+  client: the owner said on 2026-12-05 they did not want to keep making them.
+- **Output checked harder than the news:** no addresses, links, domains,
+  long numbers or codes, because mail is written by strangers and the section
+  is emailed and read aloud.
+- **Calendar left out,** because it needs a new Google scope.
+
+### Clearing the inbox
+
+- **Filters the owner writes decide what is cleared,** into one label. The
+  model never labels, archives or deletes: a planted email cannot hide real
+  mail, because nothing a model reads can move mail.
+- **One Obsidian folder, read-only,** carries what the owner follows. A
+  folder, because Obsidian saves by replacing the file and a single-file bind
+  mount keeps the old one. The rest of the vault is not mounted.
+
+### Reversed: gmail-mcp's token can now trash mail
+
+gmail-mcp was built so that its token could not trash, label or delete
+(see its main.go header and README). With `SWEEP_LABEL` set, `-login` now asks
+for `gmail.modify` as well, on the same client, and plain code on a 24-hour
+timer moves mail that carries that label, is older than 30 days, and is not
+starred, in the inbox, sent or a draft, to Gmail's Trash. It re-reads each
+message before trashing it and takes at most 500 a run. No MCP tool on either
+listener reaches it. What changed the answer: the owner chose "Build the
+sweep" over filters alone, so that digested mail does not pile up.
+
+What it costs: gmail-mcp is reachable from the internet, and a stolen token
+from it can now trash and relabel mail, where before it could read, draft and
+send. It still cannot delete outright, or change filters and forwarding. With
+`SWEEP_LABEL` blank the scope is not asked for, and a token that holds it is
+refused at the next `-login`.
+
+### Rejected
+
+- **The model archives or deletes.** One planted email could then make real
+  mail disappear.
+- **Filters only, nothing deleted.** Safe, and the fallback: leave
+  `SWEEP_LABEL` blank.
+- **A separate client for the sweep.** Another OAuth client, which the owner
+  ruled out.
+- **The whole vault mounted.** The digest needs one note's worth of
+  interests.
+
+### Reversed: gmail-mcp fills the digest label and archives
+
+**2026-12-08.** "Filters the owner writes decide what is cleared" no longer
+holds when `LABELLER=on`. Plain code in gmail-mcp, on a 10-minute timer,
+labels inbox mail that Gmail filed under Promotions and that has a
+`List-Unsubscribe` header, and archives it once a trial week has passed. It
+keeps starred and Important mail, conversations with a message the owner
+sent, drafted or starred, senders the owner has ever emailed, and senders on
+a keep list. Runbook: [gmail-mcp](../gmail-mcp/README.md#the-digest-labeller).
+
+What changed the answer: the owner found a filter per sender too much work
+("That sounds like a lot of work"), so Digest stayed nearly empty, and said
+the inbox is a daily distraction. They chose "Build it" over filters alone.
+
+The rule that a model never moves mail still holds. The labeller reads two
+headers as data and decides by rules; no MCP tool or model reaches it, so a
+planted email can at most get itself labelled, which a filter could do too.
+It uses the sweep's `gmail.modify` scope, so no new scope or client.
+
+What it costs:
+- **gmail-mcp now mounts one vault folder,** read-only, holding only the keep
+  list. It was built with the vault deliberately absent. Preflight refuses
+  the whole vault, an overlap with its data, or any other file in the
+  folder, and the labeller checks the folder again every run.
+- **A rule can be wrong,** and mail the owner wanted ends up archived. The
+  trial week only labels, so the owner can check its choices first, and the
+  keep list and stars override it.
+
+Rejected:
+- **Filters only.** Safe, and still the fallback (`LABELLER` blank), but the
+  owner would not write them.
+- **The model labels.** One planted email could then move real mail.
+
+### Reversed: Gmail's Important marker no longer keeps mail
+
+**2026-12-10.** The labeller kept starred *and Important* mail. Gmail
+guesses Important, and in the owner's inbox it had marked about 140
+Promotions threads from three weeks Important, food delivery deals among
+them, so they stayed in the inbox and out of Digest. The owner chose to
+drop the rule ("make the PR"). Starred mail, conversations the owner wrote
+in, senders the owner has emailed, the owner's own address and the keep
+list still keep mail.
+
+What it costs:
+- **That mail now reaches the sweep.** A shop or service whose mail the
+  owner reads only because Gmail flagged it is now labelled, archived after
+  the trial, and trashed by the sweep after `SWEEP_AFTER_DAYS` unless
+  starred. The keep list is the way to hold it back, and the trial week
+  shows what moves.
+- **Mail from before the change stays put.** The labeller looks back only
+  an hour past its last run, so Important Promotions mail it skipped
+  earlier is never listed again. Labelling it Digest by hand before the
+  trial ends lets the trial's one catch-up archive it; after that, it has
+  to be archived by hand too.
+
+Rejected:
+- **Keep Important, and add the shops to a block list.** A second list to
+  maintain, for a marker the owner does not set.
 
 ## Open questions
 

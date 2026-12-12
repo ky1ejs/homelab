@@ -267,6 +267,10 @@ def main():
     ok("the wheel down to the bottom leaves copy mode")
 
     # Held at the top edge, tmux scrolls the selection up through history.
+    # In emacs mode, tmux's default: in vi mode tmux 3.8 moves the cursor off
+    # the edge as it scrolls (its change for issue 5216), so the scroll stops
+    # after one line. The drag loop above left vi set.
+    tmux("set-option", "-g", "mode-keys", "emacs")
     c.drag((1, 30), (3, 20), (3, 1), settle=1.0)
     check_copy(c, "a drag held at the top edge", "")
     if len(buffer().splitlines()) <= ROWS:

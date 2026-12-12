@@ -15,6 +15,9 @@
 #
 # and paste the redirect address back into the terminal. README.md#signing-in
 # has that route and the port-forward alternative.
+#
+# This stack also creates the homelab-gmail-read network, so deploy it before
+# daily-brief when the brief's personal section is on.
 
 services:
   gmail-mcp:
@@ -48,6 +51,28 @@ services:
       # into the container limit and being OOM-killed mid-send. Keep it
       # about 50 MB under MCP_MEM_LIMIT if that is changed.
       GOMEMLIMIT: ${MCP_GOMEMLIMIT:-200MiB}
+      # The read-only listener for the daily brief's personal writer:
+      # search_threads and read_thread, no OAuth, reachable over the internal
+      # `read` network below and never through the Funnel (funnel.json
+      # proxies :8080 only). Blank, the default, starts no listener.
+      # README.md#the-local-read-listener.
+      LOCAL_READ_ADDR: ${LOCAL_READ_ADDR:-}
+      # The listener answers only addresses inside this subnet, less its
+      # gateway (the NAS host), so the Funnel sidecar on the default network
+      # gets a 403. The same value pins the `read` network below.
+      LOCAL_READ_ALLOW_CIDR: ${GMAIL_READ_SUBNET:-172.31.90.0/28}
+      # The digest sweep: trashes old mail in this one label on a timer. Blank,
+      # the default, means off. -login reads it too, to ask for gmail.modify.
+      # README.md#the-digest-sweep.
+      SWEEP_LABEL: ${SWEEP_LABEL:-}
+      SWEEP_AFTER_DAYS: ${SWEEP_AFTER_DAYS:-30}
+      # The digest labeller: puts promotions with an unsubscribe header into
+      # SWEEP_LABEL, and after LABELLER_TRIAL_DAYS also archives them. Blank,
+      # the default, means off. README.md#the-digest-labeller.
+      LABELLER: ${LABELLER:-}
+      LABELLER_TRIAL_DAYS: ${LABELLER_TRIAL_DAYS:-7}
+      # Fixed: the keep list, in the read-only folder mounted below.
+      KEEP_FILE: /keep/Keep.md
     # Nothing to write but /data. Read-only root, no capabilities, no setuid
     # escalation: the process that parses strangers' mail gets as little as
     # the kernel allows.
@@ -56,11 +81,28 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      # The sealed refresh token and nothing else. DELIBERATELY ABSENT: the
-      # vault, the snapshots and every other stack's state. This container
-      # reads mail written by strangers and can send mail; it has no business
-      # near anything else on the NAS.
+      # The sealed refresh token and the labeller's state, nothing else.
+      # DELIBERATELY ABSENT: the vault as a whole, the snapshots and every
+      # other stack's state. This container reads mail written by strangers
+      # and can send mail; it has no business near anything else on the NAS.
       - ${DATA_HOST_PATH:?set DATA_HOST_PATH in .env}:/data
+      # The one exception: a vault folder holding only Keep.md, the
+      # labeller's keep list, read-only. Unset, it is this repo's empty
+      # keep/ folder, and the labeller refuses to run without a list. Long
+      # form so a mistyped path is an error, not a root-owned empty folder
+      # that Docker makes inside the vault. Preflight checks the folder
+      # whenever it is set, and the labeller checks it again every run.
+      - type: bind
+        source: ${KEEP_HOST_PATH:-./keep}
+        target: /keep
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      # Out to Google, and the Funnel sidecar's way in.
+      default: {}
+      # The daily brief's personal writer. Nothing else belongs on it.
+      read: {}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/usr/local/bin/gmail-mcp", "-healthcheck"]
@@ -100,3 +142,25 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+networks:
+  default: {}
+  # INTERNAL: no route out, so a container on it reaches gmail-mcp and nothing
+  # beyond it. Named outright so daily-brief's compose file can find it (it
+  # declares it `external`), the way the mailer's networks work. Who can read
+  # mail through the local listener is who is attached here, which only root on
+  # the NAS can change: the listener refuses every address outside this subnet
+  # and its gateway.
+  #
+  # PINNED, because LOCAL_READ_ALLOW_CIDR above names this subnet. A /28 is
+  # room for the two containers on it. Pick another GMAIL_READ_SUBNET if it
+  # collides with a network on the host (monitoring pins 172.31.91.0/28); the
+  # gateway is always the first address. Changing it means removing the
+  # network first: `docker network rm homelab-gmail-read` with daily-brief's
+  # brief-personal stopped.
+  read:
+    name: homelab-gmail-read
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GMAIL_READ_SUBNET:-172.31.90.0/28}

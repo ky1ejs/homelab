@@ -12,7 +12,8 @@
 # Without host-ping-url, both groups ping the first check, and the body's first
 # line says which group failed, so a memory warning does not read as the
 # servers being down. A group whose file is missing only logs. Healthchecks.io notices
-# the silence when the mac studio is off, locked, or worker is not logged in.
+# the silence when the mac studio is off, locked, or worker is not logged in;
+# mac/console-heartbeat, which runs as root, says when it is the last.
 #
 # Remote Control's checks:
 # - each server's launchd job is running;

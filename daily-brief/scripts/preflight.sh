@@ -21,22 +21,57 @@ set -euo pipefail
 
 ENV_FILE="${ENV_FILE:-./.env}"
 INTERESTS_FILE="${INTERESTS_FILE:-./interests.md}"
+MAILER_ENV_FILE="${MAILER_ENV_FILE:-../mailer/.env}"
 FIX=0
 [ "${1:-}" = "--fix" ] && FIX=1 || true   # `|| true` is load-bearing under set -e
 
 fail=0
+fixable=0   # failures --fix can repair, so the summary only offers it for those
 warn=0
 
 ok()    { printf '  \033[32mok\033[0m    %s\n' "$*"; }
 bad()   { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail + 1)); }
+bad_fix() { bad "$*"; fixable=$((fixable + 1)); }
 note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
-# One key out of .env, parsed rather than sourced, as gmail-mcp's does.
+# True when $1's domain is kept for examples and tests (RFC 2606, RFC 6761),
+# so no mail to it is ever delivered: .env.example's you@example.com left in.
+# Same test as mailer's and gmail-mcp's preflight.sh.
+placeholder_address() {
+    local domain
+    domain="$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')"
+    domain="${domain%.}"
+    case ".${domain}" in
+        *.example | *.example.com | *.example.net | *.example.org | *.test | *.invalid | *.localhost) return 0 ;;
+    esac
+    return 1
+}
+
+# trim VALUE: without leading and trailing blanks, which the Go services trim
+# from an address too.
+trim() {
+    local v="$1"
+    v="${v#"${v%%[![:space:]]*}"}"
+    printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
+# True when $1 is one bare address that Go's net/mail reads back unchanged,
+# which is what the services require: a dot-atom on each side of the @, no
+# name, no angle brackets, no list. Stricter than net/mail only on quoted
+# local parts and bracketed domains, which no Gmail address needs.
+bare_address() {
+    local atext='[[:alnum:]!#$%&'"'"'*+/=?^_`{|}~-]'
+    local atom="${atext}+(\.${atext}+)*"
+    [[ "$1" =~ ^${atom}@${atom}$ ]]
+}
+
+# One key out of .env (or the file in $2), parsed rather than sourced, as
+# gmail-mcp's does.
 env_get() {
-    local key="$1" line value
-    line="$(grep -E "^[[:space:]]*${key}=" "${ENV_FILE}" 2>/dev/null | tail -n1)" || true
+    local key="$1" file="${2:-${ENV_FILE}}" line value
+    line="$(grep -E "^[[:space:]]*${key}=" "${file}" 2>/dev/null | tail -n1)" || true
     if [ -z "${line}" ]; then
         printf ''
         return 0
@@ -45,6 +80,10 @@ env_get() {
     value="${value%%[[:space:]]#*}"
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
+    # Compose drops one pair of quotes around a value, so this does too.
+    if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+        value="${BASH_REMATCH[1]}"
+    fi
     printf '%s' "${value}"
 }
 
@@ -66,7 +105,7 @@ elif [ "${FIX}" = "1" ]; then
     chmod 600 "${ENV_FILE}"
     did ".env 0${env_mode} -> 0600"
 else
-    bad ".env is 0${env_mode}, want 0600  (--fix)"
+    bad_fix ".env is 0${env_mode}, want 0600  (--fix)"
 fi
 
 # Each blank one stops a container or the first send. Named, not counted, so
@@ -78,6 +117,49 @@ for key in IMAGE CLAUDE_CODE_OAUTH_TOKEN BRIEF_FROM BRIEF_TO; do
         bad "${key} is blank in .env  (README.md#setting-up)"
     fi
 done
+
+# main.go refuses anything but one bare address, and the mailer refuses a
+# placeholder at RCPT, so either would fail every send from the first tick.
+for key in BRIEF_FROM BRIEF_TO; do
+    value="$(trim "$(env_get "${key}")")"
+    if [ -z "${value}" ]; then
+        continue
+    elif ! bare_address "${value}"; then
+        bad "${key} must be one bare email address, like you@gmail.com  (README.md#sending-it)"
+    elif placeholder_address "${value}"; then
+        bad "${key} is still the placeholder ${value}: set it to your own address  (homelab env set daily-brief ${key} ...)"
+    fi
+done
+
+# The mailer sends only as its MAILER_ACCOUNT, and only to that address and
+# MAILER_ALLOW_TO. Its .env is another stack's, which may change before the
+# mailer is redeployed, so a mismatch here is a warning rather than a stop.
+brief_from="$(trim "$(env_get BRIEF_FROM)" | tr '[:upper:]' '[:lower:]')"
+brief_to="$(trim "$(env_get BRIEF_TO)" | tr '[:upper:]' '[:lower:]')"
+if [ ! -r "${MAILER_ENV_FILE}" ]; then
+    note "could not read ${MAILER_ENV_FILE} - BRIEF_FROM and BRIEF_TO not checked against the mailer"
+else
+    mailer_account="$(trim "$(env_get MAILER_ACCOUNT "${MAILER_ENV_FILE}")" | tr '[:upper:]' '[:lower:]')"
+    mailer_allow=" $(env_get MAILER_ALLOW_TO "${MAILER_ENV_FILE}" | tr ',' ' ' | tr '[:upper:]' '[:lower:]') "
+    if [ -z "${mailer_account}" ]; then
+        note "MAILER_ACCOUNT is blank in ${MAILER_ENV_FILE} - BRIEF_FROM and BRIEF_TO not checked against the mailer"
+    else
+        if [ -n "${brief_from}" ]; then
+            if [ "${brief_from}" = "${mailer_account}" ]; then
+                ok "BRIEF_FROM is the mailer's MAILER_ACCOUNT"
+            else
+                note "BRIEF_FROM is not the mailer's MAILER_ACCOUNT (${mailer_account}), so the mailer refuses the brief"
+            fi
+        fi
+        if [ -n "${brief_to}" ]; then
+            if [ "${brief_to}" = "${mailer_account}" ] || [[ "${mailer_allow}" == *" ${brief_to} "* ]]; then
+                ok "BRIEF_TO is on the mailer's recipient list"
+            else
+                note "BRIEF_TO is not MAILER_ACCOUNT or on MAILER_ALLOW_TO in ${MAILER_ENV_FILE}, so the mailer refuses it"
+            fi
+        fi
+    fi
+fi
 
 # Left over from before the mailer (until 2026-12-05 the publisher had its
 # own Gmail client). Harmless to the brief, which no longer reads them, but
@@ -98,6 +180,26 @@ else
     bad "network homelab-mail-brief not found - deploy mailer first  (../mailer/README.md#setting-up)"
 fi
 
+# brief-personal reads mail through gmail-mcp's read listener, on a network
+# gmail-mcp creates. compose needs it whether the section is on or not.
+personal="$(env_get BRIEF_PERSONAL)"
+case "$(printf '%s' "${personal:-off}" | tr '[:upper:]' '[:lower:]')" in
+    on) ok "BRIEF_PERSONAL is on - your day leads the brief" ;;
+    off) ok "BRIEF_PERSONAL is off - the brief is the news alone" ;;
+    *) bad "BRIEF_PERSONAL must be on or off, not '${personal}'  (README.md#your-day)" ;;
+esac
+label="$(env_get PERSONAL_DIGEST_LABEL)"
+if [ -n "${label}" ] && ! [[ "${label}" =~ ^[A-Za-z0-9\ _/.-]{1,64}$ ]]; then
+    bad "PERSONAL_DIGEST_LABEL must be 1 to 64 letters, digits, spaces or _ / . -"
+fi
+if ! command -v docker >/dev/null 2>&1; then
+    note "docker not found - could not check for gmail-mcp's read network"
+elif docker network inspect homelab-gmail-read >/dev/null 2>&1; then
+    ok "gmail-mcp network homelab-gmail-read exists"
+else
+    bad "network homelab-gmail-read not found - update and redeploy gmail-mcp first  (README.md#your-day)"
+fi
+
 # The same test parseShowID makes.
 show="$(env_get SPOTIFY_SHOW_ID)"
 if [ -z "${show}" ]; then
@@ -108,13 +210,30 @@ else
     bad "SPOTIFY_SHOW_ID is not a show id or spotify:show: URI  (save-to-spotify --json shows)"
 fi
 
+# The same test recordRetentionVar (records.go), voice.py and write.sh make.
+# The Go jobs refuse to start on a bad value; the voice job and the writer
+# delete nothing.
+keep="$(env_get RECORD_RETENTION_DAYS)"
+keep="${keep:-365}"
+if [[ "${keep}" =~ ^[0-9]{1,4}$ ]] && { [ "$((10#${keep}))" -eq 0 ] \
+    || { [ "$((10#${keep}))" -ge 30 ] && [ "$((10#${keep}))" -le 3650 ]; }; }; then
+    if [ "$((10#${keep}))" -eq 0 ]; then
+        ok "RECORD_RETENTION_DAYS is 0: every day's records are kept"
+    else
+        ok "RECORD_RETENTION_DAYS: records older than ${keep} days are deleted"
+    fi
+else
+    bad "RECORD_RETENTION_DAYS must be 0, or a whole number from 30 to 3650, not '${keep}'"
+fi
+
 # ---------------------------------------------------------------------------
 
 head_ "Interests"
 
 # Gitignored, so `homelab update` never brings it. docker-compose.yml mounts
 # it with create_host_path off, so a missing one stops `up` rather than
-# Docker making a directory here as root.
+# Docker making a directory here as root. Needed even when the interests come
+# from the vault (BRIEF_INTERESTS_HOST_PATH, below): it is the fallback.
 if [ -L "${INTERESTS_FILE}" ] || [ ! -f "${INTERESTS_FILE}" ]; then
     bad "${INTERESTS_FILE} is missing or not a plain file - cp interests.example.md interests.md, then edit it"
 elif [ ! -s "${INTERESTS_FILE}" ]; then
@@ -134,9 +253,10 @@ ISSUES="$(env_get ISSUES_HOST_PATH)"
 AUDIO="$(env_get AUDIO_HOST_PATH)"
 PODCAST="$(env_get PODCAST_HOST_PATH)"
 STATE="$(env_get STATE_HOST_PATH)"
+PERSONAL="$(env_get PERSONAL_HOST_PATH)"
 
-if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ]; then
-    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH and STATE_HOST_PATH must all be set in .env"
+if [ -z "${ISSUES}" ] || [ -z "${AUDIO}" ] || [ -z "${PODCAST}" ] || [ -z "${STATE}" ] || [ -z "${PERSONAL}" ]; then
+    bad "ISSUES_HOST_PATH, AUDIO_HOST_PATH, PODCAST_HOST_PATH, STATE_HOST_PATH and PERSONAL_HOST_PATH must all be set in .env"
     printf '\nCannot check directories without them.\n'
     exit 2
 fi
@@ -157,7 +277,7 @@ check_dir() {
             mkdir -p "${path}"
             did "created ${path}"
         else
-            bad "${label}: ${path} does not exist  (--fix creates it)"
+            bad_fix "${label}: ${path} does not exist  (--fix creates it)"
             return 0
         fi
     fi
@@ -170,7 +290,7 @@ check_dir() {
         chown -R "${APP_UID}:${APP_GID}" "${path}"
         did "${label}: ${uid}:${gid} -> ${APP_UID}:${APP_GID}"
     else
-        bad "${label}: owned ${uid}:${gid}, want ${APP_UID}:${APP_GID}  (--fix)"
+        bad_fix "${label}: owned ${uid}:${gid}, want ${APP_UID}:${APP_GID}  (--fix)"
     fi
 
     mode="$(stat -c '%a' "${path}")"
@@ -180,20 +300,118 @@ check_dir() {
         chmod "${want_mode}" "${path}"
         did "${label}: 0${mode} -> 0${want_mode}"
     else
-        bad "${label}: mode 0${mode}, want 0${want_mode}  (--fix)"
+        bad_fix "${label}: mode 0${mode}, want 0${want_mode}  (--fix)"
     fi
 }
 
-# Four directories, not one, because each container may see only its own:
+# Five directories, not one, because each container may see only its own:
 # the agent reads the web, so it must never see /state, where each day's
-# email is kept, or /podcast, where the Spotify login is. 0700 on all of them: one
-# account reads them all.
+# email is kept, /podcast, where the Spotify login is, or /personal, where
+# what your mail said is. 0700 on all of them: one account reads them all.
 check_dir "${ISSUES}"       "700" "issues"
 check_dir "${AUDIO}"        "700" "audio"
 check_dir "${PODCAST}"      "700" "podcast"
 check_dir "${PODCAST}/days" "700" "podcast/days"
 check_dir "${PODCAST}/home" "700" "podcast/home"
 check_dir "${STATE}"        "700" "state"
+check_dir "${PERSONAL}"     "700" "personal"
+
+# The personal volume must not be inside the issues one, or brief-agent, which
+# has web access, could read what your mail said.
+# QTS has busybox, whose realpath has no -m: resolve a folder that exists with
+# cd and pwd -P, and leave a missing one as written.
+canonical() {
+    if [ -d "$1" ]; then (cd -- "$1" && pwd -P); else printf '%s' "$1"; fi
+}
+case "$(canonical "${PERSONAL}")/" in
+    "$(canonical "${ISSUES}")/"*) bad "PERSONAL_HOST_PATH is inside ISSUES_HOST_PATH, which brief-agent reads - move it out" ;;
+esac
+
+# One folder of the vault, read-only, or none. personal.sh reads only the
+# *.md files directly in it, and refuses more than 16 KiB of them.
+NOTES="$(env_get PERSONAL_NOTES_HOST_PATH)"
+if [ -z "${NOTES}" ]; then
+    note "PERSONAL_NOTES_HOST_PATH is blank - the digest has no notes to go by  (README.md#your-day)"
+elif [ -L "${NOTES}" ] || [ ! -d "${NOTES}" ]; then
+    bad "PERSONAL_NOTES_HOST_PATH: ${NOTES} is not a directory"
+elif [ -d "${NOTES}/.obsidian" ]; then
+    bad "PERSONAL_NOTES_HOST_PATH is the whole vault - point it at one folder inside it"
+else
+    notes_bytes="$(find "${NOTES}" -mindepth 1 -maxdepth 1 -type f -name '*.md' -exec stat -c %s {} + | awk '{s+=$1} END {print s+0}')"
+    if [ "${notes_bytes}" -gt 16384 ]; then
+        bad "PERSONAL_NOTES_HOST_PATH holds ${notes_bytes} bytes of notes; personal.sh refuses over 16384"
+    elif [ "${notes_bytes}" -eq 0 ]; then
+        note "PERSONAL_NOTES_HOST_PATH has no .md notes in it yet"
+    else
+        ok "PERSONAL_NOTES_HOST_PATH: ${notes_bytes} bytes of notes"
+    fi
+fi
+
+# The news writer's interests, if they come from the vault: a folder holding
+# only Interests.md, mounted into brief-agent, which reads the open web. So
+# not the notes folder or any of this stack's volumes, nor inside or around
+# one, and nothing else in it; write.sh stops the day on anything more. Globs,
+# not find: QTS has busybox.
+
+# uid_can_read PATH DIGIT: whether APP_UID:APP_GID has the bits in DIGIT (4
+# read, 5 read and enter) on PATH, by its owner, group and mode.
+uid_can_read() {
+    local uid gid mode bits
+    read -r uid gid mode <<<"$(stat -c '%u %g %a' -- "$1")"
+    mode="00${mode}"; mode="${mode: -3}"
+    if [ "${uid}" = "${APP_UID}" ]; then bits="${mode:0:1}"
+    elif [ "${gid}" = "${APP_GID}" ]; then bits="${mode:1:1}"
+    else bits="${mode:2:1}"; fi
+    [ $((bits & $2)) -eq "$2" ]
+}
+
+NEWS="$(env_get BRIEF_INTERESTS_HOST_PATH)"
+news_clash=""
+if [ -n "${NEWS}" ] && [ -d "${NEWS}" ]; then
+    for other in "${NOTES}" "${ISSUES}" "${AUDIO}" "${PODCAST}" "${STATE}" "${PERSONAL}"; do
+        [ -n "${other}" ] || continue
+        a="$(canonical "${NEWS}")/"
+        b="$(canonical "${other}")/"
+        case "${a}" in "${b}"*) news_clash="${other}" ;; esac
+        case "${b}" in "${a}"*) news_clash="${other}" ;; esac
+    done
+fi
+if [ -z "${NEWS}" ]; then
+    ok "BRIEF_INTERESTS_HOST_PATH is blank - the news follows interests.md"
+elif [ -L "${NEWS}" ] || [ ! -d "${NEWS}" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH: ${NEWS} is not a directory"
+elif [ -d "${NEWS}/.obsidian" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is the whole vault - point it at a folder that holds only Interests.md"
+elif [ -n "${news_clash}" ]; then
+    bad "BRIEF_INTERESTS_HOST_PATH is, is inside or holds ${news_clash} - brief-agent has the web; give Interests.md a folder of its own"
+else
+    news_extra=""
+    for entry in "${NEWS}"/* "${NEWS}"/.[!.]* "${NEWS}"/..?*; do
+        [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+        case "${entry##*/}" in
+            Interests.md|README.txt|.DS_Store) ;;
+            *) news_extra="${entry##*/}" ;;
+        esac
+    done
+    news_note="${NEWS}/Interests.md"
+    if [ -n "${news_extra}" ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH holds ${news_extra} as well as Interests.md - write.sh stops the day; give Interests.md a folder of its own"
+    elif [ -L "${news_note}" ] || { [ -e "${news_note}" ] && [ ! -f "${news_note}" ]; }; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is not a plain file"
+    elif ! uid_can_read "${NEWS}" 5; then
+        bad "BRIEF_INTERESTS_HOST_PATH: ${APP_UID}:${APP_GID} cannot read the folder - write.sh stops the day"
+    elif [ ! -s "${news_note}" ]; then
+        note "BRIEF_INTERESTS_HOST_PATH has no Interests.md yet, or it is empty - the news follows interests.md"
+    elif [ "$(stat -c %h -- "${news_note}")" -ne 1 ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md has other hard links - write.sh refuses it"
+    elif ! uid_can_read "${news_note}" 4; then
+        bad "BRIEF_INTERESTS_HOST_PATH: ${APP_UID}:${APP_GID} cannot read Interests.md - write.sh stops the day"
+    elif [ "$(stat -c %s "${news_note}")" -gt 16384 ]; then
+        bad "BRIEF_INTERESTS_HOST_PATH: Interests.md is over 16 KiB; write.sh refuses it"
+    else
+        ok "BRIEF_INTERESTS_HOST_PATH: Interests.md present; the news follows it, not interests.md"
+    fi
+fi
 
 if [ -f "${STATE}/google-token.json" ]; then
     note "state/google-token.json is from before the mailer - delete it and remove the grant in your Google Account (README.md#sending-it)"
@@ -212,7 +430,13 @@ fi
 printf '\n'
 if [ "${fail}" -gt 0 ]; then
     printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"
-    [ "${FIX}" = "1" ] || printf 'Directory problems are repairable: re-run with --fix\n'
+    if [ "${FIX}" != "1" ]; then
+        if [ "${fixable}" -eq "${fail}" ]; then
+            printf 'All of these are repairable: re-run with --fix\n'
+        elif [ "${fixable}" -gt 0 ]; then
+            printf 'The ones marked --fix are repairable: re-run with --fix\n'
+        fi
+    fi
     exit 1
 fi
 printf '\033[32mAll checks passed\033[0m (%d warning(s)).\n' "${warn}"

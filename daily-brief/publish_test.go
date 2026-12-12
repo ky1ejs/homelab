@@ -126,6 +126,7 @@ func TestPodcastNotes(t *testing.T) {
 		"voice":     {&podDay{Date: today, GaveUp: gaveUpVoice}, "the voice render failed"},
 		"upload":    {&podDay{Date: today, GaveUp: gaveUpUpload, UploadAttempts: 3}, "the upload to Spotify failed"},
 		"not ready": {&podDay{Date: today, EpisodeURI: "spotify:episode:EPISODE0000001", ReadyChecks: maxReadyChecks}, "open.spotify.com/episode/EPISODE0000001"},
+		"deleted":   {&podDay{Date: today, EpisodeURI: "spotify:episode:EPISODE0000001", Ready: true, Deleted: true}, "the episode was taken off the show"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, true)

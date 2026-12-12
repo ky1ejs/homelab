@@ -7,8 +7,9 @@
 # Screen Sharing session ends (Remote Management serves Apple Remote Desktop
 # on the same port, so an ARD session counts too): Screen Sharing drives the
 # console session itself, so the Studio's own screen comes back on at an
-# unlocked desktop, open to anyone at the Studio until the display sleeps, 10
-# minutes later. (The FileVault unlock over SSH is different: its login
+# unlocked desktop, open to anyone at the Studio. The display never sleeps on
+# its own (mac/hosts/mac-studio.nix says why), so it would stay that way.
+# (The FileVault unlock over SSH is different: its login
 # already comes up at a locked screen.) This puts the display to sleep at once
 # instead, which locks it. It checks every few seconds, and locks when:
 #

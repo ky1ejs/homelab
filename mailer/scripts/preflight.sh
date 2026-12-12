@@ -24,13 +24,46 @@ FIX=0
 [ "${1:-}" = "--fix" ] && FIX=1 || true   # `|| true` is load-bearing under set -e
 
 fail=0
+fixable=0   # failures --fix can repair, so the summary only offers it for those
 warn=0
 
 ok()    { printf '  \033[32mok\033[0m    %s\n' "$*"; }
 bad()   { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail + 1)); }
+bad_fix() { bad "$*"; fixable=$((fixable + 1)); }
 note()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warn=$((warn + 1)); }
 did()   { printf '  \033[36mfixed\033[0m %s\n' "$*"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# True when $1's domain is kept for examples and tests (RFC 2606, RFC 6761),
+# so no mail to it is ever delivered: .env.example's you@example.com left in.
+# Same test as daily-brief's preflight.sh.
+placeholder_address() {
+    local domain
+    domain="$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')"
+    domain="${domain%.}"
+    case ".${domain}" in
+        *.example | *.example.com | *.example.net | *.example.org | *.test | *.invalid | *.localhost) return 0 ;;
+    esac
+    return 1
+}
+
+# trim VALUE: without leading and trailing blanks, which the Go services trim
+# from an address too.
+trim() {
+    local v="$1"
+    v="${v#"${v%%[![:space:]]*}"}"
+    printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
+# True when $1 is one bare address that Go's net/mail reads back unchanged,
+# which is what the services require: a dot-atom on each side of the @, no
+# name, no angle brackets, no list. Stricter than net/mail only on quoted
+# local parts and bracketed domains, which no Gmail address needs.
+bare_address() {
+    local atext='[[:alnum:]!#$%&'"'"'*+/=?^_`{|}~-]'
+    local atom="${atext}+(\.${atext}+)*"
+    [[ "$1" =~ ^${atom}@${atom}$ ]]
+}
 
 # One key out of .env, parsed rather than sourced, as the other stacks' do.
 env_get() {
@@ -44,6 +77,10 @@ env_get() {
     value="${value%%[[:space:]]#*}"
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
+    # Compose drops one pair of quotes around a value, so this does too.
+    if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+        value="${BASH_REMATCH[1]}"
+    fi
     printf '%s' "${value}"
 }
 
@@ -65,7 +102,7 @@ elif [ "${FIX}" = "1" ]; then
     chmod 600 "${ENV_FILE}"
     did ".env 0${env_mode} -> 0600"
 else
-    bad ".env is 0${env_mode}, want 0600  (--fix)"
+    bad_fix ".env is 0${env_mode}, want 0600  (--fix)"
 fi
 
 for key in IMAGE MAILER_ACCOUNT GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET MAILER_TOKEN_KEY; do
@@ -87,8 +124,38 @@ if [ -n "${key}" ]; then
     fi
 fi
 
-if [ -z "$(env_get MAILER_ALLOW_TO)" ]; then
+# The mailer refuses to start unless MAILER_ACCOUNT and every MAILER_ALLOW_TO
+# entry is one bare address, and a placeholder is never delivered to.
+account="$(trim "$(env_get MAILER_ACCOUNT)")"
+if [ -z "${account}" ]; then
+    :
+elif ! bare_address "${account}"; then
+    bad "MAILER_ACCOUNT must be one bare email address, like you@gmail.com: the mailer will not start"
+elif placeholder_address "${account}"; then
+    bad "MAILER_ACCOUNT is still the placeholder ${account}: set it to the Gmail account the mailer sends as"
+fi
+
+allow="$(env_get MAILER_ALLOW_TO)"
+if [ -z "$(trim "${allow}")" ]; then
     note "MAILER_ALLOW_TO is blank - the mailer will only send to MAILER_ACCOUNT"
+else
+    # The mailer splits it on commas and spaces, as here.
+    IFS=', ' read -r -a entries <<< "${allow}"
+    allow_ok=1
+    # ${entries[@]+...}: bash before 4.4 calls an empty array unbound.
+    for entry in ${entries[@]+"${entries[@]}"}; do
+        entry="$(trim "${entry}")"
+        if ! bare_address "${entry}"; then
+            bad "MAILER_ALLOW_TO entry '${entry}' is not one bare email address: the mailer will not start"
+            allow_ok=0
+        elif placeholder_address "${entry}"; then
+            bad "MAILER_ALLOW_TO holds the placeholder ${entry}: no mail to it is ever delivered"
+            allow_ok=0
+        fi
+    done
+    if [ "${allow_ok}" -eq 1 ]; then
+        ok "MAILER_ALLOW_TO has ${#entries[@]} address(es)"
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -113,7 +180,7 @@ else
             mkdir -p "${STATE}"
             did "created ${STATE}"
         else
-            bad "state: ${STATE} does not exist  (--fix creates it)"
+            bad_fix "state: ${STATE} does not exist  (--fix creates it)"
         fi
     fi
     if [ -d "${STATE}" ]; then
@@ -124,7 +191,7 @@ else
             chown -R "${APP_UID}:${APP_GID}" "${STATE}"
             did "state: ${owner} -> ${APP_UID}:${APP_GID}"
         else
-            bad "state: owned ${owner}, want ${APP_UID}:${APP_GID}  (--fix)"
+            bad_fix "state: owned ${owner}, want ${APP_UID}:${APP_GID}  (--fix)"
         fi
         mode="$(stat -c '%a' "${STATE}")"
         if [ "${mode}" = "700" ]; then
@@ -133,7 +200,7 @@ else
             chmod 700 "${STATE}"
             did "state: 0${mode} -> 0700"
         else
-            bad "state: mode 0${mode}, want 0700  (--fix)"
+            bad_fix "state: mode 0${mode}, want 0700  (--fix)"
         fi
         # Written by `login`, so on a fresh NAS its absence is expected.
         if [ -f "${STATE}/google-token.json" ]; then
@@ -149,7 +216,13 @@ fi
 printf '\n'
 if [ "${fail}" -gt 0 ]; then
     printf '\033[31m%d problem(s)\033[0m, %d warning(s).\n' "${fail}" "${warn}"
-    [ "${FIX}" = "1" ] || printf 'Directory problems are repairable: re-run with --fix\n'
+    if [ "${FIX}" != "1" ]; then
+        if [ "${fixable}" -eq "${fail}" ]; then
+            printf 'All of these are repairable: re-run with --fix\n'
+        elif [ "${fixable}" -gt 0 ]; then
+            printf 'The ones marked --fix are repairable: re-run with --fix\n'
+        fi
+    fi
     exit 1
 fi
 printf '\033[32mAll checks passed\033[0m (%d warning(s)).\n' "${warn}"

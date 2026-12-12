@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -73,7 +74,32 @@ func testLogin(t *testing.T, g *fakeGoogle) (*login, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "google-token.json")
 	store := &tokenStore{path: path, key: testKey(t), account: "me@example.com"}
-	return newLogin(g.oauth(), store, "me@example.com", "http://127.0.0.1:8766/callback"), path
+	return newLogin(g.oauth(), store, &config{account: "me@example.com", loginRedirect: "http://127.0.0.1:8766/callback"}), path
+}
+
+// The scopes -login asks for come from the config it loads: gmail.modify
+// exactly when SWEEP_LABEL is set.
+func TestNewLoginScopes(t *testing.T) {
+	for label, wantModify := range map[string]bool{"": false, "Digest": true} {
+		setGoodEnv(t)
+		t.Setenv("SWEEP_LABEL", label)
+		cfg, err := loadConfig(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLogin(newFakeGoogle(t).oauth(), &tokenStore{}, cfg)
+		if got := slices.Contains(l.scopes, modifyScope); got != wantModify {
+			t.Errorf("SWEEP_LABEL %q: scopes %v", label, l.scopes)
+		}
+		if got := strings.Contains(l.authURL(), "gmail.modify"); got != wantModify {
+			t.Errorf("SWEEP_LABEL %q: auth URL asks for gmail.modify = %v", label, got)
+		}
+		for _, s := range googleScopes {
+			if !slices.Contains(l.scopes, s) {
+				t.Errorf("SWEEP_LABEL %q: missing %s", label, s)
+			}
+		}
+	}
 }
 
 func TestAuthURL(t *testing.T) {

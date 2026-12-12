@@ -124,27 +124,28 @@ RUN chmod 0755 /usr/local/bin/supercronic \
 COPY --from=build /out/daily-brief /usr/local/bin/daily-brief
 COPY --from=build /out/save-to-spotify /usr/local/bin/save-to-spotify
 
+# Make the directories first. COPY --chmod gives any directory it has to
+# create the file's mode too, so copying voice.py into a voice/ that did not
+# exist left voice/ at 0644: root could still read it, but app could not
+# enter it, and the voice job failed with "Permission denied" on every run.
+RUN install -d -m 0755 /usr/local/lib/daily-brief /usr/local/lib/daily-brief/voice
 COPY --chmod=0755 scripts/ /usr/local/lib/daily-brief/
-COPY --chmod=0644 agent-instructions.md agent-settings.json /usr/local/lib/daily-brief/
+COPY --chmod=0644 agent-instructions.md agent-settings.json \
+     personal-instructions.md personal-settings.json /usr/local/lib/daily-brief/
 COPY --chmod=0644 voice/voice.py /usr/local/lib/daily-brief/voice/voice.py
 
-# The voice job's unit tests, against the pinned numpy, then one sentence read
-# aloud with the real model: a model, a wheel and espeak-ng that do not work
-# together fail here rather than on the first morning. The tests are not
-# shipped.
+# The voice job's unit tests, against the pinned numpy. The tests are not
+# shipped. The real render runs below, as app.
 COPY voice/test_voice.py /tmp/voice-test/test_voice.py
 RUN cp /usr/local/lib/daily-brief/voice/voice.py /tmp/voice-test/ \
  && cd /tmp/voice-test \
  && /opt/venv/bin/python -m unittest -v test_voice \
- && cd / && rm -rf /tmp/voice-test \
- && /opt/venv/bin/python -I /usr/local/lib/daily-brief/voice/voice.py --self-test \
- && daily-brief version \
- && jq -e 'del(._comment) | .permissions' /usr/local/lib/daily-brief/agent-settings.json >/dev/null
+ && cd / && rm -rf /tmp/voice-test
 
-# One layout for all four roles. write.sh's tripwire tells a real mount from
-# these by device number.
-RUN mkdir -p /issues /audio /state /podcast /config \
- && chown "${APP_UID}:${APP_GID}" /issues /audio /state /podcast
+# One layout for all five roles. write.sh's and personal.sh's tripwires tell
+# a real mount from these by device number.
+RUN mkdir -p /issues /audio /state /podcast /config /personal /notes \
+ && chown "${APP_UID}:${APP_GID}" /issues /audio /state /podcast /personal
 
 ENV ISSUES_DIR=/issues \
     AUDIO_DIR=/audio \
@@ -156,6 +157,39 @@ ENV ISSUES_DIR=/issues \
 
 USER app
 WORKDIR /issues
+
+# The checks run as app, the account every role runs as, because root reads
+# through a mode that locks app out, and with no network, as brief-voice runs.
+# First, everything the roles read must be readable and every directory on
+# the way enterable; a new install path belongs in this find. Then one
+# sentence read aloud with the real model, invoked as cron.sh invokes the
+# voice job: a model, a wheel and espeak-ng that do not work together, or
+# that reach for the network, fail here rather than on the first morning.
+# A build cannot make the root read-only or /tmp noexec, so CI renders once
+# more through docker-compose.yml under brief-voice's own settings.
+# Last, each binary a role runs; claude gets a throwaway HOME, as write.sh
+# gives it, so nothing lands in /home/app.
+RUN --network=none set -e; \
+    unreadable=$(find /usr/local/lib/daily-brief /opt/kokoro /opt/venv \
+        /usr/local/lib/node_modules/@anthropic-ai/claude-code \
+        \( -type d \( ! -readable -o ! -executable \) -o ! -type d ! -readable \) \
+        -print 2>&1) || true; \
+    if [ -n "${unreadable}" ]; then \
+      printf 'not readable by app:\n%s\n' "${unreadable}" >&2; exit 1; \
+    fi; \
+    for bin in /usr/local/lib/daily-brief/*.sh /usr/local/bin/daily-brief \
+        /usr/local/bin/save-to-spotify /usr/local/bin/supercronic /opt/venv/bin/python; do \
+      [ -x "${bin}" ] || { echo "not executable by app: ${bin}" >&2; exit 1; }; \
+    done; \
+    /opt/venv/bin/python -I /usr/local/lib/daily-brief/voice/voice.py --self-test; \
+    daily-brief version; \
+    save-to-spotify --version; \
+    tmp_home=$(mktemp -d); \
+    HOME="${tmp_home}" claude --version; \
+    rm -rf "${tmp_home}"; \
+    for settings in agent-settings.json personal-settings.json; do \
+      jq -e 'del(._comment) | .permissions' "/usr/local/lib/daily-brief/${settings}" >/dev/null; \
+    done
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/lib/daily-brief/cron.sh", "publisher"]

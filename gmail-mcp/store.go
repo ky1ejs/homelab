@@ -128,6 +128,24 @@ func (s *tokenStore) Save(refreshToken, scope string) error {
 	return os.Rename(tmp.Name(), s.path)
 }
 
+// Scope returns the scopes Google granted at the last -login, as saved beside
+// the sealed token. It is not sealed: it says what the token was granted, it
+// grants nothing, and Google enforces the real scopes on every call.
+func (s *tokenStore) Scope() (string, error) {
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errNoToken
+	}
+	if err != nil {
+		return "", err
+	}
+	var f tokenFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return "", fmt.Errorf("token file %s is not valid JSON: %w", s.path, err)
+	}
+	return f.Scope, nil
+}
+
 // Load returns the refresh token, or errNoToken when -login has not run.
 func (s *tokenStore) Load() (string, error) {
 	raw, err := os.ReadFile(s.path)

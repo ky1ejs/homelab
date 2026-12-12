@@ -46,7 +46,7 @@ ssh -t ms hl status
 
 | Command | Runs | As |
 |---|---|---|
-| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, both heartbeats' last result, and the root daemons (`tailscaled`, `lock-screen`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
+| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
 | `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs mac-studio-cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
 | `hl apply [args]` | `~/homelab/mac/apply --pull [args]`, which pulls both checkouts, then applies. `--no-pull` applies them as they stand. The rest go to `mac/apply`: `build`, `--no-wait`, `--wait-minutes <n>`. `--pull` is still taken | kylejs |
@@ -104,15 +104,19 @@ that macOS still prints what the stand-ins copy.
   logs in, restarted by launchd if it exits. With Tailscale SSH on (day one,
   step 8) it answers port 22 on the tailnet address itself, so the keys above
   guard LAN SSH only;
-- never sleep, disks never sleep, restart after a power failure or a freeze,
-  plus `pmset` settings nix-darwin has no option for (standby, Power Nap,
-  wake on LAN);
+- never sleep, disks never sleep, the display never sleeps on its own
+  (since 2026-12-09, see [The console check](#the-console-check)), restart
+  after a power failure or a freeze, plus `pmset` settings nix-darwin has no
+  option for (standby, Power Nap, wake on LAN);
 - no automatic macOS updates, while security responses and XProtect data still
   install themselves;
 - no guest account;
 - a launchd daemon, [`mac/lock-screen`](../mac/lock-screen), that locks the
   screen when a Screen Sharing or Apple Remote Desktop session ends and when
   someone is logged in at the console. See [The screen lock](#the-screen-lock);
+- a launchd daemon, [`mac/console-heartbeat`](../mac/console-heartbeat), that
+  tells Healthchecks.io whether worker is logged in. See
+  [The console check](#the-console-check);
 - command-line tools from Nix, pinned in `mac/flake.lock`, `xcodes`
   included: nixpkgs wraps it with `aria2`, which speeds up the Xcode
   download;
@@ -314,7 +318,9 @@ Left out, on purpose:
    then:
 
    - sets **the screen lock**: the password as soon as the screensaver starts
-     or the display sleeps (after 10 minutes, set by the config). The config
+     or the display sleeps. The display never sleeps on its own (the config
+     sets that), so the lock comes from [The screen lock](#the-screen-lock)'s
+     daemon putting it to sleep. The config
      cannot set this: macOS ignores the old `askForPassword` setting and
      takes it only with the admin password or from MDM. To check it, start
      the screensaver from a hot corner, then press a key: it asks for the
@@ -518,11 +524,96 @@ After the unlock, connect with Screen Sharing or Apple Remote Desktop as
 `kylejs`. The Studio's login window shows: pick `worker` and type worker's
 password. When the window closes, [`mac/lock-screen`](../mac/lock-screen)
 locks the screen with `worker` still logged in, and within a minute the
-servers show in the Claude app. Until then nothing of worker's runs, the
-heartbeat included, so Healthchecks.io emails about the silence.
+servers show in the Claude app. Until then nothing of worker's runs, its
+heartbeats included, so [the console check](#the-console-check) pings
+`/fail` and Healthchecks.io emails that worker is not logged in. The first
+run after worker logs in pings success, and Healthchecks.io emails that the
+check is back.
 
 macOS has no supported way to log a desktop user in from a shell, so this
 step can't be scripted while FileVault is on.
+
+### The console check
+
+[`mac/console-heartbeat`](../mac/console-heartbeat) runs every 5 minutes as
+a root launchd daemon, `org.nixos.console-heartbeat`, whoever is logged in
+or nobody. It asks launchd whether worker's login session exists, the same
+test `hl status` and the apply use, and pings its own Healthchecks.io check,
+*Mac Studio console*:
+
+- **worker is logged in:** success. When another user is at the console,
+  worker's session runs in the background and the ping's body says so.
+- **worker is not logged in:** `/fail`, which marks the check down at once
+  and emails once. The body names the console user (*the login window* when it
+  is `root`; other users may still be logged in behind it), when worker was
+  last seen logged in, and whether the mac studio has restarted since: a
+  restart means nothing logged worker back in after it, and no restart means
+  the session ended on its own.
+- **silence:** the daemon is not running, so the mac studio is off, waiting
+  at the FileVault unlock (launchd starts daemons only after it), or off the
+  network. The hub's *Status* alert covers those too ([Monitoring](#monitoring)).
+
+**A restart does not bring worker back.** FileVault turns auto-login off, so
+after a power cut or any restart but `fdesetup authrestart`, the Studio waits
+at the login window until worker [logs in with Screen
+Sharing](#logging-worker-in). Whether `fdesetup authrestart` with worker's
+password logs worker in is not yet tested ([Restarting](#restarting)). Right
+after a restart that leaves worker logged out, this check pings `/fail`; that
+email is the reminder.
+
+Why it exists: on 2026-12-08 at 15:09 UTC the launchd watchdog killed a hung
+WindowServer, which logged worker out, and kylejs too. An unattended display
+wake at 15:08 had started a display reconfiguration, and WindowServer's main
+thread spent 40 seconds notifying its clients before the watchdog killed
+it. The display had woken on 2, 5, 6 and 7 December without a crash. Every
+other heartbeat runs in worker's session and stopped with it, so
+Healthchecks.io saw only silence, which reads the same as the Studio being
+off, and nothing said worker had been logged out. It was found about 16
+hours later. Since 2026-12-09 the display never sleeps on its own
+(`mac/hosts/mac-studio.nix`), so it does not wake on its own either.
+[`mac/lock-screen`](../mac/lock-screen) still sleeps it to lock the screen
+after Screen Sharing, so a wake can still follow one: this lowers the odds
+of a repeat, and this check is what catches one. kylejs's idle session had
+been up 9.8 days; that it added to WindowServer's load is inferred from a
+CPU report that morning, not shown. Keeping only worker logged in is the
+safer habit.
+
+It pings a check of its own, not the host check, for two reasons. A root
+daemon pinging the host check would send success while worker's heartbeat
+was silent for some other reason, and hide that. And root reads its ping URL
+from a file only root can write, `/var/db/console-heartbeat/ping-url`, not
+from worker's home: the URL is handed to `curl` as root. The script ignores
+the file, and logs why, unless it is a regular file owned by root, writable
+by nobody else, holding an `https` URL. Cut's runner choice reads only the
+*Mac CI* check, so this one changes nothing there.
+
+**Setting it up**, once, after the apply that installs it:
+
+1. On Healthchecks.io, make a check *Mac Studio console*: a 5-minute period
+   and 10 minutes' grace, like the others.
+2. On the Studio, in `ssh -t ms` as kylejs, paste its ping URL at the
+   prompt. The quoting works in fish, zsh and bash alike:
+
+   ```sh
+   sudo bash -c 'umask 077; mkdir -p /var/db/console-heartbeat; read -rp "console ping URL: " u; printf "%s\n" "$u" > /var/db/console-heartbeat/ping-url'
+   ```
+
+3. Run it once, then read the result:
+
+   ```sh
+   sudo launchctl kickstart -k system/org.nixos.console-heartbeat
+   ```
+
+   ```sh
+   hl status
+   ```
+
+   The *console check* row under heartbeats reads `ok: worker is logged
+   in`, and the check shows up on Healthchecks.io. Without a usable URL
+   file the row is a warning that says *not pinged* and why.
+
+Its log is `/var/log/console-heartbeat.log`, one line a run, which
+`hl logs daemon-console-heartbeat` shows.
 
 ### What the unlock from away needs
 
@@ -551,9 +642,12 @@ Tailscale is connected and the route is live.
 
 ## The screen lock
 
-macOS locks the screen when the display sleeps, 10 minutes after the last
-input, for a user whose screen lock is *immediate* (`mac/bootstrap` sets
-kylejs's). It does not lock when a Screen Sharing session ends: Screen Sharing
+macOS locks the screen when the display sleeps, for a user whose screen
+lock is *immediate* (`mac/bootstrap` sets kylejs's). Since 2026-12-09 the
+display never sleeps on its own ([The console check](#the-console-check) says
+why), so the daemon below is what locks it. Unlocking at the Studio's own
+keyboard leaves it unlocked until the next lock: Control-Command-Q, or the end
+of a Screen Sharing session. It does not lock when a Screen Sharing session ends: Screen Sharing
 drives the console session itself, so the Studio's screen comes back on at an
 unlocked desktop. In a High Performance session the Studio's displays go dark
 while connected and turn back on, unlocked, at the disconnect. After `ssh
@@ -998,7 +1092,8 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
    `ok` or listing what is wrong, and both checks show up on Healthchecks.io.
    Without `host-ping-url`, both groups ping the first check (see [The
    heartbeat](#the-heartbeat)). The URLs stay on the mac studio, outside the
-   repo.
+   repo. The third check, for whether worker is logged in at all, is root's:
+   [The console check](#the-console-check) sets it up.
 9. **Done when** the Claude app lists the `mac-studio-cut` (if it shows
    `cut`, see [Claude Remote Control](#claude-remote-control)) and `mac-studio-any` environments, a
    session on each answers, the screensaver from a hot corner asks for worker's password,
@@ -1388,7 +1483,10 @@ appears, and otherwise go with the success ping. A stopped process goes with
 the success ping once.
 Each group pings its check when all is well, and `/fail` with its problems
 otherwise. Healthchecks.io emails on `/fail`, and on silence: the mac studio
-off, still locked, or at the login window with worker not logged in.
+off, still locked, or at the login window with worker not logged in. Silence
+alone does not say which, so [the console check](#the-console-check), which
+runs as root outside worker's session, pings `/fail` when worker is not
+logged in.
 
 If `xcrun metal` finds no Metal toolchain, it runs
 `xcodebuild -downloadComponent MetalToolchain`, which mounts it again, and
@@ -1422,6 +1520,13 @@ Before 2026-11-21, the end of the return window:
   only opening a browser on the Studio's screen;
 - the heartbeat's error patterns match what a lapsed sign-in really prints;
 - `fdesetup authrestart` with worker's password logs worker in;
+- [the console check](#the-console-check) pings `/fail` once worker is
+  logged out: `launchctl print gui/<uid>` failing after a WindowServer crash
+  is inferred, not seen. Log worker out from the Apple menu while connected
+  as kylejs, and within 5 minutes the check is down with *worker is not
+  logged in*; log worker back in and it comes back up;
+- after the apply, `pmset -g | grep displaysleep` reads `0`: the config sets
+  it with `systemsetup -setDisplaySleep never`;
 - `sysadminctl -screenLock` takes worker's own password without admin rights;
 - worker's token creates a private repo in `cut-watch`, with
   `gh repo create cut-watch/token-test --private`, then deletes it with
@@ -1527,12 +1632,16 @@ distribution certificate is cloud-managed, so its private key stays with
 Apple. Both need the key's role to be Admin; Apple gives no lesser API key
 the right to make certificates or to cloud-sign.
 
+A macOS app shipped outside the App Store is signed with Developer ID
+instead, set up from the laptop: see [`macos-signing.md`](macos-signing.md).
+
 | Command | Does |
 |---|---|
 | `app-store testflight --project <p> --scheme <s>` | Checks the app has an App Store Connect record, archives, signs and uploads. `--workspace` for a workspace, `--platform tvOS` or `visionOS`, `--configuration` (Release by default), `--keep` to keep the archive. Xcode picks the next free build number itself |
 | `app-store testflight --archive <path>` | Uploads an archive a failed upload kept |
 | `app-store adhoc --project <p> --scheme <s>` | Builds, signs for ad hoc and prints a link that installs it on a registered iPhone. iOS only. See [Ad hoc builds](#ad-hoc-builds) |
 | `app-store adhoc --archive <path>` | Exports and publishes an archive a failed export kept |
+| `app-store new-app <bundle-id>` | Sets up a new app for TestFlight, as far as Apple's API allows: registers the bundle ID, checks for the record (exit code 3 and the website's steps if none), makes an internal group that gets every build, and adds the testers. `--platform tvOS`, `visionOS` or `macOS`, `--name` for the name it prints for the website, `--tester <email>` once per tester (with none, the account's only user). Safe to run again. `testflight` cannot upload a Mac app yet; for Developer ID, see [`macos-signing.md`](macos-signing.md). See [A new app](#a-new-app) |
 | `app-store record <bundle-id>` | Says whether the app has a record. Exit code 3 if not |
 | `app-store devices` | Lists the account's registered devices |
 | `app-store register-device <name> <udid> [--mac]` | Registers a device, for development and ad hoc profiles |
@@ -1541,11 +1650,14 @@ the right to make certificates or to cloud-sign.
 
 **What it can't do: make the app's record.** TestFlight takes a build only
 for an app with a record in App Store Connect, and Apple's API has no way to
-make one ([an open request on Apple's forums](https://developer.apple.com/forums/thread/851298),
-read 2026-11-20). So `testflight` asks for the record before it builds. With
-none, it registers the bundle ID, so the website offers it, and stops with
-exit code 3 and the steps. A session reports that, and you make the record
-(below).
+make one: `POST /v1/apps` answers 403, "does not allow CREATE", to a key of
+any role ([an open request on Apple's forums](https://developer.apple.com/forums/thread/851298),
+read 2026-11-20; still so on 2026-12-10). fastlane's `produce` makes records
+only by signing in as an Apple Account with its password and two-factor code,
+which no session should hold. So `new-app` and `testflight` ask for the
+record first. With none, they register the bundle ID, so the website offers
+it, and stop with exit code 3 and the steps. A session reports that, and you
+make the record ([A new app](#a-new-app)).
 
 **Only automatic signing.** It refuses a scheme with
 `CODE_SIGN_STYLE = Manual`, or a `DEVELOPMENT_TEAM` other than the key's.
@@ -1632,15 +1744,41 @@ Once:
 To replace the key, run `app-store setup` again: it replaces the old file.
 To remove it, `rm -rf ~/.appstoreconnect` in `worker-shell`.
 
-For each new app, when a session says it has no record:
+### A new app
 
-1. **Make the record.** In [App Store Connect's apps](https://appstoreconnect.apple.com/apps),
-   choose the + button, then New App. Pick the platforms, a name, a language
-   and the bundle ID the session gave, and any SKU: only you see it.
-2. **Let TestFlight hand you its builds.** In the app's TestFlight tab, add an
-   internal group, add yourself, and turn on automatic distribution, so each
-   upload reaches you without a step per build.
-3. Tell the session to run `app-store testflight` again.
+A session runs `app-store new-app <bundle-id>` for a new app, before its
+first `testflight`. Signing needs nothing from it: certificates, profiles and
+capabilities come from Xcode's automatic signing at the first archive. What
+it does, each step skipped when already done:
+
+1. **The bundle ID**, registered as `IOS` (iOS, tvOS and visionOS apps) or
+   `MAC_OS`. One already registered is left as it is, with a warning when
+   it is registered for the other platform, which Apple cannot change.
+2. **The record.** With none, it prints the values for the website's form,
+   with the bundle ID as the SKU, and exits 3. The one step only you can do:
+   in [App Store Connect's apps](https://appstoreconnect.apple.com/apps),
+   choose the + button, then New App, and type what it printed. Then tell the
+   session to run `new-app` again.
+3. **The TestFlight group.** An internal group that gets every build, so
+   each upload reaches its testers with no step per build: the app's first
+   such group, or a new one named "Internal builds". An internal group of
+   yours without access to every build is left alone.
+4. **The testers**, from `--tester`, or the account's only user when there is
+   one. An internal tester must be a user of the App Store Connect account, so
+   it stops, changing nothing, on an email that is not one. With several
+   users and no `--tester`, it asks for them, unless the group already has
+   testers. Inviting users is left to you, in Users and Access.
+
+If Apple refuses the group or the tester, it stops with the website's steps
+for that part: the app's TestFlight tab, the + beside Internal Testing,
+automatic distribution on, then yourself as a tester.
+
+**Builds outside the mac studio.** `new-app` puts no key in another
+repository's CI secrets. The only key here has the Admin role, which
+cloud signing needs, and a copy in GitHub's secrets would reach every
+workflow of that repository and everyone who can change them. An app that
+must build elsewhere gets its own key and its own setup, as Cut's fastlane
+does.
 
 A build whose `Info.plist` lacks `ITSAppUsesNonExemptEncryption` waits at
 *Missing Compliance* until someone answers the encryption question on the
@@ -1663,6 +1801,14 @@ has run on the Studio yet:
   gives it;
 - a first `app-store testflight` on a new app with no record: exit code 3,
   and the bundle ID in the developer account's Identifiers;
+- `app-store new-app` against Apple: that `POST /v1/betaGroups` with
+  `isInternalGroup` and `hasAccessToAllBuilds` makes a group with automatic
+  distribution (fastlane sends the same body), that `/v1/users` gives each
+  user's email as `username`, and that `POST /v1/betaTesters` puts an
+  account user in an internal group. If Apple refuses the tester, record the
+  answer here;
+- `app-store new-app --platform macOS`: that a Mac app's record and group
+  work the same;
 - after the record, the upload: xcodebuild makes a development certificate in
   worker's login keychain without a keychain prompt, cloud-signs, and the
   build shows in TestFlight. If `codesign` waits on a keychain prompt, no

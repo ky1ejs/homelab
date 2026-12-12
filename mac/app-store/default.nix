@@ -12,7 +12,8 @@
 #   by hand in worker-shell, puts them in ~worker/.appstoreconnect, readable by
 #   worker only; the script holds only that path.
 # - Create an app's App Store Connect record. Apple's API cannot; `app-store
-#   testflight` stops with exit code 3 and the steps for the website.
+#   new-app` and `testflight` stop with exit code 3 and the steps for the
+#   website.
 # - Sign Cut. Cut signs with fastlane match in its own CI, with its own key.
 #   This key is a second one, so it can be revoked without touching Cut's.
 { lib, pkgs, ... }:

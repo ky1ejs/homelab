@@ -24,7 +24,7 @@ env:
 jobs:
   # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
   #   cd gmail-mcp && docker run --rm -v "$PWD:/mnt" -w /mnt \
-  #     koalaman/shellcheck:v0.11.0 --severity=style --shell=bash scripts/*.sh
+  #     koalaman/shellcheck:v0.11.0 --severity=style --shell=bash scripts/*.sh test/*.sh
   shellcheck:
     runs-on: ubuntu-latest
     steps:
@@ -35,7 +35,12 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt \
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
-            scripts/*.sh
+            scripts/*.sh test/*.sh
+
+      # The address checks in preflight.sh, against scratch .env files.
+      - name: test-preflight.sh
+        working-directory: gmail-mcp
+        run: test/test-preflight.sh
 
   # These tests are the security boundary in executable form: an unverified
   # send-as address never reaches Gmail, a vault token never opens mail, a

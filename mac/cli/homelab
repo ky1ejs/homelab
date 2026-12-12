@@ -535,9 +535,28 @@ EOF
 }
 
 status_heartbeats() {
-  local logs="$WORKER_HOME/Library/Logs" out line detail stamp e rest i name
+  local logs="$WORKER_HOME/Library/Logs" out line detail stamp e rest i name f
 
   section "heartbeats"
+
+  # mac/console-heartbeat, root's: "<UTC time> ok: ..." or "<UTC time> fail:
+  # ...", with "; ping failed: ..." or " (not pinged: ...)" on the same line.
+  # It runs outside worker's session, so it is read first, as cmd_logs reads
+  # the root daemons' logs: directly, or through sudo when not readable.
+  f="/var/log/console-heartbeat.log"
+  out=""
+  if [ -r "$f" ]; then
+    out="$(tail -n 20 "$f" 2>/dev/null || true)"
+  elif [ -e "$f" ]; then
+    out="$(sudo -n tail -n 20 "$f" 2>/dev/null || true)"
+  fi
+  line="$(printf '%s\n' "$out" |
+    grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z (ok|fail): ' | tail -n 1 || true)"
+  if [ -z "$line" ]; then
+    row warn "console check" "no runs logged: hl logs daemon-console-heartbeat"
+  else
+    heartbeat_row "console check" "$(to_epoch utc "${line%% *}")" "${line#* }" ""
+  fi
 
   if [ -z "$(worker_uid)" ] || ! can_reach_worker; then
     access_row
@@ -598,15 +617,16 @@ status_heartbeats() {
   fi
 }
 
-# heartbeat_row <name> <epoch> <result> <first detail line>. Both heartbeats
-# run every 5 minutes (StartInterval 300 in mac/claude and mac/ci), so one
-# older than 15 has stopped.
+# heartbeat_row <name> <epoch> <result> <first detail line>. The heartbeats
+# run every 5 minutes (StartInterval 300 in mac/claude, mac/ci and
+# mac/hosts/mac-studio.nix's console-heartbeat), so one older than 15 has
+# stopped.
 heartbeat_row() {
   local name="$1" e="$2" rest="$3" detail="$4" age="" kind
   if [ -n "$e" ]; then age="$(ago "$e") ago: "; fi
   case "$rest" in
     # Ran fine, but Healthchecks.io did not hear it.
-    ok*"; ping failed"*) kind=warn ;;
+    ok*"; ping failed"* | ok*" (not pinged: "*) kind=warn ;;
     ok*) kind=ok ;;
     *) kind=bad ;;
   esac
@@ -625,7 +645,7 @@ status_daemons() {
 
   section "daemons"
 
-  for name in tailscaled lock-screen mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent; do
+  for name in tailscaled lock-screen console-heartbeat mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent; do
     plist=""
     for f in /Library/LaunchDaemons/*."$name".plist; do
       if [ -e "$f" ]; then plist="$f"; break; fi
@@ -649,7 +669,14 @@ status_daemons() {
     fi
     state="$(printf '%s\n' "$out" | lc_field state)"
     code="$(printf '%s\n' "$out" | lc_field "last exit code")"
-    if [ "$name" = mac-usage ]; then
+    if [ "$name" = console-heartbeat ]; then
+      # It runs every 5 minutes and exits between runs; its result is under
+      # heartbeats.
+      case "$code" in
+        0 | "(never exited)" | "") row ok "$name" "loaded, checks every 5 minutes" ;;
+        *) row bad "$name" "last exit $code: hl logs daemon-$name" ;;
+      esac
+    elif [ "$name" = mac-usage ]; then
       # It samples once a minute and exits between samples.
       row ok "$name" "loaded, samples every minute"
     elif [ "$name" = mac-diag-collect ] || [ "$name" = mac-diag-disk ]; then
@@ -687,7 +714,7 @@ cmd_status() {
 
 # The root daemons' logs, in /var/log, listed as daemon-<name> so they never
 # share a name with worker's: mac-usage has a log in each.
-ROOT_LOGS="lock-screen mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent"
+ROOT_LOGS="lock-screen console-heartbeat mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent"
 
 list_logs() {
   local f n

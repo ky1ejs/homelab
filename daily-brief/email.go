@@ -30,6 +30,29 @@ type Podcast struct {
 	Note string
 }
 
+// Personal is the "your day" part of the email: the items, or a note saying
+// why there are none. On is false when BRIEF_PERSONAL is off, and the email
+// is the news alone, laid out as before.
+type Personal struct {
+	On    bool
+	Items []PersonalItem
+	Note  string
+	// Digest and Unfiltered come from the same file: the digest lines, and
+	// the senders still reaching the inbox. Both empty means neither shows.
+	Digest     []PersonalItem
+	Unfiltered []string
+}
+
+// UnfilteredLine names the senders still reaching the inbox. The words around
+// the names are fixed here; the names passed checkPrivate.
+func (p Personal) UnfilteredLine() string {
+	if len(p.Unfiltered) == 0 {
+		return ""
+	}
+	return "Still reaching your inbox: " + strings.Join(p.Unfiltered, ", ") +
+		". A Gmail filter to your digest label would clear any you don't want."
+}
+
 type message struct {
 	From, To string
 	Subject  string
@@ -42,22 +65,48 @@ func briefSubject(is *Issue, day time.Time) string {
 	return fmt.Sprintf("Daily brief for %s: %s", day.Format("Mon 2 Jan"), is.Title)
 }
 
-func buildBrief(from, to string, is *Issue, day time.Time, p Podcast, now time.Time) ([]byte, error) {
+func buildBrief(from, to string, is *Issue, day time.Time, p Podcast, pers Personal, now time.Time) ([]byte, error) {
 	var html bytes.Buffer
-	if err := briefHTML.Execute(&html, briefView{Issue: is, Day: day.Format("Monday 2 January"), Podcast: p}); err != nil {
+	view := briefView{Issue: is, Day: day.Format("Monday 2 January"), Podcast: p, Personal: pers,
+		PersonalTitle: PersonalTitle, DigestTitle: DigestTitle}
+	if err := briefHTML.Execute(&html, view); err != nil {
 		return nil, err
 	}
 	return message{
 		From: from, To: to, Date: now,
 		Subject: briefSubject(is, day),
-		Text:    briefText(is, day, p),
+		Text:    briefText(is, day, p, pers),
 		HTML:    html.String(),
 	}.bytes()
 }
 
-func briefText(is *Issue, day time.Time, p Podcast) string {
+// briefText: with the personal section on, "your day" comes first, with no
+// links (it has none: checkPrivate refuses them), then the news under its own
+// heading.
+func briefText(is *Issue, day time.Time, p Podcast, pers Personal) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n%s\n\n%s\n", is.Title, day.Format("Monday 2 January"), is.Summary)
+	fmt.Fprintf(&b, "%s\n%s\n", is.Title, day.Format("Monday 2 January"))
+	if pers.On {
+		fmt.Fprintf(&b, "\n%s\n\n", strings.ToUpper(PersonalTitle))
+		for _, it := range pers.Items {
+			fmt.Fprintf(&b, "%s\n%s\n\n", it.Headline, it.Text)
+		}
+		if pers.Note != "" {
+			fmt.Fprintf(&b, "%s\n\n", pers.Note)
+		}
+		if len(pers.Digest) > 0 {
+			fmt.Fprintf(&b, "%s\n\n", strings.ToUpper(DigestTitle))
+			for _, it := range pers.Digest {
+				fmt.Fprintf(&b, "%s: %s\n", it.Headline, it.Text)
+			}
+			b.WriteString("\n")
+		}
+		if line := pers.UnfilteredLine(); line != "" {
+			fmt.Fprintf(&b, "%s\n\n", line)
+		}
+		b.WriteString("THE NEWS\n")
+	}
+	fmt.Fprintf(&b, "\n%s\n", is.Summary)
 	switch {
 	case p.URL != "":
 		fmt.Fprintf(&b, "\nListen on Spotify: %s\n", p.URL)
@@ -74,9 +123,12 @@ func briefText(is *Issue, day time.Time, p Podcast) string {
 }
 
 type briefView struct {
-	Issue   *Issue
-	Day     string
-	Podcast Podcast
+	Issue         *Issue
+	Day           string
+	Podcast       Podcast
+	Personal      Personal
+	PersonalTitle string
+	DigestTitle   string
 }
 
 // Inline styles only: Gmail drops <style> blocks in some clients. Kept plain
@@ -86,6 +138,25 @@ var briefHTML = template.Must(template.New("brief").Parse(`<!doctype html>
 <div style="max-width:640px;margin:0 auto;padding:16px;font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5">
 <h1 style="font-size:22px;margin:0 0 4px">{{.Issue.Title}}</h1>
 <p style="margin:0 0 12px;opacity:.7">{{.Day}}</p>
+{{- if .Personal.On}}
+<h2 style="font-size:17px;margin:24px 0 8px;text-transform:uppercase;letter-spacing:.04em">{{.PersonalTitle}}</h2>
+{{- range .Personal.Items}}
+<p style="margin:0 0 14px"><strong>{{.Headline}}</strong><br>{{.Text}}</p>
+{{- end}}
+{{- with .Personal.Note}}
+<p style="margin:0 0 14px;opacity:.7">{{.}}</p>
+{{- end}}
+{{- with .Personal.Digest}}
+<h3 style="font-size:15px;margin:18px 0 6px">{{$.DigestTitle}}</h3>
+{{- range .}}
+<p style="margin:0 0 8px"><strong>{{.Headline}}:</strong> {{.Text}}</p>
+{{- end}}
+{{- end}}
+{{- with .Personal.UnfilteredLine}}
+<p style="margin:12px 0 14px;opacity:.7">{{.}}</p>
+{{- end}}
+<h2 style="font-size:17px;margin:24px 0 8px;text-transform:uppercase;letter-spacing:.04em">The news</h2>
+{{- end}}
 <p style="margin:0 0 16px">{{.Issue.Summary}}</p>
 {{- with .Podcast.URL}}
 <p style="margin:0 0 16px"><a href="{{.}}" style="font-weight:600">Listen on Spotify</a></p>

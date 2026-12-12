@@ -19,12 +19,14 @@ a document still describes the old behaviour.
 | File | Carries |
 |---|---|
 | `README.md` (root) | The landing page: what the homelab is, what each stack is for, and where every other document lives. Deliberately short, and deliberately silent on deploy state — see DECISIONS.md. Operational detail belongs in `docs/`, not here |
+| `docs/system-diagram.md` | The one-page map of both hosts, every stack, the ways in and the outside services: a PNG that `docs/system-diagram/build.py` generates. See [Keep the system diagram current](#keep-the-system-diagram-current) |
 | `docs/host.md` | The NAS itself: Tailscale, the QPKG upgrade chore, the `PATH`, login-profile and volume traps. Every line was checked against the host — correct it only against the host |
 | `docs/shared-contract.md` | The rules every stack honours. Cited by name from `vault-mcp/vault.go`, `vault-mcp/stamp.go`, `obsidian-vault/scripts/hook-stamp.sh` and `bin/homelab`, so a row and its implementations change together |
 | `docs/operating.md` | `bin/homelab`'s command set, `homelab autorun` and what it leaves untested, and the initial clone onto a NAS with no host `git` |
 | `docs/mac-studio.md` | The Mac Studio: what `mac/` sets and leaves out, the day-one runbook, its network and FileVault. Correct it only against the host, the same rule as `docs/host.md` |
 | `docs/unifi.md` | The UniFi gateway: networks, zones, hand-made policies, and the read-first loop for changing them through the API. Correct it only against the gateway. Its policy table and `docs/mac-studio.md`'s The network section describe the same rules, so a policy change is a change to both |
 | `dotfiles/profile.sh` | Login-shell setup that `homelab install` sources from the NAS profile: `PATH`, `hl`, `homelab cd`. POSIX sh, for busybox `ash` |
+| `docs/macos-signing.md` | Developer ID signing and notarization for macOS apps from the laptop: the two steps left on Apple's websites, the commands, the `release` environment's secrets, which `mac/macos-signing/release.yml` reads by name |
 | `docs/ci.md` | The per-stack workflows and what each publishes. A new workflow or a new published image belongs in its table |
 | `obsidian-vault/README.md` | Operating runbook — numbered setup steps, restore procedure, service table |
 | `obsidian-vault/ARCHITECTURE.md` | Mermaid diagrams, component tables, data flow |
@@ -64,6 +66,11 @@ header comments carry the rationale, not just the mechanics:
   the deletions is a change to the test. The writer must never mount `/state`,
   `/podcast` or `/audio`: `write.sh` refuses to start if it does, and the
   README's trust boundary table says why
+- `daily-brief/records.go` — why a day's small records may only go after
+  its issue: they are also what stops a second email, upload or render. A
+  new per-day file in any of the four volumes needs deleting under
+  `RECORD_RETENTION_DAYS` by the job that owns it, only once that day's issue
+  is gone, with a test that runs days forward and checks nothing is redone
 - `daily-brief/issue.go` — the validator both the writer and the publisher
   run. A rule added here is a rule `agent-instructions.md` must state, or the
   agent learns it only from a refused draft
@@ -97,6 +104,15 @@ header comments carry the rationale, not just the mechanics:
   are Homebrew casks, never `environment.systemPackages` entries: nix-darwin
   puts those in `/Applications/Nix Apps`, and its check of that folder then
   stops every apply over SSH
+- `mac/console-heartbeat` — the one heartbeat that runs as root, outside
+  worker's session, so it still reports when worker is logged out. It pings
+  a Healthchecks.io check of its own: pinging the host check from root would
+  hide that check's silence. Root hands its ping URL to curl, so the URL
+  lives in a root-only file and the script refuses one anyone else can
+  write; keep both. `hl status` parses its log line (`status_heartbeats()`),
+  so a format change is a change there and to `mac/cli/test-homelab`. CI
+  runs `mac/test-console-heartbeat`, under bash 3.2 too, and the script goes
+  in `check-mac.yml`'s two lists
 - `mac/apply` — like `bin/homelab`, its usage block is printed with
   `sed -n '3,9p'`, so a new argument means moving that range too. The
   activation script runs with an empty environment, so apply passes it
@@ -237,6 +253,36 @@ header comments carry the rationale, not just the mechanics:
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
   to this repo's usual posture: the Docker socket, and the checkout bound at its
   own host path
+
+### Keep the system diagram current
+
+`docs/system-diagram.md` is the map of the whole homelab, so it goes stale
+from changes far from it. Update it in the same commit when a change:
+
+- adds, removes or renames a stack, or a service on the Mac Studio;
+- adds or removes a way in: a Funnel, a `tailscale serve`, a published port,
+  a Remote Control server;
+- gives a stack a new outside service, or takes one away;
+- changes who touches the Docker socket, holds a credential the diagram
+  names, or sends mail through `mailer`;
+- moves a host to another VLAN, address or tailnet name.
+
+A change inside one stack that none of those describe, such as a new
+container that talks to nothing new, leaves the diagram alone. Its boxes are
+stacks, not containers.
+
+The diagram's source is `docs/system-diagram/build.py`, not the PNG: never
+edit the image. Change the script's cards and arrows, run it, look at the
+PNG it writes, and commit the script and the PNG together. Rendering needs
+Node with Playwright. The script's header has its rules. An arrow is a flow
+between two parts of the homelab and runs along a row or a column, never
+across a card. A way in from outside is a chip on a card, never an arrow. A
+new mark is a new row in the page's "Reading it" table.
+
+`build.py --canvas DIR` writes the same diagram as a Claude design canvas's
+files, where each card can be dragged and retyped. The canvas is a copy for
+looking at, not a second source: a change made there goes back into
+`build.py` by hand.
 
 ### What to check for
 
