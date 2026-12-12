@@ -2,8 +2,10 @@
 # adopt what the new version makes possible, an action because its code runs
 # with this repo's secrets. Minor and patch updates to Go modules and images
 # merge on their own once this repo has kstack's review gate and approver
-# app; until then a person merges every update. docs/ci.md says what is
-# covered here, and what is left out on purpose and why.
+# app; until then a person merges every update. Updates that need a hand
+# edit in the same PR (mac/diag-mcp, Beszel) always wait for a person, since
+# the gate holds any PR someone other than Dependabot pushed to. docs/ci.md
+# says what is covered here, and what is left out on purpose and why.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -25,13 +27,28 @@ updates:
 
   # Only the modules with third-party requirements. daily-brief, dashboard,
   # mailer and monitoring are stdlib-only, and their workflows fail if they
-  # gain a dependency. mac/diag-mcp is also built by Nix: a bump there fails
-  # check-mac until package.nix's vendorHash is updated in the same PR.
+  # gain a dependency.
   - package-ecosystem: gomod
     directories:
       - /gmail-mcp
       - /vault-mcp
-      - /mac/diag-mcp
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # mac/diag-mcp is also built by Nix: a bump there fails check-mac until
+  # package.nix's vendorHash is updated by hand in the same PR. Its own entry
+  # keeps that hand edit from holding up the other modules' updates.
+  - package-ecosystem: gomod
+    directory: /mac/diag-mcp
     schedule:
       interval: weekly
     cooldown:
@@ -59,7 +76,8 @@ updates:
     groups:
       # Beszel's hub and agent speak a protocol to each other and move as a
       # pair, whatever the size of the bump. check-mac fails on this PR until
-      # mac/beszel/release.nix is moved to the same version in it. See
+      # mac/beszel/release.nix is moved to the same version in it, so it
+      # always waits for a person, who reads Beszel's changelog first. See
       # monitoring/README.md on upgrading Beszel.
       beszel:
         patterns: ["henrygd/beszel*"]

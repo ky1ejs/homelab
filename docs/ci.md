@@ -41,19 +41,24 @@ A person merges every major, to read its release notes and adopt what the new
 version makes possible, and every GitHub Actions update, even a patch, because
 an action's code runs with this repo's secrets. Minor and patch updates to Go
 modules and images merge on their own once this repo has kstack's review gate
-and approver app. Until then, a person merges those too.
+and approver app. Until then, a person merges those too. Two updates always
+wait for a person, because each needs a hand edit in the same PR and the gate
+holds any PR that someone other than Dependabot pushed to: `mac/diag-mcp`'s Go
+modules, and Beszel, whose changelog is read first (see `monitoring/README.md`).
 
 | Ecosystem | Covers |
 |---|---|
 | `github-actions` | every workflow, one grouped PR |
-| `gomod` | `gmail-mcp`, `vault-mcp` and `mac/diag-mcp`, the modules with third-party requirements. A bump in `mac/diag-mcp` fails `check-mac` until `package.nix`'s `vendorHash` moves with it |
+| `gomod` | `gmail-mcp` and `vault-mcp` in one PR, and `mac/diag-mcp` in its own: the modules with third-party requirements. A bump in `mac/diag-mcp` fails `check-mac` until `package.nix`'s `vendorHash` moves with it |
 | `docker-compose` | the upstream images pinned by tag and digest in `gmail-mcp`, `vault-mcp`, `monitoring` and `mac/builds`. Beszel's hub and agent come as one PR, which fails `check-mac` until `mac/beszel/release.nix` moves to the same version |
 
 Left out on purpose:
 
 - **Dockerfiles.** Every base image is an `ARG` default (`ARG GO_IMAGE=...`
-  then `FROM ${GO_IMAGE}`), which Dependabot's Dockerfile support does not read,
-  and Claude Code's version is an `ARG` with no manifest. Bump these by hand.
+  then `FROM ${GO_IMAGE}`), which Dependabot's Dockerfile support does not read.
+  The tools downloaded in Dockerfiles are `ARG` pins with no manifest too:
+  Claude Code, supercronic, save-to-spotify, obsidian-headless and the Kokoro
+  model files. Bump these by hand.
 - **`daily-brief/voice/requirements.txt`.** It pins one wheel per package, by
   hash, resolved for one Python and platform with `pip download`, as its header
   says. A per-package bump would not keep that set consistent.
