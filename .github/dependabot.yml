@@ -1,0 +1,68 @@
+# Dependabot's pull requests are reviewed, never auto-merged. Each one is a
+# prompt to read the release notes and adopt what the new version makes
+# possible, not only to move a version number. docs/ci.md says what is
+# covered here, and what is left out on purpose and why.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Wait before proposing a new release, so a release that is pulled or
+    # found to be compromised in its first days never reaches a PR. Security
+    # updates ignore this and arrive at once.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Only the modules with third-party requirements. daily-brief, dashboard,
+  # mailer and monitoring are stdlib-only, and their workflows fail if they
+  # gain a dependency. mac/diag-mcp is also built by Nix: a bump there fails
+  # check-mac until package.nix's vendorHash is updated in the same PR.
+  - package-ecosystem: gomod
+    directories:
+      - /gmail-mcp
+      - /vault-mcp
+      - /mac/diag-mcp
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # The upstream images the compose files pin by tag and digest. The other
+  # stacks' compose files run only this repo's own images, set from .env.
+  - package-ecosystem: docker-compose
+    directories:
+      - /gmail-mcp
+      - /vault-mcp
+      - /monitoring
+      - /mac/builds
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # Beszel's hub and agent speak a protocol to each other and move as a
+      # pair, whatever the size of the bump. check-mac fails on this PR until
+      # mac/beszel/release.nix is moved to the same version in it. See
+      # monitoring/README.md on upgrading Beszel.
+      beszel:
+        patterns: ["henrygd/beszel*"]
+      minor-and-patch:
+        update-types: [minor, patch]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]

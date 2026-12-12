@@ -22,6 +22,11 @@ env:
   # -> ghcr.io/<owner>/homelab/vault-mcp
   IMAGE_NAME: ${{ github.repository }}/vault-mcp
 
+# Read-only by default. A job that needs more, such as build's push to GHCR
+# and its provenance attestation, asks for it in its own permissions.
+permissions:
+  contents: read
+
 jobs:
   # The equivalent of the shellcheck job on the other workflow. These tests are
   # the security boundary in executable form: path traversal, the .claude /

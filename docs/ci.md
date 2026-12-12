@@ -20,3 +20,38 @@ rebuild or republish another.
 Images are public, so the NAS needs no registry credential. Builds carry
 provenance attestations; `obsidian-vault/scripts/deploy.sh` verifies them when `gh` is
 available.
+
+## Token permissions
+
+Every workflow sets a top-level `permissions:`, read-only or empty, so a job
+gets only what it asks for. The image builds' `build` jobs ask for
+`packages: write` to push to GHCR and `id-token: write` and
+`attestations: write` for the provenance attestation; `pages.yml`'s `deploy`
+asks for `pages: write` and `id-token: write`. A new job that needs more than
+`contents: read` asks for it in its own `permissions:`.
+
+## Dependency updates
+
+`.github/dependabot.yml` checks weekly and proposes a release only once it is
+a week old, so a release pulled in its first days never reaches a PR.
+Security updates come at once. They are reviewed, never auto-merged: read the
+release notes and adopt what the new version makes possible.
+
+| Ecosystem | Covers |
+|---|---|
+| `github-actions` | every workflow, one grouped PR |
+| `gomod` | `gmail-mcp`, `vault-mcp` and `mac/diag-mcp`, the modules with third-party requirements. A bump in `mac/diag-mcp` fails `check-mac` until `package.nix`'s `vendorHash` moves with it |
+| `docker-compose` | the upstream images pinned by tag and digest in `gmail-mcp`, `vault-mcp`, `monitoring` and `mac/builds`. Beszel's hub and agent come as one PR, which fails `check-mac` until `mac/beszel/release.nix` moves to the same version |
+
+Left out on purpose:
+
+- **Dockerfiles.** Every base image is an `ARG` default (`ARG GO_IMAGE=...`
+  then `FROM ${GO_IMAGE}`), which Dependabot's Dockerfile support does not read,
+  and Claude Code's version is an `ARG` with no manifest. Bump these by hand.
+- **`daily-brief/voice/requirements.txt`.** It pins one wheel per package, by
+  hash, resolved for one Python and platform with `pip download`, as its header
+  says. A per-package bump would not keep that set consistent.
+- **`mac/flake.lock`.** Updated monthly on the Studio, where `mac/apply build`
+  can build it, as `docs/mac-studio.md` describes. CI cannot build the config,
+  and nixpkgs comes from the channel server, which Dependabot does not fetch.
+- **The stdlib-only Go modules**, which have nothing to update.
