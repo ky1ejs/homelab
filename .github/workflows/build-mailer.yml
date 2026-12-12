@@ -21,6 +21,11 @@ env:
   # -> ghcr.io/<owner>/homelab/mailer
   IMAGE_NAME: ${{ github.repository }}/mailer
 
+# Read-only by default. A job that needs more, such as build's push to GHCR
+# and its provenance attestation, asks for it in its own permissions.
+permissions:
+  contents: read
+
 jobs:
   # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
   #   cd mailer && docker run --rm -v "$PWD:/mnt" -w /mnt \

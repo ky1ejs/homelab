@@ -20,3 +20,55 @@ rebuild or republish another.
 Images are public, so the NAS needs no registry credential. Builds carry
 provenance attestations; `obsidian-vault/scripts/deploy.sh` verifies them when `gh` is
 available.
+
+## Token permissions
+
+Every workflow sets a top-level `permissions:`, read-only or empty, so a job
+gets only what it asks for. The image builds' `build` jobs ask for
+`packages: write` to push to GHCR and `id-token: write` and
+`attestations: write` for the provenance attestation; `pages.yml`'s `deploy`
+asks for `pages: write` and `id-token: write`. A new job that needs more than
+`contents: read` asks for it in its own `permissions:`.
+
+## Dependency updates
+
+`.github/dependabot.yml` checks weekly and proposes a release only once it is
+a week old, so a release pulled in its first days never reaches a PR.
+Security updates skip that wait, once Dependabot security updates are turned
+on in the repository's settings.
+
+A person merges every major, to read its release notes and adopt what the new
+version makes possible, and every GitHub Actions update, even a patch, because
+an action's code runs with this repo's secrets. Minor and patch updates to Go
+modules and images merge on their own once this repo has kstack's review gate
+and approver app. Until then, a person merges those too. Two updates always
+wait for a person, because each needs a hand edit in the same PR and the gate
+holds any PR that someone other than Dependabot pushed to: `mac/diag-mcp`'s Go
+modules, and Beszel, whose changelog is read first (see `monitoring/README.md`).
+
+| Ecosystem | Covers |
+|---|---|
+| `github-actions` | every workflow, one grouped PR |
+| `gomod` | `gmail-mcp` and `vault-mcp` in one PR, and `mac/diag-mcp` in its own: the modules with third-party requirements. A bump in `mac/diag-mcp` fails `check-mac` until `package.nix`'s `vendorHash` moves with it |
+| `docker-compose` | the upstream images pinned by tag and digest in `gmail-mcp`, `vault-mcp`, `monitoring` and `mac/builds`. Beszel's hub and agent come as one PR, which fails `check-mac` until `mac/beszel/release.nix` moves to the same version |
+
+Left out on purpose:
+
+- **Dockerfiles.** Every base image is an `ARG` default (`ARG GO_IMAGE=...`
+  then `FROM ${GO_IMAGE}`), which Dependabot's Dockerfile support does not read.
+  The tools downloaded in Dockerfiles are `ARG` pins with no manifest too:
+  Claude Code, supercronic, save-to-spotify, obsidian-headless and the Kokoro
+  model files. Bump these by hand.
+- **`daily-brief/voice/requirements.txt`.** It pins one wheel per package, by
+  hash, resolved for one Python and platform with `pip download`, as its header
+  says. A per-package bump would not keep that set consistent.
+- **`mac/flake.lock`.** Updated monthly on the mac studio, where
+  `mac/apply build` can build it, as `docs/mac-studio.md` describes. CI cannot
+  build the config, so a Dependabot PR to it could not be tested before merge.
+- **Images run with `docker run` in workflows** (`koalaman/shellcheck`,
+  `bash`, `rhysd/actionlint`). Dependabot reads images only from Dockerfiles
+  and Compose files, so bump these tags by hand.
+- **`mac/macos-signing/release.yml`.** It is a template that the signing script
+  prints for other repos, not a workflow here, so Dependabot does not read its
+  action pins. Each repo that copies it gets its own updates.
+- **The stdlib-only Go modules**, which have nothing to update.

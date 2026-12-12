@@ -21,6 +21,11 @@ env:
   # -> ghcr.io/<owner>/homelab/dashboard
   IMAGE_NAME: ${{ github.repository }}/dashboard
 
+# Read-only by default. A job that needs more, such as build's push to GHCR
+# and its provenance attestation, asks for it in its own permissions.
+permissions:
+  contents: read
+
 jobs:
   # These tests are the security boundary in executable form: the closed verb
   # list, the argv construction that no request can inject a flag into, the CSRF
