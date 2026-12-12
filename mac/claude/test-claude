@@ -142,6 +142,7 @@ stub xcrun 'exit 1'
 # Docker, which the sweep must not touch.
 stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
+stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls'
 stub sleep 'exec '"$real_sleep"' 0.1'
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
@@ -337,6 +338,14 @@ grep -qx "image prune --force" "$tmp/docker-calls" || fail "sweep: did not prune
 grep -q "volume\|system\|--all\|-a\b" "$tmp/docker-calls" && fail "sweep: pruned more than it should: $(cat "$tmp/docker-calls")"
 grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did not trim Colima's VM"
 
+# mise's unused tool versions go, and a failed prune is reported.
+[ "$(sort -u "$tmp/mise-calls")" = "prune --yes" ] || fail "sweep: asked mise for more than a prune: $(cat "$tmp/mise-calls")"
+grep -q "mise prune" "$caches/sweep-failed" 2>/dev/null && fail "sweep: reported a prune that worked"
+stub mise 'exit 1'
+PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
+grep -qx "mise prune failed" "$caches/sweep-failed" || fail "sweep: did not report a failed mise prune"
+stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls'
+
 # A Docker that fails, or hangs, is left alone, and the run still ends.
 stub docker '[ "$1" = info ] && exit 1; printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 rm -f "$tmp/docker-calls" "$tmp/colima-calls"
@@ -406,7 +415,7 @@ gone "$xd/Cut-b"
 gone "$xd/Cut-c"
 kept "$xd/Cut-e"
 
-echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cache and Xcode's DerivedData, and trims Docker"
+echo "ok   sweep deletes idle folders with nothing to lose, caps Periphery's cache and Xcode's DerivedData, prunes mise, and trims Docker"
 
 # --- the sweep's drop of Cut's databases and Redis keys --------------------------
 

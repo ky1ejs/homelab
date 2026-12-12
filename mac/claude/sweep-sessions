@@ -173,6 +173,13 @@
 # Xcode's caches, which builds without -derivedDataPath share. So the 20 GB is
 # for the project folders, not the whole folder.
 #
+# mise keeps each tool version a session installed for a repo's pin in
+# ~/.local/share/mise, and records each config file it read. Each run
+# deletes the versions no config file that still exists asks for (`mise
+# prune`), so a version goes once the last checkout pinning it is swept. A
+# session that needs it again installs it again. The prune is stopped after
+# 5 minutes, and a failure is reported like a kept folder.
+#
 # Colima's disk only grows (mac/colima): on 2026-11-28 it took 61 GB on the
 # host with 43 GB used inside. So each run deletes Docker's build cache
 # unused for 7 days and images no tag or container names, then asks the VM
@@ -217,6 +224,7 @@ derived_data_keep_hours=$((7 * 24))
 derived_data_max_kb="${SWEEP_DERIVED_DATA_MAX_KB:-$((20 * 1024 * 1024))}"
 derived_data_busy_minutes=120
 docker_cache_hours=$((7 * 24))
+mise_prune_wait_seconds=300
 # The VM's guest can hang with its host side up (mac/colima/start), and every
 # Docker or Colima call then blocks, so each gets a limit. The first fstrim
 # of a disk with much freed can take minutes. The tests set
@@ -1159,6 +1167,15 @@ cap_cache "$periphery_cache" "Periphery's cache" "$periphery_max_kb" \
   "$periphery_keep_hours" "$periphery_busy_minutes" periphery
 cap_cache "$derived_data" "Xcode's DerivedData" "$derived_data_max_kb" \
   "$derived_data_keep_hours" "$derived_data_busy_minutes" --open
+if command -v mise >/dev/null 2>&1; then
+  mise_rc=0
+  run_for "$mise_prune_wait_seconds" mise prune --yes || mise_rc=$?
+  case "$mise_rc" in
+    0) ;;
+    124) fail "mise prune was stopped after $mise_prune_wait_seconds seconds" ;;
+    *) fail "mise prune failed" ;;
+  esac
+fi
 
 find "$salvage" -mindepth 1 -maxdepth 1 -type d -mtime +"$salvage_days" -exec rm -rf {} + \
   || fail "could not delete salvage over $salvage_days days old"
@@ -1177,7 +1194,8 @@ date +%s >"$state_dir/sweep-last"
 # For the heartbeat's low-disk report, largest first, in KB. du counts a CI
 # job's VM clone in full, though it shares most of its blocks with the image,
 # so ~/.tart reads high while a job runs. A missing folder is left out.
-for d in "$HOME/.tart" "$code" "$HOME/Library/Developer" "$HOME/Library/Caches" "$HOME/.colima"; do
+for d in "$HOME/.tart" "$code" "$HOME/Library/Developer" "$HOME/Library/Caches" "$HOME/.colima" \
+  "$HOME/.local/share/mise"; do
   [ -d "$d" ] && du -xsk "$d" 2>/dev/null
 done | sort -rn >"$state_dir/disk-usage.new"
 mv "$state_dir/disk-usage.new" "$state_dir/disk-usage"
