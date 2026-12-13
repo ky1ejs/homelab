@@ -42,22 +42,25 @@ type config struct {
 	dataDir       string
 	dockerHost    string
 	ghToken       string
-	mailFrom      string
-	mailTo        string
-	home          string
+	// Blank: deploys are not recorded on GitHub.
+	deploymentsToken string
+	mailFrom         string
+	mailTo           string
+	home             string
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
 	c := config{
-		interval:      5 * time.Minute,
-		healthTimeout: 90 * time.Second,
-		stateDir:      "/state",
-		stackDir:      getenv("STACK_DIR"),
-		dockerHost:    "unix:///var/run/docker.sock",
-		ghToken:       strings.TrimSpace(getenv("GH_TOKEN")),
-		mailFrom:      strings.TrimSpace(getenv("PILLAR_DEPLOY_MAIL_FROM")),
-		mailTo:        strings.TrimSpace(getenv("PILLAR_DEPLOY_MAIL_TO")),
-		home:          "/tmp/agent",
+		interval:         5 * time.Minute,
+		healthTimeout:    90 * time.Second,
+		stateDir:         "/state",
+		stackDir:         getenv("STACK_DIR"),
+		dockerHost:       "unix:///var/run/docker.sock",
+		ghToken:          strings.TrimSpace(getenv("GH_TOKEN")),
+		deploymentsToken: strings.TrimSpace(getenv("GITHUB_DEPLOYMENTS_TOKEN")),
+		mailFrom:         strings.TrimSpace(getenv("PILLAR_DEPLOY_MAIL_FROM")),
+		mailTo:           strings.TrimSpace(getenv("PILLAR_DEPLOY_MAIL_TO")),
+		home:             "/tmp/agent",
 	}
 	var problems []string
 	if v := getenv("PILLAR_DEPLOY_INTERVAL"); v != "" {
@@ -94,6 +97,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 			problems = append(problems, kv[0]+" must be an email address")
 		}
 	}
+	if c.deploymentsToken != "" && c.deploymentsToken == c.ghToken {
+		// gh would then hold a token that can write to the repo it
+		// verifies, which is what keeping the two apart avoids.
+		problems = append(problems, "PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN must be its own token, not PILLAR_DEPLOY_GH_TOKEN (README.md#deploys-on-github)")
+	}
 	if len(problems) > 0 {
 		return c, errors.New(strings.Join(problems, "; "))
 	}
@@ -101,6 +109,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 }
 
 func newAgent(c config, lg *log.Logger) *agent {
+	var github deployments
+	if c.deploymentsToken != "" {
+		github = newGitHubDeployments(c.deploymentsToken)
+	}
 	return &agent{
 		reg:    newGHCR(),
 		verify: gh{run: runCmd, token: c.ghToken, home: c.home},
@@ -112,6 +124,7 @@ func newAgent(c config, lg *log.Logger) *agent {
 		log:    lg,
 
 		dataDir: c.dataDir,
+		github:  github,
 	}
 }
 
@@ -145,6 +158,11 @@ func main() {
 	switch flag.Arg(0) {
 	case "run", "":
 		lg.Printf("%s: checking %s:%s every %s", Version, serviceImage, serviceTag, c.interval)
+		if a.github != nil {
+			lg.Printf("recording deploys on GitHub as deployments of %s, environment %s", sourceRepo, githubEnvironment)
+		} else {
+			lg.Printf("not recording deploys on GitHub: PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN is blank")
+		}
 		for {
 			if err := a.tick(ctx); err != nil {
 				lg.Printf("%v", err)
@@ -209,6 +227,18 @@ func status(ctx context.Context, a *agent, w io.Writer) error {
 	}
 	if st.Inflight != "" {
 		show("starting", st.Inflight+" (being started now, or the agent was stopped partway and its next check finishes it)")
+	}
+	if a.github == nil {
+		show("github", "off: PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN is blank")
+	} else if id, err := a.store.deployment(); err == nil && id > 0 {
+		show("github", fmt.Sprintf("on, %s environment %s; live deployment %d", sourceRepo, githubEnvironment, id))
+	} else {
+		show("github", fmt.Sprintf("on, %s environment %s; no deployment live", sourceRepo, githubEnvironment))
+	}
+	if st.Running != "" {
+		if commit, err := a.store.commit(st.Running); err == nil && commit != "" {
+			show("commit", commit+" (of the running digest)")
+		}
 	}
 	if t, err := a.store.lastCheck(); err == nil {
 		show("last check", t.Format(time.RFC3339))

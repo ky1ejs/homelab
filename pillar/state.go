@@ -23,6 +23,12 @@ package main
 //	unhealthy    the running digest, when it failed its last health check
 //	             and there was nothing better to put back
 //	refused.log  one line per digest that failed: time, digest, reason
+//	commits      "digest commit" per line, newest last: the pillar commit
+//	             each verified digest was built from, as its attestation
+//	             says, for recording deploys on GitHub (github.go). The last
+//	             keepCommits digests are kept
+//	github-deployment  the id of the GitHub deployment last marked
+//	             success, so a later failure can mark it inactive
 //	last-check   when the agent last read :main, for the healthcheck
 //	db-before/   the service's database as it was before the last new digest
 //	             started, for putting back by hand (README.md)
@@ -308,6 +314,87 @@ func (s store) refuse(now time.Time, d, reason string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// keepCommits is how many digest-to-commit lines the commits file keeps:
+// far more than the one healthy digest a roll back needs.
+const keepCommits = 50
+
+// commit is the commit digest d was built from, or "" when none is recorded.
+func (s store) commit(d string) (string, error) {
+	lines, err := s.commitLines()
+	if err != nil {
+		return "", err
+	}
+	commit := ""
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == d && commitRe.MatchString(f[1]) {
+			commit = f[1]
+		}
+	}
+	return commit, nil
+}
+
+// setCommit records that d was built from commit, replacing any older line
+// for d and keeping the newest keepCommits lines.
+func (s store) setCommit(d, commit string) error {
+	if !validDigest(d) || !commitRe.MatchString(commit) {
+		return fmt.Errorf("refusing to record %q as the commit of %q", commit, d)
+	}
+	lines, err := s.commitLines()
+	if err != nil {
+		return err
+	}
+	kept := lines[:0]
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) == 2 && f[0] != d && validDigest(f[0]) && commitRe.MatchString(f[1]) {
+			kept = append(kept, f[0]+" "+f[1])
+		}
+	}
+	kept = append(kept, d+" "+commit)
+	if len(kept) > keepCommits {
+		kept = kept[len(kept)-keepCommits:]
+	}
+	return s.write("commits", strings.Join(kept, "\n"))
+}
+
+func (s store) commitLines() ([]string, error) {
+	b, err := os.ReadFile(s.path("commits"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n"), nil
+}
+
+// deployment is the id in github-deployment, or 0 when there is none.
+func (s store) deployment() (int64, error) {
+	b, err := os.ReadFile(s.path("github-deployment"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, nil
+	}
+	return id, nil
+}
+
+// setDeployment writes id, or removes the file when id is 0.
+func (s store) setDeployment(id int64) error {
+	if id <= 0 {
+		err := os.Remove(s.path("github-deployment"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return s.write("github-deployment", strconv.FormatInt(id, 10))
 }
 
 func (s store) checked(now time.Time) error {

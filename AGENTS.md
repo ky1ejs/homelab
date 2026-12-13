@@ -41,7 +41,7 @@ a document still describes the old behaviour.
 | `daily-brief/.env.example` | Every daily-brief tunable. Like monitoring's, its compose file names each variable per service, and the writer's service must never be given a publisher one |
 | `daily-brief/agent-instructions.md` | The writing agent's standing instructions, shipped in the image. Its JSON schema and rules must match the validator in `daily-brief/issue.go` |
 | `pillar/README.md` | Pillar's service on the NAS: how a merge reaches it, the deploy agent's decisions and emails, the secrets, the tailnet policy lines for `tag:pillar`, rolling back by hand, the trust boundary. Its decision tables match `decide()`, `deploy()` and `rollBack()` in `pillar/agent.go` |
-| `pillar/.env.example` | Every pillar tunable and where its value comes from. Its compose file names each variable per container: the agent's GitHub token never reaches the service, the service's Google client never reaches the agent |
+| `pillar/.env.example` | Every pillar tunable and where its value comes from. Its compose file names each variable per container: the agent's GitHub tokens never reach the service, the service's Google client never reaches the agent |
 | `dashboard/README.md` | Dashboard design, its trust boundary, and what it deliberately cannot do |
 | `monitoring/README.md` | Monitoring stack: the setup steps, the report's thresholds table, the socket proxy's verified allowlist |
 | `monitoring/.env.example` | Every monitoring tunable. Note that its compose file names each variable per service, so a new one does nothing until a service names it |
@@ -264,8 +264,13 @@ header comments carry the rationale, not just the mechanics:
   rolls back is a change to those tests and to `pillar/README.md`'s decision
   tables. The repository, workflow and branch it verifies against are
   constants in `agent.go`, never settings, and every Docker command it may
-  run is in `exec.go`; keep both that way. It reads one value from the
-  network, a digest, and only the status code of `/healthz`
+  run is in `exec.go`, and every GitHub API call in `github.go`; keep all
+  three that way. From the network it reads a digest (`sha256:` and 64
+  hex), only the status code of `/healthz`, and from gh's verified JSON
+  one commit (40 hex). With the optional deployments token set, it reads
+  from GitHub's answers only the new deployment's id (a positive integer)
+  and a refusal's message for its log, and follows no redirect. A GitHub
+  call never changes a deploy and comes after the email
 - `pillar/docker-compose.yml` — justifies `pillar-deploy`'s root user, its
   socket, its one capability and its read-only mount of this folder at its
   own host path

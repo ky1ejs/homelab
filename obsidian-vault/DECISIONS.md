@@ -3484,6 +3484,40 @@ request, with the verify command spelled out. The runbook is its README.
   and the owner reviews what holds the socket here. Its image is built and
   attested by this repo's `build-pillar.yml`, like every stack's.
 
+### Deploys recorded on GitHub
+
+**2026-12-13.** The owner asked for the deployed commit to show on GitHub,
+"so we could track that easily from GH". With
+`PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN` set, the agent records each outcome
+as a deployment of `ky1ejs/pillar` in an environment named `nas`.
+
+- **Deployments, not commit statuses.** A commit status is one write and
+  reads nothing back, but it only says something about one commit; to see
+  what runs you would have to find the newest green one. A deployment
+  environment shows the live commit on the repo's front page, and GitHub
+  marks the older deployments inactive when a new one succeeds, so a roll
+  back shows as the old commit live again. The cost is one value read from
+  GitHub's answer, the new deployment's id, which must be a positive whole
+  number. The token's one permission, Deployments, is no wider than Commit
+  statuses would have been.
+- **The commit comes from the attestation,** the signing certificate's
+  `sourceRepositoryDigest`, read from `gh attestation verify --format json`
+  after it passes. Not from the image's `org.opencontainers.image.revision`
+  label: that is the image's word about itself, and reading it would mean
+  fetching the image's config before it is verified.
+- **Nothing for a failed verification,** though the request named it. It
+  is left out because without a passing attestation there is no
+  commit the agent can trust, and nothing on the NAS changed. The email
+  covers it. A pull that fails after the verify is left out for the second
+  reason.
+- **A token of its own, and off without it.** gh keeps its no-permission
+  token, and the agent refuses to start if the two are the same, so gh never
+  holds one that can write to the repo it verifies. The calls are best
+  effort: a failure is logged and never changes a deploy.
+- **Public by nature.** Deployments on a public repo are public, so the
+  agent sends the commit, the image digest and fixed sentences, never a
+  host name, address or log line.
+
 ### The second socket holder
 
 `dashboard`'s `homelab-dashd` was the only container with the socket, and
@@ -3542,6 +3576,9 @@ its view of the checkout are read-only.
   database and fails, the earlier build may not start until the owner puts
   the copy back by hand, and what the service wrote in between is lost from
   the live file.
+- **A second token, and writes to GitHub,** when deploys are recorded
+  there: Deployments on `ky1ejs/pillar` only. A leaked one can make that
+  repo's deployment history say false things, and nothing more.
 - **Untested against the NAS** at the time of writing. The agent's decisions
   are tested against fakes; the first deploy is the end-to-end test.
 

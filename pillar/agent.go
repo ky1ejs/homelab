@@ -28,6 +28,9 @@ package main
 //  6. Wait for /healthz to answer 200. Healthy: record it as running and
 //     healthy. Not: refuse it, put the last healthy digest back, check that
 //     one, and email what happened either way.
+//  7. When PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN is set, record the outcome
+//     of 6 on GitHub as a deployment of the commit the attestation named
+//     (github.go). Best effort: a failure there is logged, nothing more.
 //
 // A stop (SIGTERM) at any step is not a failure: nothing is refused, rolled
 // back or emailed for it, and step 0 finishes the job on the next start.
@@ -73,9 +76,10 @@ type registry interface {
 }
 
 type verifier interface {
-	// Verify checks the attestation of serviceImage@digest. The output is
-	// gh's, for the email when it fails.
-	Verify(ctx context.Context, digest string) (output string, err error)
+	// Verify checks the attestation of serviceImage@digest. commit is the
+	// pillar commit the attestation says built it, or "" when that cannot
+	// be read. The output is gh's, for the email when it fails.
+	Verify(ctx context.Context, digest string) (commit, output string, err error)
 }
 
 type engine interface {
@@ -114,6 +118,8 @@ type agent struct {
 	// The service's /data, read-only, for the copy of its database taken
 	// before a new digest starts. Empty: no copy.
 	dataDir string
+	// Where deploys are recorded on GitHub. nil: they are not.
+	github deployments
 }
 
 func ref(digest string) string { return serviceImage + "@" + digest }
@@ -247,7 +253,7 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 		tries = fmt.Sprintf(" It was tried %d times, one check apart.", attempt)
 	}
 
-	out, err := a.verify.Verify(ctx, d)
+	commit, out, err := a.verify.Verify(ctx, d)
 	if ctx.Err() != nil {
 		a.unattempt(d, attempt)
 		return errInterrupted
@@ -267,6 +273,7 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 		return fmt.Errorf("%s did not verify: %w", short(d), err)
 	}
 	a.log.Printf("%s verified", short(d))
+	a.noteCommit(d, commit)
 
 	if err := a.docker.Pull(ctx, ref(d)); err != nil {
 		if ctx.Err() != nil {
@@ -307,6 +314,9 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 	}
 	a.record(d, d)
 	a.log.Printf("%s is running and healthy", short(d))
+	a.onGitHub(ctx, func(ctx context.Context) {
+		a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (%s deploy of %s)", how, short(d)))
+	})
 	return nil
 }
 
@@ -359,6 +369,9 @@ func (a *agent) resume(ctx context.Context, d string, st state) error {
 	}
 	a.record(d, d)
 	a.log.Printf("%s is running and healthy", short(d))
+	a.onGitHub(ctx, func(ctx context.Context) {
+		a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (resumed deploy of %s)", short(d)))
+	})
 	return nil
 }
 
@@ -415,6 +428,10 @@ func (a *agent) rollBack(ctx context.Context, bad string, st state, how string, 
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\nThere is no earlier healthy image to put back. %s The app cannot reach the service until a good image is installed.\n\n"+
 				"See why: homelab logs pillar pillar\n", how, ref(bad), cause, stopped),
 		)
+		a.onGitHub(ctx, func(ctx context.Context) {
+			a.deactivate(ctx, "No longer running on the NAS")
+			a.report(ctx, bad, deployFailure, "Did not start healthy on the NAS; there was nothing healthy to put back, so it was stopped")
+		})
 		return fmt.Errorf("%s unhealthy and no healthy image to go back to: %w", short(bad), cause)
 	}
 
@@ -455,6 +472,10 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 					"Try the roll back again by hand:\n\n  docker exec pillar-deploy pillar-deploy install %s\n\n"+
 					"See why it failed: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, stopped, prev),
 			)
+			a.onGitHub(ctx, func(ctx context.Context) {
+				a.deactivate(ctx, "No longer running on the NAS")
+				a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; putting %s back failed, so nothing runs", short(prev)))
+			})
 			return fmt.Errorf("roll back to %s: %w", short(prev), err)
 		}
 	}
@@ -471,6 +492,13 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s was put back, the last image that answered its health check, and it does not answer now either: %v.\n\n"+
 				"%s\n\nSee why: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, a.dbNote()),
 		)
+		a.onGitHub(ctx, func(ctx context.Context) {
+			// The live deployment goes inactive first: if the budget runs
+			// out, GitHub must not go on showing an unhealthy build as live.
+			a.deactivate(ctx, "Not healthy on the NAS any more")
+			a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; %s was put back and is not healthy either", short(prev)))
+			a.report(ctx, prev, deployFailure, fmt.Sprintf("Put back on the NAS after %s failed, and not healthy either", name))
+		})
 		return fmt.Errorf("%s unhealthy; %s back but unhealthy: %w", name, short(prev), err)
 	}
 	a.record(prev, prev)
@@ -480,6 +508,10 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 			"%s will not be tried again; the next merge to main is.\n\n"+
 			"See why it failed: homelab logs pillar pillar\n", how, failed, cause, ref(prev), name),
 	)
+	a.onGitHub(ctx, func(ctx context.Context) {
+		a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; rolled back to %s", short(prev)))
+		a.report(ctx, prev, deploySuccess, fmt.Sprintf("Put back on the NAS after %s failed; healthy", name))
+	})
 	return fmt.Errorf("%s unhealthy, rolled back to %s: %w", name, short(prev), cause)
 }
 
@@ -544,6 +576,84 @@ func (a *agent) unhealthy(d string) {
 func (a *agent) refuse(d, reason string) {
 	if err := a.store.refuse(a.now(), d, reason); err != nil {
 		a.log.Printf("could not record %s as refused: %v", short(d), err)
+	}
+}
+
+// noteCommit keeps the commit d was built from, for report. It is kept
+// whether or not reporting is on, so turning it on later can still name the
+// commit of a digest a roll back puts back.
+func (a *agent) noteCommit(d, commit string) {
+	if commit == "" {
+		a.log.Printf("%s: gh's answer names no single commit, so its deploy is not recorded on GitHub", short(d))
+		return
+	}
+	if err := a.store.setCommit(d, commit); err != nil {
+		a.log.Printf("could not record the commit of %s: %v", short(d), err)
+	}
+}
+
+// githubBudget is how long one outcome's GitHub calls get between them, so
+// a GitHub that hangs costs one wait, not one per call. A variable so the
+// tests can shorten it.
+var githubBudget = 30 * time.Second
+
+// onGitHub runs one outcome's GitHub calls under githubBudget. Each failure
+// path calls it after its email, so GitHub can never hold an alert back.
+func (a *agent) onGitHub(ctx context.Context, calls func(context.Context)) {
+	if a.github == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, githubBudget)
+	defer cancel()
+	calls(ctx)
+}
+
+// report records on GitHub how deploying d went, as a deployment of the
+// commit its attestation named. Nothing happens when reporting is off, d is
+// "", or no commit is known for d (a digest verified before this existed).
+// A failure is logged and changes nothing else.
+func (a *agent) report(ctx context.Context, d, state, description string) {
+	if a.github == nil || d == "" {
+		return
+	}
+	commit, err := a.store.commit(d)
+	if err != nil {
+		a.log.Printf("GitHub: not recorded: could not read the commit of %s: %v", short(d), err)
+		return
+	}
+	if commit == "" {
+		a.log.Printf("GitHub: not recorded: no commit is known for %s", short(d))
+		return
+	}
+	id, err := a.github.Record(ctx, commit, d, state, description)
+	if err != nil {
+		a.log.Printf("GitHub: recording %s as %s: %v", commit[:12], state, err)
+		return
+	}
+	a.log.Printf("GitHub: %s recorded as %s (deployment %d)", commit[:12], state, id)
+	if state == deploySuccess {
+		if err := a.store.setDeployment(id); err != nil {
+			a.log.Printf("could not record GitHub deployment %d: %v", id, err)
+		}
+	}
+}
+
+// deactivate marks the GitHub deployment last recorded as success inactive,
+// when what runs is no longer healthy.
+func (a *agent) deactivate(ctx context.Context, description string) {
+	if a.github == nil {
+		return
+	}
+	id, err := a.store.deployment()
+	if err != nil || id == 0 {
+		return
+	}
+	if err := a.github.Deactivate(ctx, id, description); err != nil {
+		a.log.Printf("GitHub: marking deployment %d inactive: %v", id, err)
+		return
+	}
+	if err := a.store.setDeployment(0); err != nil {
+		a.log.Printf("could not clear GitHub deployment %d: %v", id, err)
 	}
 }
 

@@ -7,7 +7,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -91,16 +94,20 @@ type call struct {
 }
 
 func recorder(calls *[]call, err error) runner {
-	return func(_ context.Context, env []string, name string, args ...string) (string, error) {
+	return answering(calls, "output", "", err)
+}
+
+func answering(calls *[]call, stdout, stderr string, err error) runner {
+	return func(_ context.Context, env []string, name string, args ...string) (string, string, error) {
 		*calls = append(*calls, call{env, name, args})
-		return "output", err
+		return stdout, stderr, err
 	}
 }
 
 func TestVerifyIsTheBriefsCommand(t *testing.T) {
 	var calls []call
 	g := gh{run: recorder(&calls, nil), token: "github_pat_x", home: "/tmp/agent"}
-	if _, err := g.Verify(context.Background(), digA); err != nil {
+	if _, _, err := g.Verify(context.Background(), digA); err != nil {
 		t.Fatal(err)
 	}
 	got := calls[0].name + " " + strings.Join(calls[0].args, " ")
@@ -109,7 +116,8 @@ func TestVerifyIsTheBriefsCommand(t *testing.T) {
 		" --signer-workflow ky1ejs/pillar/.github/workflows/image.yml" +
 		" --source-ref refs/heads/main" +
 		" --deny-self-hosted-runners" +
-		" --bundle-from-oci"
+		" --bundle-from-oci" +
+		" --format json"
 	if got != want {
 		t.Fatalf("ran\n  %s\nwant\n  %s", got, want)
 	}
@@ -121,10 +129,53 @@ func TestVerifyIsTheBriefsCommand(t *testing.T) {
 
 func TestVerifyFailurePassesOutput(t *testing.T) {
 	var calls []call
-	g := gh{run: recorder(&calls, errors.New("exit status 1")), token: "t", home: "/tmp"}
-	out, err := g.Verify(context.Background(), digA)
-	if err == nil || out != "output" {
-		t.Fatalf("out %q err %v", out, err)
+	g := gh{run: answering(&calls, "", "Error: verifying with issuer", errors.New("exit status 1")), token: "t", home: "/tmp"}
+	commit, out, err := g.Verify(context.Background(), digA)
+	if err == nil || out != "Error: verifying with issuer" || commit != "" {
+		t.Fatalf("commit %q out %q err %v", commit, out, err)
+	}
+}
+
+// One entry of gh's --format json, cut to what the agent reads, plus a
+// field it ignores.
+func ghEntry(commit string) string {
+	return `{"verificationResult":{"mediaType":"application/vnd.dev.sigstore.verificationresult+json;version=0.1",` +
+		`"signature":{"certificate":{"certificateIssuer":"CN=sigstore-intermediate,O=sigstore.dev",` +
+		`"sourceRepositoryURI":"https://github.com/ky1ejs/pillar","sourceRepositoryDigest":"` + commit + `",` +
+		`"sourceRepositoryRef":"refs/heads/main"}}}}`
+}
+
+func TestVerifyReadsTheCommit(t *testing.T) {
+	c40 := strings.Repeat("0123456789", 4)
+	var calls []call
+	g := gh{run: answering(&calls, "["+ghEntry(c40)+"]\n", "", nil), token: "t", home: "/tmp"}
+	commit, _, err := g.Verify(context.Background(), digA)
+	if err != nil || commit != c40 {
+		t.Fatalf("commit %q err %v", commit, err)
+	}
+}
+
+func TestVerifiedCommit(t *testing.T) {
+	c := strings.Repeat("ab", 20)
+	other := strings.Repeat("cd", 20)
+	for _, tc := range []struct {
+		name, out, want string
+	}{
+		{"one", "[" + ghEntry(c) + "]", c},
+		{"two that agree", "[" + ghEntry(c) + "," + ghEntry(c) + "]", c},
+		{"two that differ", "[" + ghEntry(c) + "," + ghEntry(other) + "]", ""},
+		{"one without", "[" + ghEntry(c) + "," + ghEntry("") + "]", ""},
+		{"short", "[" + ghEntry("abc123") + "]", ""},
+		{"upper case", "[" + ghEntry(strings.ToUpper(c)) + "]", ""},
+		{"not hex", "[" + ghEntry(strings.Repeat("zz", 20)) + "]", ""},
+		{"none", "[]", ""},
+		{"not JSON", "Verification succeeded!", ""},
+		{"an object", ghEntry(c), ""},
+		{"empty", "", ""},
+	} {
+		if got := verifiedCommit(tc.out); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -352,11 +403,230 @@ func TestConfig(t *testing.T) {
 		"PILLAR_DEPLOY_MAIL_TO":        "nobody",
 		"PILLAR_DEPLOY_INTERVAL":       "10s",
 		"PILLAR_DEPLOY_HEALTH_TIMEOUT": "forever",
+		"GITHUB_DEPLOYMENTS_TOKEN":     "github_pat_x", // the verify token again
 	} {
 		e := goodEnv()
 		e[k] = v
 		if _, err := loadConfig(envOf(e)); err == nil {
 			t.Errorf("accepted %s=%q", k, v)
 		}
+	}
+}
+
+func TestConfigDeploymentsToken(t *testing.T) {
+	c, err := loadConfig(envOf(goodEnv()))
+	if err != nil || c.deploymentsToken != "" || newAgent(c, nil).github != nil {
+		t.Fatalf("blank token: %q, %v", c.deploymentsToken, err)
+	}
+	e := goodEnv()
+	e["GITHUB_DEPLOYMENTS_TOKEN"] = " github_pat_y "
+	c, err = loadConfig(envOf(e))
+	if err != nil || c.deploymentsToken != "github_pat_y" || newAgent(c, nil).github == nil {
+		t.Fatalf("token set: %q, %v", c.deploymentsToken, err)
+	}
+}
+
+// --- GitHub deployments -------------------------------------------------------
+
+type ghRequest struct {
+	method, path string
+	header       http.Header
+	body         map[string]any
+}
+
+// fakeGitHub answers the two calls, recording each request. status is what
+// it answers the first call with.
+func fakeGitHub(t *testing.T, reqs *[]ghRequest, status int, answer string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Errorf("body %q: %v", b, err)
+		}
+		*reqs = append(*reqs, ghRequest{r.Method, r.URL.Path, r.Header.Clone(), body})
+		if len(*reqs) == 1 {
+			w.WriteHeader(status)
+			w.Write([]byte(answer))
+			return
+		}
+		w.WriteHeader(201)
+		w.Write([]byte(`{"id":1,"state":"success"}`))
+	}))
+}
+
+func TestGitHubRecord(t *testing.T) {
+	var reqs []ghRequest
+	srv := fakeGitHub(t, &reqs, 201, `{"id":4242,"sha":"x","environment":"nas"}`)
+	defer srv.Close()
+	g := newGitHubDeployments("github_pat_d")
+	g.base = srv.URL
+	commit := strings.Repeat("ab", 20)
+	id, err := g.Record(context.Background(), commit, digA, deploySuccess, "Healthy on the NAS")
+	if err != nil || id != 4242 {
+		t.Fatalf("id %d err %v", id, err)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	d, s := reqs[0], reqs[1]
+	if d.method != "POST" || d.path != "/repos/ky1ejs/pillar/deployments" {
+		t.Errorf("first call %s %s", d.method, d.path)
+	}
+	for k, want := range map[string]string{
+		"Authorization":        "Bearer github_pat_d",
+		"Accept":               "application/vnd.github+json",
+		"X-Github-Api-Version": "2022-11-28",
+	} {
+		if d.header.Get(k) != want {
+			t.Errorf("%s: %q", k, d.header.Get(k))
+		}
+	}
+	if d.body["ref"] != commit || d.body["environment"] != "nas" || d.body["auto_merge"] != false {
+		t.Errorf("deployment body %v", d.body)
+	}
+	if rc, ok := d.body["required_contexts"].([]any); !ok || len(rc) != 0 {
+		t.Errorf("required_contexts %v: must be an empty list, or GitHub wants every check green", d.body["required_contexts"])
+	}
+	if p, _ := d.body["payload"].(map[string]any); p["digest"] != digA {
+		t.Errorf("payload %v", d.body["payload"])
+	}
+	if _, ok := d.body["production_environment"]; ok {
+		t.Error("production_environment set: GitHub would stop marking older deployments inactive")
+	}
+	if s.path != "/repos/ky1ejs/pillar/deployments/4242/statuses" || s.body["state"] != "success" || s.body["auto_inactive"] != true {
+		t.Errorf("status call %s %v", s.path, s.body)
+	}
+	if s.body["environment_url"] != nil || s.body["log_url"] != nil {
+		t.Errorf("status names a URL: %v", s.body)
+	}
+}
+
+func TestGitHubDeactivate(t *testing.T) {
+	var reqs []ghRequest
+	srv := fakeGitHub(t, &reqs, 201, `{}`)
+	defer srv.Close()
+	g := newGitHubDeployments("t")
+	g.base = srv.URL
+	if err := g.Deactivate(context.Background(), 7, "No longer running on the NAS"); err != nil {
+		t.Fatal(err)
+	}
+	if reqs[0].path != "/repos/ky1ejs/pillar/deployments/7/statuses" || reqs[0].body["state"] != "inactive" {
+		t.Fatalf("%s %v", reqs[0].path, reqs[0].body)
+	}
+}
+
+func TestGitHubRefusals(t *testing.T) {
+	commit := strings.Repeat("ab", 20)
+	for _, tc := range []struct {
+		name, answer, want string
+		status             int
+	}{
+		{"no permission", `{"message":"Resource not accessible by personal access token"}`, "HTTP 403 Resource not accessible", 403},
+		{"no id", `{"message":"ok"}`, "no id", 201},
+		{"negative id", `{"id":-1}`, "no id", 201},
+		{"not JSON", `<html>`, "read GitHub's answer", 201},
+		{"a redirect", ``, "HTTP 307", 307},
+	} {
+		var reqs []ghRequest
+		srv := fakeGitHub(t, &reqs, tc.status, tc.answer)
+		g := newGitHubDeployments("t")
+		g.base = srv.URL
+		_, err := g.Record(context.Background(), commit, digA, deploySuccess, "d")
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want %q", tc.name, err, tc.want)
+		}
+		if len(reqs) != 1 {
+			t.Errorf("%s: %d requests; nothing after a refusal", tc.name, len(reqs))
+		}
+	}
+}
+
+func TestGitHubDoesNotFollowRedirects(t *testing.T) {
+	var hit atomic.Bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit.Store(true) }))
+	defer elsewhere.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	g := newGitHubDeployments("t")
+	g.base = srv.URL
+	if _, err := g.Record(context.Background(), strings.Repeat("ab", 20), digA, deploySuccess, "d"); err == nil {
+		t.Fatal("want an error")
+	}
+	if hit.Load() {
+		t.Fatal("followed the redirect, token and all")
+	}
+}
+
+func TestGitHubRejectsNonCommits(t *testing.T) {
+	g := newGitHubDeployments("t")
+	g.base = "http://127.0.0.1:1"
+	if _, err := g.Record(context.Background(), "main", digA, deploySuccess, "d"); err == nil || !strings.Contains(err.Error(), "not a commit") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestShorten(t *testing.T) {
+	if got := shorten(strings.Repeat("x", 200)); len([]rune(got)) != 140 {
+		t.Fatalf("%d characters", len([]rune(got)))
+	}
+	if shorten("short") != "short" {
+		t.Fatal("changed a short one")
+	}
+}
+
+func TestCommitsKept(t *testing.T) {
+	s := store{dir: t.TempDir()}
+	if c, err := s.commit(digA); err != nil || c != "" {
+		t.Fatalf("empty: %q %v", c, err)
+	}
+	ca, cb := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	s.setCommit(digA, ca)
+	s.setCommit(digB, cb)
+	s.setCommit(digA, cb) // the same digest again: the newer line wins
+	if c, _ := s.commit(digA); c != cb {
+		t.Fatalf("A is %q", c)
+	}
+	if err := s.setCommit(digA, "main"); err == nil {
+		t.Fatal("recorded a non-commit")
+	}
+	if err := s.setCommit("latest", ca); err == nil {
+		t.Fatal("recorded a non-digest")
+	}
+	for i := 0; i < keepCommits+10; i++ {
+		s.setCommit(fmt.Sprintf("sha256:%064x", i), ca)
+	}
+	lines, _ := s.commitLines()
+	if len(lines) != keepCommits {
+		t.Fatalf("%d lines kept", len(lines))
+	}
+	// A hand edit that is not a digest and a commit reads as nothing.
+	os.WriteFile(filepath.Join(s.dir, "commits"), []byte(digC+" HEAD\n"), 0o644)
+	if c, _ := s.commit(digC); c != "" {
+		t.Fatalf("read %q", c)
+	}
+}
+
+func TestDeploymentRoundTrip(t *testing.T) {
+	s := store{dir: t.TempDir()}
+	if id, err := s.deployment(); id != 0 || err != nil {
+		t.Fatalf("empty: %d %v", id, err)
+	}
+	s.setDeployment(99)
+	if id, _ := s.deployment(); id != 99 {
+		t.Fatalf("%d", id)
+	}
+	os.WriteFile(filepath.Join(s.dir, "github-deployment"), []byte("-3\n"), 0o644)
+	if id, _ := s.deployment(); id != 0 {
+		t.Fatalf("read a hand edit as %d", id)
+	}
+	if err := s.setDeployment(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "github-deployment")); !os.IsNotExist(err) {
+		t.Fatal("not removed")
 	}
 }
