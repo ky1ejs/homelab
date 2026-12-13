@@ -72,7 +72,7 @@ set -euo pipefail
 SELF="$(readlink -f "$0" 2>/dev/null)" || SELF=""
 if [ -z "${SELF}" ]; then SELF="$0"; fi
 REPO_ROOT="$(cd "$(dirname "${SELF}")/.." && pwd)"
-STACKS="obsidian-vault vault-mcp gmail-mcp dashboard mailer monitoring daily-brief"
+STACKS="obsidian-vault vault-mcp gmail-mcp dashboard mailer monitoring daily-brief pillar"
 
 # --- presentation -----------------------------------------------------------
 
@@ -229,6 +229,18 @@ env_key_optional() {
         # Blank allows mail to MAILER_ACCOUNT only, which .env.example ships
         # and the mailer's preflight warns about.
         mailer:MAILER_ALLOW_TO)           return 0 ;;
+        # Pillar's sign-in set, its APNs set and the Orca key are each off
+        # when blank, a state the service starts in and preflight reports.
+        # PILLAR_GOOGLE_ACCOUNT is deliberately NOT here: blank lets any
+        # Google account that reaches the service sign in.
+        pillar:PILLAR_GOOGLE_CLIENT_ID)      return 0 ;;
+        pillar:PILLAR_GOOGLE_CLIENT_SECRET)  return 0 ;;
+        pillar:PILLAR_TOKEN_KEY)             return 0 ;;
+        pillar:PILLAR_APNS_KEY_FILE)         return 0 ;;
+        pillar:PILLAR_APNS_KEY_ID)           return 0 ;;
+        pillar:PILLAR_APNS_TEAM_ID)          return 0 ;;
+        pillar:PILLAR_ORCA_API_KEY)          return 0 ;;
+        pillar:TS_EXTRA_ARGS)                return 0 ;;
         *)                            return 1 ;;
     esac
 }
@@ -399,6 +411,7 @@ status_one() {
         mailer)         status_mailer_extra "${dir}" ;;
         monitoring)     status_monitoring_extra "${dir}" ;;
         daily-brief)    status_brief_extra "${dir}" ;;
+        pillar)         status_pillar_extra "${dir}" ;;
     esac
 }
 
@@ -684,6 +697,41 @@ status_mailer_extra() {
     else
         row ok "recipients" "MAILER_ACCOUNT and ${n} more"
     fi
+}
+
+# What `docker ps` cannot tell you about pillar: which digest of the service
+# the agent is running, whether it is the last healthy one, and what it has
+# refused. Read from the agent's state files, so it works with the agent
+# stopped and touches no network. Never prints a secret or an address.
+status_pillar_extra() {
+    local dir="$1" home state running healthy unhealthy inflight refused n
+    home="$(env_get "${dir}/.env" PILLAR_HOME)"
+    state="${home}/deploy"
+    if [ -z "${home}" ] || [ ! -d "${state}" ]; then
+        row bad "deploy state" "no PILLAR_HOME/deploy - ./scripts/preflight.sh --fix (pillar/README.md#deploying)"
+        return 0
+    fi
+    running="$(head -n1 "${state}/running" 2>/dev/null || true)"
+    healthy="$(head -n1 "${state}/healthy" 2>/dev/null || true)"
+    unhealthy="$(head -n1 "${state}/unhealthy" 2>/dev/null || true)"
+    inflight="$(head -n1 "${state}/inflight" 2>/dev/null || true)"
+    if [ -n "${inflight}" ]; then
+        row warn "service" "starting ${inflight:0:19} - a deploy is under way, or was stopped partway and finishes on the next check"
+    elif [ -z "${running}" ]; then
+        row bad "service" "not running a verified image - pillar/README.md#what-is-running"
+    elif [ "${running}" = "${unhealthy}" ]; then
+        row bad "service" "${running:0:19} failed its last health check - pillar/README.md#what-is-running"
+    elif [ "${running}" = "${healthy}" ]; then
+        row ok "service" "${running:0:19} (healthy)"
+    else
+        row warn "service" "${running:0:19}; last healthy ${healthy:0:19}"
+    fi
+    if [ -f "${state}/refused.log" ]; then
+        n="$(wc -l < "${state}/refused.log" | tr -d ' ')"
+        refused="$(tail -n1 "${state}/refused.log" | cut -d' ' -f1-3)"
+        row info "refused" "${n}, latest ${refused}"
+    fi
+    mailer_network_row "homelab-mail-monitoring"
 }
 
 # What `docker ps` cannot tell you about the daily brief: whether each sign-in

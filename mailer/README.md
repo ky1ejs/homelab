@@ -10,6 +10,7 @@ mail and do nothing else.
 | monitoring's weekly report (`weekly-report`) | `homelab-mail-monitoring` network |
 | Beszel's alert emails (`beszel`) | `homelab-mail-monitoring` network |
 | the daily brief (`brief-publisher`) | `homelab-mail-brief` network |
+| Pillar's deploy agent (`pillar-deploy`) | `homelab-mail-monitoring` network |
 
 Before it, monitoring held a Gmail App Password for the weekly report, Beszel
 held another for alerts, and the daily brief had its own OAuth client. A new
@@ -185,8 +186,9 @@ Or from the repo root: `bin/homelab deploy mailer` and
 - **`not on this mailer's recipient list`**: add the address to
   `MAILER_ALLOW_TO` and `docker compose up -d`.
 - **`From must be ...`**: the caller's From is not `MAILER_ACCOUNT`. Fix the
-  caller's setting (`REPORT_FROM`, `BRIEF_FROM`, or Beszel's sender
-  address, which `homelab setup monitoring` sets from `REPORT_FROM`).
+  caller's setting (`REPORT_FROM`, `BRIEF_FROM`, `PILLAR_DEPLOY_MAIL_FROM`,
+  or Beszel's sender address, which `homelab setup monitoring` sets from
+  `REPORT_FROM`).
 - **`Google no longer accepts the stored token`**: the grant was revoked or
   expired. Run `login` again.
 - **`OUTCOME UNKNOWN`**: Gmail's answer was lost. Look in the Sent folder.

@@ -52,6 +52,10 @@ these before trusting an arrow's absence:
   in, and the hand-made policies between them.
 - [`docs/mac-studio.md`](mac-studio.md) — the tailnet policy, and each
   service's own trust boundary on the Studio.
+- [`pillar/README.md`](../pillar/README.md#trust-boundary) — not drawn yet.
+  The stack arrived where the PNG could not be rendered, so its card is still
+  to add: a socket-holding card on the tailnet, sending through `mailer`, with
+  GHCR as an outside service. Until then, its README says what it reaches.
 
 It also does not say what is deployed: like the root README, it shows what the
 repo contains. `bin/homelab status`, `hl status` and the dashboard are the

@@ -3426,6 +3426,125 @@ Rejected:
 - **Keep Important, and add the shops to a block list.** A second list to
   maintain, for a marker the owner does not set.
 
+## Pillar's service: the NAS pulls, and verifies first
+
+**2026-12-13.** [`pillar`](../pillar/) runs the service behind Pillar, the
+owner's iOS Gmail client, on the NAS. The service is built in its own public
+repo, `ky1ejs/pillar`, which decided in its FOUNDING.md (follow-up B) that a
+merge to its `main` deploys itself, by the NAS pulling: GitHub never reaches
+in. That repo publishes an image with a build attestation; this stack decides
+whether to run it. The owner asked for the NAS side here, in one pull
+request, with the verify command spelled out. The runbook is its README.
+
+### A deploy agent on the NAS
+
+- **It pulls, every 5 minutes, and verifies before pulling.** It reads the
+  digest behind `:main`, runs `gh attestation verify` with the repository,
+  workflow, branch and hosted-runner rules as constants in its code, and only
+  then pulls that digest. A public repo's workflow can only publish an image;
+  no NAS or tailnet credential sits in GitHub.
+- **A digest is started once.** Tried is recorded after the pull, before the
+  restart, so a bad image or a crash cannot bring it round again on the next
+  check. The next attempt is the next merge, or the owner by hand with
+  `pillar-deploy install`, which runs the same checks. A loop that retried
+  would restart the service every 5 minutes and email each time.
+- **But the verify and the pull get 3 tries.** A failed verify or pull is as
+  often GitHub, Sigstore or ghcr being unreachable as a bad image, and it
+  touches nothing on the NAS, so it is retried at the next two checks before
+  the digest is refused and the owner emailed. Each try is counted before it
+  starts, so a crash cannot make that a loop.
+- **It waits for `:main` to settle.** pillar's `image.yml` pushes `:main` one
+  step before it pushes the attestation. A digest is not verified until
+  `:main` has stayed on it for two checks and at least 2 minutes, so the
+  agent does not verify an image whose attestation is still on its way.
+- **A stop is not a failure.** `homelab deploy`, a reboot or `docker stop`
+  can interrupt a deploy. The agent then refuses nothing, rolls nothing back
+  and emails nothing; it records the digest it was starting, and its next
+  start starts and checks that digest again, sending any email the
+  interrupted roll back owed.
+- **A failed build with nothing to go back to is removed, not just
+  stopped,** container and local tag, so `homelab restart` or `homelab
+  deploy` cannot start it again without a health check.
+- **The database is copied before a new build starts.** pillar's service
+  migrates its database at start and refuses a file a newer build migrated,
+  so rolling back past a migration fails. The agent stops the service and
+  copies the database aside first, only while the service is healthy, so a
+  later merge cannot replace the good copy with a broken database; putting it back is a manual step in the
+  stack's README, because only the owner can judge what the failed build
+  wrote.
+- **Rolled back on a failed health check, and it says so.** Three `200`s in a
+  row from `/healthz`, or the last healthy digest goes back and is checked in
+  turn. Every outcome but success emails the owner through `mailer`, with
+  the command to look or retry.
+- **A local tag, never `:main`.** The service runs `pillar-service:running`
+  with `pull_policy: never`, and only the agent moves that tag, after
+  verifying. A `docker compose pull` or `homelab deploy` cannot fetch an
+  unverified `:main` into the running service.
+- **In this repo, not the pillar repo,** because it holds the Docker socket,
+  and the owner reviews what holds the socket here. Its image is built and
+  attested by this repo's `build-pillar.yml`, like every stack's.
+
+### The second socket holder
+
+`dashboard`'s `homelab-dashd` was the only container with the socket, and
+[The dashboard and the Docker socket](#the-dashboard-and-the-docker-socket)
+says why the socket is unavoidable for anything that deploys. The agent is
+the second, as root, for the same reason. What keeps it small: it listens on
+no port; it reads one digest from the registry and checks its shape, and
+only the status code of `/healthz`; every Docker command it can run is in
+one file and names the `pillar` project or the service's image; its root and
+its view of the checkout are read-only.
+
+### Rejected
+
+- **A GitHub workflow that joins the tailnet and deploys.** Rejected in
+  pillar's own FOUNDING.md: it puts a tailnet key in a public repo's secrets.
+- **The dashboard's deploy button.** It deploys this repo's stacks from the
+  checkout; the service's image comes from another repo, and a button
+  pressed by hand is not "a merge deploys itself".
+- **Watchtower or a similar updater.** It pulls by tag and does not verify
+  attestations, and it watches every container on the host.
+- **The Sigstore libraries in Go instead of gh.** The same rules, but
+  thousands of lines of third-party code in a process that holds the
+  socket, where gh is one pinned, checksummed binary.
+
+### What it costs
+
+- **A GitHub token on the NAS.** gh will not verify without one, even with
+  `--bundle-from-oci`. It is a fine-grained token with no permissions: it
+  reads what anyone can read.
+- **Network input beyond the registry.** gh fetches Sigstore's and GitHub's
+  signed trust roots (TUF) to verify. They are signed, and the agent reads
+  only gh's exit status, but the owner's brief asked for nothing from the
+  network but the registry, and this is more.
+- **The agent reads the stack's `.env`,** the service's secrets included,
+  because Compose needs it to recreate the service. It reads no other
+  stack's.
+- **The agent reads the service's data,** read-only, to copy the database.
+  With `.env` that is everything the service holds; the socket already
+  gives it that and more.
+- **A new build takes about 5 minutes longer to arrive,** waiting for `:main`
+  to settle.
+- **No network-level egress limit.** The service enforces its own allow
+  list. This repo's only network control is an `internal` network, which
+  would cut the service off from Google, so the list is not repeated here.
+- **The VIP list does not follow Keep.md.** The sandbox may not mount the
+  vault, so `vip.md` starts empty or as a one-off copy, and is kept in step
+  by hand.
+- **It joins `homelab-mail-monitoring`,** the weekly report's and Beszel's
+  mail network, rather than a network of its own. A new network would be a
+  change to `mailer`, which the owner put out of scope. It can reach the
+  mailer and the containers on that network, which hold no socket and
+  publish nothing to it but the mailer's port and Beszel's hub.
+- **A network failure on three checks running refuses that digest** until
+  the next merge or an install by hand. The email says which.
+- **A database copy, not a database roll back.** If a build migrates the
+  database and fails, the earlier build may not start until the owner puts
+  the copy back by hand, and what the service wrote in between is lost from
+  the live file.
+- **Untested against the NAS** at the time of writing. The agent's decisions
+  are tested against fakes; the first deploy is the end-to-end test.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"
