@@ -3443,11 +3443,30 @@ request, with the verify command spelled out. The runbook is its README.
   workflow, branch and hosted-runner rules as constants in its code, and only
   then pulls that digest. A public repo's workflow can only publish an image;
   no NAS or tailnet credential sits in GitHub.
-- **A digest is tried once.** Tried is recorded before the verify, so a bad
-  image, a failed pull or a crash cannot bring it round again on the next
+- **A digest is started once.** Tried is recorded after the pull, before the
+  restart, so a bad image or a crash cannot bring it round again on the next
   check. The next attempt is the next merge, or the owner by hand with
   `pillar-deploy install`, which runs the same checks. A loop that retried
   would restart the service every 5 minutes and email each time.
+- **But the verify and the pull get 3 tries.** A failed verify or pull is as
+  often GitHub, Sigstore or ghcr being unreachable as a bad image, and it
+  touches nothing on the NAS, so it is retried at the next two checks before
+  the digest is refused and the owner emailed. Each try is counted before it
+  starts, so a crash cannot make that a loop.
+- **It waits for `:main` to settle.** pillar's `image.yml` pushes `:main` one
+  step before it pushes the attestation. A digest is not verified until
+  `:main` has stayed on it for two checks and at least 2 minutes, so the
+  agent does not verify an image whose attestation is still on its way.
+- **A stop is not a failure.** `homelab deploy`, a reboot or `docker stop`
+  can interrupt a deploy. The agent then refuses nothing, rolls nothing back
+  and emails nothing; it records the digest it was starting, and its next
+  start starts and checks that digest again.
+- **The database is copied before a new build starts.** pillar's service
+  migrates its database at start and refuses a file a newer build migrated,
+  so rolling back past a migration fails. The agent stops the service and
+  copies the database aside first; putting it back is a manual step in the
+  stack's README, because only the owner can judge what the failed build
+  wrote.
 - **Rolled back on a failed health check, and it says so.** Three `200`s in a
   row from `/healthz`, or the last healthy digest goes back and is checked in
   turn. Every outcome but success emails the owner through `mailer`, with
@@ -3496,6 +3515,11 @@ its view of the checkout are read-only.
 - **The agent reads the stack's `.env`,** the service's secrets included,
   because Compose needs it to recreate the service. It reads no other
   stack's.
+- **The agent reads the service's data,** read-only, to copy the database.
+  With `.env` that is everything the service holds; the socket already
+  gives it that and more.
+- **A new build takes about 5 minutes longer to arrive,** waiting for `:main`
+  to settle.
 - **No network-level egress limit.** The service enforces its own allow
   list. This repo's only network control is an `internal` network, which
   would cut the service off from Google, so the list is not repeated here.
@@ -3507,8 +3531,12 @@ its view of the checkout are read-only.
   change to `mailer`, which the owner put out of scope. It can reach the
   mailer and the containers on that network, which hold no socket and
   publish nothing to it but the mailer's port and Beszel's hub.
-- **A network failure during verify or pull refuses that digest** until the
-  next merge or an install by hand. The email says which.
+- **A network failure on three checks running refuses that digest** until
+  the next merge or an install by hand. The email says which.
+- **A database copy, not a database roll back.** If a build migrates the
+  database and fails, the earlier build may not start until the owner puts
+  the copy back by hand, and what the service wrote in between is lost from
+  the live file.
 - **Untested against the NAS** at the time of writing. The agent's decisions
   are tested against fakes; the first deploy is the end-to-end test.
 

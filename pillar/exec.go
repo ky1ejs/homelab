@@ -27,6 +27,10 @@ type runner func(ctx context.Context, env []string, name string, args ...string)
 
 func runCmd(ctx context.Context, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	// On a stop the agent cancels ctx and the command is killed; this bounds
+	// the wait for anything it left holding the output pipe, so the agent
+	// records the stop and exits within the container's stop_grace_period.
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout = &out

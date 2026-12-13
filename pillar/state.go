@@ -8,11 +8,22 @@ package main
 //	             absent when it is stopped
 //	healthy      the last digest that answered /healthz with 200; the one a
 //	             failed deploy goes back to
-//	tried        the last :main digest the agent acted on, whatever came of
-//	             it. A digest is tried once: this file is what stops a bad
-//	             one being retried every tick
+//	tried        the last :main digest the agent started, whatever came of
+//	             it. A digest is started once: this file is what stops a bad
+//	             one being restarted every tick
+//	pending      a new :main digest not yet started: "digest since tries".
+//	             It waits for settleTime (the attestation lands after the
+//	             image), then gets maxAttempts at the verify and the pull, one
+//	             per check, before it is refused
+//	inflight     the digest being started, from just before the restart until
+//	             its health is known. Present at start-up means the agent was
+//	             stopped partway, and the first tick finishes the job
+//	unhealthy    the running digest, when it failed its last health check
+//	             and there was nothing better to put back
 //	refused.log  one line per digest that failed: time, digest, reason
 //	last-check   when the agent last read :main, for the healthcheck
+//	db-before/   the service's database as it was before the last new digest
+//	             started, for putting back by hand (README.md)
 //
 // Each write goes to a temporary file that is then renamed over the old one,
 // so a crash mid-write leaves the old value, never half a digest.
@@ -21,9 +32,11 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,10 +58,20 @@ func short(d string) string {
 type store struct{ dir string }
 
 type state struct {
-	Running string
-	Healthy string
-	Tried   string
-	Refused map[string]string // digest -> reason
+	Running   string
+	Healthy   string
+	Tried     string
+	Inflight  string
+	Unhealthy string
+	Pending   pending
+	Refused   map[string]string // digest -> reason
+}
+
+// pending is a :main digest waiting to be started.
+type pending struct {
+	Digest   string
+	Since    time.Time // when the agent first saw it
+	Attempts int       // verifies or pulls tried so far
 }
 
 func (s store) path(name string) string { return filepath.Join(s.dir, name) }
@@ -82,6 +105,15 @@ func (s store) load() (state, error) {
 		return st, err
 	}
 	if st.Tried, err = s.readDigest("tried"); err != nil {
+		return st, err
+	}
+	if st.Inflight, err = s.readDigest("inflight"); err != nil {
+		return st, err
+	}
+	if st.Unhealthy, err = s.readDigest("unhealthy"); err != nil {
+		return st, err
+	}
+	if st.Pending, err = s.readPending(); err != nil {
 		return st, err
 	}
 	st.Refused = map[string]string{}
@@ -140,6 +172,116 @@ func (s store) set(name, d string) error {
 		return fmt.Errorf("refusing to record %q as %s: not a digest", d, name)
 	}
 	return s.write(name, d)
+}
+
+// readPending reads "digest since attempts". Anything malformed is no
+// pending digest: the next tick starts its wait again, which is the safe way
+// to be wrong.
+func (s store) readPending() (pending, error) {
+	b, err := os.ReadFile(s.path("pending"))
+	if errors.Is(err, os.ErrNotExist) {
+		return pending{}, nil
+	}
+	if err != nil {
+		return pending{}, err
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 3 || !validDigest(f[0]) {
+		return pending{}, nil
+	}
+	since, err := time.Parse(time.RFC3339, f[1])
+	if err != nil {
+		return pending{}, nil
+	}
+	n, err := strconv.Atoi(f[2])
+	if err != nil || n < 0 {
+		return pending{}, nil
+	}
+	return pending{Digest: f[0], Since: since, Attempts: n}, nil
+}
+
+// setPending writes p, or removes the file when p has no digest.
+func (s store) setPending(p pending) error {
+	if p.Digest == "" {
+		return s.set("pending", "")
+	}
+	if !validDigest(p.Digest) {
+		return fmt.Errorf("refusing to record %q as pending: not a digest", p.Digest)
+	}
+	return s.write("pending", fmt.Sprintf("%s %s %d", p.Digest, p.Since.UTC().Format(time.RFC3339), p.Attempts))
+}
+
+// dbFiles are the service's SQLite database and the two files SQLite keeps
+// beside it while it runs (pillar's docs/service.md, PILLAR_DB_PATH).
+var dbFiles = []string{"pillar.db", "pillar.db-wal", "pillar.db-shm"}
+
+// snapshot copies the database files from dataDir into db-before, replacing
+// the last copy, and returns how many it copied. With no pillar.db yet (the
+// first install) it copies nothing and keeps any earlier copy. It builds the
+// copy beside the old one and swaps them, so a failure leaves the old copy.
+func (s store) snapshot(dataDir, running string, now time.Time) (int, error) {
+	if _, err := os.Stat(filepath.Join(dataDir, dbFiles[0])); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	tmp, err := os.MkdirTemp(s.dir, ".db-before.*")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(tmp)
+	n := 0
+	for _, name := range dbFiles {
+		ok, err := copyFile(filepath.Join(dataDir, name), filepath.Join(tmp, name))
+		if err != nil {
+			return 0, fmt.Errorf("copy %s: %w", name, err)
+		}
+		if ok {
+			n++
+		}
+	}
+	from := "nothing"
+	if running != "" {
+		from = running
+	}
+	note := fmt.Sprintf("copied %s, with %s installed\n", now.UTC().Format(time.RFC3339), from)
+	if err := os.WriteFile(filepath.Join(tmp, "FROM"), []byte(note), 0o600); err != nil {
+		return 0, err
+	}
+	old := s.path("db-before")
+	if err := os.RemoveAll(old); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmp, old); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// copyFile copies src to dst, 0600. A missing src is not an error: SQLite
+// removes its -wal and -shm files when the last connection closes cleanly.
+func copyFile(src, dst string) (bool, error) {
+	in, err := os.Open(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false, err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return false, err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return false, err
+	}
+	return true, out.Close()
 }
 
 func (s store) refuse(now time.Time, d, reason string) error {

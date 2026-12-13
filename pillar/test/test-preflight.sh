@@ -93,6 +93,25 @@ out="$(run 'PILLAR_APNS_KEY_FILE=/apns/AuthKey.p8
 PILLAR_APNS_KEY_ID=abc
 PILLAR_APNS_TEAM_ID=ABCDE12345')"
 has "${out}" "FAIL  PILLAR_APNS_KEY_ID and PILLAR_APNS_TEAM_ID must each be ten" "bad key id"
+# The key's owner here is whoever runs the test, never 65532, so only the
+# read bit for others can make it readable by the service. (The owner-65532
+# cases need root to set up.)
+mkdir -p "${work}/home/apns"
+p8="${work}/home/apns/AuthKey_ABCDE12345.p8"
+apns='PILLAR_APNS_KEY_FILE=/apns/AuthKey_ABCDE12345.p8
+PILLAR_APNS_KEY_ID=ABCDE12345
+PILLAR_APNS_TEAM_ID=ABCDE12345'
+: > "${p8}"
+for mode in 444 404; do
+    chmod "${mode}" "${p8}"
+    out="$(run "${apns}")"
+    has "${out}" "ok    the APNs key is in place" "key mode ${mode}"
+done
+for mode in 400 440 000; do
+    chmod "${mode}" "${p8}"
+    out="$(run "${apns}")"
+    has "${out}" "is not readable by the service (65532)" "key mode ${mode}"
+done
 ok "the APNs set: all or none, the key off the data volume, ten-character ids"
 
 out="$(run 'PILLAR_ORCA_API_KEY=orca_short')"

@@ -20,7 +20,8 @@ account and secrets are here and in `.env`.
 The stack has its own Compose project (`pillar`) and its own network
 (`pillar_default`). Only `pillar-deploy` joins one other network,
 `homelab-mail-monitoring`, to reach `mailer`. No container mounts anything
-outside `PILLAR_HOME` and this folder, and no port is published on the NAS.
+outside `PILLAR_HOME` and this folder, except `pillar-deploy`'s Docker
+socket and read-only `/etc/localtime`, and no port is published on the NAS.
 
 ## How a merge reaches the NAS
 
@@ -28,19 +29,32 @@ outside `PILLAR_HOME` and this folder, and no port is published on the NAS.
    `ky1ejs/pillar/.github/workflows/image.yml`.
 2. Within 5 minutes the agent reads `:main` from ghcr.io (an anonymous
    token, one `HEAD` of the manifest) and sees a digest it has not tried.
-3. It records the digest as tried, then runs, with your rules exactly:
+   It notes it and waits: pillar's workflow pushes `:main` one step before
+   it pushes the attestation, so a digest is not touched until `:main` has
+   stayed on it for two checks and at least 2 minutes.
+3. It runs, with your rules exactly:
 
    ```sh
    gh attestation verify oci://ghcr.io/ky1ejs/pillar-service@<digest> --repo ky1ejs/pillar --signer-workflow ky1ejs/pillar/.github/workflows/image.yml --source-ref refs/heads/main --deny-self-hosted-runners --bundle-from-oci
    ```
 
-   A digest that fails is never pulled or run, and you get an email.
-4. It pulls `ghcr.io/ky1ejs/pillar-service@<digest>`, tags it
-   `pillar-service:running`, and recreates `pillar` alone
+   A digest that fails is never pulled or run. A failure can be GitHub or
+   Sigstore being unreachable as much as a bad image, so the verify and the
+   pull get 3 tries, one per check; after the third you get an email and
+   the digest is refused.
+4. It pulls `ghcr.io/ky1ejs/pillar-service@<digest>` and records the digest
+   as tried. From here it is started once, whatever happens.
+5. Unless it is going back to the last healthy digest, it stops `pillar` and
+   copies its database (`pillar.db` and SQLite's `-wal` and `-shm` beside
+   it) to `PILLAR_HOME/deploy/db-before`, replacing the last copy. A build
+   that migrates the database and then fails leaves a file the earlier build
+   refuses to open (pillar's docs/service.md, Database); this copy is how
+   you put it back ([Rolling back by hand](#rolling-back-by-hand)).
+6. It tags the digest `pillar-service:running` and recreates `pillar` alone
    (`docker compose -p pillar up -d --no-deps --force-recreate pillar`).
-5. It waits for three `200`s in a row from `http://pillar:8080/healthz`,
+7. It waits for three `200`s in a row from `http://pillar:8080/healthz`,
    two seconds apart, within `PILLAR_DEPLOY_HEALTH_TIMEOUT` (90s).
-6. Healthy: it records the digest as running and healthy. Unhealthy: it
+8. Healthy: it records the digest as running and healthy. Unhealthy: it
    puts the last healthy digest back, checks that one is healthy, and
    emails you what failed.
 
@@ -49,22 +63,40 @@ The agent's decisions, in [`agent.go`](agent.go):
 | `:main` is | It does |
 |---|---|
 | the digest running now | nothing |
-| a digest it tried before, whatever happened | nothing. A digest is tried once; to try it again, install it by hand |
+| a digest it pulled and started before, whatever happened | nothing. A digest is started once; to try it again, install it by hand |
 | a digest it refused before | nothing |
-| new | verify, pull, start, check health |
+| new, seen for the first time | notes it, and waits a check |
+| new, and the same at the next check 2 minutes or more later | verify, pull, copy the database, start, check health |
 | unreadable (ghcr down, no network) | nothing, and changes no state; the next check reads again |
 
 | A new digest | It does | You get |
 |---|---|---|
-| fails verification | never pulls it | "Pillar: <digest> not deployed, attestation failed", with gh's output |
-| verifies, the pull fails | restarts nothing | "... not deployed, pull failed" |
+| fails verification, or its pull fails, on the first or second try | tries again at the next check | nothing |
+| fails verification 3 times | never pulls it, refuses it | "Pillar: <digest> not deployed, attestation failed", with gh's output |
+| verifies, the pull fails 3 times | restarts nothing, refuses it | "... not deployed, pull failed" |
 | starts, fails its health check, an earlier healthy one exists | puts that back and checks it | "... failed its health check, rolled back to <digest>" |
-| the same, and the earlier one is unhealthy too | leaves it running, says so | "... and <digest> is not healthy either" |
+| the same, and the earlier one is no longer on the NAS and its pull fails | stops `pillar` | "... and the roll back to <digest> failed too" |
+| the same, and the earlier one is unhealthy too | leaves it running, marks it unhealthy | "... and <digest> is not healthy either", naming the database copy |
 | the same, on the first deploy | stops `pillar` | "... nothing to roll back to" |
 | passes | records it | nothing |
 
 Every email ends with the command to look at or retry. A bad digest is never
-retried in a loop: the next attempt is the next merge, or you, by hand.
+retried in a loop: the verify and the pull get 3 tries, one per check, and a
+digest that has been started is never started again by the agent. The next
+attempt is the next merge, or you, by hand. `pillar-deploy install` by hand
+gets one try, and says at once if it fails.
+
+### When the agent is stopped partway
+
+`homelab deploy pillar`, `homelab restart`, `docker stop pillar-deploy` or a
+reboot can stop the agent in the middle of a deploy. It does not count that
+as a failure: it refuses nothing, rolls nothing back and sends no email. A
+stop during the verify or the pull gives back the try it used. A stop once
+the service is being restarted leaves the digest in
+`PILLAR_HOME/deploy/inflight`, and the agent's next start (its first check,
+within seconds) finishes the job: it starts that digest again and checks
+its health, with the usual roll back if it fails. `homelab status` shows
+`starting` while that file is there.
 
 ## The secrets
 
@@ -216,9 +248,13 @@ that is already there, and do not add `tag:pillar` to the Funnel `nodeAttrs`:
 ]
 ```
 
-"Your devices" is `autogroup:member`, which includes the NAS: it is yours
-and untagged. That is how the policy already treats it. The save runs the
-tests and refuses the change if one fails.
+"Your devices" is `autogroup:member`: every member of the tailnet and every
+untagged device they own. Today you are the only member, so that is your
+devices, and the NAS, which is yours and untagged. Anyone you later invite
+to the tailnet, and their devices, would reach it too, through these lines
+and through the existing `autogroup:member` to `*` grant. If you invite
+someone, narrow both to your own login. The save runs the tests and refuses
+the change if one fails.
 
 ## The mailer
 
@@ -271,8 +307,8 @@ pulls and verifies the agent's own image (`ghcr.io/ky1ejs/homelab/pillar`,
 built by `.github/workflows/build-pillar.yml`) as every stack's is, starts
 the sidecar and the agent, and applies `.env` to the service if one is
 running. It does not choose the service's image: on a first deploy the
-agent's first check, as it starts, installs the current `:main`. Watch it
-with:
+agent's first check, as it starts, notes the current `:main`, and its next
+check, 5 minutes later, installs it. Watch it with:
 
 ```sh
 homelab logs pillar pillar-deploy -f
@@ -287,13 +323,17 @@ pillar` again only after changing `.env` or this folder.
 docker exec pillar-deploy pillar-deploy status
 ```
 
-prints the digest running, the last healthy one, the last one tried, when
+prints the digest running, the last healthy one, whether the running one
+failed its last health check, the last one tried, a new digest waiting and
+the tries it has used, a start the agent was stopped in the middle of, when
 `:main` was last read, what `:main` is now and what the agent would do with
 it, and every refused digest with why. `homelab status` shows the running
-and healthy digests and the latest refusal too.
+digest in green only when it is the healthy one and has not since failed a
+health check, and the latest refusal.
 
 The same facts are files in `PILLAR_HOME/deploy/` (`running`, `healthy`,
-`tried`, `refused.log`, `last-check`), readable by root. To see which commit
+`unhealthy`, `tried`, `pending`, `inflight`, `refused.log`, `last-check`),
+readable by root; [`state.go`](state.go) says what each holds. To see which commit
 a digest is, open the attestation:
 
 ```sh
@@ -317,6 +357,49 @@ after a network failure during verification.
 An image from another branch, a fork or a self-hosted runner fails
 verification here as it would automatically.
 
+### When the database is the problem
+
+If a build failed and the one put back is not healthy either, the email
+says so and names the database as a suspect: the failed build may have
+migrated it to a version the earlier build refuses. The agent copied the
+database before that build started, to `PILLAR_HOME/deploy/db-before`
+(`FROM` in that folder says when, and which digest was installed then). As
+the NAS admin, from `PILLAR_HOME`, stop the service:
+
+```sh
+docker stop pillar
+```
+
+Move the database it has now aside, rather than delete it:
+
+```sh
+mkdir -p deploy/db-after && mv data/pillar.db* deploy/db-after/
+```
+
+Put the copy back:
+
+```sh
+cp deploy/db-before/pillar.db* data/
+```
+
+Give it back to the service's user:
+
+```sh
+chown 65532:65532 data/pillar.db*
+```
+
+Then install the digest that was healthy, which starts the service again:
+
+```sh
+docker exec pillar-deploy pillar-deploy install sha256:<digest>
+```
+
+Anything the service wrote between the copy and the failure (feed changes,
+snoozes, reports since) is in `deploy/db-after`, not in what you put back.
+The agent replaces `db-before` the next time it starts a digest other than
+the last healthy one, so do this before the next merge reaches the NAS, or
+stop the agent first.
+
 To stop deploys altogether, stop the agent. The service keeps running:
 
 ```sh
@@ -333,7 +416,7 @@ docker stop pillar-deploy
 | the GitHub token | `.env`, named for `pillar-deploy` only | `pillar-deploy` |
 | the Docker socket | `pillar-deploy` | `pillar-deploy`, which is as strong as root on the NAS |
 | port 8080 | `pillar_default` | `pillar-tailscale` and `pillar-deploy` |
-| port 443 | the tailnet, `tag:pillar` | your devices and the mac studio |
+| port 443 | the tailnet, `tag:pillar` | the tailnet's members' untagged devices (today: yours and the NAS) and the mac studio |
 
 `pillar` runs with the image's own user, a read-only root, every capability
 dropped and `no-new-privileges`. It has no socket and no mount outside
@@ -353,15 +436,22 @@ reason. What keeps it small:
   `pull`, `image inspect` and `tag` of that image, and `compose -p pillar`
   `up` or `stop` of the `pillar` service, never another. Commands run with a
   clean environment.
-- **Read-only, except its state.** Its root is read-only, this folder is
-  mounted read-only, and its only writable mount is `PILLAR_HOME/deploy`.
+- **Read-only, except its state.** Its root is read-only, this folder and
+  `PILLAR_HOME/data` are mounted read-only, and its only writable mount is
+  `PILLAR_HOME/deploy`.
   Every capability is dropped but `DAC_READ_SEARCH`.
-- **About 1,200 lines of Go**, stdlib only, with its tests beside it.
+- **About 1,600 lines of Go**, stdlib only, with its tests beside it.
 
 Two things it can do that you should know about:
 
 - It reads this stack's `.env`, service secrets included, because Compose
   needs `.env` to recreate the service. It reads no other stack's.
+- It reads the service's data folder, mail data and the sealed Google token
+  included, to copy the database before a new build starts. It copies only
+  `pillar.db` and its `-wal` and `-shm` files, into `PILLAR_HOME/deploy`,
+  0600 and root's. The token stays sealed: the key to it is in `.env`, which
+  the agent can also read, so the agent is trusted with both, as anything
+  holding the Docker socket already is.
 - Verifying fetches Sigstore's signed trust root from
   `tuf-repo-cdn.sigstore.dev` and GitHub's from `tuf-repo.github.com`, so
   gh has network input beyond ghcr.io. That data is signed and checked by
@@ -380,11 +470,14 @@ list.
 ## What is not tested
 
 - `go test ./...` covers the agent's decisions against fakes (new digest,
-  nothing new, registry down, verification fails, pull fails, health check
-  fails and rolls back, roll back fails, first deploy fails, install by
-  hand), and its parts against stand-ins (the registry, gh's and docker's
+  waiting for `:main` to settle, nothing new, registry down, verification
+  fails and is retried, pull fails, health check fails and rolls back, roll
+  back fails, first deploy fails, a stop partway through and the resume
+  after it, the database copy, install by hand), and its parts against stand-ins (the registry, gh's and docker's
   arguments and environment, the health check, the email).
   `test/test-preflight.sh` covers preflight. CI runs both.
+- The owner-65532 cases of preflight's APNs key check need root to set up,
+  so the test covers only keys readable by everyone or by no one.
 - Nothing here has run against the NAS, ghcr.io or the Sigstore trust root.
   The first real deploy is the first end-to-end test: watch
   `homelab logs pillar pillar-deploy -f` through it.

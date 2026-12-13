@@ -167,6 +167,20 @@ kid="$(trim "$(env_get PILLAR_APNS_KEY_ID)")"
 team="$(trim "$(env_get PILLAR_APNS_TEAM_ID)")"
 set_count=0
 for v in "${kfile}" "${kid}" "${team}"; do [ -n "${v}" ] && set_count=$((set_count + 1)); done
+# Whether the service's user can read a file: its owner with the owner's read
+# bit, or anyone with the read bit for others. (Group membership is not
+# checked: nothing here gives the service a group.)
+readable_by_service() {
+    local uid mode
+    uid="$(stat -c '%u' -- "$1")"
+    mode=$((8#$(stat -c '%a' -- "$1")))
+    if [ "${uid}" = "${SVC_UID}" ]; then
+        (( mode & 8#400 ))
+    else
+        (( mode & 8#004 ))
+    fi
+}
+
 case "${set_count}" in
     0) ok "APNs is off (no key yet)" ;;
     3)
@@ -177,7 +191,7 @@ case "${set_count}" in
             /apns/*) host_key="${HOME_}/apns/${kfile#/apns/}"
                 if [ -L "${host_key}" ] || [ ! -f "${host_key}" ]; then
                     bad "PILLAR_APNS_KEY_FILE: ${host_key} is not a file - put the .p8 there"
-                elif [ "$(stat -c '%u' -- "${host_key}")" != "${SVC_UID}" ] && [ "$(stat -c '%a' -- "${host_key}")" != "444" ]; then
+                elif ! readable_by_service "${host_key}"; then
                     if [ "${FIX}" = "1" ]; then
                         chown "${SVC_UID}:${SVC_GID}" "${host_key}"; chmod 400 "${host_key}"
                         did "${host_key} -> ${SVC_UID}:${SVC_GID} 0400"

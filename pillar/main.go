@@ -39,6 +39,7 @@ type config struct {
 	healthTimeout time.Duration
 	stateDir      string
 	stackDir      string
+	dataDir       string
 	dockerHost    string
 	ghToken       string
 	mailFrom      string
@@ -76,6 +77,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if v := getenv("STATE_DIR"); v != "" {
 		c.stateDir = v
 	}
+	// The service's /data, read-only, for the database copy taken before a
+	// new digest starts. Blank: no copy.
+	c.dataDir = getenv("DATA_DIR")
 	if v := getenv("DOCKER_HOST"); v != "" {
 		c.dockerHost = v
 	}
@@ -106,6 +110,8 @@ func newAgent(c config, lg *log.Logger) *agent {
 		store:  store{dir: c.stateDir},
 		now:    time.Now,
 		log:    lg,
+
+		dataDir: c.dataDir,
 	}
 }
 
@@ -194,7 +200,16 @@ func status(ctx context.Context, a *agent, w io.Writer) error {
 	}
 	show("running", st.Running)
 	show("healthy", st.Healthy)
+	if st.Unhealthy != "" {
+		show("unhealthy", st.Unhealthy+" failed its last health check")
+	}
 	show("tried", st.Tried)
+	if st.Pending.Digest != "" {
+		show("pending", fmt.Sprintf("%s seen %s, %d of %d tries used", st.Pending.Digest, st.Pending.Since.Format(time.RFC3339), st.Pending.Attempts, maxAttempts))
+	}
+	if st.Inflight != "" {
+		show("starting", st.Inflight+" (the agent stopped partway; the next check finishes it)")
+	}
 	if t, err := a.store.lastCheck(); err == nil {
 		show("last check", t.Format(time.RFC3339))
 	} else {

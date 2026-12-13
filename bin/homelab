@@ -704,7 +704,7 @@ status_mailer_extra() {
 # refused. Read from the agent's state files, so it works with the agent
 # stopped and touches no network. Never prints a secret or an address.
 status_pillar_extra() {
-    local dir="$1" home state running healthy refused n
+    local dir="$1" home state running healthy unhealthy inflight refused n
     home="$(env_get "${dir}/.env" PILLAR_HOME)"
     state="${home}/deploy"
     if [ -z "${home}" ] || [ ! -d "${state}" ]; then
@@ -713,8 +713,14 @@ status_pillar_extra() {
     fi
     running="$(head -n1 "${state}/running" 2>/dev/null || true)"
     healthy="$(head -n1 "${state}/healthy" 2>/dev/null || true)"
-    if [ -z "${running}" ]; then
+    unhealthy="$(head -n1 "${state}/unhealthy" 2>/dev/null || true)"
+    inflight="$(head -n1 "${state}/inflight" 2>/dev/null || true)"
+    if [ -n "${inflight}" ]; then
+        row warn "service" "starting ${inflight:0:19} - the agent stopped partway and finishes it on its next check"
+    elif [ -z "${running}" ]; then
         row bad "service" "not running a verified image - pillar/README.md#what-is-running"
+    elif [ "${running}" = "${unhealthy}" ]; then
+        row bad "service" "${running:0:19} failed its last health check - pillar/README.md#what-is-running"
     elif [ "${running}" = "${healthy}" ]; then
         row ok "service" "${running:0:19} (healthy)"
     else

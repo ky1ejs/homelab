@@ -29,7 +29,7 @@
 # ORDER MATTERS. `./scripts/preflight.sh --fix` first: it makes the
 # PILLAR_HOME folders with the owners these containers need. Then
 # `homelab deploy pillar` starts the sidecar and the agent, and the agent's
-# first check installs the service. README.md#deploying.
+# second check installs the service. README.md#deploying.
 
 services:
   pillar:
@@ -151,6 +151,7 @@ services:
       PILLAR_DEPLOY_HEALTH_TIMEOUT: ${PILLAR_DEPLOY_HEALTH_TIMEOUT:-90s}
       STACK_DIR: ${STACK_HOST_PATH:?set STACK_HOST_PATH in .env}
       STATE_DIR: /state
+      DATA_DIR: /pillar-data
       DOCKER_HOST: unix:///var/run/docker.sock
       TZ: ${TZ-}
     read_only: true
@@ -186,6 +187,18 @@ services:
         target: /state
         bind:
           create_host_path: false
+      # THE SERVICE'S DATA, READ-ONLY. Before a new digest starts, the agent
+      # stops the service and copies pillar.db into deploy/db-before: a build
+      # that migrates the database and then fails leaves a file the earlier
+      # build refuses, and that copy is how it goes back
+      # (README.md#rolling-back-by-hand). It reads mail data, so it is in
+      # README.md#trust-boundary.
+      - type: bind
+        source: ${PILLAR_HOME}/data
+        target: /pillar-data
+        read_only: true
+        bind:
+          create_host_path: false
       - /etc/localtime:/etc/localtime:ro
     networks:
       # To reach pillar:8080/healthz, and ghcr.io and GitHub's and
@@ -194,6 +207,11 @@ services:
       # The mailer, for the emails. README.md#the-mailer.
       mail: {}
     restart: unless-stopped
+    # A stop (homelab deploy, a reboot) cancels whatever the agent is doing
+    # and kills its gh or docker; it then records that it stopped partway
+    # and exits, and its next start finishes the job. This is time for that,
+    # not for a deploy to finish.
+    stop_grace_period: 30s
     healthcheck:
       # Healthy while it has read the registry within three intervals.
       test: ["CMD", "/usr/local/bin/pillar-deploy", "-healthcheck"]

@@ -4,14 +4,17 @@ package main
 // gh, Docker, the health check and the mailer. No network, no Docker, no NAS:
 // `go test ./...` in this folder, or the Dockerfile's build, runs them.
 //
-// Each test names the brief's case it covers: new digest, verification
-// fails, health check fails, roll back, nothing new.
+// Each section names the brief's case it covers: new digest, verification
+// fails, health check fails, roll back, nothing new; and two more, a stop
+// partway through and the database copy.
 
 import (
 	"context"
 	"errors"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,13 +35,32 @@ type fakeRegistry struct {
 
 func (f *fakeRegistry) Digest(context.Context) (string, error) { return f.digest, f.err }
 
+// interrupt stands for a SIGTERM arriving at one step: the fake whose step
+// it names cancels the context and fails the way a killed command does.
+type interrupt struct {
+	at     string // "verify", "pull", "up", or "health " + a short digest
+	cancel context.CancelFunc
+}
+
+func (i *interrupt) hit(step string) bool {
+	if i.cancel != nil && i.at == step {
+		i.cancel()
+		return true
+	}
+	return false
+}
+
 type fakeVerifier struct {
 	bad   map[string]bool
 	calls []string
+	stop  *interrupt
 }
 
 func (f *fakeVerifier) Verify(_ context.Context, d string) (string, error) {
 	f.calls = append(f.calls, d)
+	if f.stop.hit("verify") {
+		return "", context.Canceled
+	}
 	if f.bad[d] {
 		return "x509: certificate signed by an unknown workflow", errors.New("exit status 1")
 	}
@@ -53,10 +75,14 @@ type fakeEngine struct {
 	tagged   string // digest localTag points at
 	up       string // digest the container was last started from; "" stopped
 	log      []string
+	stop     *interrupt
 }
 
 func (f *fakeEngine) Pull(_ context.Context, r string) error {
 	f.log = append(f.log, "pull "+r)
+	if f.stop.hit("pull") {
+		return context.Canceled
+	}
 	d := strings.TrimPrefix(r, serviceImage+"@")
 	if f.pullFail[d] {
 		return errors.New("toomanyrequests")
@@ -83,6 +109,9 @@ func (f *fakeEngine) Tag(_ context.Context, r, tag string) error {
 }
 
 func (f *fakeEngine) Up(context.Context) error {
+	if f.stop.hit("up") {
+		return context.Canceled
+	}
 	f.up = f.tagged
 	f.log = append(f.log, "up "+short(f.tagged))
 	return nil
@@ -97,11 +126,15 @@ func (f *fakeEngine) Stop(context.Context) error {
 type fakeProber struct {
 	engine *fakeEngine
 	sick   map[string]bool
+	stop   *interrupt
 }
 
 func (f *fakeProber) Healthy(context.Context) error {
 	if f.engine.up == "" {
 		return errors.New("connection refused")
+	}
+	if f.stop.hit("health " + short(f.engine.up)) {
+		return context.Canceled
 	}
 	if f.sick[f.engine.up] {
 		return errors.New("/healthz did not answer 200 3 times in a row within 90s; last: HTTP 503")
@@ -126,26 +159,63 @@ type rig struct {
 	docker *fakeEngine
 	health *fakeProber
 	mail   *fakeMailer
+	stop   *interrupt
+	clock  time.Time
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	e := &fakeEngine{present: map[string]bool{}, pullFail: map[string]bool{}}
+	stop := &interrupt{}
+	e := &fakeEngine{present: map[string]bool{}, pullFail: map[string]bool{}, stop: stop}
 	r := &rig{
 		t:      t,
 		reg:    &fakeRegistry{},
-		verify: &fakeVerifier{bad: map[string]bool{}},
+		verify: &fakeVerifier{bad: map[string]bool{}, stop: stop},
 		docker: e,
-		health: &fakeProber{engine: e, sick: map[string]bool{}},
+		health: &fakeProber{engine: e, sick: map[string]bool{}, stop: stop},
 		mail:   &fakeMailer{},
+		stop:   stop,
+		clock:  time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC),
 	}
 	r.a = &agent{
 		reg: r.reg, verify: r.verify, docker: r.docker, health: r.health, mail: r.mail,
 		store: store{dir: t.TempDir()},
-		now:   func() time.Time { return time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC) },
+		now:   func() time.Time { return r.clock },
 		log:   log.New(io.Discard, "", 0),
 	}
 	return r
+}
+
+// tick is one check, five minutes after the last.
+func (r *rig) tick() error {
+	r.clock = r.clock.Add(5 * time.Minute)
+	return r.a.tick(context.Background())
+}
+
+// deploy is the two checks a new :main takes: the one that first sees it,
+// and the one after it has settled. It returns the second's error.
+func (r *rig) deploy() error {
+	r.t.Helper()
+	if err := r.tick(); err != nil {
+		r.t.Fatalf("the check that first sees :main: %v", err)
+	}
+	return r.tick()
+}
+
+// interruptAt makes the next run stop at step, as a SIGTERM would, and
+// returns the context to run with.
+func (r *rig) interruptAt(step string) context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.stop.at, r.stop.cancel = step, cancel
+	return ctx
+}
+
+// interrupted runs one check that is stopped at step.
+func (r *rig) interrupted(step string) error {
+	r.clock = r.clock.Add(5 * time.Minute)
+	err := r.a.tick(r.interruptAt(step))
+	r.stop.cancel = nil
+	return err
 }
 
 // running puts the rig in the state of a NAS already running d, healthy.
@@ -193,7 +263,7 @@ func (r *rig) wantMail(n int, subject string) {
 func TestFirstDeploy(t *testing.T) {
 	r := newRig(t)
 	r.reg.digest = digA
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.deploy(); err != nil {
 		t.Fatal(err)
 	}
 	r.wantState(digA, digA, digA)
@@ -201,13 +271,16 @@ func TestFirstDeploy(t *testing.T) {
 	if r.docker.up != digA {
 		t.Fatalf("container runs %s", short(r.docker.up))
 	}
+	if st := r.state(); st.Pending.Digest != "" || st.Inflight != "" {
+		t.Fatalf("left pending %s inflight %s", short(st.Pending.Digest), short(st.Inflight))
+	}
 }
 
 func TestNewDigestReplacesRunningOne(t *testing.T) {
 	r := newRig(t)
 	r.running(digA)
 	r.reg.digest = digB
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.deploy(); err != nil {
 		t.Fatal(err)
 	}
 	r.wantState(digB, digB, digB)
@@ -220,7 +293,7 @@ func TestNewDigestReplacesRunningOne(t *testing.T) {
 func TestVerifiesBeforePulling(t *testing.T) {
 	r := newRig(t)
 	r.reg.digest = digA
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.deploy(); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.verify.calls) != 1 || r.verify.calls[0] != digA {
@@ -231,13 +304,50 @@ func TestVerifiesBeforePulling(t *testing.T) {
 	}
 }
 
+// pillar's image.yml pushes :main a step before it pushes the attestation,
+// so the agent waits for :main to stay on one digest across two checks.
+func TestWaitsForMainToSettle(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.verify.calls) != 0 {
+		t.Fatal("verified a digest on the check that first saw it")
+	}
+	if p := r.state().Pending; p.Digest != digB || p.Attempts != 0 {
+		t.Fatalf("pending %+v", p)
+	}
+	// :main moves again before the next check: the wait starts over.
+	r.reg.digest = digC
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.verify.calls) != 0 || r.state().Pending.Digest != digC {
+		t.Fatalf("did not start the wait over: verified %v, pending %s", r.verify.calls, short(r.state().Pending.Digest))
+	}
+	// Even a second check waits until settleTime has passed.
+	r.clock = r.clock.Add(-4 * time.Minute)
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.verify.calls) != 0 {
+		t.Fatal("deployed before settleTime")
+	}
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digC, digC, digC)
+}
+
 // --- nothing new -----------------------------------------------------------
 
 func TestNothingNew(t *testing.T) {
 	r := newRig(t)
 	r.running(digA)
 	r.reg.digest = digA
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.tick(); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.verify.calls)+len(r.docker.log)+len(r.mail.sent) != 0 {
@@ -252,7 +362,7 @@ func TestRegistryDownChangesNothing(t *testing.T) {
 	r := newRig(t)
 	r.running(digA)
 	r.reg.err = errors.New("dial tcp: i/o timeout")
-	if err := r.a.tick(context.Background()); err == nil {
+	if err := r.tick(); err == nil {
 		t.Fatal("want an error")
 	}
 	r.wantState(digA, digA, digA)
@@ -283,30 +393,65 @@ func TestVerificationFails(t *testing.T) {
 	r.running(digA)
 	r.reg.digest = digB
 	r.verify.bad[digB] = true
-	if err := r.a.tick(context.Background()); err == nil {
+	// Tried once a check, maxAttempts times: a gh or Sigstore outage is not
+	// the image's fault, and only the last failure refuses it and emails.
+	if err := r.deploy(); err == nil {
 		t.Fatal("want an error")
+	}
+	for i := 2; i <= maxAttempts; i++ {
+		if len(r.mail.sent) != 0 || len(r.state().Refused) != 0 {
+			t.Fatalf("refused after %d of %d tries", i-1, maxAttempts)
+		}
+		if err := r.tick(); err == nil {
+			t.Fatal("want an error")
+		}
+	}
+	if len(r.verify.calls) != maxAttempts {
+		t.Fatalf("verified %d times, want %d", len(r.verify.calls), maxAttempts)
 	}
 	if len(r.docker.log) != 0 {
 		t.Fatalf("docker ran after a failed verification: %v", r.docker.log)
 	}
-	r.wantState(digA, digA, digB)
+	// Never pulled, so never tried: tried still names A.
+	r.wantState(digA, digA, digA)
 	if r.state().Refused[digB] != "verification failed" {
 		t.Fatalf("refused: %v", r.state().Refused)
 	}
 	r.wantMail(1, "attestation failed")
 	body := r.mail.sent[0].body
-	for _, want := range []string{"unknown workflow", "still running " + ref(digA), "pillar-deploy install " + digB} {
+	for _, want := range []string{"unknown workflow", "still running " + ref(digA), "pillar-deploy install " + digB, "tried 3 times"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("email body lacks %q:\n%s", want, body)
 		}
 	}
 
-	// The next tick sees the same :main and does nothing: no loop.
-	if err := r.a.tick(context.Background()); err != nil {
+	// The next check sees the same :main and does nothing: no loop.
+	if err := r.tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.verify.calls) != 1 || len(r.mail.sent) != 1 {
+	if len(r.verify.calls) != maxAttempts || len(r.mail.sent) != 1 {
 		t.Fatalf("retried: %d verifies, %d emails", len(r.verify.calls), len(r.mail.sent))
+	}
+}
+
+// An attestation that is late, or a gh that cannot reach Sigstore once,
+// costs one check and no email.
+func TestVerificationRecovers(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.verify.bad[digB] = true
+	if err := r.deploy(); err == nil {
+		t.Fatal("want an error")
+	}
+	r.verify.bad[digB] = false
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digB, digB, digB)
+	r.wantMail(0, "")
+	if len(r.state().Refused) != 0 {
+		t.Fatalf("refused: %v", r.state().Refused)
 	}
 }
 
@@ -315,13 +460,20 @@ func TestPullFails(t *testing.T) {
 	r.running(digA)
 	r.reg.digest = digB
 	r.docker.pullFail[digB] = true
-	if err := r.a.tick(context.Background()); err == nil {
+	if err := r.deploy(); err == nil {
 		t.Fatal("want an error")
 	}
-	r.wantState(digA, digA, digB)
+	for i := 2; i <= maxAttempts; i++ {
+		r.wantMail(0, "")
+		r.tick()
+	}
+	r.wantState(digA, digA, digA)
 	r.wantMail(1, "pull failed")
 	if r.docker.up != digA {
 		t.Fatal("the running container was touched")
+	}
+	if r.state().Refused[digB] != "pull failed" {
+		t.Fatalf("refused: %v", r.state().Refused)
 	}
 }
 
@@ -332,7 +484,7 @@ func TestUnhealthyRollsBack(t *testing.T) {
 	r.running(digA)
 	r.reg.digest = digB
 	r.health.sick[digB] = true
-	if err := r.a.tick(context.Background()); err == nil {
+	if err := r.deploy(); err == nil {
 		t.Fatal("want an error")
 	}
 	r.wantState(digA, digA, digB)
@@ -348,7 +500,7 @@ func TestUnhealthyRollsBack(t *testing.T) {
 	}
 
 	// No loop: the bad digest is not tried again.
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.tick(); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.verify.calls) != 1 || len(r.mail.sent) != 1 {
@@ -357,7 +509,7 @@ func TestUnhealthyRollsBack(t *testing.T) {
 
 	// The next merge is.
 	r.reg.digest = digC
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.deploy(); err != nil {
 		t.Fatal(err)
 	}
 	r.wantState(digC, digC, digC)
@@ -369,7 +521,7 @@ func TestRollBackPullsAPrunedImage(t *testing.T) {
 	r.docker.present[digA] = false // pruned since
 	r.reg.digest = digB
 	r.health.sick[digB] = true
-	r.a.tick(context.Background())
+	r.deploy()
 	r.wantState(digA, digA, digB)
 	if r.docker.up != digA {
 		t.Fatalf("container runs %s", short(r.docker.up))
@@ -387,13 +539,31 @@ func TestRollBackTargetUnhealthyToo(t *testing.T) {
 	r.reg.digest = digB
 	r.health.sick[digA] = true
 	r.health.sick[digB] = true
-	if err := r.a.tick(context.Background()); err == nil {
+	if err := r.deploy(); err == nil {
 		t.Fatal("want an error")
 	}
 	r.wantMail(1, "is not healthy either")
 	// It is put back regardless and left running: it is the best there is,
-	// and the email says to look at the NAS rather than the image.
+	// and the email says to look at the NAS, the settings and the database.
 	r.wantState(digA, digA, digB)
+	if r.docker.up != digA {
+		t.Fatalf("container runs %s", short(r.docker.up))
+	}
+	// Marked, so `homelab status` does not show it green.
+	if r.state().Unhealthy != digA {
+		t.Fatalf("unhealthy %q, want A", short(r.state().Unhealthy))
+	}
+	if !strings.Contains(r.mail.sent[0].body, "database") {
+		t.Errorf("email does not name the database as a suspect:\n%s", r.mail.sent[0].body)
+	}
+	// A later healthy deploy clears the mark.
+	r.reg.digest = digC
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	if r.state().Unhealthy != "" {
+		t.Fatal("unhealthy mark outlived a healthy deploy")
+	}
 }
 
 func TestRollBackPullFails(t *testing.T) {
@@ -403,16 +573,23 @@ func TestRollBackPullFails(t *testing.T) {
 	r.docker.pullFail[digA] = true
 	r.reg.digest = digB
 	r.health.sick[digB] = true
-	r.a.tick(context.Background())
+	r.deploy()
 	r.wantMail(1, "roll back to "+short(digA)+" failed")
 	r.wantState("", digA, digB)
+	// The unhealthy build is not left running, as with nothing to roll back to.
+	if r.docker.up != "" {
+		t.Fatalf("left %s running", short(r.docker.up))
+	}
+	if !strings.Contains(r.mail.sent[0].body, "stopped") {
+		t.Errorf("email does not say the service is stopped:\n%s", r.mail.sent[0].body)
+	}
 }
 
 func TestFirstDeployUnhealthyStops(t *testing.T) {
 	r := newRig(t)
 	r.reg.digest = digA
 	r.health.sick[digA] = true
-	if err := r.a.tick(context.Background()); err == nil {
+	if err := r.deploy(); err == nil {
 		t.Fatal("want an error")
 	}
 	if r.docker.up != "" {
@@ -422,6 +599,159 @@ func TestFirstDeployUnhealthyStops(t *testing.T) {
 	r.wantState("", "", digA)
 }
 
+// --- interrupted (docker stop, homelab deploy, a reboot) --------------------
+
+// A stop mid-verify costs nothing: no try used, no refusal, no email.
+func TestInterruptedVerifyIsNotATry(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.tick()
+	if err := r.interrupted("verify"); !errors.Is(err, errInterrupted) {
+		t.Fatalf("got %v, want errInterrupted", err)
+	}
+	if p := r.state().Pending; p.Digest != digB || p.Attempts != 0 {
+		t.Fatalf("pending %+v, want B with no tries used", p)
+	}
+	r.wantMail(0, "")
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digB, digB, digB)
+}
+
+// A stop during the health check neither refuses the digest nor rolls back;
+// the next start checks it again.
+func TestInterruptedHealthCheckResumes(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.tick()
+	if err := r.interrupted("health " + short(digB)); !errors.Is(err, errInterrupted) {
+		t.Fatalf("got %v, want errInterrupted", err)
+	}
+	st := r.state()
+	if st.Inflight != digB || len(st.Refused) != 0 || st.Running != digA {
+		t.Fatalf("after the stop: inflight %s refused %v running %s", short(st.Inflight), st.Refused, short(st.Running))
+	}
+	r.wantMail(0, "")
+
+	// Started again: finishes B without verifying or pulling it again.
+	r.docker.log = nil
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digB, digB, digB)
+	if r.state().Inflight != "" {
+		t.Fatal("inflight left behind")
+	}
+	if len(r.verify.calls) != 1 || strings.Contains(strings.Join(r.docker.log, ","), "pull") {
+		t.Fatalf("redid the verify or the pull: verify %v docker %v", r.verify.calls, r.docker.log)
+	}
+	r.wantMail(0, "")
+}
+
+// Resuming a start that then fails its health check rolls back as usual.
+func TestInterruptedThenUnhealthyRollsBack(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.tick()
+	r.interrupted("up")
+	r.health.sick[digB] = true
+	if err := r.tick(); err == nil {
+		t.Fatal("want an error")
+	}
+	r.wantState(digA, digA, digB)
+	r.wantMail(1, "rolled back to "+short(digA))
+}
+
+// A stop during the roll back's own health check: the next start puts the
+// healthy digest back and checks it, rather than reporting it down.
+func TestInterruptedRollBackResumes(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.health.sick[digB] = true
+	r.tick()
+	if err := r.interrupted("health " + short(digA)); !errors.Is(err, errInterrupted) {
+		t.Fatalf("got %v, want errInterrupted", err)
+	}
+	if r.state().Inflight != digA {
+		t.Fatalf("inflight %s, want A", short(r.state().Inflight))
+	}
+	r.wantMail(0, "")
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digA, digA, digB)
+	if r.docker.up != digA {
+		t.Fatalf("container runs %s", short(r.docker.up))
+	}
+	r.wantMail(0, "")
+}
+
+// --- the database copy -----------------------------------------------------
+
+func TestDatabaseCopiedBeforeANewDigest(t *testing.T) {
+	r := newRig(t)
+	r.a.dataDir = t.TempDir()
+	for _, f := range []string{"pillar.db", "pillar.db-wal"} {
+		if err := os.WriteFile(filepath.Join(r.a.dataDir, f), []byte("A's "+f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.running(digA)
+	r.reg.digest = digB
+	r.health.sick[digA] = true // say B migrated the database and A cannot open it
+	r.health.sick[digB] = true
+	r.deploy()
+
+	// Stopped before the copy, so the copy is whole.
+	if got := strings.Join(r.docker.log, ","); !strings.HasPrefix(got, "pull "+ref(digB)+",stop,tag "+short(digB)) {
+		t.Fatalf("docker did %s", got)
+	}
+	copyDir := filepath.Join(r.a.store.dir, "db-before")
+	for _, f := range []string{"pillar.db", "pillar.db-wal"} {
+		b, err := os.ReadFile(filepath.Join(copyDir, f))
+		if err != nil || string(b) != "A's "+f {
+			t.Fatalf("%s: %q %v", f, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(copyDir, "pillar.db-shm")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("copied a file that was not there")
+	}
+	from, _ := os.ReadFile(filepath.Join(copyDir, "FROM"))
+	if !strings.Contains(string(from), digA) {
+		t.Fatalf("FROM says %q", from)
+	}
+	if !strings.Contains(r.mail.sent[0].body, "db-before") {
+		t.Errorf("email does not point at the copy:\n%s", r.mail.sent[0].body)
+	}
+
+	// Putting A back by hand takes no copy, so the one from before B stays.
+	os.WriteFile(filepath.Join(r.a.dataDir, "pillar.db"), []byte("B's"), 0o600)
+	r.health.sick[digA] = false
+	if err := r.a.installByHand(context.Background(), digA); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "pillar.db")); string(b) != "A's pillar.db" {
+		t.Fatalf("the copy was replaced: %q", b)
+	}
+}
+
+func TestNoDatabaseNoCopy(t *testing.T) {
+	r := newRig(t)
+	r.a.dataDir = t.TempDir()
+	r.reg.digest = digA
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(r.a.store.dir, "db-before")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("made a copy of nothing")
+	}
+}
+
 // --- by hand ---------------------------------------------------------------
 
 func TestInstallByHandRetriesARefusedDigest(t *testing.T) {
@@ -429,18 +759,25 @@ func TestInstallByHandRetriesARefusedDigest(t *testing.T) {
 	r.running(digA)
 	r.reg.digest = digB
 	r.verify.bad[digB] = true
-	r.a.tick(context.Background())
+	r.deploy()
+	for i := 2; i <= maxAttempts; i++ {
+		r.tick()
+	}
+	if r.state().Refused[digB] == "" {
+		t.Fatal("not refused")
+	}
 
-	r.verify.bad[digB] = false // say gh failed on a network error
+	r.verify.bad[digB] = false
 	if err := r.a.installByHand(context.Background(), digB); err != nil {
 		t.Fatal(err)
 	}
-	r.wantState(digB, digB, digB)
+	// By hand leaves tried alone: the agent's own record of :main.
+	r.wantState(digB, digB, digA)
 	// And the agent leaves it be.
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.verify.calls) != 2 {
+	if len(r.verify.calls) != maxAttempts+1 {
 		t.Fatalf("verified %d times", len(r.verify.calls))
 	}
 }
@@ -449,7 +786,7 @@ func TestRollBackByHandStaysPut(t *testing.T) {
 	r := newRig(t)
 	r.running(digA)
 	r.reg.digest = digB
-	r.a.tick(context.Background())
+	r.deploy()
 	r.wantState(digB, digB, digB)
 
 	// A bad build that passes its health check: put A back by hand.
@@ -460,7 +797,7 @@ func TestRollBackByHandStaysPut(t *testing.T) {
 		t.Fatalf("container runs %s", short(r.docker.up))
 	}
 	// :main is still B, which was tried: the agent does not undo the roll back.
-	if err := r.a.tick(context.Background()); err != nil {
+	if err := r.tick(); err != nil {
 		t.Fatal(err)
 	}
 	r.wantState(digA, digA, digB)
@@ -479,7 +816,8 @@ func TestInstallByHandVerifiesToo(t *testing.T) {
 	if len(r.docker.log) != 0 {
 		t.Fatalf("docker ran: %v", r.docker.log)
 	}
-	// By hand leaves tried alone: the agent's own record of :main.
+	// By hand gets one try, and a failure says so at once.
+	r.wantMail(1, "attestation failed")
 	r.wantState(digA, digA, digA)
 }
 
