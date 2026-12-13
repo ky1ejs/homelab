@@ -164,9 +164,19 @@ type fakeDeployments struct {
 	descs []string
 	last  int64
 	fail  bool
+	hang  bool // wait for the context, as a GitHub that never answers
+	// The emails sent when each call was made, to check the email goes
+	// first.
+	mail       *fakeMailer
+	mailsAtNth []int
 }
 
-func (f *fakeDeployments) Record(_ context.Context, commit, digest, state, desc string) (int64, error) {
+func (f *fakeDeployments) Record(ctx context.Context, commit, digest, state, desc string) (int64, error) {
+	f.mailsAtNth = append(f.mailsAtNth, len(f.mail.sent))
+	if f.hang {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
 	if commit != commitOf(digest) {
 		return 0, errors.New("commit " + commit + " is not the one " + digest + " was built from")
 	}
@@ -179,7 +189,12 @@ func (f *fakeDeployments) Record(_ context.Context, commit, digest, state, desc 
 	return f.last, nil
 }
 
-func (f *fakeDeployments) Deactivate(_ context.Context, id int64, desc string) error {
+func (f *fakeDeployments) Deactivate(ctx context.Context, id int64, desc string) error {
+	f.mailsAtNth = append(f.mailsAtNth, len(f.mail.sent))
+	if f.hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if f.fail {
 		return errors.New("HTTP 401 Bad credentials")
 	}
@@ -221,10 +236,10 @@ func newRig(t *testing.T) *rig {
 		docker: e,
 		health: &fakeProber{engine: e, sick: map[string]bool{}, stop: stop},
 		mail:   &fakeMailer{},
-		github: &fakeDeployments{},
 		stop:   stop,
 		clock:  time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC),
 	}
+	r.github = &fakeDeployments{mail: r.mail}
 	r.a = &agent{
 		reg: r.reg, verify: r.verify, docker: r.docker, health: r.health, mail: r.mail, github: r.github,
 		store: store{dir: t.TempDir()},
@@ -1147,5 +1162,83 @@ func TestGitHubInstallByHand(t *testing.T) {
 	r.wantGitHub("c success")
 	if !strings.Contains(r.github.descs[0], "by hand") {
 		t.Errorf("description %q", r.github.descs[0])
+	}
+}
+
+// Every outcome, with GitHub answering and with GitHub refusing every call:
+// the NAS, the state folder and the emails must come out the same. And on
+// every outcome that emails, the email goes before the first GitHub call.
+func TestGitHubNeverChangesAnOutcome(t *testing.T) {
+	outcomes := []struct {
+		name  string
+		setup func(r *rig)
+	}{
+		{"healthy", func(r *rig) { r.running(digA) }},
+		{"rolled back", func(r *rig) { r.running(digA); r.health.sick[digB] = true }},
+		{"put back unhealthy", func(r *rig) {
+			r.running(digA)
+			r.health.sick[digA], r.health.sick[digB] = true, true
+		}},
+		{"put back pull fails", func(r *rig) {
+			r.running(digA)
+			r.docker.present[digA], r.docker.pullFail[digA] = false, true
+			r.health.sick[digB] = true
+		}},
+		{"first deploy unhealthy", func(r *rig) { r.health.sick[digB] = true }},
+	}
+	type result struct {
+		state             state
+		up, tagged, mails string
+		err               bool
+	}
+	run := func(t *testing.T, setup func(*rig), fail bool) (result, *rig) {
+		r := newRig(t)
+		setup(r)
+		r.github.fail = fail
+		r.reg.digest = digB
+		err := r.deploy()
+		subjects := make([]string, len(r.mail.sent))
+		for i, m := range r.mail.sent {
+			subjects[i] = m.subject
+		}
+		return result{r.state(), r.docker.up, r.docker.tagged, strings.Join(subjects, " | "), err != nil}, r
+	}
+	for _, o := range outcomes {
+		t.Run(o.name, func(t *testing.T) {
+			working, r := run(t, o.setup, false)
+			failing, _ := run(t, o.setup, true)
+			if fmt.Sprint(working) != fmt.Sprint(failing) {
+				t.Fatalf("GitHub failing changed the outcome:\n  working %+v\n  failing %+v", working, failing)
+			}
+			if len(r.github.mailsAtNth) == 0 {
+				t.Fatal("nothing recorded on GitHub")
+			}
+			if len(r.mail.sent) > 0 && r.github.mailsAtNth[0] == 0 {
+				t.Fatal("GitHub was called before the email")
+			}
+		})
+	}
+}
+
+// A GitHub that never answers costs one budget for all of an outcome's
+// calls, not one timeout each.
+func TestGitHubHangingCostsOneBudget(t *testing.T) {
+	old := githubBudget
+	githubBudget = 50 * time.Millisecond
+	defer func() { githubBudget = old }()
+	r := newRig(t)
+	r.running(digA)
+	r.health.sick[digA], r.health.sick[digB] = true, true
+	r.github.hang = true
+	r.reg.digest = digB
+	start := time.Now()
+	r.deploy()
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("took %s", took)
+	}
+	r.wantMail(1, "is not healthy either")
+	// Three calls, all inside the one budget.
+	if len(r.github.mailsAtNth) != 3 {
+		t.Fatalf("%d calls", len(r.github.mailsAtNth))
 	}
 }

@@ -314,7 +314,9 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 	}
 	a.record(d, d)
 	a.log.Printf("%s is running and healthy", short(d))
-	a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (%s deploy of %s)", how, short(d)))
+	a.onGitHub(ctx, func(ctx context.Context) {
+		a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (%s deploy of %s)", how, short(d)))
+	})
 	return nil
 }
 
@@ -367,7 +369,9 @@ func (a *agent) resume(ctx context.Context, d string, st state) error {
 	}
 	a.record(d, d)
 	a.log.Printf("%s is running and healthy", short(d))
-	a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (resumed deploy of %s)", short(d)))
+	a.onGitHub(ctx, func(ctx context.Context) {
+		a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (resumed deploy of %s)", short(d)))
+	})
 	return nil
 }
 
@@ -419,12 +423,15 @@ func (a *agent) rollBack(ctx context.Context, bad string, st state, how string, 
 		// one is the one that just failed. Stop it rather than leave it
 		// restarting, and say so.
 		stopped := a.stop(ctx, st)
-		a.report(ctx, bad, deployFailure, "Did not start healthy on the NAS; there was nothing healthy to put back, so it was stopped")
 		a.send(
 			fmt.Sprintf("Pillar: %s failed its health check, nothing to roll back to", short(bad)),
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\nThere is no earlier healthy image to put back. %s The app cannot reach the service until a good image is installed.\n\n"+
 				"See why: homelab logs pillar pillar\n", how, ref(bad), cause, stopped),
 		)
+		a.onGitHub(ctx, func(ctx context.Context) {
+			a.deactivate(ctx, "No longer running on the NAS")
+			a.report(ctx, bad, deployFailure, "Did not start healthy on the NAS; there was nothing healthy to put back, so it was stopped")
+		})
 		return fmt.Errorf("%s unhealthy and no healthy image to go back to: %w", short(bad), cause)
 	}
 
@@ -459,13 +466,16 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 				return errInterrupted
 			}
 			stopped := a.stop(ctx, st)
-			a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; putting %s back failed, so nothing runs", short(prev)))
 			a.send(
 				fmt.Sprintf("Pillar: %s failed, and the roll back to %s failed too", name, short(prev)),
 				fmt.Sprintf("The %s deploy of %s started, but %v.\n\nPutting back %s failed: it is no longer on the NAS and the pull failed (%v). %s The app cannot reach the service.\n\n"+
 					"Try the roll back again by hand:\n\n  docker exec pillar-deploy pillar-deploy install %s\n\n"+
 					"See why it failed: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, stopped, prev),
 			)
+			a.onGitHub(ctx, func(ctx context.Context) {
+				a.deactivate(ctx, "No longer running on the NAS")
+				a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; putting %s back failed, so nothing runs", short(prev)))
+			})
 			return fmt.Errorf("roll back to %s: %w", short(prev), err)
 		}
 	}
@@ -477,25 +487,29 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 		// as unhealthy, so `homelab status` does not show it green.
 		a.record(prev, prev)
 		a.unhealthy(prev)
-		a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; %s was put back and is not healthy either", short(prev)))
-		a.report(ctx, prev, deployFailure, fmt.Sprintf("Put back on the NAS after %s failed, and not healthy either", name))
-		a.deactivate(ctx, "Not healthy on the NAS any more")
 		a.send(
 			fmt.Sprintf("Pillar: %s failed, and %s is not healthy either", name, short(prev)),
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s was put back, the last image that answered its health check, and it does not answer now either: %v.\n\n"+
 				"%s\n\nSee why: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, a.dbNote()),
 		)
+		a.onGitHub(ctx, func(ctx context.Context) {
+			a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; %s was put back and is not healthy either", short(prev)))
+			a.report(ctx, prev, deployFailure, fmt.Sprintf("Put back on the NAS after %s failed, and not healthy either", name))
+			a.deactivate(ctx, "Not healthy on the NAS any more")
+		})
 		return fmt.Errorf("%s unhealthy; %s back but unhealthy: %w", name, short(prev), err)
 	}
 	a.record(prev, prev)
-	a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; rolled back to %s", short(prev)))
-	a.report(ctx, prev, deploySuccess, fmt.Sprintf("Put back on the NAS after %s failed; healthy", name))
 	a.send(
 		fmt.Sprintf("Pillar: %s failed its health check, rolled back to %s", name, short(prev)),
 		fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s is back and answering its health check. "+
 			"%s will not be tried again; the next merge to main is.\n\n"+
 			"See why it failed: homelab logs pillar pillar\n", how, failed, cause, ref(prev), name),
 	)
+	a.onGitHub(ctx, func(ctx context.Context) {
+		a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; rolled back to %s", short(prev)))
+		a.report(ctx, prev, deploySuccess, fmt.Sprintf("Put back on the NAS after %s failed; healthy", name))
+	})
 	return fmt.Errorf("%s unhealthy, rolled back to %s: %w", name, short(prev), cause)
 }
 
@@ -507,7 +521,6 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 func (a *agent) stop(ctx context.Context, st state) string {
 	err := a.docker.Retire(ctx)
 	a.record("", st.Healthy)
-	a.deactivate(ctx, "No longer running on the NAS")
 	if err != nil {
 		return fmt.Sprintf("Taking it down failed too (%v), so it may still be running.", err)
 	}
@@ -575,6 +588,22 @@ func (a *agent) noteCommit(d, commit string) {
 	if err := a.store.setCommit(d, commit); err != nil {
 		a.log.Printf("could not record the commit of %s: %v", short(d), err)
 	}
+}
+
+// githubBudget is how long one outcome's GitHub calls get between them, so
+// a GitHub that hangs costs one wait, not one per call. A variable so the
+// tests can shorten it.
+var githubBudget = 30 * time.Second
+
+// onGitHub runs one outcome's GitHub calls under githubBudget. Each failure
+// path calls it after its email, so GitHub can never hold an alert back.
+func (a *agent) onGitHub(ctx context.Context, calls func(context.Context)) {
+	if a.github == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, githubBudget)
+	defer cancel()
+	calls(ctx)
 }
 
 // report records on GitHub how deploying d went, as a deployment of the

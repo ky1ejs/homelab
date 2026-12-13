@@ -216,7 +216,9 @@ back or otherwise; the next merge is.
 
 It is best effort. A call that fails is logged (`homelab logs pillar
 pillar-deploy`), not retried, and the deploy and its email go as they would
-have. Each call has 20 seconds.
+have. GitHub is called after the email, and one outcome's calls get 30
+seconds between them, so a GitHub that does not answer delays the next
+check by that and holds back no alert.
 
 The repo is public, so everything recorded is public: the commit, the image
 digest (public on ghcr.io already), the environment name and a fixed
