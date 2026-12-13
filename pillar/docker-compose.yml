@@ -1,0 +1,218 @@
+# Pillar's mail service, its tailnet address and the agent that deploys it.
+#
+#   pillar             the service, ghcr.io/ky1ejs/pillar-service, built and
+#                      attested in the public repo ky1ejs/pillar. Runs the
+#                      image as it ships: distroless, user nonroot, :8080,
+#                      /data its one data volume. Publishes no port.
+#   pillar-tailscale   its own tailnet node, tag:pillar, serving
+#                      https://<TS_HOSTNAME>.<tailnet>.ts.net to the service.
+#                      Tailnet only: serve.json has no AllowFunnel.
+#   pillar-deploy      the deploy agent (this folder's Go code). Every
+#                      PILLAR_DEPLOY_INTERVAL it reads the digest behind
+#                      :main, verifies its attestation, pulls it by digest,
+#                      restarts `pillar` alone and checks /healthz, putting the
+#                      last healthy digest back if that fails. README.md has
+#                      the rules; agent.go is all of them.
+#
+# A SANDBOX. Everything here lives in this folder and in PILLAR_HOME; nothing
+# mounts another stack's folder, network, volume or secret, and nothing but
+# pillar-deploy touches the Docker socket. The one exception is that
+# pillar-deploy joins the mailer's homelab-mail-monitoring network to send
+# its emails: README.md#the-mailer says why that network and what it exposes.
+#
+# THE SERVICE RUNS A LOCAL TAG, pillar-service:running, never :main. Only the
+# agent moves that tag, and only to a digest whose attestation it verified,
+# so `homelab deploy`, `homelab restart` and a reboot all start whatever the
+# agent last put there. `pull_policy: never` stops compose fetching anything
+# for it, verified or not.
+#
+# ORDER MATTERS. `./scripts/preflight.sh --fix` first: it makes the
+# PILLAR_HOME folders with the owners these containers need. Then
+# `homelab deploy pillar` starts the sidecar and the agent, and the agent's
+# first check installs the service. README.md#deploying.
+
+services:
+  pillar:
+    image: pillar-service:running
+    pull_policy: never
+    container_name: pillar
+    hostname: nas-pillar
+    # No `user:`. The image's own user, nonroot (65532), is what the brief
+    # asks for, and preflight --fix gives PILLAR_HOME/data that owner.
+    #
+    # Named one by one, not env_file: .env also holds the tailnet auth key
+    # and the agent's GitHub token, which this container has no use for.
+    # Blank passes through as blank, which the service reads as unset; it
+    # refuses to start on a partial set (the Google three, the APNs three).
+    environment:
+      PILLAR_GOOGLE_CLIENT_ID: ${PILLAR_GOOGLE_CLIENT_ID:-}
+      PILLAR_GOOGLE_CLIENT_SECRET: ${PILLAR_GOOGLE_CLIENT_SECRET:-}
+      # In .env, not on the data volume, as docs/service.md asks: a copy of
+      # /data alone cannot open the sealed token.
+      PILLAR_TOKEN_KEY: ${PILLAR_TOKEN_KEY:-}
+      PILLAR_GOOGLE_ACCOUNT: ${PILLAR_GOOGLE_ACCOUNT:-}
+      # The .p8 sits in PILLAR_HOME/apns, mounted read-only at /apns below,
+      # never in /data. Set as /apns/AuthKey_<KEYID>.p8 with the other two.
+      PILLAR_APNS_KEY_FILE: ${PILLAR_APNS_KEY_FILE:-}
+      PILLAR_APNS_KEY_ID: ${PILLAR_APNS_KEY_ID:-}
+      PILLAR_APNS_TEAM_ID: ${PILLAR_APNS_TEAM_ID:-}
+      # Unset: reports are stored in /data/reports and none is sent.
+      PILLAR_ORCA_API_KEY: ${PILLAR_ORCA_API_KEY:-}
+      PILLAR_LOG_LEVEL: ${PILLAR_LOG_LEVEL:-info}
+      # Fixed: serve.json and the agent's health check assume these, and the
+      # data volume is mounted where the service's defaults point.
+      PILLAR_LISTEN_ADDR: :8080
+      PILLAR_DB_PATH: /data/pillar.db
+      PILLAR_TOKEN_FILE: /data/google-token.json
+      PILLAR_REPORTS_DIR: /data/reports
+      PILLAR_VIP_FILE: /data/vip.md
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      # Long form, so a mistyped path is an error rather than an empty
+      # root-owned folder that Docker makes and the service cannot write.
+      - type: bind
+        source: ${PILLAR_HOME:?set PILLAR_HOME in .env}/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PILLAR_HOME}/apns
+        target: /apns
+        read_only: true
+        bind:
+          create_host_path: false
+      # DELIBERATELY ABSENT: the vault, the Docker socket and every other
+      # stack's folders. This container reads mail; it gets its own data and
+      # nothing else.
+    # The stack's own network: out to Google and Apple, and the sidecar's
+    # and the agent's way in. No published port.
+    networks: [default]
+    restart: unless-stopped
+    # No healthcheck: the image is distroless with no shell or client to run
+    # one, and the service has no health flag. The agent checks /healthz
+    # over HTTP after every start, which is the check that decides anything.
+    mem_limit: ${PILLAR_MEM_LIMIT:-256m}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # https://<TS_HOSTNAME>.<tailnet>.ts.net, tailnet only. Its own node and its
+  # own tag, so the ACL can say who reaches it: README.md#the-tailnet-policy.
+  # TS_HOSTNAME rather than compose's `hostname:`, as in gmail-mcp.
+  pillar-tailscale:
+    image: tailscale/tailscale:v1.102.2@sha256:321ce041508c19079b57a28b6666c8d81ab0b08accc0a2585b3ab663d557ac24
+    container_name: pillar-tailscale
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-pillar}
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---advertise-tags=tag:pillar}
+    volumes:
+      - ./serve.json:/config/serve.json:ro
+      - type: bind
+        source: ${PILLAR_HOME}/tailscale
+        target: /var/lib/tailscale
+        bind:
+          create_host_path: false
+    networks: [default]
+    # No depends_on: the service has no healthcheck to wait for, and serve
+    # answers 502 until it is up, which is the truth.
+    restart: unless-stopped
+    mem_limit: ${TAILSCALE_MEM_LIMIT:-128m}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  pillar-deploy:
+    image: ${IMAGE:?set IMAGE in .env}
+    container_name: pillar-deploy
+    hostname: nas-pillar-deploy
+    command: ["/usr/local/bin/pillar-deploy", "run"]
+    # ROOT, as homelab-dashd is, and for its reason: the Docker socket on QTS
+    # is root-owned, and anything that can talk to the daemon is already
+    # root-equivalent on the host. README.md#trust-boundary says what keeps
+    # that small.
+    user: "0:0"
+    # Named one by one, not env_file: this container needs the GitHub token
+    # and the mail addresses, not the service's secrets. (It can still read
+    # .env through the folder mounted below, because compose needs .env to
+    # recreate the service. That is stated, not hidden: see
+    # README.md#trust-boundary.)
+    environment:
+      GH_TOKEN: ${PILLAR_DEPLOY_GH_TOKEN:-}
+      PILLAR_DEPLOY_MAIL_FROM: ${PILLAR_DEPLOY_MAIL_FROM:-}
+      PILLAR_DEPLOY_MAIL_TO: ${PILLAR_DEPLOY_MAIL_TO:-}
+      PILLAR_DEPLOY_INTERVAL: ${PILLAR_DEPLOY_INTERVAL:-5m}
+      PILLAR_DEPLOY_HEALTH_TIMEOUT: ${PILLAR_DEPLOY_HEALTH_TIMEOUT:-90s}
+      STACK_DIR: ${STACK_HOST_PATH:?set STACK_HOST_PATH in .env}
+      STATE_DIR: /state
+      DOCKER_HOST: unix:///var/run/docker.sock
+      TZ: ${TZ-}
+    read_only: true
+    # gh keeps its Sigstore trust root here, and docker its config: both
+    # throwaway, so a restart starts clean.
+    tmpfs: [/tmp]
+    # Root's usual capabilities would add nothing it needs: the socket is
+    # root's own, and PILLAR_HOME/deploy is made root's by preflight. The one
+    # kept is reading files it does not own, because .env is 0600 and owned
+    # by whoever made it, and compose must read it.
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      # The daemon. Read-write, because deploying is a write.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # THIS FOLDER OF THE CHECKOUT, READ-ONLY, AT ITS OWN HOST PATH. compose
+      # in this container is a client of the host's daemon: it hands the
+      # daemon the paths it sees, so ./serve.json above must resolve to the
+      # same string here as on the host. The dashboard mounts the whole
+      # checkout for the same reason; this mounts one folder, so the agent
+      # can read this stack's compose file and .env and no other stack's.
+      # preflight checks STACK_HOST_PATH is this folder.
+      - type: bind
+        source: ${STACK_HOST_PATH}
+        target: ${STACK_HOST_PATH}
+        read_only: true
+        bind:
+          create_host_path: false
+      # The digests it is running and last found healthy, and what it refused.
+      - type: bind
+        source: ${PILLAR_HOME}/deploy
+        target: /state
+        bind:
+          create_host_path: false
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      # To reach pillar:8080/healthz, and ghcr.io and GitHub's and
+      # Sigstore's trust roots for verification.
+      default: {}
+      # The mailer, for the emails. README.md#the-mailer.
+      mail: {}
+    restart: unless-stopped
+    healthcheck:
+      # Healthy while it has read the registry within three intervals.
+      test: ["CMD", "/usr/local/bin/pillar-deploy", "-healthcheck"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 2m
+    # A `docker pull` and gh run in this container's process tree.
+    mem_limit: ${DEPLOY_MEM_LIMIT:-256m}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  # This stack's own: pillar, its sidecar and its agent, nothing else.
+  default: {}
+  # The mailer's, made by mailer/docker-compose.yml. Deploy mailer first, or
+  # this stack fails to start with "network homelab-mail-monitoring not
+  # found". Internal, so it is no route out.
+  mail:
+    name: homelab-mail-monitoring
+    external: true

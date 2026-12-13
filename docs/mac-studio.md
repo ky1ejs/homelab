@@ -204,16 +204,22 @@ Left out, on purpose:
      // The ad hoc builds server (Ad hoc builds). Not in the Funnel nodeAttrs.
      "tag:builds": ["autogroup:admin"],
      // The diagnostics connector (Diagnostics connector). Funnel, no grant.
-     "tag:mac-studio-diag": ["autogroup:admin"]
+     "tag:mac-studio-diag": ["autogroup:admin"],
+     // Pillar's service on the NAS (pillar/README.md). Not in the Funnel nodeAttrs.
+     "tag:pillar": ["autogroup:admin"]
    },
    "grants": [
      // Your devices reach everything, as under allow-all. The Funnel tags,
-     // tag:mac-studio and tag:builds get no grant: they start no connections
-     // on the tailnet.
+     // tag:builds and tag:pillar get no grant: they start no connections
+     // on the tailnet. tag:mac-studio's one is Pillar's service, below.
      { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
      // Your devices reach the ad hoc builds on HTTPS. The grant above already
      // allows this; this one keeps it if that one is narrowed.
-     { "src": ["autogroup:member"], "dst": ["tag:builds"], "ip": ["tcp:443"] }
+     { "src": ["autogroup:member"], "dst": ["tag:builds"], "ip": ["tcp:443"] },
+     // Your devices and the Studio reach Pillar's service on HTTPS, and
+     // nothing else does.
+     { "src": ["autogroup:member"], "dst": ["tag:pillar"], "ip": ["tcp:443"] },
+     { "src": ["tag:mac-studio"], "dst": ["tag:pillar"], "ip": ["tcp:443"] }
    ],
    "postures": {
      "posture:apple": { "assertions": ["node:os IN ['macos', 'ios']"] }
@@ -234,7 +240,7 @@ Left out, on purpose:
      // The internet-facing connectors reach nothing on the Studio.
      { "src": "tag:gmail-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900"] },
      { "src": "tag:vault-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900"] },
-     // The Studio reaches nothing.
+     // The Studio reaches none of your devices.
      { "src": "tag:mac-studio", "deny": ["<your login>:22"] },
      // Your devices reach the ad hoc builds, which reach nothing, and the
      // internet-facing connectors cannot fetch one.
@@ -243,7 +249,16 @@ Left out, on purpose:
      { "src": "tag:vault-mcp", "deny": ["tag:builds:443"] },
      { "src": "tag:gmail-mcp", "deny": ["tag:builds:443"] },
      // The diagnostics connector reaches nothing.
-     { "src": "tag:mac-studio-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] }
+     { "src": "tag:mac-studio-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] },
+     // Your devices and the Studio reach Pillar's service; the other tags
+     // cannot, and it reaches nothing.
+     { "src": "<your login>", "accept": ["tag:pillar:443"] },
+     { "src": "tag:mac-studio", "accept": ["tag:pillar:443"] },
+     { "src": "tag:vault-mcp", "deny": ["tag:pillar:443"] },
+     { "src": "tag:gmail-mcp", "deny": ["tag:pillar:443"] },
+     { "src": "tag:builds", "deny": ["tag:pillar:443"] },
+     { "src": "tag:mac-studio-diag", "deny": ["tag:pillar:443"] },
+     { "src": "tag:pillar", "deny": ["<your login>:22", "<your login>:443", "tag:mac-studio:22", "tag:mac-studio:5900"] }
    ],
    "sshTests": [
      { "src": "<your login>", "srcPostureAttrs": { "node:os": "macos" }, "dst": ["tag:mac-studio"], "check": ["kylejs"], "deny": ["root"] },

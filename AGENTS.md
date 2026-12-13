@@ -40,6 +40,8 @@ a document still describes the old behaviour.
 | `daily-brief/README.md` | Daily brief: the five containers and their trust boundary table, the setup steps, what is not tested |
 | `daily-brief/.env.example` | Every daily-brief tunable. Like monitoring's, its compose file names each variable per service, and the writer's service must never be given a publisher one |
 | `daily-brief/agent-instructions.md` | The writing agent's standing instructions, shipped in the image. Its JSON schema and rules must match the validator in `daily-brief/issue.go` |
+| `pillar/README.md` | Pillar's service on the NAS: how a merge reaches it, the deploy agent's decisions and emails, the secrets, the tailnet policy lines for `tag:pillar`, rolling back by hand, the trust boundary. Its decision tables match `decide()`, `deploy()` and `rollBack()` in `pillar/agent.go` |
+| `pillar/.env.example` | Every pillar tunable and where its value comes from. Its compose file names each variable per container: the agent's GitHub token never reaches the service, the service's Google client never reaches the agent |
 | `dashboard/README.md` | Dashboard design, its trust boundary, and what it deliberately cannot do |
 | `monitoring/README.md` | Monitoring stack: the setup steps, the report's thresholds table, the socket proxy's verified allowlist |
 | `monitoring/.env.example` | Every monitoring tunable. Note that its compose file names each variable per service, so a new one does nothing until a service names it |
@@ -252,6 +254,17 @@ header comments carry the rationale, not just the mechanics:
   pins, and the absence of published ports
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
   to this repo's usual posture: the Docker socket, and the checkout bound at its
+  own host path
+- `pillar/*.go` — the deploy agent, the homelab's second socket holder. Its
+  header comments say what it refuses to act on, and `agent_test.go` states
+  each decision in executable form, so a change to when it pulls, restarts or
+  rolls back is a change to those tests and to `pillar/README.md`'s decision
+  tables. The repository, workflow and branch it verifies against are
+  constants in `agent.go`, never settings, and every Docker command it may
+  run is in `exec.go`; keep both that way. It reads one value from the
+  network, a digest, and only the status code of `/healthz`
+- `pillar/docker-compose.yml` — justifies `pillar-deploy`'s root user, its
+  socket, its one capability and its read-only mount of this folder at its
   own host path
 
 ### Keep the system diagram current
