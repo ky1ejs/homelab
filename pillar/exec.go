@@ -135,3 +135,13 @@ func (d docker) Up(ctx context.Context) error {
 func (d docker) Stop(ctx context.Context) error {
 	return d.do(ctx, 2*time.Minute, d.compose("stop", "pillar")...)
 }
+
+// Retire stops and removes the pillar container, then removes the local tag
+// (and with it the image, when nothing else names it; a pull by digest
+// brings it back).
+func (d docker) Retire(ctx context.Context) error {
+	if err := d.do(ctx, 2*time.Minute, d.compose("rm", "--stop", "--force", "pillar")...); err != nil {
+		return err
+	}
+	return d.do(ctx, time.Minute, "image", "rm", localTag)
+}

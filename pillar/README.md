@@ -44,9 +44,12 @@ socket and read-only `/etc/localtime`, and no port is published on the NAS.
    the digest is refused.
 4. It pulls `ghcr.io/ky1ejs/pillar-service@<digest>` and records the digest
    as tried. From here it is started once, whatever happens.
-5. Unless it is going back to the last healthy digest, it stops `pillar` and
-   copies its database (`pillar.db` and SQLite's `-wal` and `-shm` beside
-   it) to `PILLAR_HOME/deploy/db-before`, replacing the last copy. A build
+5. When the service is running healthy and this is a new build, it stops
+   `pillar` and copies its database (`pillar.db` and SQLite's `-wal` and `-shm` beside
+   it) to `PILLAR_HOME/deploy/db-before`, replacing the last copy. It takes
+   no copy while the service is stopped or unhealthy after a failure, so
+   the copy from before a build that broke the database survives the next
+   merge. A build
    that migrates the database and then fails leaves a file the earlier build
    refuses to open (pillar's docs/service.md, Database); this copy is how
    you put it back ([Rolling back by hand](#rolling-back-by-hand)).
@@ -75,9 +78,9 @@ The agent's decisions, in [`agent.go`](agent.go):
 | fails verification 3 times | never pulls it, refuses it | "Pillar: <digest> not deployed, attestation failed", with gh's output |
 | verifies, the pull fails 3 times | restarts nothing, refuses it | "... not deployed, pull failed" |
 | starts, fails its health check, an earlier healthy one exists | puts that back and checks it | "... failed its health check, rolled back to <digest>" |
-| the same, and the earlier one is no longer on the NAS and its pull fails | stops `pillar` | "... and the roll back to <digest> failed too" |
+| the same, and the earlier one is no longer on the NAS and its pull fails | stops and removes `pillar` and its local tag | "... and the roll back to <digest> failed too" |
 | the same, and the earlier one is unhealthy too | leaves it running, marks it unhealthy | "... and <digest> is not healthy either", naming the database copy |
-| the same, on the first deploy | stops `pillar` | "... nothing to roll back to" |
+| the same, on the first deploy | stops and removes `pillar` and its local tag | "... nothing to roll back to" |
 | passes | records it | nothing |
 
 Every email ends with the command to look at or retry. A bad digest is never
@@ -95,8 +98,9 @@ stop during the verify or the pull gives back the try it used. A stop once
 the service is being restarted leaves the digest in
 `PILLAR_HOME/deploy/inflight`, and the agent's next start (its first check,
 within seconds) finishes the job: it starts that digest again and checks
-its health, with the usual roll back if it fails. `homelab status` shows
-`starting` while that file is there.
+its health, with the usual roll back if it fails, and the email that roll
+back sends. `homelab status` shows `starting` while that file is there,
+which is also the case for the minute or two of any deploy.
 
 ## The secrets
 
@@ -332,7 +336,8 @@ digest in green only when it is the healthy one and has not since failed a
 health check, and the latest refusal.
 
 The same facts are files in `PILLAR_HOME/deploy/` (`running`, `healthy`,
-`unhealthy`, `tried`, `pending`, `inflight`, `refused.log`, `last-check`),
+`unhealthy`, `tried`, `pending`, `inflight`, `rollback-from`, `refused.log`,
+`last-check`),
 readable by root; [`state.go`](state.go) says what each holds. To see which commit
 a digest is, open the attestation:
 
@@ -433,8 +438,9 @@ reason. What keeps it small:
 - **One image.** The repository, workflow and branch it verifies against are
   constants in [`agent.go`](agent.go), not settings.
 - **One service.** Every Docker command it runs is in [`exec.go`](exec.go):
-  `pull`, `image inspect` and `tag` of that image, and `compose -p pillar`
-  `up` or `stop` of the `pillar` service, never another. Commands run with a
+  `pull`, `image inspect` and `tag` of that image, `image rm` of its local
+  tag, and `compose -p pillar` `up`, `stop` or `rm` of the `pillar` service,
+  never another. Commands run with a
   clean environment.
 - **Read-only, except its state.** Its root is read-only, this folder and
   `PILLAR_HOME/data` are mounted read-only, and its only writable mount is

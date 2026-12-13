@@ -136,12 +136,18 @@ func TestDockerArgv(t *testing.T) {
 	d.Tag(ctx, ref(digA), localTag)
 	d.Up(ctx)
 	d.Stop(ctx)
+	d.Retire(ctx)
 	compose := "compose -p pillar --project-directory /share/homelab/pillar -f /share/homelab/pillar/docker-compose.yml "
 	want := []string{
 		"pull --quiet ghcr.io/ky1ejs/pillar-service@" + digA,
 		"tag ghcr.io/ky1ejs/pillar-service@" + digA + " pillar-service:running",
 		compose + "up -d --no-deps --force-recreate pillar",
 		compose + "stop pillar",
+		compose + "rm --stop --force pillar",
+		"image rm pillar-service:running",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("%d calls, want %d", len(calls), len(want))
 	}
 	for i, c := range calls {
 		if got := strings.Join(c.args, " "); got != want[i] {

@@ -716,7 +716,7 @@ status_pillar_extra() {
     unhealthy="$(head -n1 "${state}/unhealthy" 2>/dev/null || true)"
     inflight="$(head -n1 "${state}/inflight" 2>/dev/null || true)"
     if [ -n "${inflight}" ]; then
-        row warn "service" "starting ${inflight:0:19} - the agent stopped partway and finishes it on its next check"
+        row warn "service" "starting ${inflight:0:19} - a deploy is under way, or was stopped partway and finishes on the next check"
     elif [ -z "${running}" ]; then
         row bad "service" "not running a verified image - pillar/README.md#what-is-running"
     elif [ "${running}" = "${unhealthy}" ]; then

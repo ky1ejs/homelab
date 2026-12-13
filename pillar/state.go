@@ -18,6 +18,8 @@ package main
 //	inflight     the digest being started, from just before the restart until
 //	             its health is known. Present at start-up means the agent was
 //	             stopped partway, and the first tick finishes the job
+//	rollback-from  the digest that failed, while the last healthy one is
+//	             being put back; so a stop partway still ends in the email
 //	unhealthy    the running digest, when it failed its last health check
 //	             and there was nothing better to put back
 //	refused.log  one line per digest that failed: time, digest, reason
@@ -58,13 +60,14 @@ func short(d string) string {
 type store struct{ dir string }
 
 type state struct {
-	Running   string
-	Healthy   string
-	Tried     string
-	Inflight  string
-	Unhealthy string
-	Pending   pending
-	Refused   map[string]string // digest -> reason
+	Running      string
+	Healthy      string
+	Tried        string
+	Inflight     string
+	Unhealthy    string
+	RollbackFrom string
+	Pending      pending
+	Refused      map[string]string // digest -> reason
 }
 
 // pending is a :main digest waiting to be started.
@@ -111,6 +114,9 @@ func (s store) load() (state, error) {
 		return st, err
 	}
 	if st.Unhealthy, err = s.readDigest("unhealthy"); err != nil {
+		return st, err
+	}
+	if st.RollbackFrom, err = s.readDigest("rollback-from"); err != nil {
 		return st, err
 	}
 	if st.Pending, err = s.readPending(); err != nil {
@@ -256,6 +262,12 @@ func (s store) snapshot(dataDir, running string, now time.Time) (int, error) {
 		return 0, err
 	}
 	return n, nil
+}
+
+// hasSnapshot is whether a database copy is in db-before.
+func (s store) hasSnapshot() bool {
+	_, err := os.Stat(filepath.Join(s.path("db-before"), dbFiles[0]))
+	return err == nil
 }
 
 // copyFile copies src to dst, 0600. A missing src is not an error: SQLite

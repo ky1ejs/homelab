@@ -9,8 +9,8 @@
 # What it does NOT do is choose the service's image. That is the agent's
 # job alone: it verifies each :main digest before pulling it and tags the
 # good one pillar-service:running, which is what docker-compose.yml runs.
-# This script starts the agent, and on a first deploy the agent's first
-# check (straight after it starts) installs the service.
+# This script starts the agent, and on a first deploy the agent's second
+# check, about 5 minutes after it starts, installs the service.
 #
 # What it does do for the service: recreate it if .env changed, so a secret
 # you add takes effect, from the image the agent last put there.
@@ -71,7 +71,7 @@ if docker image inspect pillar-service:running >/dev/null 2>&1; then
     log "applying settings to the service"
     compose up -d --no-deps pillar
 else
-    log "no verified service image yet: the agent installs one on its first check"
+    log "no verified service image yet: the agent installs one within about 5 minutes"
     log "follow it with: homelab logs pillar pillar-deploy -f"
 fi
 

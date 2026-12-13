@@ -38,7 +38,7 @@ func (f *fakeRegistry) Digest(context.Context) (string, error) { return f.digest
 // interrupt stands for a SIGTERM arriving at one step: the fake whose step
 // it names cancels the context and fails the way a killed command does.
 type interrupt struct {
-	at     string // "verify", "pull", "up", or "health " + a short digest
+	at     string // "verify", "up", or "pull " or "health " + a short digest
 	cancel context.CancelFunc
 }
 
@@ -80,10 +80,10 @@ type fakeEngine struct {
 
 func (f *fakeEngine) Pull(_ context.Context, r string) error {
 	f.log = append(f.log, "pull "+r)
-	if f.stop.hit("pull") {
+	d := strings.TrimPrefix(r, serviceImage+"@")
+	if f.stop.hit("pull " + short(d)) {
 		return context.Canceled
 	}
-	d := strings.TrimPrefix(r, serviceImage+"@")
 	if f.pullFail[d] {
 		return errors.New("toomanyrequests")
 	}
@@ -120,6 +120,12 @@ func (f *fakeEngine) Up(context.Context) error {
 func (f *fakeEngine) Stop(context.Context) error {
 	f.up = ""
 	f.log = append(f.log, "stop")
+	return nil
+}
+
+func (f *fakeEngine) Retire(context.Context) error {
+	f.up, f.tagged = "", ""
+	f.log = append(f.log, "retire")
 	return nil
 }
 
@@ -576,9 +582,10 @@ func TestRollBackPullFails(t *testing.T) {
 	r.deploy()
 	r.wantMail(1, "roll back to "+short(digA)+" failed")
 	r.wantState("", digA, digB)
-	// The unhealthy build is not left running, as with nothing to roll back to.
-	if r.docker.up != "" {
-		t.Fatalf("left %s running", short(r.docker.up))
+	// The unhealthy build is not left running, as with nothing to roll back
+	// to, nor tagged for a restart to start it again.
+	if r.docker.up != "" || r.docker.tagged != "" {
+		t.Fatalf("left %s running, %s tagged", short(r.docker.up), short(r.docker.tagged))
 	}
 	if !strings.Contains(r.mail.sent[0].body, "stopped") {
 		t.Errorf("email does not say the service is stopped:\n%s", r.mail.sent[0].body)
@@ -592,8 +599,8 @@ func TestFirstDeployUnhealthyStops(t *testing.T) {
 	if err := r.deploy(); err == nil {
 		t.Fatal("want an error")
 	}
-	if r.docker.up != "" {
-		t.Fatal("left an unhealthy container running")
+	if r.docker.up != "" || r.docker.tagged != "" {
+		t.Fatal("left an unhealthy container running or tagged")
 	}
 	r.wantMail(1, "nothing to roll back to")
 	r.wantState("", "", digA)
@@ -681,14 +688,54 @@ func TestInterruptedRollBackResumes(t *testing.T) {
 		t.Fatalf("inflight %s, want A", short(r.state().Inflight))
 	}
 	r.wantMail(0, "")
-	if err := r.tick(); err != nil {
-		t.Fatal(err)
+	// The roll back's email is sent once it finishes, not lost to the stop.
+	if err := r.tick(); err == nil {
+		t.Fatal("want an error: B failed")
 	}
 	r.wantState(digA, digA, digB)
 	if r.docker.up != digA {
 		t.Fatalf("container runs %s", short(r.docker.up))
 	}
-	r.wantMail(0, "")
+	r.wantMail(1, short(digB)+" failed its health check, rolled back to "+short(digA))
+	if !strings.Contains(r.mail.sent[0].body, "HTTP 503") {
+		t.Errorf("email does not say what failed:\n%s", r.mail.sent[0].body)
+	}
+	if st := r.state(); st.Inflight != "" || st.RollbackFrom != "" {
+		t.Fatalf("left inflight %s rollback-from %s", short(st.Inflight), short(st.RollbackFrom))
+	}
+	// And the next check is an ordinary one.
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantMail(1, "")
+}
+
+// A stop during the roll back's pull of a pruned image, then a pull that
+// keeps failing: the agent takes the service down, says so, and goes back
+// to reading :main rather than retrying the pull every check.
+func TestInterruptedRollBackPullThenPullFails(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.docker.present[digA] = false
+	r.reg.digest = digB
+	r.health.sick[digB] = true
+	r.tick()
+	if err := r.interrupted("pull " + short(digA)); !errors.Is(err, errInterrupted) {
+		t.Fatalf("got %v, want errInterrupted", err)
+	}
+	r.docker.pullFail[digA] = true
+	r.tick()
+	r.wantMail(1, "roll back to "+short(digA)+" failed")
+	r.wantState("", digA, digB)
+	if r.docker.up != "" || r.state().Inflight != "" {
+		t.Fatalf("up %s inflight %s", short(r.docker.up), short(r.state().Inflight))
+	}
+	// The next merge deploys.
+	r.reg.digest = digC
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digC, digC, digC)
 }
 
 // --- the database copy -----------------------------------------------------
@@ -737,6 +784,30 @@ func TestDatabaseCopiedBeforeANewDigest(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(copyDir, "pillar.db")); string(b) != "A's pillar.db" {
 		t.Fatalf("the copy was replaced: %q", b)
+	}
+}
+
+// After a build that broke the database, the next build is copied from
+// nothing new: the copy from before the breakage is the one that matters.
+func TestNoCopyWhileUnhealthy(t *testing.T) {
+	r := newRig(t)
+	r.a.dataDir = t.TempDir()
+	db := filepath.Join(r.a.dataDir, "pillar.db")
+	os.WriteFile(db, []byte("A's"), 0o600)
+	r.running(digA)
+	r.reg.digest = digB
+	r.health.sick[digA] = true
+	r.health.sick[digB] = true
+	r.deploy() // B migrates and fails; A will not start on it
+	os.WriteFile(db, []byte("B's"), 0o600)
+
+	r.reg.digest = digC // the revert
+	r.health.sick[digA] = false
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r.a.store.dir, "db-before", "pillar.db")); string(b) != "A's" {
+		t.Fatalf("the copy from before B was replaced: %q", b)
 	}
 }
 

@@ -7,23 +7,35 @@ package main
 //
 // One tick:
 //
+//  0. If the agent was stopped while it restarted the service (inflight is
+//     set), finish that first: start the recorded digest again and check
+//     it, as below.
 //  1. Read the digest behind :main. Unreachable registry: log, try again
 //     next tick, change nothing.
-//  2. Nothing to do when that digest is the one running, the last one tried,
-//     or one refused before.
-//  3. Otherwise record it as tried FIRST, so whatever happens next it is
-//     never tried again automatically. Then:
-//     a. verify its attestation; a failure is refused and emailed, and the
-//        image is never pulled;
-//     b. pull it by digest; a failure is refused and emailed;
-//     c. tag it pillar-service:running and recreate the pillar service alone;
-//     d. wait for /healthz to answer 200. Healthy: record it as running and
-//        healthy. Not: refuse it, put the last healthy digest back, check
-//        that one, and email what happened either way.
+//  2. Nothing to do when that digest is the one running, one already
+//     started, or one refused before.
+//  3. A digest seen for the first time is noted as pending and left until
+//     :main has stayed on it for two checks and settleTime: pillar's
+//     image.yml pushes the attestation a step after the image.
+//  4. Then, with up to maxAttempts tries, one per check, at a and b:
+//     a. verify its attestation; it is never pulled until that passes;
+//     b. pull it by digest;
+//     after the last failed try it is refused and you get an email.
+//  5. Record it as tried, so it is never started again automatically, copy
+//     the database aside (when the service is healthy and this is a new
+//     build), tag it pillar-service:running and recreate the pillar
+//     service alone.
+//  6. Wait for /healthz to answer 200. Healthy: record it as running and
+//     healthy. Not: refuse it, put the last healthy digest back, check that
+//     one, and email what happened either way.
 //
-// `pillar-deploy install DIGEST` runs step 3 for a digest you name, past the
-// tried and refused checks. That is how a refused digest is retried and how a
-// roll back by hand works, and it verifies like the automatic path does.
+// A stop (SIGTERM) at any step is not a failure: nothing is refused, rolled
+// back or emailed for it, and step 0 finishes the job on the next start.
+//
+// `pillar-deploy install DIGEST` runs steps 4 to 6 for a digest you name,
+// with one try, past the tried and refused checks. That is how a refused
+// digest is retried and how a roll back by hand works, and it verifies like
+// the automatic path does.
 
 import (
 	"context"
@@ -75,6 +87,10 @@ type engine interface {
 	Up(ctx context.Context) error
 	// Stop stops the pillar service, and nothing else.
 	Stop(ctx context.Context) error
+	// Retire removes the pillar container and the local tag, after a
+	// failure with nothing healthy to put back, so that no restart or
+	// redeploy can start the failed build again unchecked.
+	Retire(ctx context.Context) error
 }
 
 type prober interface {
@@ -98,8 +114,6 @@ type agent struct {
 	// The service's /data, read-only, for the copy of its database taken
 	// before a new digest starts. Empty: no copy.
 	dataDir string
-	// Whether the current deploy took that copy, for the emails.
-	snapshotted bool
 }
 
 func ref(digest string) string { return serviceImage + "@" + digest }
@@ -315,32 +329,30 @@ func (a *agent) unattempt(d string, attempt int) {
 // resume finishes a start that was interrupted. The digest was verified
 // before it was first started, and a pull by digest fetches the same bytes.
 func (a *agent) resume(ctx context.Context, d string, st state) error {
-	// Whether a database copy was taken before the stop is not recorded, so
-	// the emails do not promise one.
-	a.snapshotted = false
+	if d == st.Healthy {
+		// A roll back was interrupted. Finish it, and send the email the
+		// roll back would have sent.
+		bad := st.RollbackFrom
+		cause := errors.New("it failed its health check")
+		if why := st.Refused[bad]; why != "" {
+			cause = errors.New(why)
+		}
+		return a.putBack(ctx, bad, d, st, "resumed", cause)
+	}
 	if !a.docker.Present(ctx, ref(d)) {
 		if err := a.docker.Pull(ctx, ref(d)); err != nil {
 			if ctx.Err() != nil {
 				return errInterrupted
 			}
-			return fmt.Errorf("pull %s to finish its start: %w", short(d), err)
+			// Treated as a failed start, so the agent moves on rather than
+			// trying the same pull every check.
+			a.refuse(d, "pull failed when resuming: "+err.Error())
+			return a.rollBack(ctx, d, st, "resumed", fmt.Errorf("pulling it again after the agent was stopped failed: %w", err))
 		}
 	}
 	if err := a.start(ctx, d); err != nil {
 		if ctx.Err() != nil {
 			return errInterrupted
-		}
-		if d == st.Healthy {
-			// It was a roll back that was interrupted: there is nothing
-			// further back to go to.
-			a.record(d, d)
-			a.unhealthy(d)
-			a.send(
-				fmt.Sprintf("Pillar: %s is not healthy after a restart of the agent", short(d)),
-				fmt.Sprintf("The agent was stopped while it put back %s, the last image that answered its health check. Started again, it does not answer now: %v.\n\n%s\n\n"+
-					"See why: homelab logs pillar pillar\n", ref(d), err, dbNote(a.snapshotted)),
-			)
-			return fmt.Errorf("%s unhealthy after resuming: %w", short(d), err)
 		}
 		a.refuse(d, "unhealthy: "+err.Error())
 		return a.rollBack(ctx, d, st, "resumed", err)
@@ -350,17 +362,17 @@ func (a *agent) resume(ctx context.Context, d string, st state) error {
 	return nil
 }
 
-// snapshot copies the service's database aside before a digest other than
-// the last healthy one starts, with the service stopped so the copy is whole. A build that
-// migrates the database and then fails leaves a file the previous build
-// refuses (pillar's docs/service.md, Database), and this copy is how you put
+// snapshot copies the service's database aside before a new build starts,
+// with the service stopped so the copy is whole. A build that migrates the
+// database and then fails leaves a file the previous build refuses (pillar's docs/service.md, Database), and this copy is how you put
 // it back (README.md#rolling-back-by-hand). A failure is logged, not fatal:
 // a deploy is not held up for a backup.
 func (a *agent) snapshot(ctx context.Context, d string, st state) {
-	a.snapshotted = false
-	if a.dataDir == "" || d == st.Healthy {
-		// Going back to the last healthy digest needs no copy, and taking
-		// one would overwrite the copy made before the build that failed.
+	// Only from a healthy service, and only for a new build. Going back to
+	// the last healthy digest needs no copy. And while the service is
+	// stopped or unhealthy after a failure, the database may be the one the
+	// failed build migrated: a copy then would replace the good one.
+	if a.dataDir == "" || d == st.Healthy || st.Running == "" || st.Running != st.Healthy || st.Unhealthy != "" {
 		return
 	}
 	if err := a.docker.Stop(ctx); err != nil {
@@ -372,7 +384,6 @@ func (a *agent) snapshot(ctx context.Context, d string, st state) {
 		a.log.Printf("no database copy: %v", err)
 		return
 	}
-	a.snapshotted = n > 0
 	if n > 0 {
 		a.log.Printf("copied the database aside (%d files) before the start", n)
 	}
@@ -408,6 +419,25 @@ func (a *agent) rollBack(ctx context.Context, bad string, st state, how string, 
 	}
 
 	a.log.Printf("%s unhealthy (%v); putting %s back", short(bad), cause, short(prev))
+	// Kept until the roll back ends, so a stop partway through it still
+	// ends in the email below (resume).
+	if err := a.store.set("rollback-from", bad); err != nil {
+		a.log.Printf("could not record the roll back from %s: %v", short(bad), err)
+	}
+	return a.putBack(ctx, bad, prev, st, how, cause)
+}
+
+// putBack starts prev, the last healthy digest, after bad failed, and emails
+// how that went. bad may be "" when a resumed roll back lost track of it.
+func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how string, cause error) error {
+	failed := "a new build"
+	if bad != "" {
+		failed = ref(bad)
+	}
+	name := short(bad)
+	if bad == "" {
+		name = "a new build"
+	}
 	if err := a.store.set("inflight", prev); err != nil {
 		a.log.Printf("could not record %s as starting: %v", short(prev), err)
 	}
@@ -420,10 +450,10 @@ func (a *agent) rollBack(ctx context.Context, bad string, st state, how string, 
 			}
 			stopped := a.stop(ctx, st)
 			a.send(
-				fmt.Sprintf("Pillar: %s failed, and the roll back to %s failed too", short(bad), short(prev)),
+				fmt.Sprintf("Pillar: %s failed, and the roll back to %s failed too", name, short(prev)),
 				fmt.Sprintf("The %s deploy of %s started, but %v.\n\nPutting back %s failed: it is no longer on the NAS and the pull failed (%v). %s The app cannot reach the service.\n\n"+
 					"Try the roll back again by hand:\n\n  docker exec pillar-deploy pillar-deploy install %s\n\n"+
-					"See why it failed: homelab logs pillar pillar\n", how, ref(bad), cause, ref(prev), err, stopped, prev),
+					"See why it failed: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, stopped, prev),
 			)
 			return fmt.Errorf("roll back to %s: %w", short(prev), err)
 		}
@@ -437,40 +467,43 @@ func (a *agent) rollBack(ctx context.Context, bad string, st state, how string, 
 		a.record(prev, prev)
 		a.unhealthy(prev)
 		a.send(
-			fmt.Sprintf("Pillar: %s failed, and %s is not healthy either", short(bad), short(prev)),
+			fmt.Sprintf("Pillar: %s failed, and %s is not healthy either", name, short(prev)),
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s was put back, the last image that answered its health check, and it does not answer now either: %v.\n\n"+
-				"%s\n\nSee why: homelab logs pillar pillar\n", how, ref(bad), cause, ref(prev), err, dbNote(a.snapshotted)),
+				"%s\n\nSee why: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, a.dbNote()),
 		)
-		return fmt.Errorf("%s unhealthy; %s back but unhealthy: %w", short(bad), short(prev), err)
+		return fmt.Errorf("%s unhealthy; %s back but unhealthy: %w", name, short(prev), err)
 	}
 	a.record(prev, prev)
 	a.send(
-		fmt.Sprintf("Pillar: %s failed its health check, rolled back to %s", short(bad), short(prev)),
+		fmt.Sprintf("Pillar: %s failed its health check, rolled back to %s", name, short(prev)),
 		fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s is back and answering its health check. "+
 			"%s will not be tried again; the next merge to main is.\n\n"+
-			"See why it failed: homelab logs pillar pillar\n", how, ref(bad), cause, ref(prev), short(bad)),
+			"See why it failed: homelab logs pillar pillar\n", how, failed, cause, ref(prev), name),
 	)
-	return fmt.Errorf("%s unhealthy, rolled back to %s: %w", short(bad), short(prev), cause)
+	return fmt.Errorf("%s unhealthy, rolled back to %s: %w", name, short(prev), cause)
 }
 
-// stop stops the service after a failed start with nothing to put back, and
-// records that nothing runs. It returns a sentence for the email.
+// stop takes the service down after a failed start with nothing to put
+// back, and records that nothing runs. It removes the container and the
+// local tag as well as stopping it, so `homelab restart` or `homelab deploy`
+// cannot start the failed build again without a health check. It returns a
+// sentence for the email.
 func (a *agent) stop(ctx context.Context, st state) string {
-	err := a.docker.Stop(ctx)
+	err := a.docker.Retire(ctx)
 	a.record("", st.Healthy)
 	if err != nil {
-		return fmt.Sprintf("Stopping it failed too (%v), so it may still be restarting.", err)
+		return fmt.Sprintf("Taking it down failed too (%v), so it may still be running.", err)
 	}
-	return "It has been stopped."
+	return "It has been stopped and removed; the next good image installed starts it again."
 }
 
 // dbNote says what to suspect when an image that was healthy before is not
 // healthy now.
-func dbNote(snapshotted bool) string {
+func (a *agent) dbNote() string {
 	s := "An image that answered before and does not now points at the NAS, the settings or the data volume rather than the image. " +
 		"One cause is a database the failed build migrated: the earlier build refuses a file a newer one has changed."
-	if snapshotted {
-		s += " The database as it was before that build started is in PILLAR_HOME/deploy/db-before: README.md#rolling-back-by-hand says how to put it back."
+	if a.store.hasSnapshot() {
+		s += " A copy of the database, taken while the service was last healthy and before a new build started, is in PILLAR_HOME/deploy/db-before (FROM there says when): README.md#rolling-back-by-hand says how to put it back."
 	}
 	return s
 }
@@ -495,6 +528,9 @@ func (a *agent) record(running, healthy string) {
 	}
 	if err := a.store.set("inflight", ""); err != nil {
 		a.log.Printf("could not clear the starting digest: %v", err)
+	}
+	if err := a.store.set("rollback-from", ""); err != nil {
+		a.log.Printf("could not clear the roll back record: %v", err)
 	}
 }
 

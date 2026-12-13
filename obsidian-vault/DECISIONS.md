@@ -3460,11 +3460,16 @@ request, with the verify command spelled out. The runbook is its README.
 - **A stop is not a failure.** `homelab deploy`, a reboot or `docker stop`
   can interrupt a deploy. The agent then refuses nothing, rolls nothing back
   and emails nothing; it records the digest it was starting, and its next
-  start starts and checks that digest again.
+  start starts and checks that digest again, sending any email the
+  interrupted roll back owed.
+- **A failed build with nothing to go back to is removed, not just
+  stopped,** container and local tag, so `homelab restart` or `homelab
+  deploy` cannot start it again without a health check.
 - **The database is copied before a new build starts.** pillar's service
   migrates its database at start and refuses a file a newer build migrated,
   so rolling back past a migration fails. The agent stops the service and
-  copies the database aside first; putting it back is a manual step in the
+  copies the database aside first, only while the service is healthy, so a
+  later merge cannot replace the good copy with a broken database; putting it back is a manual step in the
   stack's README, because only the owner can judge what the failed build
   wrote.
 - **Rolled back on a failed health check, and it says so.** Three `200`s in a
