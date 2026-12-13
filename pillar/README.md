@@ -189,8 +189,8 @@ It can read only what anyone can read. It sits in `.env` and reaches only
 Optional, and off until you set `PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN`.
 With it set, the agent records each deploy as a GitHub deployment of
 `ky1ejs/pillar`, in an environment called `nas`, on the commit that built
-the image. The repo's Deployments page then shows which commit runs on the
-NAS, and each commit's page shows whether it was deployed:
+the image. The repo's Deployments page, and the `nas` environment's page,
+then show which commit runs on the NAS and how each deploy went:
 
 | What happened | On GitHub |
 |---|---|

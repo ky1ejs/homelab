@@ -493,9 +493,11 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 				"%s\n\nSee why: homelab logs pillar pillar\n", how, failed, cause, ref(prev), err, a.dbNote()),
 		)
 		a.onGitHub(ctx, func(ctx context.Context) {
+			// The live deployment goes inactive first: if the budget runs
+			// out, GitHub must not go on showing an unhealthy build as live.
+			a.deactivate(ctx, "Not healthy on the NAS any more")
 			a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; %s was put back and is not healthy either", short(prev)))
 			a.report(ctx, prev, deployFailure, fmt.Sprintf("Put back on the NAS after %s failed, and not healthy either", name))
-			a.deactivate(ctx, "Not healthy on the NAS any more")
 		})
 		return fmt.Errorf("%s unhealthy; %s back but unhealthy: %w", name, short(prev), err)
 	}

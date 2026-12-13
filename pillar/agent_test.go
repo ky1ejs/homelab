@@ -1022,7 +1022,7 @@ func TestGitHubRollBackTargetUnhealthyToo(t *testing.T) {
 	r.health.sick[digB] = true
 	r.deploy()
 	// Both failed, and A's deployment that showed as live is not any more.
-	r.wantGitHub("b failure", "a failure", "inactive 100")
+	r.wantGitHub("inactive 100", "b failure", "a failure")
 	r.wantLive(0)
 }
 
@@ -1240,5 +1240,28 @@ func TestGitHubHangingCostsOneBudget(t *testing.T) {
 	// Three calls, all inside the one budget.
 	if len(r.github.mailsAtNth) != 3 {
 		t.Fatalf("%d calls", len(r.github.mailsAtNth))
+	}
+}
+
+// When the budget allows only one call, it is the one that stops GitHub
+// showing an unhealthy build as live, on every path that has one.
+func TestGitHubInactiveComesFirst(t *testing.T) {
+	for name, setup := range map[string]func(r *rig){
+		"put back unhealthy": func(r *rig) { r.health.sick[digA], r.health.sick[digB] = true, true },
+		"put back pull fails": func(r *rig) {
+			r.docker.present[digA], r.docker.pullFail[digA] = false, true
+			r.health.sick[digB] = true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.running(digA)
+			setup(r)
+			r.reg.digest = digB
+			r.deploy()
+			if len(r.github.calls) == 0 || r.github.calls[0] != "inactive 100" {
+				t.Fatalf("calls %q: the live deployment must go inactive first", r.github.calls)
+			}
+		})
 	}
 }
