@@ -139,7 +139,11 @@ header comments carry the rationale, not just the mechanics:
   "GitHub"; a change to one is a change to all three. The same holds for
   how sessions get the tool versions a repo pins with mise: `default.nix`,
   `docs/mac-studio.md`'s "Tool versions a repo pins", `worker-CLAUDE.md`'s
-  "Tool versions" and `any-AGENTS.md`. CI runs
+  "Tool versions" and `any-AGENTS.md`, and for Xcode's MCP tools:
+  `xcode-plugin/`, `default.nix`'s `xcodePlugin`, its Xcode deny rules and
+  autoMode,
+  `docs/mac-studio.md`'s and `worker-CLAUDE.md`'s "Xcode's tools" and
+  `any-AGENTS.md`. CI runs
   `mac/claude/test-github-token`, and `mac/claude/test-worker-tmux`, which
   types mouse events at worker-shell's tmux settings. `default.nix`'s
   `disabledAppleAgents`, the Apple agents the apply disables in worker's
