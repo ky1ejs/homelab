@@ -22,6 +22,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Remote Claude | `worker`'s Remote Control server for Cut, the `cut` environment. See [Claude Remote Control](#claude-remote-control) |
 | Shipping apps | `app-store`, which signs any app and uploads it to TestFlight with an App Store Connect key in worker's home. See [Building and shipping apps](#building-and-shipping-apps) |
 | Ad hoc builds | `app-store adhoc` builds any iOS app and prints a link that installs it on a registered iPhone, served to the tailnet only. See [Ad hoc builds](#ad-hoc-builds) |
+| iPhone | One iPhone cabled to the Studio, for the sessions to install and test on, one session at a time through `iphone`. See [The iPhone](#the-iphone) |
 | iOS CI | Two Tart VM runners for Cut, as `worker`. See [iOS CI](#ios-ci) |
 | Simulators | simslim slims every simulator `worker` boots, to about 2.3 GB from about 13; `sim-full NAME` makes one full. See [Claude Remote Control](#claude-remote-control) |
 | Docker | Colima, one Linux VM as `worker`, for the sessions' Compose services. See [Linux containers](#linux-containers) |
@@ -1843,7 +1844,8 @@ its own VLAN and can start nothing towards the phone
 ([The network](#the-network)), and opening that is a network decision, not
 this command's. TestFlight installs anywhere, and `adhoc` installs from a
 link on the tailnet ([Ad hoc builds](#ad-hoc-builds)), on a device
-`register-device` has registered.
+`register-device` has registered. The one phone the sessions install on
+directly is cabled to the Studio ([The iPhone](#the-iphone)).
 
 ### The key
 
@@ -2207,6 +2209,209 @@ the pinned nginx image. None of this has run on the Studio yet:
   login, once Colima is up;
 - macOS's `/bin/bash` 3.2 runs `builds` and `app-store adhoc`: CI runs
   `test-builds` under 3.2, and `test-app-store` under a newer bash.
+
+## The iPhone
+
+An iPhone 15 Pro stays cabled to the Studio for the sessions to install,
+launch and test apps on a real device. It has no passcode and no Apple
+Account, so nothing on it needs a person, and it is paired with worker over
+the cable, so `xcrun devicectl` and `xcodebuild -destination id=<UDID>`
+reach it through CoreDevice's wired tunnel. No network path is needed: the
+Studio's VLAN can start nothing towards it ([The network](#the-network)).
+
+One phone and many sessions: two sessions installing or testing at once
+break each other's runs. So the sessions take it in turn through `iphone`
+([`mac/iphone`](../mac/iphone/)), and worker's `CLAUDE.md` tells them to
+build first and hold the phone only to install, launch and test.
+
+| Command | Does |
+|---|---|
+| `iphone status` | The phone's model, iOS version, pairing and Developer Mode, and which session holds it. Exits 1 when it is missing, not paired or not in Developer Mode |
+| `iphone udid` | Prints its UDID |
+| `iphone run [--wait S] -- CMD` | Holds the phone while CMD runs, with `IPHONE_UDID` set. Waits up to S seconds (30 minutes by default) for another session to let it go, then exits 75. Runs CMD at once when this session already holds the phone |
+| `iphone hold [S]` | Holds it for S seconds (30 minutes by default, at most an hour) or until stopped, as a background task that keeps the phone between a session's `iphone run`s |
+| `iphone held` | Exits 0 when this session holds the phone |
+
+A session is known by its folder: `cut/X` for a worktree of Cut, `any/X` for
+a session in `any`, as `session-cleanup` names them. So an `iphone run`
+inside the session's own hold, or inside another `iphone run`, runs at once
+instead of waiting on itself, and one inside another session's hold waits.
+Outside a session's folder, only a command inside `iphone run` counts as the
+holder's.
+
+The hold is an `flock` on `~worker/Library/Application Support/dev.kylejs.iphone/lock`.
+The kernel releases it when the holding process exits however it exits, so a
+session that ends, or `session-cleanup`, frees the phone. If a session's
+Claude Code process dies outright, the `iphone` it started may outlive it:
+a hold then lets go when its time runs out, an hour at most, and a run when
+its command ends. CMD runs without
+the lock's file descriptor, so a helper it leaves behind, such as
+xcodebuild's build service, does not keep the phone held. The lock is
+advisory: a session that calls `devicectl` without it is stopped only by
+`CLAUDE.md` and the sessions' auto mode settings, which block installing,
+launching and testing on the phone outside `iphone run`.
+
+`iphone` uses one phone, pinned by UDID in
+[`mac/iphone/default.nix`](../mac/iphone/default.nix). A replacement phone
+changes that line.
+
+### Signing for it
+
+A build for the phone needs an Apple Development certificate and its private
+key in worker's login keychain, and a development profile that lists the
+phone. worker's Xcode has no Apple Account, so Xcode's automatic signing
+cannot make them, and the App Store Connect key goes only through
+`app-store`, which has no device build yet. So a repo that signs manually
+installs its own, once, by hand.
+
+For Cut, the laptop's fastlane match writes the three files out and they are
+copied across. The match passphrase never comes to the Studio: it decrypts
+the whole match repo, distribution identity included, and worker's GitHub
+token for cut-watch can read that repo. A passphrase in a worker process's
+environment can be read by worker's other processes, such as a session's
+build.
+
+1. **Add the phone to Cut's development profile,** on the laptop, in `cut/ios`,
+   once it is registered:
+
+   ```sh
+   bundle exec fastlane match development --app_identifier watch.cut --force_for_new_devices
+   ```
+
+2. **Write out the certificate, key and profile,** on the laptop, in `cut/ios`:
+
+   ```sh
+   out="$(mktemp -d)"
+   ```
+
+   ```sh
+   bundle exec fastlane match development --readonly --app_identifier watch.cut --output_path "$out"
+   ```
+
+   ```sh
+   ssh ms mkdir -m 755 /tmp/cut-signing
+   ```
+
+   ```sh
+   scp "$out"/* ms:/tmp/cut-signing/
+   ```
+
+   ```sh
+   rm -rf "$out"
+   ```
+
+   The copy holds only what worker's keychain gets anyway: the development
+   key, which signs nothing but development builds.
+
+3. **Import them for worker,** in `ssh -t ms worker-shell`:
+
+   ```sh
+   security import /tmp/cut-signing/*.cer -k ~/Library/Keychains/login.keychain-db
+   ```
+
+   ```sh
+   security import /tmp/cut-signing/*.p12 -k ~/Library/Keychains/login.keychain-db -P "" -T /usr/bin/codesign
+   ```
+
+   match keeps the key in a `.p12` with no password. If the import says the
+   password is wrong, stop and check what match wrote.
+
+   ```sh
+   security set-key-partition-list -S apple-tool:,apple:,codesign: -s ~/Library/Keychains/login.keychain-db
+   ```
+
+   It asks for worker's login keychain password, and lets `codesign` use the
+   key without a prompt.
+
+   ```sh
+   mkdir -p ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles
+   ```
+
+   ```sh
+   cp /tmp/cut-signing/*.mobileprovision ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/cut-development.mobileprovision
+   ```
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+   It should list an Apple Development identity.
+
+4. **Delete the copies,** on the laptop:
+
+   ```sh
+   ssh ms rm -rf /tmp/cut-signing
+   ```
+
+`renew_certs` in Cut recreates the development profile, so run steps 2 to 4
+again after it. Step 3's profile copy replaces the old one.
+
+**The risk.** Any code that runs as worker can use, and export, that private
+key: the build phases, package plugins and install scripts of every repo a
+session works in. With it, someone can sign a development build of any of
+Cut's bundle IDs, which installs only on the account's registered devices:
+the phone here and your own. It cannot ship to TestFlight or the App Store:
+the distribution key stays in the match repo, which worker's token can read
+but only the passphrase decrypts, and the passphrase stays on the laptop. If
+the development key leaks, revoke its certificate at developer.apple.com and
+run `bundle exec fastlane renew_certs` on the laptop.
+
+### Setting it up
+
+Once. Pairing and Developer Mode were done on 2026-11-23.
+
+1. **Pair it with worker.** Cable it, log in as worker with Screen Sharing,
+   unlock the phone, and answer *Trust This Computer*. In `worker-shell`,
+   `xcrun devicectl list devices` should show it `available (paired)`.
+2. **Turn on Developer Mode.** Settings, Privacy & Security, Developer Mode,
+   then restart the phone and confirm.
+3. **Keep it awake and on one iOS version.** Settings, Display & Brightness,
+   Auto-Lock, Never. Settings, General, Software Update, Automatic Updates,
+   both off: Xcode supports only the iOS versions it knows, so update the
+   phone after Xcode, by hand.
+4. **Keep it off Trusted Wi-Fi.** An app a session runs on the phone reaches
+   whatever network the phone is on. Join it to a network outside Trusted,
+   such as IoT, or to none if nothing on it needs the internet.
+5. **Register it,** in `worker-shell`. Check first, since a registration
+   uses one of the account's yearly device slots:
+
+   ```sh
+   app-store devices
+   ```
+
+   ```sh
+   app-store register-device "mac studio iPhone" 00008130-0011494936B9401C
+   ```
+
+6. **Apply this config** with `hl apply`, then check in `worker-shell`:
+
+   ```sh
+   iphone status
+   ```
+
+7. **Install a repo's signing identity,** as [Signing for it](#signing-for-it)
+   says.
+
+### Still to test
+
+CI runs `iphone` against a stand-in for `xcrun`, with util-linux's flock and
+Nix's ([`mac/iphone/test-iphone`](../mac/iphone/test-iphone)). None of this
+has run on the Studio yet:
+
+- that `devicectl list devices --json-output` names the fields as the
+  stand-in does (`hardwareProperties.udid`,
+  `connectionProperties.pairingState`,
+  `deviceProperties.developerModeStatus`): `iphone status` shows each value,
+  not *unknown*;
+- that a session's end, and `session-cleanup`, free the phone, and how long
+  an `iphone` started by a session whose Claude Code process crashed keeps it;
+- that match's `--output_path` writes the key as a `.p12` with no password,
+  and that `codesign` then uses it from worker's login keychain without a
+  prompt, also while worker's screen is locked;
+- that the pairing and the wired tunnel come back after the Studio restarts
+  and worker logs in, with no *Trust* prompt;
+- that the phone, with no passcode and Auto-Lock off, takes installs and
+  launches with no one at it.
 
 ## iOS CI
 

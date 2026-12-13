@@ -1,0 +1,252 @@
+#!/bin/bash
+# mac/iphone/iphone - share the iPhone cabled to the mac studio between
+# worker's sessions.
+#
+# One development iPhone stays plugged in to the mac studio, paired with
+# worker and in Developer Mode, for sessions to install, launch and test apps
+# on. Two sessions installing or testing at once break each other's runs, so
+# a session takes the phone with `iphone run` for the commands that use it,
+# and any other session waits for it.
+#
+#   iphone status              the phone's state and who holds it. Exits 1
+#                              when it is missing, not paired or not in
+#                              Developer Mode
+#   iphone udid                prints its UDID, for xcodebuild's
+#                              -destination "id=..." and devicectl's --device
+#   iphone run [--wait S] -- CMD [ARG...]
+#                              holds the phone while CMD runs, with
+#                              IPHONE_UDID set to its UDID. Waits up to S
+#                              seconds (default 1800) for another session to
+#                              let it go, then exits 75. When this session
+#                              already holds it, runs CMD at once
+#   iphone hold [S]            holds it for S seconds (default 1800, at most
+#                              3600), or until stopped, between a session's
+#                              commands. Start it as a background task, and
+#                              stop that task when done
+#   iphone held                exits 0 when this session holds the phone
+#
+# "This session" is the holder's session ID: NAME/X for a worktree
+# ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X. So an
+# `iphone run` inside the session's own `iphone hold`, or inside another
+# `iphone run`, runs at once rather than waiting on itself. Outside a
+# session's folder, only a command inside `iphone run` counts as the holder's.
+#
+# The hold is an flock on a file in worker's home. The kernel releases it when
+# the holding process exits however it exits, so a session that dies, or
+# session-cleanup stopping it, frees the phone. CMD runs without the lock's
+# file descriptor, so a helper it leaves running, such as xcodebuild's build
+# service, does not keep the phone held. The lock is advisory: it orders
+# sessions that use `iphone`, and worker's CLAUDE.md tells them to.
+#
+# The phone is pinned by UDID (./default.nix), so another device plugged in
+# is never used by mistake.
+#
+# bash 3.2: this runs under macOS's /bin/bash.
+set -euo pipefail
+
+# ./default.nix puts the phone's UDID and store paths here.
+udid="@udid@"
+jq="@jq@"
+flock="@flock@"
+xcrun="/usr/bin/xcrun"
+
+state="$HOME/Library/Application Support/dev.kylejs.iphone"
+lock="$state/lock"
+holder="$state/holder"
+default_wait_seconds=1800
+max_hold_seconds=3600
+# `hold`'s sleep, which the exit stops.
+sleeper=""
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  iphone status                         the phone's state and who holds it
+  iphone udid                           prints its UDID
+  iphone run [--wait S] -- CMD [ARG...] holds the phone while CMD runs
+  iphone hold [S]                       holds it for S seconds, or until stopped
+  iphone held                           exits 0 when this session holds it
+
+`run` sets IPHONE_UDID for CMD and waits up to S seconds (default 1800) for
+another session to let the phone go, then exits 75. When this session already
+holds the phone, it runs CMD at once. Run several steps in one hold with
+`iphone run -- sh -c '...'`, or start `iphone hold` (at most 3600 seconds) as
+a background task, run each step with `iphone run`, and stop the hold when
+done.
+USAGE
+}
+
+die() { echo "iphone: $*" >&2; exit 1; }
+
+is_seconds() { case "$1" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+
+# The session's ID, as session-cleanup names it: NAME/X for a worktree
+# ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X, and the
+# folder itself anywhere else.
+session_id() {
+  local dir rest
+  dir="$(pwd -P 2>/dev/null || pwd)"
+  case "$dir" in
+    "$HOME/code/any/sessions/"*)
+      rest="${dir#"$HOME/code/any/sessions/"}"
+      echo "any/${rest%%/*}" ;;
+    "$HOME/code/"*/.claude/worktrees/*)
+      rest="${dir#"$HOME/code/"}"
+      echo "${rest%%/*}/$(echo "${rest#*/.claude/worktrees/}" | cut -d/ -f1)" ;;
+    *) echo "$dir" ;;
+  esac
+}
+
+# Prints who holds the phone, or nothing when no one does. A holder file left
+# by a process that was killed before it could remove it counts for nothing:
+# the lock tells.
+current_holder() {
+  [ -f "$lock" ] || return 0
+  if ( exec 8<"$lock"; "$flock" -s -n 8 ) 2>/dev/null; then
+    return 0
+  fi
+  if [ -s "$holder" ]; then
+    cat "$holder"
+  else
+    echo "a session"
+  fi
+}
+
+# devicectl's view of the phone, as one JSON object, or nothing when it does
+# not see it.
+device_json() {
+  local out
+  out="$(mktemp "${TMPDIR:-/tmp}/iphone.XXXXXX")"
+  if ! "$xcrun" devicectl list devices --json-output "$out" >/dev/null 2>&1; then
+    rm -f "$out"
+    die "xcrun devicectl list devices failed. Run it to see why."
+  fi
+  # shellcheck disable=SC2016 # $udid is jq's, from --arg.
+  "$jq" -c --arg udid "$udid" \
+    '[.result.devices[]? | select(.hardwareProperties.udid == $udid)][0] // empty' "$out"
+  rm -f "$out"
+}
+
+field() { printf '%s' "$1" | "$jq" -r "$2 // \"unknown\""; }
+
+# Fails with the reason when the phone cannot take an install.
+check_ready() {
+  local dev="$1"
+  [ -n "$dev" ] || die "the iPhone $udid is not connected. It may be unplugged, or off."
+  [ "$(field "$dev" .connectionProperties.pairingState)" = paired ] ||
+    die "the iPhone is not paired with worker. Its owner pairs it, as docs/mac-studio.md's \"The iPhone\" says."
+  [ "$(field "$dev" .deviceProperties.developerModeStatus)" = enabled ] ||
+    die "Developer Mode is off on the iPhone. Its owner turns it on, as docs/mac-studio.md's \"The iPhone\" says."
+}
+
+cmd_status() {
+  local dev who ready=0
+  dev="$(device_json)"
+  if [ -z "$dev" ]; then
+    echo "iPhone $udid: not connected"
+    ready=1
+  else
+    echo "$(field "$dev" .hardwareProperties.marketingName) ($(field "$dev" .hardwareProperties.productType)), named \"$(field "$dev" .deviceProperties.name)\""
+    echo "UDID: $udid"
+    echo "iOS: $(field "$dev" .deviceProperties.osVersionNumber)"
+    echo "Paired: $(field "$dev" .connectionProperties.pairingState), $(field "$dev" .connectionProperties.transportType), tunnel $(field "$dev" .connectionProperties.tunnelState)"
+    echo "Developer Mode: $(field "$dev" .deviceProperties.developerModeStatus)"
+    ( check_ready "$dev" ) 2>/dev/null || ready=1
+  fi
+  who="$(current_holder)"
+  if [ -n "$who" ]; then
+    echo "Held by: $who"
+  else
+    echo "Held by: no one"
+  fi
+  return "$ready"
+}
+
+# True when this session already holds the phone: the holder's session ID is
+# this one's, and either it names a session's folder or this runs inside
+# `iphone run`. A plain folder alone is not enough, since two shells can share
+# one.
+holds_it() {
+  local who mine
+  who="$(current_holder)"
+  [ -n "$who" ] || return 1
+  mine="$(session_id)"
+  [ "${who%%, pid *}" = "$mine" ] || return 1
+  case "$mine" in
+    /*) [ "${IPHONE_UDID:-}" = "$udid" ] ;;
+    *) return 0 ;;
+  esac
+}
+
+# Takes the phone on file descriptor 9, waiting up to $1 seconds, and records
+# the holder. Exits 75 when the wait runs out.
+take() {
+  local wait_seconds="$1" what="$2" who
+  mkdir -p "$state"
+  exec 9>>"$lock"
+  if ! "$flock" -n 9 2>/dev/null; then
+    who="$(cat "$holder" 2>/dev/null || true)"
+    echo "iphone: waiting up to $wait_seconds seconds for the iPhone, held by ${who:-a session}" >&2
+    if ! "$flock" -w "$wait_seconds" 9; then
+      echo "iphone: still held after $wait_seconds seconds, by $(cat "$holder" 2>/dev/null || echo "a session")" >&2
+      exit 75
+    fi
+  fi
+  printf '%s, pid %s, since %s: %s\n' "$(session_id)" "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$what" >"$holder"
+  trap 'rm -f "$holder"; [ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+
+cmd_run() {
+  local wait_seconds="$default_wait_seconds" status dev
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait)
+        if [ $# -lt 2 ] || ! is_seconds "$2"; then die "--wait takes a number of seconds"; fi
+        wait_seconds="$2"; shift 2 ;;
+      --) shift; break ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  [ $# -gt 0 ] || { usage >&2; exit 2; }
+  dev="$(device_json)"
+  check_ready "$dev"
+  if holds_it; then
+    echo "iphone: this session already holds the iPhone, so this runs at once" >&2
+  else
+    take "$wait_seconds" "$*"
+  fi
+  set +e
+  IPHONE_UDID="$udid" "$@" 9>&-
+  status=$?
+  set -e
+  return "$status"
+}
+
+cmd_hold() {
+  local seconds="${1:-$default_wait_seconds}" dev
+  is_seconds "$seconds" || die "hold takes a number of seconds"
+  [ "$seconds" -le "$max_hold_seconds" ] || die "hold takes at most $max_hold_seconds seconds"
+  dev="$(device_json)"
+  check_ready "$dev"
+  if holds_it; then die "this session already holds the iPhone"; fi
+  take "$default_wait_seconds" "hold for $seconds seconds"
+  echo "iphone: holding the iPhone for $seconds seconds. Stop this task to let it go."
+  # In the background, so a stop reaches the traps at once rather than after
+  # the sleep.
+  sleep "$seconds" 9>&- &
+  sleeper=$!
+  wait "$sleeper" || true
+}
+
+case "${1:-}" in
+  status) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; cmd_status ;;
+  udid) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; echo "$udid" ;;
+  run) shift; cmd_run "$@" ;;
+  hold) shift; [ $# -le 1 ] || { usage >&2; exit 2; }; cmd_hold "$@" ;;
+  held) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; holds_it ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
