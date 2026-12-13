@@ -42,6 +42,9 @@
 # - git config for the servers and worker-shell (Git LFS, and the author
 #   name and email), through git's GIT_CONFIG_* environment variables rather
 #   than a dotfile (gitEnv below).
+# - Apple's Diagnostics Reporter disabled in worker's session, after its
+#   relaunch loop came before WindowServer's ports filled on 2026-12-12
+#   (disabledAppleAgents below, docs/mac-studio.md, "Diagnostics Reporter").
 #
 # No Bash sandbox: it blocks CoreSimulator, which Cut's builds and tests need.
 # worker being a standard user, with no SSH or code-signing keys on the host,
@@ -137,6 +140,12 @@ let
   # sweep: NIX_SSL_CERT_FILE from this module (config below), and DOCKER_HOST
   # from mac/colima.
   workerEnv = config.homelab.worker.environment;
+
+  # Apple's launchd agents that the activation script below disables in
+  # worker's session (docs/mac-studio.md, "Diagnostics Reporter").
+  # ./heartbeat reports one that is not disabled, and watches its relaunches,
+  # and holds the same list.
+  disabledAppleAgents = [ "com.apple.DiagnosticsReporter" ];
 
   # launchd agents start with a bare PATH.
   path = lib.concatStringsSep ":" [
@@ -696,6 +705,58 @@ in
           echo "warning: these kept their old config, still busy after $drain_minutes minutes:$kept_old" >&2
           echo "warning: run mac/apply again once they finish, or mac/apply --no-wait to restart them now and kill their work" >&2
         fi
+
+        # Apple's agents that stay off for worker (disabledAppleAgents above).
+        # com.apple.DiagnosticsReporter relaunched about 56 times a minute in
+        # worker's session from 2026-12-09, and on 2026-12-12 macOS killed
+        # WindowServer for a full Mach port space, which logged worker out;
+        # that the relaunches leaked the ports is inferred. It only offers to
+        # send crash reports to Apple, which nobody at worker's screen reads;
+        # the reports are still written. A disable lasts across logins and
+        # restarts, so this only checks it. A loaded copy is booted out, so
+        # the disable counts now rather than at the next login. A refusal is
+        # a warning, not a failed apply; ./heartbeat reports a label that is
+        # still not disabled. A loop over one constant word is a shellcheck
+        # warning (SC2043), so the labels go in a variable first.
+        #
+        # The labels this disabled are kept in a file only root writes, so a label
+        # taken out of the list is enabled again at the next apply, as a
+        # removed agent above is booted out. It loads at worker's next login.
+        disabled_labels="${lib.concatStringsSep " " disabledAppleAgents}"
+        disabled_record=/var/db/homelab-disabled-apple-agents
+        if [ -f "$disabled_record" ]; then
+          while read -r label; do
+            [ -n "$label" ] || continue
+            case " $disabled_labels " in
+              *" $label "*) ;;
+              *)
+                echo "enabling $label for ${user} again: no longer in disabledAppleAgents" >&2
+                if ! launchctl enable "gui/$uid/$label"; then
+                  echo "warning: launchctl could not enable $label; run: sudo launchctl enable gui/$uid/$label" >&2
+                fi
+                ;;
+            esac
+          done <"$disabled_record"
+        fi
+        for label in $disabled_labels; do echo "$label"; done >"$disabled_record"
+        for label in $disabled_labels; do
+          disabled=$(launchctl print-disabled "gui/$uid" 2>/dev/null || true)
+          case "$disabled" in
+            *"\"$label\" => disabled"* | *"\"$label\" => true"*) ;;
+            *)
+              echo "disabling $label for ${user}" >&2
+              if ! launchctl disable "gui/$uid/$label"; then
+                echo "warning: launchctl could not disable $label; run: sudo launchctl disable gui/$uid/$label" >&2
+              fi
+              ;;
+          esac
+          if $has_session && launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+            echo "stopping $label for ${user}" >&2
+            if ! launchctl bootout "gui/$uid/$label" 2>/dev/null; then
+              echo "warning: launchctl could not stop $label; it runs until ${user} logs out. If it is relaunching in a loop, log ${user} out and in again (docs/mac-studio.md, Diagnostics Reporter)" >&2
+            fi
+          fi
+        done
       fi
     '';
   };

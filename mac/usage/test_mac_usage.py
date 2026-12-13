@@ -112,6 +112,14 @@ class Parsers(unittest.TestCase):
         self.assertEqual(vms[0]["mem_gb"], 8.0)
         self.assertNotIn("mem_gb", mu.parse_ps(PS)[0]["vm"])
 
+    def test_windowserver_ports_from_top(self):
+        ps = PS + "  88     2.0  204800 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon\n"
+        self.assertEqual(mu.windowserver_pids(ps), [88])
+        self.assertEqual(mu.windowserver_pids(PS), [])
+        top = "Processes: 600 total\nPID    #PORTS\n88     305834\n89     1204+\n90     305K\n91     12-\n"
+        self.assertEqual(mu.parse_top_ports(top), {88: 305834, 89: 1204, 90: 305000, 91: 12})
+        self.assertEqual(mu.parse_top_ports("PID    #PORTS\n"), {})
+
     def test_ps_colima_host_agent(self):
         vm = PS.splitlines()[0].replace("101", "106", 1)
         lima = "  107     0.3    40960 /nix/store/q-lima/bin/limactl hostagent --pidfile ha.pid colima"

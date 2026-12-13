@@ -668,6 +668,91 @@ grep -q "stopped bun" "$tmp/hb/state/stopped-processes.reading" 2>/dev/null \
   || fail "heartbeat: notes lost after a failed ping"
 echo "ok   heartbeat keeps stop notes until a ping carries them"
 
+# --- the heartbeat's WindowServer and Apple agent checks -----------------------------
+
+# The two checks, from the script itself, against a host sample, and against
+# stand-ins for launchctl, which prints what $tmp/la holds, and date, which
+# prints $tmp/la/now.
+part="$tmp/heartbeat-apple"
+{
+  sed -n '/^max_windowserver_ports=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
+  sed -n "/^# WindowServer's Mach ports, which/,/^fi # WindowServer's ports\$/p" "$here/heartbeat"
+  sed -n "/^# Apple's agents disabled in worker's session/,/^done # Apple's agents\$/p" "$here/heartbeat"
+  echo 'printf "%s" "$problems"'
+} >"$part"
+for cut in 'done # Apple' 'fi # WindowServer' '^watched_apple_agents='; do
+  grep -q "$cut" "$part" || fail "heartbeat: could not cut out the WindowServer and Apple agent checks"
+done
+
+la="$tmp/la"
+mkdir -p "$la/state"
+stub launchctl 'case "$1" in
+  print-disabled) cat '"$la"'/disabled 2>/dev/null; exit 0 ;;
+  print) [ -f '"$la"'/runs ] || { echo "Could not find service" >&2; exit 113; }
+    printf "gui/502/com.apple.DiagnosticsReporter = {\n\tactive count = 0\n\truns = %s\n\tlast exit code = 0\n}\n" "$(cat '"$la"'/runs)" ;;
+esac'
+stub date 'cat '"$la"'/now'
+apple_check() {
+  PATH="$fake:$PATH" bash -c 'set -euo pipefail
+    problems=""; add_problem() { problems="${problems}$1"$'"'\n'"'; }
+    uid=502; state_dir="$1/state"; newest_sample="$2"
+    source "$3"' _ "$la" "$la/sample" "$part"
+}
+disabled_line='	"com.apple.DiagnosticsReporter" => disabled'
+
+# Disabled, not loaded, ports low: nothing.
+printf 'disabled services = {\n%s\n}\n' "$disabled_line" >"$la/disabled"
+echo '{"t":"x","windowserver_ports":4210}' >"$la/sample"
+echo 1000 >"$la/now"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged a quiet host: $(apple_check)"
+[ -e "$la/state/runs-com.apple.DiagnosticsReporter" ] && fail "heartbeat: kept a count for a job that is not loaded"
+
+# WindowServer over 100,000 ports, and a sample whose ports top could not read.
+echo '{"t":"x","windowserver_ports":100001}' >"$la/sample"
+apple_check | grep -q "WindowServer holds 100001 Mach ports" || fail "heartbeat: no problem for 100,001 ports"
+echo '{"t":"x","windowserver_ports":100000}' >"$la/sample"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged 100,000 ports: $(apple_check)"
+echo '{"t":"x","windowserver_ports":null}' >"$la/sample"
+apple_check | grep -q "could not read WindowServer's Mach ports" || fail "heartbeat: no problem for unread ports"
+echo '{"t":"x"}' >"$la/sample"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged a sample from before ports were read: $(apple_check)"
+
+# Not disabled: a problem.
+printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => enabled\n}\n' >"$la/disabled"
+apple_check | grep -q "com.apple.DiagnosticsReporter is not disabled for worker" || fail "heartbeat: no problem for an agent left enabled"
+printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => true\n}\n' >"$la/disabled"
+[ -z "$(apple_check)" ] || fail "heartbeat: missed the older 'true' form of disabled: $(apple_check)"
+
+# Loaded and relaunching: the first run only records; 280 runs in 5 minutes
+# (56 a minute, as on 2026-12-12) is a problem, 25 (5 a minute) is not, and a
+# lower count, a new login, only records.
+echo 50 >"$la/runs"; echo 1000 >"$la/now"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged a first count: $(apple_check)"
+echo 330 >"$la/runs"; echo 1300 >"$la/now"
+apple_check | grep -q "relaunched 280 times in 5 minutes in worker's session, 56 a minute" \
+  || fail "heartbeat: no problem for 56 relaunches a minute: $(apple_check)"
+echo 355 >"$la/runs"; echo 1600 >"$la/now"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged 5 relaunches a minute: $(apple_check)"
+# A run 10 seconds later, as at load after an apply: one relaunch is not 6 a
+# minute, and the older record stays for the next run.
+echo 356 >"$la/runs"; echo 1610 >"$la/now"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged one relaunch in 10 seconds: $(apple_check)"
+[ "$(cat "$la/state/runs-com.apple.DiagnosticsReporter")" = "355 1600" ] || fail "heartbeat: replaced the record after a short gap"
+echo 3 >"$la/runs"; echo 1900 >"$la/now"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged a count that went down: $(apple_check)"
+[ "$(cat "$la/state/runs-com.apple.DiagnosticsReporter")" = "3 1900" ] || fail "heartbeat: did not record the new count"
+rm "$la/runs"
+apple_check >/dev/null
+[ -e "$la/state/runs-com.apple.DiagnosticsReporter" ] && fail "heartbeat: kept a count once the job was unloaded"
+rm "$fake/date"
+
+# The heartbeat watches the same agents the apply disables.
+nix_list="$(sed -n 's/^ *disabledAppleAgents = \[ \(.*\) \];$/\1/p' "$here/default.nix" | tr -d '"')"
+hb_list="$(sed -n 's/^watched_apple_agents="\(.*\)"$/\1/p' "$here/heartbeat")"
+[ -n "$nix_list" ] && [ "$nix_list" = "$hb_list" ] \
+  || fail "heartbeat: watched_apple_agents '$hb_list' is not default.nix's disabledAppleAgents '$nix_list'"
+echo "ok   heartbeat reports WindowServer's ports and Apple agents' relaunch loops"
+
 # --- the heartbeat's mise config check ---------------------------------------------
 
 # The check, from the script itself, run in a home with a repo server's

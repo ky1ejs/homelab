@@ -141,7 +141,10 @@ header comments carry the rationale, not just the mechanics:
   `docs/mac-studio.md`'s "Tool versions a repo pins", `worker-CLAUDE.md`'s
   "Tool versions" and `any-AGENTS.md`. CI runs
   `mac/claude/test-github-token`, and `mac/claude/test-worker-tmux`, which
-  types mouse events at worker-shell's tmux settings
+  types mouse events at worker-shell's tmux settings. `default.nix`'s
+  `disabledAppleAgents`, the Apple agents the apply disables in worker's
+  session, and `heartbeat`'s `watched_apple_agents`, which it checks, are
+  one list; change both
 - `mac/ci/` — Cut's iOS CI: worker's runner slots, the VM image script and
   the CI heartbeat. Its agents go in `homelab.worker.agents`, which
   `mac/claude`'s activation script installs. A slot's restart drains it

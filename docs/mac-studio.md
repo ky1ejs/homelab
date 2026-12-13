@@ -595,6 +595,10 @@ been up 9.8 days; that it added to WindowServer's load is inferred from a
 CPU report that morning, not shown. Keeping only worker logged in is the
 safer habit.
 
+It caught the next logout, on 2026-12-12 at 21:16 EST, which had another
+cause: macOS killed WindowServer because its Mach port space was full. See
+[WindowServer's ports](#windowservers-ports).
+
 It pings a check of its own, not the host check, for two reasons. A root
 daemon pinging the host check would send success while worker's heartbeat
 was silent for some other reason, and hide that. And root reads its ping URL
@@ -631,6 +635,91 @@ by nobody else, holding an `https` URL. Cut's runner choice reads only the
 
 Its log is `/var/log/console-heartbeat.log`, one line a run, which
 `hl logs daemon-console-heartbeat` shows.
+
+### WindowServer's ports
+
+On 2026-12-12 at 21:16:05 EST the kernel killed WindowServer because it held
+305,834 Mach ports, the most its port space holds, which logged worker out.
+There was no display wake and no watchdog this time, and WindowServer left no
+crash report. The leak is inferred from the timing: from worker's login on
+9 December at about 02:40 UTC, [Diagnostics Reporter](#diagnostics-reporter)
+was relaunched about 56 times a minute in worker's session, and stopped at
+the crash. About one leaked port per launch accounts for the count.
+
+Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
+WindowServer's port count from `top -stats pid,ports` into its host sample as
+`windowserver_ports`. Root, because worker cannot read another user's
+process's ports. [The heartbeat](#the-heartbeat) reads the newest sample and
+pings the host check's `/fail` while the count is over **100,000**, a third of
+the way to the limit; the 12 December leak passed that after about a day of
+its three. It also pings `/fail` when the sample holds `null`, because top's
+output could not be read and the check would be blind.
+
+To read the count yourself, as kylejs:
+
+```sh
+sudo top -l 1 -stats pid,command,ports -pid "$(pgrep -x WindowServer)"
+```
+
+When the alert fires, look for what is talking to WindowServer over and over:
+a launchd job relaunching in a loop is the first suspect. Worker's session
+can only be reset by logging worker out, which restarts WindowServer and
+stops the leak, at the cost of everything worker runs; log worker back in
+with [Screen Sharing](#logging-worker-in).
+
+### Diagnostics Reporter
+
+`com.apple.DiagnosticsReporter` is Apple's per-user agent that offers to send
+crash and hang reports to Apple. launchd starts it whenever
+`/var/db/DiagnosticsReporter/` holds a file. After the 2026-12-08 WindowServer
+crash that folder held a `current.watchdog` marker, and in worker's session
+the agent was relaunched about 56 times a minute from 9 December, inferred
+from the unified log: it could not clear the marker, so launchd started it
+again. That the marker is root's and worker is a standard user is the likely
+reason, not confirmed. The loop came before [WindowServer's
+ports](#windowservers-ports) filled.
+
+The apply disables it in worker's session, the same as
+`sudo launchctl disable gui/<worker's uid>/com.apple.DiagnosticsReporter`, and
+boots out a running copy (`mac/claude/default.nix`, `disabledAppleAgents`). The
+disable lasts across logins and restarts. Nobody reads worker's screen, so
+nothing is lost: crash reports are still written to
+`/Library/Logs/DiagnosticReports`. kylejs's own copy is left on.
+
+If the apply warns that it could not stop the running copy, which System
+Integrity Protection may refuse for an Apple agent, the disable still counts
+from worker's next login, and the copy keeps running until then. When the
+heartbeat says it is relaunching, log worker out from the Apple menu while
+connected as kylejs, then [log worker in](#logging-worker-in) again.
+
+The apply records the labels it disabled in
+`/var/db/homelab-disabled-apple-agents`. A label taken out of
+`disabledAppleAgents` is enabled again at the next apply, and loads at
+worker's next login.
+
+The apply leaves the marker folder alone. Its files are Apple's, with no
+documented format, and with the agent off in worker's session the marker
+starts nothing there. kylejs's agent may clear it at kylejs's next login.
+
+[The heartbeat](#the-heartbeat) checks two things for each label in its
+`watched_apple_agents`, the same list:
+
+- it is disabled in worker's session, from `launchctl print-disabled`, so a
+  disable undone by a macOS update or never applied pings `/fail`. Run
+  `hl apply` again;
+- launchd's run count for it, from `launchctl print`, rises by no more than
+  5 a minute between two heartbeats at least 4 minutes apart, so the run at
+  load after an apply does not count one relaunch in seconds as a loop. A disabled agent is not loaded, so this
+  watches for the loop coming back if the disable is lost.
+
+To check the disable, as kylejs:
+
+```sh
+launchctl print-disabled gui/$(id -u worker) | grep DiagnosticsReporter
+```
+
+It reads `"com.apple.DiagnosticsReporter" => disabled`, or `=> true` on older
+macOS.
 
 ### What the unlock from away needs
 
@@ -1525,7 +1614,10 @@ The host's checks: the session sweep ran
 in the last 6 hours and kept no folder it should have swept. It kills any xcodebuild of
 worker's older than 2 hours and reports swap over 8 GB, memory pressure that
 is critical or at warning for two runs in a row, a mac-usage sampler that has
-written nothing for 10 minutes, and under 150 GB of
+written nothing for 10 minutes, WindowServer over 100,000 Mach ports
+([WindowServer's ports](#windowservers-ports)), Diagnostics Reporter enabled
+or relaunching over 5 times a minute in worker's session
+([Diagnostics Reporter](#diagnostics-reporter)), and under 150 GB of
 free disk, naming worker's biggest folders from the last sweep. That leaves
 room before the CI runners stop at 50 GB ([iOS CI](#ios-ci)). Low disk pings
 `/fail` only when it first falls under 150 GB, and again under 75 GB; while
@@ -1586,6 +1678,17 @@ Before 2026-11-21, the end of the return window:
   is inferred, not seen. Log worker out from the Apple menu while connected
   as kylejs, and within 5 minutes the check is down with *worker is not
   logged in*; log worker back in and it comes back up;
+- the apply's `launchctl disable gui/<uid>/com.apple.DiagnosticsReporter`
+  works for a system agent with System Integrity Protection on, and while
+  worker is logged out; `launchctl print-disabled` then lists it. Whether
+  `launchctl bootout` of a running copy is refused under SIP is unknown: the
+  apply only warns, and the disable counts from worker's next login;
+- worker's heartbeat can run `launchctl print-disabled` and `launchctl print`
+  on its own gui domain, and `print` shows a `runs = N` line that counts
+  each relaunch of a QueueDirectories job;
+- `sudo top -l 1 -stats pid,ports -pid <WindowServer's pid>` prints a plain
+  count in the `#PORTS` column, and mac-usage's sample records it as
+  `windowserver_ports`, not `null`;
 - after the apply, `pmset -g | grep displaysleep` reads `0`: the config sets
   it with `systemsetup -setDisplaySleep never`;
 - `sysadminctl -screenLock` takes worker's own password without admin rights;
@@ -2803,6 +2906,7 @@ What it records:
 | Load, CPU, memory, swap and swap writes, memory pressure and free memory percentage, free disk, booted simulators, and the CPU and memory footprint of the VMs, Claude, Xcode and the simulators | `top`, `vm_stat`, `sysctl`, `ps` | `/var/log/mac-usage/host-<day>.jsonl` | root daemon `mac-usage`, every minute |
 | Each session's Xcode processes and booted simulators, xcodebuild's parallel-testing clones included, and their CPU | `ps`, with `lsof` for an Xcode process whose command line names no folder, the simulator's `device.plist`, and each process's parent for the simulator's own processes | the same file | the same daemon |
 | Chip power and thermal pressure | `powermetrics` | the same file | the same daemon |
+| WindowServer's Mach port count, for [the heartbeat's alert](#windowservers-ports) | `top` | the same file | the same daemon |
 
 How it prices them, all constants at the top of `mac/usage/mac-usage`:
 
