@@ -153,6 +153,20 @@ chown 65532:65532 /share/CE_CACHEDEV4_DATA/pillar/apns/AuthKey_<KEYID>.p8
 chmod 0400 /share/CE_CACHEDEV4_DATA/pillar/apns/AuthKey_<KEYID>.p8
 ```
 
+Check the copy before you go on. A `.p8` is about 250 bytes:
+
+```sh
+wc -c /share/CE_CACHEDEV4_DATA/pillar/apns/AuthKey_<KEYID>.p8
+```
+
+On 2026-12-13, `ssh nas "cat > ..." < AuthKey_<KEYID>.p8` left an empty file
+there, and the service restarted in a loop with `apns key: not a PEM PRIVATE
+KEY block` until the key was copied again. The cause was not found, so check
+the size whichever way you copy it. `homelab preflight pillar`, which
+`homelab deploy pillar` runs first, now fails on an empty key, and on one
+that is not a PKCS#8 P-256 key in a `PRIVATE KEY` block, the only kind the
+service reads. It never prints the key.
+
 Then set all three, and deploy:
 
 ```sh
@@ -571,6 +585,12 @@ list.
   `test/test-preflight.sh` covers preflight. CI runs both.
 - The owner-65532 cases of preflight's APNs key check need root to set up,
   so the test covers only keys readable by everyone or by no one.
+- Preflight's check of the key's contents reads its PEM block, its length
+  and its algorithm (PKCS#8, EC, P-256), not the private number inside, so
+  a key of the right shape that the service still refuses passes it. The
+  test builds keys of that shape by hand, and also checks real ones from
+  openssl where it is installed. Its use of `base64 -d` and `wc -c` has run
+  only under GNU coreutils, not on the NAS.
 - The GitHub deployments calls are tested against a stand-in server, and
   gh's `--format json` answer against a copy of its shape: neither has run
   against GitHub. The first deploy with the token set is their test; the

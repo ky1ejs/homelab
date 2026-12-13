@@ -181,6 +181,68 @@ readable_by_service() {
     fi
 }
 
+# Whether a file holds what the service's apns.ParseKey accepts: one PEM
+# block of type PRIVATE KEY, PKCS#8, on curve P-256, which is the .p8 Apple
+# issues. It reads the file but never prints any of it, and returns a reason
+# rather than the contents. ParseKey's pem.Decode takes the first block, so
+# the first BEGIN line must be PRIVATE KEY's.
+#
+# PKCS#8 for P-256 is a DER SEQUENCE of 128 to 191 bytes, so it opens with
+# 30 81 LL, then version 0 and the algorithm, id-ecPublicKey with
+# prime256v1: 02 01 00 30 13 06 07 2a8648ce3d0201 06 08 2a8648ce3d030107.
+# Those 27 bytes start on a 3-byte boundary, so in base64 they are "MIG",
+# one character that carries the low six bits of LL, and a fixed 32. That
+# lets the check read the algorithm with bash alone: no openssl, which the
+# NAS is not known to have, and no od. It does not check the key's private
+# scalar, which only the service can.
+apns_key_problem() {
+    local file="$1" size line inside=0 begun=0 ended=0 body="" ll len
+    local b64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    local algo='AgEAMBMGByqGSM49AgEGCCqGSM49AwEH'
+    size="$(stat -c '%s' -- "${file}")"
+    if [ "${size}" -eq 0 ]; then
+        printf 'is empty (0 bytes): copy the .p8 again'; return 0
+    fi
+    if [ "${size}" -gt 16384 ]; then
+        printf 'is %s bytes, over 16 KiB: a .p8 is about 250' "${size}"; return 0
+    fi
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line%$'\r'}"
+        line="${line%"${line##*[![:space:]]}"}"
+        if [ "${inside}" = 1 ]; then
+            if [[ "${line}" == -----END* ]]; then
+                [ "${line}" = "-----END PRIVATE KEY-----" ] && ended=1
+                break
+            fi
+            body+="${line//[[:space:]]/}"
+        elif [[ "${line}" == -----BEGIN* ]]; then
+            [ "${line}" = "-----BEGIN PRIVATE KEY-----" ] || break
+            begun=1; inside=1
+        fi
+    done < "${file}"
+    if [ "${begun}" = 0 ]; then
+        printf 'is not a PEM PRIVATE KEY block: its first BEGIN line is not BEGIN PRIVATE KEY'; return 0
+    fi
+    if [ "${ended}" = 0 ]; then
+        printf 'has no END PRIVATE KEY line: it may be cut short'; return 0
+    fi
+    if ! [[ "${body}" =~ ^[A-Za-z0-9+/]+=*$ ]] \
+        || ! len="$(printf '%s' "${body}" | base64 -d 2>/dev/null | wc -c)"; then
+        printf 'is not valid base64 between its BEGIN and END lines'; return 0
+    fi
+    len="${len//[[:space:]]/}"
+    if [ "${body:0:3}" != "MIG" ] || [ "${body:4:32}" != "${algo}" ]; then
+        printf 'is not a PKCS#8 key on P-256, which a .p8 from Apple is'; return 0
+    fi
+    ll="${b64%%"${body:3:1}"*}"
+    ll=$((128 + ${#ll}))
+    if [ "${len}" -ne $((3 + ll)) ]; then
+        printf 'is cut short or has extra bytes: its key is %s bytes, its header says %s' "${len}" $((3 + ll))
+        return 0
+    fi
+    return 1
+}
+
 case "${set_count}" in
     0) ok "APNs is off (no key yet)" ;;
     3)
@@ -191,15 +253,26 @@ case "${set_count}" in
             /apns/*) host_key="${HOME_}/apns/${kfile#/apns/}"
                 if [ -L "${host_key}" ] || [ ! -f "${host_key}" ]; then
                     bad "PILLAR_APNS_KEY_FILE: ${host_key} is not a file - put the .p8 there"
-                elif ! readable_by_service "${host_key}"; then
-                    if [ "${FIX}" = "1" ]; then
-                        chown "${SVC_UID}:${SVC_GID}" "${host_key}"; chmod 400 "${host_key}"
-                        did "${host_key} -> ${SVC_UID}:${SVC_GID} 0400"
-                    else
-                        bad_fix "${host_key} is not readable by the service (${SVC_UID})  (--fix)"
-                    fi
                 else
-                    ok "the APNs key is in place"
+                    key_ok=1
+                    if ! readable_by_service "${host_key}"; then
+                        if [ "${FIX}" = "1" ]; then
+                            chown "${SVC_UID}:${SVC_GID}" "${host_key}"; chmod 400 "${host_key}"
+                            did "${host_key} -> ${SVC_UID}:${SVC_GID} 0400"
+                        else
+                            bad_fix "${host_key} is not readable by the service (${SVC_UID})  (--fix)"
+                            key_ok=0
+                        fi
+                    fi
+                    # Root reads any file. Only a run as another user lands here.
+                    if [ ! -r "${host_key}" ]; then
+                        bad "${host_key} cannot be read by this check: run preflight as root"
+                        key_ok=0
+                    elif why="$(apns_key_problem "${host_key}")"; then
+                        bad "${host_key} ${why} - the service will not start (README.md#pushes)"
+                        key_ok=0
+                    fi
+                    if [ "${key_ok}" = 1 ]; then ok "the APNs key is in place and is a P-256 private key"; fi
                 fi ;;
             *) bad "PILLAR_APNS_KEY_FILE must be under /apns/ (PILLAR_HOME/apns on the NAS), off the data volume" ;;
         esac ;;
