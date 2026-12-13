@@ -224,6 +224,46 @@ func TestReadErrorsAreRedacted(t *testing.T) {
 	}
 }
 
+func TestRedactEveryPart(t *testing.T) {
+	c := &flyClient{auth: "FlyV1 fm2_cGVybWlzc2lvbnBhcnQ=,fm2_ZGlzY2hhcmdlcGFydA=="}
+	for _, in := range []string{
+		"bad token fm2_cGVybWlzc2lvbnBhcnQ= here",
+		"discharge fm2_ZGlzY2hhcmdlcGFydA== here",
+		"raw cGVybWlzc2lvbnBhcnQ= here",
+	} {
+		if out := c.redact(in); strings.Contains(out, "cGVybWlzc2lvbnBhcnQ") || strings.Contains(out, "ZGlzY2hhcmdlcGFydA") {
+			t.Errorf("redact(%q) = %q", in, out)
+		}
+	}
+}
+
+func TestErrorBodyRedactedBeforeTheCut(t *testing.T) {
+	f := newFakeFly(t)
+	f.status = http.StatusForbidden
+	// The token straddles the 200-character cut.
+	f.body = strings.Repeat("x", 190) + " fm2_dGVzdHRva2Vu"
+	_, err := f.client(t).read(context.Background(), logQuery{App: "a", Lines: 10}, flyNow)
+	if err == nil || strings.Contains(err.Error(), "dGVzdHRv") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPageCutsHugeLinesOnArrival(t *testing.T) {
+	f := newFakeFly(t)
+	f.pages = [][]fakeEntry{{{ts(1), strings.Repeat("é", 1<<20), "info", strings.Repeat("m", 500), "ewr"}}}
+	res, err := f.client(t).read(context.Background(), logQuery{App: "a", Lines: 10}, flyNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := res.Lines[0]
+	if len(l.Message) > maxMessageBytes || !l.Cut || len(l.Instance) > 64 {
+		t.Fatalf("kept %d bytes of message, %d of instance, cut %v", len(l.Message), len(l.Instance), l.Cut)
+	}
+	if !strings.HasSuffix(formatLine(l), " [cut]") {
+		t.Error("no [cut] on a line cut on arrival")
+	}
+}
+
 func TestReadLaterPageFailureKeepsWhatArrived(t *testing.T) {
 	f := newFakeFly(t)
 	f.pages = [][]fakeEntry{{{ts(1), "kept", "", "", ""}}}

@@ -83,8 +83,12 @@ func parseFlyToken(raw string, now time.Time) (string, tokenInfo, error) {
 	}
 	perm := perms[0]
 
+	// Top-level caveats only. macaroon.GetCaveats also looks inside wrapper
+	// caveats such as IfPresent, whose inner caveats hold only in some cases,
+	// so a read-only Organization caveat there proves nothing about the rest.
+	// A top-level caveat holds for every request the token makes.
 	readOnly := false
-	for _, c := range macaroon.GetCaveats[*flyio.Organization](&perm.UnsafeCaveats) {
+	for _, c := range topLevel[*flyio.Organization](perm.UnsafeCaveats) {
 		if resset.IsSubsetOf(c.Mask, resset.ActionRead) {
 			readOnly = true
 			info.orgID = c.ID
@@ -93,7 +97,7 @@ func parseFlyToken(raw string, now time.Time) (string, tokenInfo, error) {
 	if !readOnly {
 		return "", info, fmt.Errorf("%w: it has no read-only organization caveat, so it may be able to deploy, stop or delete; make one with `fly tokens create readonly <org>`", errNotReadOnly)
 	}
-	for _, w := range macaroon.GetCaveats[*macaroon.ValidityWindow](&perm.UnsafeCaveats) {
+	for _, w := range topLevel[*macaroon.ValidityWindow](perm.UnsafeCaveats) {
 		end := time.Unix(w.NotAfter, 0).UTC()
 		if info.expires.IsZero() || end.Before(info.expires) {
 			info.expires = end
@@ -103,4 +107,16 @@ func parseFlyToken(raw string, now time.Time) (string, tokenInfo, error) {
 		return "", info, fmt.Errorf("FLY_API_TOKEN expired on %s: make a new one with `fly tokens create readonly <org>`", info.expires.Format(time.DateOnly))
 	}
 	return macaroon.AuthorizationSchemeFlyV1 + " " + tok, info, nil
+}
+
+// topLevel is the token's own caveats of one type, without looking inside
+// wrapper caveats: those hold only in some cases.
+func topLevel[T macaroon.Caveat](cs macaroon.CaveatSet) []T {
+	var out []T
+	for _, c := range cs.Caveats {
+		if t, ok := c.(T); ok {
+			out = append(out, t)
+		}
+	}
+	return out
 }

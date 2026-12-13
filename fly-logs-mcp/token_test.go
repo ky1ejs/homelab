@@ -93,6 +93,12 @@ func TestParseFlyTokenRefuses(t *testing.T) {
 		"no permission token":   mintFly(t, "https://example.com/elsewhere", readOnlyOrg(42)),
 		"expired":               mintFly(t, flyio.LocationPermission, readOnlyOrg(42), window(tokenNow.Add(-time.Minute))),
 		"undecodable part":      ro + ",fm2_AAAA",
+		// The only read-only Organization caveat sits inside IfPresent, which
+		// holds it only when its condition applies; Else allows everything.
+		"read-only only inside IfPresent": mintFly(t, flyio.LocationPermission, &resset.IfPresent{
+			Ifs:  macaroon.NewCaveatSet(readOnlyOrg(42)),
+			Else: resset.ActionAll,
+		}),
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {

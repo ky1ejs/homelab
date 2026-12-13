@@ -213,9 +213,13 @@ func stamp(l logLine) string {
 }
 
 func formatLine(l logLine) string {
+	msg := clean(l.Message, maxMessageBytes)
+	if l.Cut && !strings.HasSuffix(msg, " [cut]") {
+		msg += " [cut]"
+	}
 	return fmt.Sprintf("%s %s %s %s %s",
 		orDash(stamp(l)), orDash(clean(l.Region, 8)), orDash(clean(l.Instance, 20)), orDash(clean(l.Level, 10)),
-		clean(l.Message, maxMessageBytes))
+		msg)
 }
 
 func orDash(s string) string {
@@ -238,7 +242,9 @@ func clean(s string, max int) string {
 			b.WriteString(`\n`)
 		case r == '\t':
 			b.WriteByte(' ')
-		case r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+		// Zl and Zp are U+2028 and U+2029, which some renderers break a line
+		// on: one log line must stay one line of the answer.
+		case r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
 			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)

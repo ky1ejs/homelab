@@ -126,13 +126,14 @@ func TestRenderEmpty(t *testing.T) {
 
 func TestClean(t *testing.T) {
 	cases := map[string]string{
-		"plain":               "plain",
-		"a\tb":                "a b",
-		"line\r\n":            "line",
-		"x\x00y":              "x y",
-		"\x1b[1;32mok\x1b[0m": "ok",
-		"zero​width":          "zero width",
-		"bad \xff byte":       "bad   byte",
+		"plain":                   "plain",
+		"a\tb":                    "a b",
+		"line\r\n":                "line",
+		"x\x00y":                  "x y",
+		"\x1b[1;32mok\x1b[0m":     "ok",
+		"zero​width":              "zero width",
+		"bad \xff byte":           "bad   byte",
+		"one\u2028two\u2029three": "one two three",
 	}
 	for in, want := range cases {
 		if got := clean(in, 100); got != want {

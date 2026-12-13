@@ -50,8 +50,10 @@ read as data. Then one line per log line.
 | Calls at once | 2; the rest wait their turn | A burst of calls is a short queue here, not a burst at Fly |
 
 Each line is cleaned before it is printed: colour codes removed, newlines
-shown as `\n`, other control and invisible formatting characters as spaces,
-so one log line is always one line of the answer and cannot hide text.
+shown as `\n`, other control and invisible formatting characters (the line
+and paragraph separators included) as spaces, so one log line is always one
+line of the answer and cannot hide text. A message longer than 2,000 bytes is
+cut as it arrives and ends in `[cut]`.
 
 ## Trust boundary
 
@@ -172,6 +174,18 @@ Same as [`gmail-mcp`](../gmail-mcp/README.md#tailscale), with its own tag:
 ]
 ```
 
+The `grants` need no change: `tag:fly-logs-mcp` is in none, so it starts no
+connections on the tailnet. Add its deny tests with the tag, so a later grant
+that lets it reach the Studio, the ad hoc builds or Pillar fails the save
+([`docs/mac-studio.md`](../docs/mac-studio.md) has the full policy):
+
+```jsonc
+"tests": [
+  // keep the existing tests; the Fly logs node reaches nothing
+  { "src": "tag:fly-logs-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "tag:pillar:443", "<your login>:22", "<your login>:443"] }
+]
+```
+
 Then an auth key tagged `tag:fly-logs-mcp`, not ephemeral.
 
 ### WorkOS
@@ -252,6 +266,11 @@ whole server through the MCP client. Not tested against the real thing:
   back the first page starts, are Fly's and not known here.
 - **Order.** Lines are sorted by time when every line has one. Whether Fly's
   pages are already in order is not known.
+- **Where `readonly` puts its caveat.** The check wants the read-only
+  organization caveat at the top level of the token, which is where `flyctl`'s
+  source adds it. A token that carries it only inside a conditional caveat is
+  refused. If a real `readonly` token is refused at start, this is the first
+  thing to look at.
 - **App narrowing** with `fly tokens attenuate`, above.
 - **The container on the NAS** and the Funnel. The image builds in CI; it has
   not run on the NAS.

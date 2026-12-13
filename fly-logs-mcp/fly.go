@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The one Fly.io call this server makes: GET /api/v1/apps/<app>/logs, the
@@ -43,6 +44,8 @@ type logLine struct {
 	Instance string
 	Level    string
 	Message  string
+	// Cut says Message was cut short when it arrived, before cleaning.
+	Cut bool
 }
 
 // The page's shape, from fly-go's getLogsResponse. Field names match
@@ -107,7 +110,8 @@ func (f *flyClient) page(ctx context.Context, app, token, region, machine string
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return nil, "", &flyError{status: res.StatusCode, body: f.redact(oneLine(string(b), 200))}
+		// Redact before cutting, so a token cut in half is still found.
+		return nil, "", &flyError{status: res.StatusCode, body: oneLine(f.redact(string(b)), 200)}
 	}
 	var p logsPage
 	dec := json.NewDecoder(io.LimitReader(res.Body, maxPageBytes+1))
@@ -117,12 +121,18 @@ func (f *flyClient) page(ctx context.Context, app, token, region, machine string
 	out := make([]logLine, 0, len(p.Data))
 	for _, d := range p.Data {
 		a := d.Attributes
-		l := logLine{RawTime: a.Timestamp, Level: a.Level, Message: a.Message, Instance: a.Instance, Region: a.Region}
+		// Cut every field to what render could show of it now, so a page of
+		// huge lines does not stay in memory for the rest of the read: only
+		// this page's decoded copy is ever whole.
+		l := logLine{RawTime: cutBytes(a.Timestamp, 64), Level: cutBytes(a.Level, 64),
+			Instance: cutBytes(a.Instance, 64), Region: cutBytes(a.Region, 64)}
+		l.Message = cutBytes(a.Message, maxMessageBytes)
+		l.Cut = len(l.Message) < len(a.Message)
 		if l.Instance == "" {
-			l.Instance = a.Meta.Instance
+			l.Instance = cutBytes(a.Meta.Instance, 64)
 		}
 		if l.Region == "" {
-			l.Region = a.Meta.Region
+			l.Region = cutBytes(a.Meta.Region, 64)
 		}
 		if t, err := time.Parse(time.RFC3339Nano, a.Timestamp); err == nil {
 			l.Time = t.UTC()
@@ -213,15 +223,28 @@ func (f *flyClient) read(ctx context.Context, q logQuery, now time.Time) (*logRe
 	return res, nil
 }
 
-// redact takes the token out of s wherever it appears, whole or without
-// its scheme. Fly has no reason to echo it; this is in case it ever does.
+// redact takes the token out of s wherever it appears: whole, without its
+// scheme, each comma-separated part on its own, and each part's base64
+// without its prefix. Each part is a credential to Fly by itself. Fly has no
+// reason to echo any of it; this is in case it ever does.
 func (f *flyClient) redact(s string) string {
 	if f.auth == "" {
 		return s
 	}
 	s = strings.ReplaceAll(s, f.auth, "[token]")
-	if _, bare, ok := strings.Cut(f.auth, " "); ok && bare != "" {
-		s = strings.ReplaceAll(s, bare, "[token]")
+	_, bare, _ := strings.Cut(f.auth, " ")
+	if bare == "" {
+		return s
+	}
+	s = strings.ReplaceAll(s, bare, "[token]")
+	for _, part := range strings.Split(bare, ",") {
+		if part == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, part, "[token]")
+		if _, b64, ok := strings.Cut(part, "_"); ok && len(b64) >= 16 {
+			s = strings.ReplaceAll(s, b64, "[token]")
+		}
 	}
 	return s
 }
@@ -234,6 +257,19 @@ func (f *flyClient) scrub(err error) error {
 		return err
 	}
 	return errors.New(f.redact(err.Error()))
+}
+
+// cutBytes keeps at most max bytes of s, on a character boundary. The copy
+// lets the page's decoded string go.
+func cutBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.Clone(s[:cut])
 }
 
 func oneLine(s string, max int) string {

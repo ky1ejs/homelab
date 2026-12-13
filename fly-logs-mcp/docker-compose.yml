@@ -28,8 +28,9 @@ services:
       OAUTH_ALLOWED_CLIENTS: ${OAUTH_ALLOWED_CLIENTS:-}
       # Fixed: funnel.json and the Dockerfile assume it.
       MCP_ADDR: :8080
-      # A soft heap limit under mem_limit. One read holds at most 40 pages of
-      # 4 MiB while decoding; in practice a page is far smaller.
+      # A soft heap limit under mem_limit. A read decodes one page of at most
+      # 4 MiB at a time and keeps each line cut to 2,000 bytes, so two reads
+      # at once stay in the low tens of MiB.
       GOMEMLIMIT: ${MCP_GOMEMLIMIT:-100MiB}
     # Nothing to write at all. Read-only root, no capabilities, no setuid
     # escalation: the process that prints what strangers' requests made the
