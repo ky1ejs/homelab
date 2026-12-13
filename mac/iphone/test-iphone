@@ -1,0 +1,195 @@
+#!/bin/bash
+# mac/iphone/test-iphone - checks ./iphone on Linux in CI, against a stand-in
+# for xcrun and the real flock and jq: what `status` reads from devicectl's
+# JSON, that `run` refuses a phone that cannot take an install, that one
+# session waits while another holds the phone, that a killed holder frees it,
+# and that the command it runs does not inherit the lock. None of this checks
+# that macOS's devicectl prints what the stand-in does.
+#
+# Usage: mac/iphone/test-iphone. Exits 1 on the first failed check.
+#
+# The stand-in is a script written in single quotes, to expand when it runs.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+pids=""
+cleanup() {
+  for p in $pids; do kill -9 "$p" 2>/dev/null || true; done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+udid="00008130-0011494936B9401C"
+export HOME="$tmp/home"
+export STATE="$tmp/state"
+mkdir -p "$HOME" "$STATE" "$tmp/bin"
+
+# devicectl writes $STATE/devices.json where --json-output says, or fails
+# when $STATE/fail exists.
+cat >"$tmp/bin/xcrun" <<'STUB'
+#!/bin/bash
+[ ! -f "$STATE/fail" ] || exit 1
+[ "$1 $2 $3" = "devicectl list devices" ] || { echo "unexpected xcrun $*" >&2; exit 9; }
+while [ $# -gt 0 ]; do
+  if [ "$1" = --json-output ]; then cp "$STATE/devices.json" "$2"; exit 0; fi
+  shift
+done
+echo "no --json-output" >&2; exit 9
+STUB
+chmod +x "$tmp/bin/xcrun"
+
+script="$tmp/iphone"
+sed -e "s|^udid=\"@udid@\"|udid=\"$udid\"|" \
+  -e "s|^jq=\"@jq@\"|jq=\"$(command -v jq)\"|" \
+  -e "s|^flock=\"@flock@\"|flock=\"$(command -v flock)\"|" \
+  -e "s|^xcrun=\"/usr/bin/xcrun\"|xcrun=\"$tmp/bin/xcrun\"|" \
+  "$here/iphone" >"$script"
+chmod +x "$script"
+grep -q '@[a-z_]*@' "$script" && fail "a placeholder was not replaced"
+grep -q "^xcrun=\"$tmp/bin/xcrun\"" "$script" || fail "the xcrun line changed; update this test"
+
+# One phone, as devicectl lists it, plus another device that must be ignored.
+device() { # pairingState developerModeStatus
+  cat >"$STATE/devices.json" <<JSON
+{"result":{"devices":[
+  {"hardwareProperties":{"udid":"00008101-AAAAAAAAAAAAAAAA","marketingName":"iPad"},
+   "connectionProperties":{"pairingState":"paired"},"deviceProperties":{"developerModeStatus":"enabled"}},
+  {"hardwareProperties":{"udid":"$udid","marketingName":"iPhone 15 Pro","productType":"iPhone16,1"},
+   "connectionProperties":{"pairingState":"$1","transportType":"wired","tunnelState":"connected"},
+   "deviceProperties":{"name":"iPhone","osVersionNumber":"27.1","developerModeStatus":"$2"}}]}}
+JSON
+}
+no_device() { echo '{"result":{"devices":[]}}' >"$STATE/devices.json"; }
+
+out="$tmp/out"
+run() { "$script" "$@" >"$out" 2>&1; }
+# Waits up to 5 seconds for a line in a file.
+await() {
+  local i=0
+  until grep -q "$2" "$1" 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -le 50 ] || fail "timed out waiting for '$2' in $1: $(cat "$1" 2>/dev/null)"
+    sleep 0.1
+  done
+}
+
+# --- arguments -----------------------------------------------------------------
+
+set +e
+"$script" >/dev/null 2>&1; [ $? -eq 2 ] || fail "no command did not exit 2"
+"$script" run true >/dev/null 2>&1; [ $? -eq 2 ] || fail "run without -- did not exit 2"
+"$script" run --wait x -- true >/dev/null 2>&1; [ $? -eq 1 ] || fail "--wait x did not exit 1"
+"$script" hold 1 2 >/dev/null 2>&1; [ $? -eq 2 ] || fail "hold with two arguments did not exit 2"
+set -e
+run udid || fail "udid failed"
+[ "$(cat "$out")" = "$udid" ] || fail "udid printed $(cat "$out")"
+
+# --- status --------------------------------------------------------------------
+
+device paired enabled
+run status || fail "status of a ready phone failed: $(cat "$out")"
+grep -q '^iPhone 15 Pro (iPhone16,1), named "iPhone"$' "$out" || fail "status name: $(cat "$out")"
+grep -q '^iOS: 27.1$' "$out" || fail "status iOS: $(cat "$out")"
+grep -q '^Developer Mode: enabled$' "$out" || fail "status Developer Mode: $(cat "$out")"
+grep -q '^Held by: no one$' "$out" || fail "status holder: $(cat "$out")"
+
+device paired disabled
+run status && fail "status with Developer Mode off succeeded"
+grep -q '^Developer Mode: disabled$' "$out" || fail "status Developer Mode off: $(cat "$out")"
+
+no_device
+run status && fail "status with no phone succeeded"
+grep -q "^iPhone $udid: not connected$" "$out" || fail "status with no phone: $(cat "$out")"
+
+touch "$STATE/fail"
+run status && fail "status succeeded when devicectl failed"
+grep -q "devicectl list devices failed" "$out" || fail "devicectl failure: $(cat "$out")"
+rm "$STATE/fail"
+
+# --- run refuses a phone that cannot take an install ----------------------------
+
+for state in "no_device" "device unpaired enabled" "device paired disabled"; do
+  $state
+  rm -f "$tmp/ran"
+  run run -- touch "$tmp/ran" && fail "run succeeded with $state"
+  [ ! -e "$tmp/ran" ] || fail "run ran its command with $state"
+done
+no_device; run run -- true || true
+grep -q "is not connected" "$out" || fail "no phone: $(cat "$out")"
+device unpaired enabled; run run -- true || true
+grep -q "is not paired" "$out" || fail "unpaired: $(cat "$out")"
+device paired disabled; run run -- true || true
+grep -q "Developer Mode is off" "$out" || fail "Developer Mode off: $(cat "$out")"
+
+# --- run --------------------------------------------------------------------------
+
+device paired enabled
+run run -- sh -c 'echo "udid=$IPHONE_UDID args=$*"' x "a b" c || fail "run failed: $(cat "$out")"
+grep -q "^udid=$udid args=a b c$" "$out" || fail "run's command saw: $(cat "$out")"
+
+set +e
+"$script" run -- sh -c 'exit 3' >/dev/null 2>&1; [ $? -eq 3 ] || fail "run did not pass on its command's exit code"
+set -e
+
+run run -- sh -c 'if (: >&9) 2>/dev/null; then echo fd9=open; else echo fd9=closed; fi' || fail "fd check failed"
+grep -q '^fd9=closed$' "$out" || fail "the command inherited the lock: $(cat "$out")"
+
+[ ! -e "$HOME/Library/Application Support/dev.kylejs.iphone/holder" ] || fail "run left its holder file"
+
+# The holder is named by the session's ID, as session-cleanup names it.
+wt="$HOME/code/cut/.claude/worktrees/feat-x/ios"
+mkdir -p "$wt" "$HOME/code/any/sessions/s1"
+(cd "$wt" && "$script" run -- sleep 3 >"$tmp/first" 2>&1) &
+first=$!; pids="$pids $first"
+await "$HOME/Library/Application Support/dev.kylejs.iphone/holder" "sleep 3"
+run status || fail "status while held failed: $(cat "$out")"
+grep -q '^Held by: cut/feat-x, pid [0-9]*, since .*: sleep 3$' "$out" || fail "holder: $(cat "$out")"
+
+# A second session waits, and gives up after --wait.
+set +e
+(cd "$HOME/code/any/sessions/s1" && "$script" run --wait 1 -- touch "$tmp/ran") >"$out" 2>&1
+code=$?
+set -e
+[ "$code" -eq 75 ] || fail "a run that waited too long exited $code: $(cat "$out")"
+[ ! -e "$tmp/ran" ] || fail "a run that waited too long ran its command"
+grep -q "waiting up to 1 seconds for the iPhone, held by cut/feat-x" "$out" || fail "wait message: $(cat "$out")"
+grep -q "still held after 1 seconds" "$out" || fail "give-up message: $(cat "$out")"
+
+# ... and gets the phone when the first lets it go.
+(cd "$HOME/code/any/sessions/s1" && "$script" run --wait 20 -- touch "$tmp/ran") >"$out" 2>&1 ||
+  fail "a run that waited failed: $(cat "$out")"
+[ -e "$tmp/ran" ] || fail "a run that waited did not run its command"
+grep -q "waiting up to 20 seconds" "$out" || fail "second wait message: $(cat "$out")"
+wait "$first" || fail "the first run failed: $(cat "$tmp/first")"
+
+# A holder killed outright frees the phone, and its leftover holder file
+# counts for nothing.
+"$script" run -- sleep 30 >/dev/null 2>&1 &
+killed=$!; pids="$pids $killed"
+await "$HOME/Library/Application Support/dev.kylejs.iphone/holder" "sleep 30"
+kill -9 "$killed"; wait "$killed" 2>/dev/null || true
+run status || fail "status after a killed holder failed"
+grep -q '^Held by: no one$' "$out" || fail "a killed holder still holds: $(cat "$out")"
+run run --wait 2 -- true || fail "run after a killed holder failed: $(cat "$out")"
+grep -q waiting "$out" && fail "run waited for a killed holder: $(cat "$out")"
+
+# --- hold ----------------------------------------------------------------------------
+
+(cd "$wt" && exec "$script" hold 60) >"$tmp/hold" 2>&1 &
+hold=$!; pids="$pids $hold"
+await "$tmp/hold" "holding the iPhone for 60 seconds"
+run status || true
+grep -q '^Held by: cut/feat-x, pid [0-9]*, since .*: hold for 60 seconds$' "$out" || fail "hold's holder: $(cat "$out")"
+kill -TERM "$hold"
+i=0
+while kill -0 "$hold" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -le 30 ] || fail "hold did not stop on TERM"
+  sleep 0.1
+done
+[ ! -e "$HOME/Library/Application Support/dev.kylejs.iphone/holder" ] || fail "hold left its holder file"
+run run --wait 1 -- true || fail "run after a stopped hold failed: $(cat "$out")"
+pgrep -f "^sleep 60$" >/dev/null && fail "hold left its sleep running"
+
+echo "iphone: all checks passed"

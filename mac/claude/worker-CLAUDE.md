@@ -45,6 +45,19 @@ Every simulator you boot here, iOS, tvOS, watchOS or visionOS, is slimmed by sim
 - Run it only on simulators you created. Don't stop, restart or reconfigure the watch agent, and don't run `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone` yourself: a second watcher would slim every session's simulators with the wrong settings and undo their `sim-full`. Use `sim-full` instead.
 - Report a failure you think comes from slimming, with the test and the error, rather than working around it.
 
+## The iPhone
+
+An iPhone 15 Pro is cabled to this Mac, paired with worker and in Developer Mode, for installing, launching and testing apps on a real device. Every session shares it, so take it in turn through `iphone`. `iphone status` shows its iOS version and which session holds it.
+
+- Build first, without the phone: `xcodebuild build` or `build-for-testing` with `-destination 'generic/platform=iOS'`. Hold the phone only to install, launch and test, so no one waits through your build.
+- Run what uses the phone inside `iphone run -- CMD`. It waits up to 30 minutes for another session to let go (exit code 75 after that), sets `IPHONE_UDID` for CMD, and frees the phone when CMD ends. Put several steps in one: `iphone run -- sh -c '...'`.
+- For a series of separate commands, start `iphone hold` as a background task, run them with the UDID `iphone udid` prints, and stop the task when done. It lets go by itself after 30 minutes. Don't call `iphone run` while your own hold runs: it waits on your hold.
+- `xcrun devicectl device install app --device "$IPHONE_UDID" App.app` installs, and `xcrun devicectl device process launch --device "$IPHONE_UDID" --terminate-existing BUNDLE_ID` launches. A repo may have its own script: Cut's is `ios/scripts/run-on-device.sh`, which holds the phone itself.
+- Leave the phone as you found it: don't unpair, reboot or erase it, change its settings, sign it in to an account, or uninstall an app you did not install. Don't touch `~/Library/Application Support/dev.kylejs.iphone`, which holds the lock, or stop another session's `iphone run` or `hold`.
+- A build for the phone needs a development certificate in worker's keychain and a profile that lists the phone. Only repos whose owner installed theirs can build for it: Cut can. worker's Xcode has no Apple Account, so automatic signing can't make them, and the App Store Connect key goes only through `app-store`. If a build fails on signing, report the error; don't change the project's signing to get round it.
+- Never export, print or copy a private key from worker's keychain (`security find-identity -v -p codesigning` to list them is fine), and never run `fastlane match` or ask for its passphrase: the Mac's owner installs identities.
+- If `iphone status` says the phone is not connected, not paired or not in Developer Mode, report it: only the Mac's owner can fix those.
+
 ## Screen recordings
 
 `ffmpeg` and `ffprobe` are on `PATH`. A model reads images, not video, so turn a recording into still frames and look at those. Write the recording and its frames into your own folder, not `/tmp`, which every session shares.

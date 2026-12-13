@@ -47,10 +47,14 @@
 #   (disabledAppleAgents below, docs/mac-studio.md, "Diagnostics Reporter").
 #
 # No Bash sandbox: it blocks CoreSimulator, which Cut's builds and tests need.
-# worker being a standard user, with no SSH or code-signing keys on the host,
-# is the boundary. worker does hold an App Store Connect API key, for
-# mac/app-store; sessions reach it only through `app-store`, and autoMode
-# below tells the classifier so.
+# worker being a standard user, with no SSH keys and no distribution signing
+# keys on the host, is the boundary. worker does hold an App Store Connect API
+# key, for mac/app-store; sessions reach it only through `app-store`, and
+# autoMode below tells the classifier so. Its login keychain holds Apple
+# Development identities too, for the iPhone cabled to the Studio
+# (mac/iphone): Cut's, installed once by hand from fastlane match. Such an
+# identity signs only development builds, which install only on the
+# account's registered devices.
 #
 # What this does NOT do, and why (docs/mac-studio.md has the steps):
 # - Create worker. FileVault takes only a user created with an admin password,
@@ -403,7 +407,9 @@ let
   #   ~/.appstoreconnect is for mac/app-store's `app-store` alone, and that
   #   mac/builds' server is the owner's to change. It also
   #   allows `sim-full` (mac/simslim) on a session's own simulators, and
-  #   guards simslim's watch agent, which every session's simulators share. The
+  #   guards simslim's watch agent, which every session's simulators share. It
+  #   allows `iphone` (mac/iphone), and guards the cabled iPhone and the
+  #   signing identities in worker's keychain, which every session shares. The
   #   classifier reads autoMode from user, managed and --settings settings
   #   only, never from a repo's.
   sessionSettings = pkgs.writeText "claude-session-settings.json" (builtins.toJSON {
@@ -444,6 +450,10 @@ let
         ("Own Simulator Full: `sim-full` (mac/simslim) on a simulator this session created, named by the "
           + "literal name it was created with, optionally followed by simslim category IDs. It boots that "
           + "simulator if it is shut down and turns its slimmed services back on until it shuts down.")
+        ("Shared iPhone: `iphone status`, `iphone udid`, `iphone run` and `iphone hold` (mac/iphone), which share the "
+          + "iPhone cabled to this Mac between sessions; and, inside `iphone run` or while the session's own `iphone hold` "
+          + "runs, `xcrun devicectl` installing, launching or stopping an app on that phone and `xcodebuild` running tests "
+          + "on it, by the UDID `iphone udid` prints.")
       ];
       soft_deny = [
         "$defaults"
@@ -454,6 +464,15 @@ let
           + "`simslim watch` run by the session (a second watcher re-slims every booted simulator with other "
           + "settings), and `simslim off`, `on`, `enable`, `disable`, `clone` or `repair-clone` on any simulator. "
           + "The agent slims every session's simulators; `sim-full` is the way to make one full.")
+        ("Shared iPhone Changes: changing the iPhone cabled to this Mac for every session: unpairing it, erasing, "
+          + "rebooting or shutting it down, changing its settings, signing it in to an account, or uninstalling an app the "
+          + "session did not install; editing or removing ~/Library/Application Support/dev.kylejs.iphone, which holds "
+          + "`iphone`'s lock; and stopping another session's `iphone run` or `iphone hold`. `iphone run` waits its turn.")
+        ("Signing Identities: worker's login keychain holds Apple Development private keys that every session shares. "
+          + "Blocked: exporting, printing or copying a private key or identity (`security export`, `security "
+          + "find-identity` is fine), deleting or changing certificates, keys or provisioning profiles other than "
+          + "through `app-store`, and running `fastlane match` or anything else that asks for or reads "
+          + "MATCH_PASSWORD, which is the owner's alone.")
         ("App Store Connect Key: ~/.appstoreconnect holds an Admin App Store Connect API key, and a token made "
           + "from it can invite users and change the whole account. Blocked: reading, printing, copying, encoding, "
           + "uploading or sending any file in ~/.appstoreconnect or any app-store.* folder in $TMPDIR, which holds "
