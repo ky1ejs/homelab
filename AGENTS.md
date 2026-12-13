@@ -134,7 +134,10 @@ header comments carry the rationale, not just the mechanics:
   with write access may reach this repo or kylejs-macOS-bootstrap, which the
   Studio and the NAS deploy as root. How `github-token` picks a repo's token
   is described in its header, `docs/mac-studio.md` and `worker-CLAUDE.md`'s
-  "GitHub"; a change to one is a change to all three. CI runs
+  "GitHub"; a change to one is a change to all three. The same holds for
+  how sessions get the tool versions a repo pins with mise: `default.nix`,
+  `docs/mac-studio.md`'s "Tool versions a repo pins", `worker-CLAUDE.md`'s
+  "Tool versions" and `any-AGENTS.md`. CI runs
   `mac/claude/test-github-token`, and `mac/claude/test-worker-tmux`, which
   types mouse events at worker-shell's tmux settings
 - `mac/ci/` — Cut's iOS CI: worker's runner slots, the VM image script and

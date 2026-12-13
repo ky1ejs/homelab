@@ -32,11 +32,13 @@
 # - settings for every session the servers start (sessionSettings): a
 #   SessionEnd hook and a permission rule for ./session-cleanup, which stops
 #   the processes and simulators a session started and nothing else, and
-#   auto mode context for a Mac that many sessions share;
+#   auto mode context for a Mac that many sessions share, and a SessionStart
+#   hook that puts the tool versions a repo pins on PATH, with mise;
 # - the heartbeat, every 5 minutes; `relogin`, for a lapsed sign-in; and
 #   `worker-shell`, a shell in worker's session for the one-time setup;
-# - xcbeautify and xcodegen on PATH, for Cut's ios/scripts, and ffmpeg and
-#   ffprobe, for reading screen recordings;
+# - xcbeautify and xcodegen on PATH, for Cut's ios/scripts, ffmpeg and
+#   ffprobe, for reading screen recordings, and mise, for the tool versions a
+#   repo pins;
 # - git config for the servers and worker-shell (Git LFS, and the author
 #   name and email), through git's GIT_CONFIG_* environment variables rather
 #   than a dotfile (gitEnv below).
@@ -325,6 +327,36 @@ let
     };
   });
 
+  # mise, for a repo that pins a tool at another version than the Nix config
+  # has (docs/mac-studio.md, "Tool versions a repo pins"). A session gets the
+  # pinned versions through Claude Code's env file, not mise's shims: the
+  # SessionStart hook below writes one line there, which every Bash command
+  # of the session runs first. The line is mise's own shell activation. It
+  # puts on PATH the versions the .tool-versions files from the current
+  # folder up to ~/code ask for, and again after each cd, pushd or popd
+  # within the command, so `cd clone && go build` gets the clone's pins. It
+  # changes nothing in a folder that pins nothing, so Nix's copies stay
+  # first there. A shim would instead fail ("No version is set") where no
+  # config names its tool. A script run as its own process keeps the PATH
+  # it started with. Claude Code runs Bash commands in bash or zsh,
+  # depending on what it finds, so the line asks for whichever is running.
+  # The hook is in the Nix store, as the settings are; the line runs the
+  # mise in /run/current-system, so a later apply's mise takes over.
+  miseSessionStart = pkgs.writeShellScript "mise-session-start" ''
+    [ -n "''${CLAUDE_ENV_FILE:-}" ] || exit 0
+    cat >>"$CLAUDE_ENV_FILE" <<'EOF'
+    if [ -n "''${ZSH_VERSION:-}" ]; then eval "$(/run/current-system/sw/bin/mise activate zsh)"; else eval "$(/run/current-system/sw/bin/mise activate bash)"; fi
+    EOF
+  '';
+
+  # worker's global mise config, set with MISE_GLOBAL_CONFIG_FILE below: a
+  # file in the Nix store, so `mise use --global` and `mise settings set`
+  # fail instead of pinning a tool for every session.
+  miseGlobalConfig = pkgs.writeText "mise-global-config.toml" ''
+    # worker's global mise config. Empty on purpose, and read-only: a tool
+    # version belongs in the repo that needs it (mac/claude/default.nix).
+  '';
+
   sessionCleanup = pkgs.runCommand "session-cleanup" { } ''
     install -Dm755 ${./session-cleanup} $out/bin/session-cleanup
     substituteInPlace $out/bin/session-cleanup \
@@ -370,6 +402,9 @@ let
       "Bash(session-cleanup)"
       "Bash(session-cleanup --dry-run)"
     ];
+    hooks.SessionStart = [{
+      hooks = [{ type = "command"; command = "${miseSessionStart}"; }];
+    }];
     hooks.SessionEnd = [{
       matcher = "other|logout|prompt_input_exit";
       hooks = [{
@@ -496,6 +531,23 @@ in
     # setting, so the agents and login shells name the same file.
     homelab.worker.environment.NIX_SSL_CERT_FILE = config.environment.variables.NIX_SSL_CERT_FILE;
 
+    # mise (miseSessionStart above). Environment variables, which take
+    # precedence over a repo's config:
+    # - the global config is the empty file in the Nix store;
+    # - config files are looked for from a folder up to ~/code, not in
+    #   ~/code or ~ itself, so a file there cannot pin a tool for every
+    #   session. The heartbeat flags one in a folder above many sessions'
+    #   folders: ~/code/any, its sessions folder, and a repo's main
+    #   checkout, unless the repo commits it, and its .claude/worktrees;
+    # - a tool named the short way (`go`, `jq`) never comes from an asdf or
+    #   vfox plugin, a script from someone's plugin repo run at install, but
+    #   from mise's own installer or the tool's own release files. A config
+    #   that names a plugin outright (`asdf:URL`) still gets one: mise does
+    #   not block that, and it is no more than the repo's own scripts run.
+    homelab.worker.environment.MISE_GLOBAL_CONFIG_FILE = "${miseGlobalConfig}";
+    homelab.worker.environment.MISE_CEILING_PATHS = "${home}/code";
+    homelab.worker.environment.MISE_DISABLE_BACKENDS = "asdf,vfox";
+
     # On PATH too, for the one-time setup and `claude auth login` in
     # worker-shell.
     #
@@ -512,8 +564,10 @@ in
     # which needs a display and SDL. Its closure is about 225 MB unpacked on
     # aarch64-darwin, 4 MB less than plain ffmpeg's (2026-11-22). Its own
     # decoders read H.264 and HEVC, which those recordings use.
+    #
+    # mise installs the tool versions a repo pins, for sessions (above).
     environment.systemPackages = [ workerAttach claudeCode githubToken sessionCleanup ]
-      ++ (with pkgs; [ ffmpeg-headless xcbeautify xcodegen ]);
+      ++ (with pkgs; [ ffmpeg-headless mise xcbeautify xcodegen ]);
 
     # worker-shell's prompt: starship, as kylejs's fish has, with kylejs's own
     # starship.toml from kylejs-macOS-bootstrap, so the two prompts look the

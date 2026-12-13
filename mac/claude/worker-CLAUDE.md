@@ -27,6 +27,14 @@ Every session on this Mac runs as the same user, worker, so worker's permissions
 - `gh` finds the repo from `-R OWNER/REPO` or `--repo OWNER/REPO`, from an argument that is a github.com URL or a `repos/OWNER/REPO/...` API path, from `GH_REPO`, and last from the current checkout's origin. Text in `--title`, `--body` or `-f` never counts. To work on a repo other than your checkout's, pass `-R OWNER/REPO`. `gh api` has no `-R`: write the repo into the path (`gh api repos/OWNER/REPO/issues`), and for `{owner}/{repo}` placeholders or `gh api graphql`, set `GH_REPO=OWNER/REPO` or run `gh` from that repo's own checkout.
 - A permission error on a repo you named this way means the token doesn't reach it. Report it rather than working around it. Never read, print or copy the files in `~/.config/github-tokens`, never call `github-token` yourself, and never set `GH_TOKEN`.
 
+## Tool versions
+
+This Mac's Nix config puts Go, Node, Bun, uv and shellcheck on `PATH`. Go switches itself to the release a `go.mod` asks for, downloading it the first time.
+
+- When your checkout has a `.tool-versions` file, run `mise install` in it. Every command inside the checkout then uses the versions it pins, also after a `cd` into it in the same command, and Nix's copies everywhere else. A script started outside the checkout keeps Nix's copies even if it changes into it. `mise current` shows what is in use.
+- To pin a tool for a repo, add it to that repo's `.tool-versions` and commit it. mise skips a `mise.toml` until it is trusted in each checkout, and reports an error on every command until then.
+- Never pin or install a tool for every session: no `mise use --global` (it fails here), no `.tool-versions` or mise config in `~/code`, `~/code/any`, `~/code/any/sessions`, a repo's main checkout under `~/code` or its `.claude/worktrees`, and no `uv tool install`, `go install`, `npm install -g` or other global installs. If a tool can't be pinned in the repo, say so: it gets added to the Mac's config.
+
 ## Slim simulators
 
 Every simulator you boot here, iOS, tvOS, watchOS or visionOS, is slimmed by simslim's watch agent: it runs about 75 processes instead of about 290, and takes about 2.3 GB of memory instead of about 13 GB. Unit tests, UI tests and most app runs work as they are.

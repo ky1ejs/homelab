@@ -59,12 +59,21 @@ Tools:
 
 - Use the tools already on `PATH`, which come from this Mac's Nix config, the
   repo's own dependencies (`node_modules`, `bunx`, `npx`) and what the repo's
-  own setup scripts install. Never install a tool for every session: no
+  own setup scripts install. The config has Go, Node, Bun, uv (for Python)
+  and shellcheck. Go switches itself to the release a `go.mod` asks for.
+- When a repo pins a tool version in a `.tool-versions` file, run
+  `mise install` in your clone. Your shell then uses the pinned versions
+  inside the clone. To pin a version in a repo, add it to that repo's
+  `.tool-versions` and commit it, not to a `mise.toml`, which mise skips
+  until each clone is trusted.
+- Never install a tool for every session: no `mise use --global`,
   `nix profile install`, `npm install -g`, `bun add -g`, `pnpm add -g`,
-  `pip install --user`, `cargo install`, `go install`, version managers,
-  downloaded binaries in `~/.local/bin`, edits to shell startup files or new
-  LaunchAgents. If the task needs a tool that is not here, say so; it gets
-  added to the Mac's config for every session.
+  `pip install --user`, `uv tool install`, `cargo install`, `go install`,
+  other version managers, downloaded binaries in `~/.local/bin`, edits to
+  shell startup files or new LaunchAgents. Never put a `.tool-versions` or
+  mise config in `~/code/any` or `~/code/any/sessions`: every session would
+  use it. If the task needs a tool that is not here and the repo can't pin
+  it, say so; it gets added to the Mac's config for every session.
 - To drive an iOS simulator (tap, type, read the screen), use `idb`, which is
   on `PATH` with its companion.
 - `ffmpeg` and `ffprobe` are on `PATH`, to turn a screen recording into

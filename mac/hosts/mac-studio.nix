@@ -95,7 +95,13 @@ in
 
   # The tools kylejs-macOS-bootstrap's dotfiles expect (starship, git-lfs).
   # The dotfiles themselves come from that repo, not from here. Node and Bun
-  # are for worker's Cut sessions: Cut's backend and web builds use Bun.
+  # are for worker's Cut sessions: Cut's backend and web builds use Bun. Go,
+  # uv and shellcheck are the default toolchains for worker's other sessions:
+  # Go for homelab's services and Pillar's, uv for Python projects, and
+  # shellcheck for the shell scripts these repos lint in CI. Go is 1.27, the
+  # version mac/diag-mcp builds with, and switches itself to the newer
+  # release a go.mod asks for (GOTOOLCHAIN=auto, nixpkgs' default). A repo
+  # that pins another version of anything uses mise (mac/claude).
   #
   # Command-line tools only: GUI apps are Homebrew casks (below). A package
   # here with an app bundle would land in a separate /Applications/Nix Apps
@@ -108,11 +114,14 @@ in
     (lib.lowPrio gh)
     git
     git-lfs
+    go_1_27
     jq
     nodejs_24
     ripgrep
+    shellcheck
     starship
     tmux
+    uv
     # Installs the Xcode pinned in mac/xcode-version (mac/bootstrap, step 5).
     # nixpkgs wraps it with aria2, which makes the download several times
     # faster.
