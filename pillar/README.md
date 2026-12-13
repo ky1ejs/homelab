@@ -167,6 +167,38 @@ homelab env set pillar PILLAR_APNS_KEY_ID <KEYID>
 homelab env set pillar PILLAR_APNS_TEAM_ID <TEAMID>
 ```
 
+Before deploying, check the copy arrived whole. A `.p8` is about 250 bytes,
+and `0` means the copy failed (on 2026-12-13, `ssh nas "cat > ..." <
+AuthKey_<KEYID>.p8` left an empty file, and the cause was not found):
+
+```sh
+wc -c /share/CE_CACHEDEV4_DATA/pillar/apns/AuthKey_<KEYID>.p8
+```
+
+`homelab preflight pillar` fails on an empty key, and then has the service
+check the key itself ([Checking the settings](#checking-the-settings)).
+
+### Checking the settings
+
+Preflight's last check runs `pillar-service check-config` from the image the
+service is running (`pillar-service:running`), with the environment and the
+`/apns` mount compose gives the service. The command runs the service's own
+checks on its settings at start, including reading and parsing the APNs key,
+and exits without opening a connection or the data volume (ky1ejs/pillar,
+`docs/service.md`, "Checking the config"). So a setting the service would
+refuse fails preflight, and `homelab deploy pillar` stops before applying it,
+rather than the service restarting in a loop. The shape checks earlier in
+preflight stay, for their messages and for images older than the command.
+
+It runs in a container with no network, a read-only root, no capabilities
+and a throwaway `/data`, as the image's own user. Secrets reach it through
+docker's environment, not its arguments. Preflight skips it, with a warning,
+when there is no `pillar-service:running` yet (before the agent's first
+deploy) or when that image predates the command, which images built from
+ky1ejs/pillar mark with the label `dev.kylejs.pillar.check-config=1`. An
+older binary would ignore the argument and start the service, so preflight
+never runs it on an image without the label.
+
 ### The GitHub token
 
 `gh attestation verify` will not run without a GitHub token, even with
@@ -571,6 +603,12 @@ list.
   `test/test-preflight.sh` covers preflight. CI runs both.
 - The owner-65532 cases of preflight's APNs key check need root to set up,
   so the test covers only keys readable by everyone or by no one.
+- `test/test-preflight.sh` runs the service's check against a stand-in for
+  docker: it checks the arguments, that secrets go by environment only, and
+  that the names passed match compose's for the service. `docker run --pull
+  never`, the label lookup and the command itself have not run on the NAS's
+  docker; the first `homelab preflight pillar` after the image with the
+  command is deployed is their test.
 - The GitHub deployments calls are tested against a stand-in server, and
   gh's `--format json` answer against a copy of its shape: neither has run
   against GitHub. The first deploy with the token set is their test; the

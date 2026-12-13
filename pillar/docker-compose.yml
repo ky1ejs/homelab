@@ -44,6 +44,9 @@ services:
     # and the agent's GitHub tokens, which this container has no use for.
     # Blank passes through as blank, which the service reads as unset; it
     # refuses to start on a partial set (the Google three, the APNs three).
+    # scripts/preflight.sh passes these same names, with these values, to
+    # the service's `check-config` (SVC_ENV, SVC_FIXED); change both
+    # together, as test/test-preflight.sh checks.
     environment:
       PILLAR_GOOGLE_CLIENT_ID: ${PILLAR_GOOGLE_CLIENT_ID:-}
       PILLAR_GOOGLE_CLIENT_SECRET: ${PILLAR_GOOGLE_CLIENT_SECRET:-}
