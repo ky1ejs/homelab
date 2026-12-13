@@ -3582,6 +3582,59 @@ its view of the checkout are read-only.
 - **Untested against the NAS** at the time of writing. The agent's decisions
   are tested against fakes; the first deploy is the end-to-end test.
 
+## Fly.io logs as a connector, read-only
+
+**2026-12-13.** [`fly-logs-mcp`](../fly-logs-mcp/) is a fourth internet-facing
+MCP server, for one gap: Fly's own MCP connector can stop, restart and change
+Machines but has no tool that reads logs, so an agent watching an app
+crash-loop could see the exits and not the reason. This one reads the lines
+`fly logs --no-tail` prints and nothing else.
+
+### The token's own caveat is the read-only guarantee
+
+`fly tokens create readonly` adds an `Organization` caveat with a read-only
+mask to the token's signed chain, and Fly enforces every caveat on every
+request. So the server reads the caveats at start, with Fly's own macaroon
+library and no call to Fly, and refuses to start without that one. That makes
+"read-only" a property of the credential, checked, rather than of this
+server's code. The code is read-only too (one GET, one host), but a bug there
+or a takeover of the process could not turn the token into a deploy token.
+
+It also refuses any part of the token it cannot read. The macaroon library
+skips a user's `fo1_` OAuth token when parsing, and that part would be sent
+to Fly and honoured with every right the account has.
+
+### An allowlist for apps, required
+
+The read-only token reads the whole organization. `FLY_LOGS_APPS` names the
+apps this server will ask about, and blank refuses to start rather than
+meaning all. A token narrowed with `fly tokens attenuate` to one app is
+accepted too, and is the stronger control; it is documented but untested.
+
+### Rejected
+
+- **Running `flyctl` in the container.** A whole CLI that can deploy, holding
+  the token, to run one GET. The logs endpoint is small and `superfly/fly-go`
+  documents its shape.
+- **Live tailing.** `flyctl` also streams logs over NATS, which needs a
+  long-lived connection. An agent asks after the fact; the buffered endpoint
+  answers that.
+- **A deploy token or an org token "used carefully".** The point is that a
+  stolen token cannot stop an app.
+
+### What it costs
+
+- **A fourth public hostname,** on the same WorkOS tenant, with its own
+  audience, subject and client pins.
+- **A token that reads the whole organization,** narrowed here by the
+  allowlist, not by Fly, unless it is attenuated. A leak reads every app's
+  logs and Machine config, environment variables included.
+- **A new dependency,** `github.com/superfly/macaroon`, Fly's own library,
+  pinned at v0.3.4 (the version `flyctl` uses), for parsing a security token
+  that would be riskier to parse by hand.
+- **Untested against Fly** at the time of writing: the token check is tested
+  against macaroons minted in the tests, the client against a stand-in.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"

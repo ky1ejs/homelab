@@ -17,6 +17,7 @@ bin/homelab token rotate           # new MCP_TOKEN, recreate, print the header t
 bin/homelab setup monitoring       # configure the monitoring hub from the repo; re-runnable with no password, and the restore
 bin/homelab url                    # the connector URL the Funnel is actually serving
 bin/homelab url gmail-mcp          # the same, for the Gmail connector
+bin/homelab url fly-logs-mcp       # the same, for the Fly logs connector
 bin/homelab attach                 # the vault-claude tmux session
 bin/homelab attach research        # the vault-research tmux session
 bin/homelab install                # set up the login shell: `homelab` or `hl` from anywhere, `homelab cd`

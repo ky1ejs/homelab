@@ -72,7 +72,7 @@ set -euo pipefail
 SELF="$(readlink -f "$0" 2>/dev/null)" || SELF=""
 if [ -z "${SELF}" ]; then SELF="$0"; fi
 REPO_ROOT="$(cd "$(dirname "${SELF}")/.." && pwd)"
-STACKS="obsidian-vault vault-mcp gmail-mcp dashboard mailer monitoring daily-brief pillar"
+STACKS="obsidian-vault vault-mcp gmail-mcp fly-logs-mcp dashboard mailer monitoring daily-brief pillar"
 
 # --- presentation -----------------------------------------------------------
 
@@ -180,6 +180,7 @@ env_key_optional() {
         # to 7 in docker-compose.yml.
         gmail-mcp:LABELLER)               return 0 ;;
         gmail-mcp:LABELLER_TRIAL_DAYS)    return 0 ;;
+        fly-logs-mcp:TS_EXTRA_ARGS)       return 0 ;;
         obsidian-vault:VAULT_STAMP)       return 0 ;;
         obsidian-vault:VAULT_AGENT_NAME)  return 0 ;;
         # Defaults to 1 (the repo's settings.json AND .mcp.json are installed
@@ -407,6 +408,7 @@ status_one() {
         obsidian-vault) status_vault_extra "${dir}" ;;
         vault-mcp)      status_mcp_extra "${dir}" ;;
         gmail-mcp)      status_gmail_extra "${dir}" ;;
+        fly-logs-mcp)   status_fly_logs_extra "${dir}" ;;
         dashboard)      status_dashboard_extra "${dir}" ;;
         mailer)         status_mailer_extra "${dir}" ;;
         monitoring)     status_monitoring_extra "${dir}" ;;
@@ -662,6 +664,38 @@ status_gmail_extra() {
     url="$(mcp_url gmail-mcp 2>/dev/null)" || url=""
     if [ -n "${url}" ]; then
         row ok "funnel" "published - homelab url gmail-mcp"
+    else
+        row warn "funnel" "not reporting a hostname yet"
+    fi
+}
+
+# fly-logs-mcp keeps nothing on disk, so its rows are config and the Funnel.
+# Never the token: only whether it is set. The server itself says whether it
+# is read-only, at start, in `homelab logs fly-logs-mcp`.
+status_fly_logs_extra() {
+    local dir="$1" issuer resource subjects clients apps url
+    if [ ! -f "${dir}/.env" ]; then return 0; fi
+    issuer="$(env_get "${dir}/.env" OAUTH_ISSUER)"
+    resource="$(env_get "${dir}/.env" OAUTH_RESOURCE)"
+    subjects="$(env_get "${dir}/.env" OAUTH_ALLOWED_SUBJECTS)"
+    clients="$(env_get "${dir}/.env" OAUTH_ALLOWED_CLIENTS)"
+    if [ -n "${issuer}" ] && [ -n "${resource}" ] && [ -n "${subjects}" ] && [ -n "${clients}" ]; then
+        row ok "auth" "oauth via ${issuer}"
+    else
+        row bad "auth" "OAUTH_ISSUER, OAUTH_RESOURCE, OAUTH_ALLOWED_SUBJECTS and OAUTH_ALLOWED_CLIENTS are all required - the server will not start"
+    fi
+
+    if [ -n "$(env_get "${dir}/.env" FLY_API_TOKEN)" ]; then
+        row ok "fly token" "set - the server refuses it unless it is read-only"
+    else
+        row bad "fly token" "FLY_API_TOKEN not set - see fly-logs-mcp/README.md#the-fly-token"
+    fi
+    apps="$(env_get "${dir}/.env" FLY_LOGS_APPS)"
+    if [ -n "${apps}" ]; then row ok "apps" "${apps}"; else row bad "apps" "FLY_LOGS_APPS not set - the server will not start"; fi
+
+    url="$(mcp_url fly-logs-mcp 2>/dev/null)" || url=""
+    if [ -n "${url}" ]; then
+        row ok "funnel" "published - homelab url fly-logs-mcp"
     else
         row warn "funnel" "not reporting a hostname yet"
     fi
@@ -1467,7 +1501,7 @@ cmd_env() {
     esac
 }
 
-# --- connector stacks (vault-mcp, gmail-mcp) --------------------------------
+# --- connector stacks (vault-mcp, gmail-mcp, fly-logs-mcp) -------------------
 
 # `tailscale funnel status` is the authoritative answer: it reports what is
 # actually published, not what funnel.json asks for. Each connector stack has
@@ -1483,8 +1517,8 @@ mcp_url() {
 cmd_url() {
     local stack="${1:-vault-mcp}" url
     case "${stack}" in
-        vault-mcp|gmail-mcp) ;;
-        *) die "url: expected vault-mcp or gmail-mcp, got '${stack}'" ;;
+        vault-mcp|gmail-mcp|fly-logs-mcp) ;;
+        *) die "url: expected vault-mcp, gmail-mcp or fly-logs-mcp, got '${stack}'" ;;
     esac
     url="$(mcp_url "${stack}")" || die "funnel is not reporting a hostname - check: homelab logs ${stack} ${stack}-funnel"
     printf '%s\n' "${url}"
