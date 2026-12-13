@@ -1,7 +1,7 @@
 package main
 
-// The two programs the agent runs: gh, to verify an attestation, and docker,
-// to pull, tag and restart. Each runs with an environment built here from
+// The two programs the agent runs: gh, to verify an attestation and read the
+// commit it names, and docker, to pull, tag and restart. Each runs with an environment built here from
 // nothing, not the container's own:
 //
 //   - gh gets GH_TOKEN and nothing about Docker;
@@ -13,30 +13,45 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const execPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// runner runs a program and returns its combined output. A variable so the
-// tests can check the argv without running anything.
-type runner func(ctx context.Context, env []string, name string, args ...string) (string, error)
+// runner runs a program and returns its standard output and its standard
+// error. A variable so the tests can check the argv without running anything.
+type runner func(ctx context.Context, env []string, name string, args ...string) (stdout, stderr string, err error)
 
-func runCmd(ctx context.Context, env []string, name string, args ...string) (string, error) {
+func runCmd(ctx context.Context, env []string, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	// On a stop the agent cancels ctx and the command is killed; this bounds
 	// the wait for anything it left holding the output pipe, so the agent
 	// records the stop and exits within the container's stop_grace_period.
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = env
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Stderr = &errOut
 	err := cmd.Run()
-	return out.String(), err
+	return out.String(), errOut.String(), err
+}
+
+// both is a command's output for a person to read: what it printed, then
+// what it complained about.
+func both(stdout, stderr string) string {
+	stdout, stderr = strings.TrimSpace(stdout), strings.TrimSpace(stderr)
+	switch {
+	case stdout == "":
+		return stderr
+	case stderr == "":
+		return stdout
+	}
+	return stdout + "\n" + stderr
 }
 
 // --- gh ------------------------------------------------------------------
@@ -47,11 +62,16 @@ type gh struct {
 	home  string // writable: gh keeps its Sigstore trust root cache here
 }
 
-// Verify is the brief's command, flag for flag. --bundle-from-oci reads the
+// Verify is the brief's command, flag for flag, plus --format json so the
+// agent can read which commit built the image (verifiedCommit). gh decides
+// pass or fail by its exit status either way. --bundle-from-oci reads the
 // attestation from the registry beside the image, so no GitHub API call is
 // needed. gh still refuses to start without a token, which is why it has a
 // read-only one (README.md#the-github-token).
-func (g gh) Verify(ctx context.Context, digest string) (string, error) {
+//
+// It returns that commit, or "" when gh's answer does not name one plainly,
+// and gh's output, for the email when it fails.
+func (g gh) Verify(ctx context.Context, digest string) (commit, output string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	env := []string{
@@ -64,7 +84,11 @@ func (g gh) Verify(ctx context.Context, digest string) (string, error) {
 		"GH_NO_UPDATE_NOTIFIER=1",
 		"NO_COLOR=1",
 	}
-	return g.run(ctx, env, "gh", verifyArgs(digest)...)
+	stdout, stderr, err := g.run(ctx, env, "gh", verifyArgs(digest)...)
+	if err != nil {
+		return "", both(stdout, stderr), err
+	}
+	return verifiedCommit(stdout), both("", stderr), nil
 }
 
 func verifyArgs(digest string) []string {
@@ -75,7 +99,41 @@ func verifyArgs(digest string) []string {
 		"--source-ref", sourceRef,
 		"--deny-self-hosted-runners",
 		"--bundle-from-oci",
+		"--format", "json",
 	}
+}
+
+var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// verifiedCommit reads the commit that built the image from gh's JSON: the
+// sourceRepositoryDigest of the signing certificate, which Fulcio wrote from
+// the workflow run's identity token, so it is as trusted as the rest of the
+// attestation. gh prints one entry per attestation that verified. Every
+// entry must name the same 40-character commit, or the answer is "": a
+// commit that cannot be named plainly is not reported anywhere.
+func verifiedCommit(out string) string {
+	var results []struct {
+		VerificationResult struct {
+			Signature struct {
+				Certificate struct {
+					SourceRepositoryDigest string `json:"sourceRepositoryDigest"`
+				} `json:"certificate"`
+			} `json:"signature"`
+		} `json:"verificationResult"`
+	}
+	if len(out) > 1<<20 || json.Unmarshal([]byte(out), &results) != nil || len(results) == 0 {
+		return ""
+	}
+	commit := results[0].VerificationResult.Signature.Certificate.SourceRepositoryDigest
+	for _, r := range results {
+		if r.VerificationResult.Signature.Certificate.SourceRepositoryDigest != commit {
+			return ""
+		}
+	}
+	if !commitRe.MatchString(commit) {
+		return ""
+	}
+	return commit
 }
 
 // --- docker --------------------------------------------------------------
@@ -98,9 +156,9 @@ func (d docker) env() []string {
 func (d docker) do(ctx context.Context, timeout time.Duration, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := d.run(ctx, d.env(), "docker", args...)
+	stdout, stderr, err := d.run(ctx, d.env(), "docker", args...)
 	if err != nil {
-		return fmt.Errorf("docker %s: %v: %s", args[0], err, clip(strings.TrimSpace(out), 2000))
+		return fmt.Errorf("docker %s: %v: %s", args[0], err, clip(both(stdout, stderr), 2000))
 	}
 	return nil
 }

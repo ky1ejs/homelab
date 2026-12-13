@@ -35,10 +35,11 @@ socket and read-only `/etc/localtime`, and no port is published on the NAS.
 3. It runs, with your rules exactly:
 
    ```sh
-   gh attestation verify oci://ghcr.io/ky1ejs/pillar-service@<digest> --repo ky1ejs/pillar --signer-workflow ky1ejs/pillar/.github/workflows/image.yml --source-ref refs/heads/main --deny-self-hosted-runners --bundle-from-oci
+   gh attestation verify oci://ghcr.io/ky1ejs/pillar-service@<digest> --repo ky1ejs/pillar --signer-workflow ky1ejs/pillar/.github/workflows/image.yml --source-ref refs/heads/main --deny-self-hosted-runners --bundle-from-oci --format json
    ```
 
-   A digest that fails is never pulled or run. A failure can be GitHub or
+   `--format json` changes only what gh prints, so the agent can read which
+   commit the attestation names. A digest that fails is never pulled or run. A failure can be GitHub or
    Sigstore being unreachable as much as a bad image, so the verify and the
    pull get 3 tries, one per check; after the third you get an email and
    the digest is refused.
@@ -60,6 +61,9 @@ socket and read-only `/etc/localtime`, and no port is published on the NAS.
 8. Healthy: it records the digest as running and healthy. Unhealthy: it
    puts the last healthy digest back, checks that one is healthy, and
    emails you what failed.
+9. If you have turned it on, it records the outcome on GitHub, as a
+   deployment of the commit the attestation named
+   ([Deploys on GitHub](#deploys-on-github)).
 
 The agent's decisions, in [`agent.go`](agent.go):
 
@@ -121,6 +125,7 @@ homelab env set pillar PILLAR_GOOGLE_ACCOUNT you@yourdomain
 | `PILLAR_ORCA_API_KEY` | Blank for now: reports are kept in `/data/reports` and none is sent | `pillar` |
 | `TS_AUTHKEY` | A Tailscale auth key for `tag:pillar`. See [The tailnet address](#the-tailnet-address) | `pillar-tailscale` |
 | `PILLAR_DEPLOY_GH_TOKEN` | A GitHub token with no permissions. See [The GitHub token](#the-github-token) | `pillar-deploy` |
+| `PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN` | Optional. A second GitHub token, Deployments only, on `ky1ejs/pillar` only. See [Deploys on GitHub](#deploys-on-github) | `pillar-deploy` |
 | `PILLAR_DEPLOY_MAIL_FROM`, `_TO` | The mailer's `MAILER_ACCOUNT`, and an address on its `MAILER_ALLOW_TO` | `pillar-deploy` |
 
 The three sign-in values are a set: the service starts with none of them
@@ -178,6 +183,74 @@ settings, Fine-grained tokens:
 
 It can read only what anyone can read. It sits in `.env` and reaches only
 `pillar-deploy`.
+
+### Deploys on GitHub
+
+Optional, and off until you set `PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN`.
+With it set, the agent records each deploy as a GitHub deployment of
+`ky1ejs/pillar`, in an environment called `nas`, on the commit that built
+the image. The repo's Deployments page then shows which commit runs on the
+NAS, and each commit's page shows whether it was deployed:
+
+| What happened | On GitHub |
+|---|---|
+| a new digest is healthy | its commit: success. GitHub marks the deployment before it inactive |
+| it failed its health check, and the last healthy digest is back | its commit: failure. Then the one put back: success |
+| the one put back is not healthy either | both: failure. The deployment that was live: inactive |
+| nothing to put back, or putting it back failed | its commit: failure. The deployment that was live: inactive |
+| it failed verification, or its pull failed | nothing |
+
+Nothing is recorded for a failed verification or pull because nothing on
+the NAS changed, and because the attestation is the only thing that ties
+an image to a commit: an image whose attestation fails names no commit
+the agent can trust. You still get the email.
+
+The commit comes from the attestation the agent has just verified, the
+`sourceRepositoryDigest` of its signing certificate in gh's `--format json`
+answer, which Sigstore's certificate authority wrote from the workflow run.
+Not from the image's labels, which the image could say anything in. The
+agent keeps which digest was built from which commit in
+`PILLAR_HOME/deploy/commits`. A digest verified before this version has no
+line there, so nothing is recorded for it, as the image put back in a roll
+back or otherwise; the next merge is.
+
+It is best effort. A call that fails is logged (`homelab logs pillar
+pillar-deploy`), not retried, and the deploy and its email go as they would
+have. Each call has 20 seconds.
+
+The repo is public, so everything recorded is public: the commit, the image
+digest (public on ghcr.io already), the environment name and a fixed
+sentence such as "Healthy on the NAS (automatic deploy of sha256:...)". No
+host name, address or log line.
+
+Make the token in GitHub, Settings, Developer settings, Fine-grained tokens:
+
+- **Resource owner:** your account.
+- **Repository access:** Only select repositories: `ky1ejs/pillar`.
+- **Permissions:** Repository permissions, Deployments: Read and write.
+  Nothing else. (GitHub adds Metadata: Read-only to every token.)
+- **Expiration:** a year. When it expires, the log shows `HTTP 401` for each
+  call, and deploys go on unrecorded.
+
+It must not be the token above. The agent refuses to start if the two are
+the same, so the token gh holds stays one that can write nothing. It can
+create deployments and their statuses on `ky1ejs/pillar` and nothing else:
+not push, not change a workflow, not read anything private. pillar has no
+workflow that runs on a deployment, so recording one starts nothing there.
+
+Then set it and deploy, so the agent picks it up:
+
+```sh
+homelab env set pillar PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN <token>
+```
+
+```sh
+homelab deploy pillar
+```
+
+`pillar-deploy status` shows `github on` and the live deployment's id, and
+the agent's log says what it recorded after each deploy. To turn it off,
+set the variable blank and deploy again.
 
 ## The VIP list
 
@@ -274,7 +347,9 @@ The first time, in this order (steps 3 to 5 on the NAS, as `admin`):
 
 1. Change the tailnet policy, and make the auth key
    ([The tailnet address](#the-tailnet-address)).
-2. Make the GitHub token ([The GitHub token](#the-github-token)).
+2. Make the GitHub token ([The GitHub token](#the-github-token)), and if
+   you want deploys shown on GitHub, the second one
+   ([Deploys on GitHub](#deploys-on-github)).
 3. Pull the checkout, then make `.env` and the folders:
 
    ```sh
@@ -331,15 +406,17 @@ prints the digest running, the last healthy one, whether the running one
 failed its last health check, the last one tried, a new digest waiting and
 the tries it has used, a start the agent was stopped in the middle of, when
 `:main` was last read, what `:main` is now and what the agent would do with
-it, and every refused digest with why. `homelab status` shows the running
+it, every refused digest with why, whether deploys are recorded on GitHub,
+and the commit the running digest was built from. `homelab status` shows the running
 digest in green only when it is the healthy one and has not since failed a
 health check, and the latest refusal.
 
 The same facts are files in `PILLAR_HOME/deploy/` (`running`, `healthy`,
 `unhealthy`, `tried`, `pending`, `inflight`, `rollback-from`, `refused.log`,
-`last-check`),
-readable by root; [`state.go`](state.go) says what each holds. To see which commit
-a digest is, open the attestation:
+`last-check`, `commits`, `github-deployment`),
+readable by root; [`state.go`](state.go) says what each holds. `commits`
+says which commit each digest verified since this version was built from.
+For an older digest, open the attestation:
 
 ```sh
 gh attestation verify oci://ghcr.io/ky1ejs/pillar-service@<digest> --repo ky1ejs/pillar --bundle-from-oci --format json
@@ -418,7 +495,7 @@ docker stop pillar-deploy
 | the Google client, `PILLAR_TOKEN_KEY`, the allowed account | `.env`, named for `pillar` only | `pillar` |
 | the sealed Google token, the database, reports, `vip.md` | `PILLAR_HOME/data`, 65532 0700 | `pillar` |
 | the APNs key | `PILLAR_HOME/apns`, read-only, outside `/data` | `pillar` |
-| the GitHub token | `.env`, named for `pillar-deploy` only | `pillar-deploy` |
+| the GitHub token, and the optional deployments token | `.env`, named for `pillar-deploy` only | `pillar-deploy`; gh gets only the first |
 | the Docker socket | `pillar-deploy` | `pillar-deploy`, which is as strong as root on the NAS |
 | port 8080 | `pillar_default` | `pillar-tailscale` and `pillar-deploy` |
 | port 443 | the tailnet, `tag:pillar` | the tailnet's members' untagged devices (today: yours and the NAS) and the mac studio |
@@ -431,10 +508,13 @@ dropped and `no-new-privileges`. It has no socket and no mount outside
 socket, after `dashboard`'s `homelab-dashd`, and runs as root for the same
 reason. What keeps it small:
 
-- **No input from the network but the registry.** It listens on no port. The
+- **Little input from the network.** It listens on no port. The
   registry gives it one digest, which it checks is `sha256:` and 64 hex
   characters before using it. It reads only the status code of `/healthz`.
-  The rest is its own settings.
+  From gh's answer it reads one commit, which must be 40 hex characters.
+  With deploys recorded on GitHub, it reads from GitHub's answer only the
+  new deployment's id, a positive whole number, and a refusal's message for
+  its log; it follows no redirect. The rest is its own settings.
 - **One image.** The repository, workflow and branch it verifies against are
   constants in [`agent.go`](agent.go), not settings.
 - **One service.** Every Docker command it runs is in [`exec.go`](exec.go):
@@ -446,7 +526,7 @@ reason. What keeps it small:
   `PILLAR_HOME/data` are mounted read-only, and its only writable mount is
   `PILLAR_HOME/deploy`.
   Every capability is dropped but `DAC_READ_SEARCH`.
-- **About 1,600 lines of Go**, stdlib only, with its tests beside it.
+- **About 2,000 lines of Go**, stdlib only, with its tests beside it.
 
 Two things it can do that you should know about:
 
@@ -458,6 +538,10 @@ Two things it can do that you should know about:
   0600 and root's. The token stays sealed: the key to it is in `.env`, which
   the agent can also read, so the agent is trusted with both, as anything
   holding the Docker socket already is.
+- With `PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN` set, it writes to GitHub:
+  deployments and their statuses on `ky1ejs/pillar`, which anyone can read.
+  It sends the commit, the digest and a fixed sentence, and nothing of the
+  NAS's.
 - Verifying fetches Sigstore's signed trust root from
   `tuf-repo-cdn.sigstore.dev` and GitHub's from `tuf-repo.github.com`, so
   gh has network input beyond ghcr.io. That data is signed and checked by
@@ -479,11 +563,16 @@ list.
   waiting for `:main` to settle, nothing new, registry down, verification
   fails and is retried, pull fails, health check fails and rolls back, roll
   back fails, first deploy fails, a stop partway through and the resume
-  after it, the database copy, install by hand), and its parts against stand-ins (the registry, gh's and docker's
+  after it, the database copy, install by hand, and what each records on
+  GitHub), and its parts against stand-ins (the registry, gh's and docker's
   arguments and environment, the health check, the email).
   `test/test-preflight.sh` covers preflight. CI runs both.
 - The owner-65532 cases of preflight's APNs key check need root to set up,
   so the test covers only keys readable by everyone or by no one.
+- The GitHub deployments calls are tested against a stand-in server, and
+  gh's `--format json` answer against a copy of its shape: neither has run
+  against GitHub. The first deploy with the token set is their test; the
+  agent's log says what it recorded, or why not.
 - Nothing here has run against the NAS, ghcr.io or the Sigstore trust root.
   The first real deploy is the first end-to-end test: watch
   `homelab logs pillar pillar-deploy -f` through it.

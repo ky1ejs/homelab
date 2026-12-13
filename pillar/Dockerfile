@@ -46,8 +46,8 @@ RUN curl -fsSL -o /tmp/gh.tgz \
 
 FROM ${RUNTIME_IMAGE}
 
-# ca-certificates -> ghcr.io, and gh's calls to GitHub's and Sigstore's
-#                    trust roots
+# ca-certificates -> ghcr.io, gh's calls to GitHub's and Sigstore's trust
+#                    roots, and api.github.com when deploys are recorded
 # tini            -> PID 1 that passes SIGTERM on, so a stop is not a kill
 #                    partway through a pull or a health check
 # tzdata          -> the logs and emails in local time when TZ is set

@@ -41,7 +41,7 @@ services:
     # asks for, and preflight --fix gives PILLAR_HOME/data that owner.
     #
     # Named one by one, not env_file: .env also holds the tailnet auth key
-    # and the agent's GitHub token, which this container has no use for.
+    # and the agent's GitHub tokens, which this container has no use for.
     # Blank passes through as blank, which the service reads as unset; it
     # refuses to start on a partial set (the Google three, the APNs three).
     environment:
@@ -138,13 +138,17 @@ services:
     # root-equivalent on the host. README.md#trust-boundary says what keeps
     # that small.
     user: "0:0"
-    # Named one by one, not env_file: this container needs the GitHub token
+    # Named one by one, not env_file: this container needs the GitHub tokens
     # and the mail addresses, not the service's secrets. (It can still read
     # .env through the folder mounted below, because compose needs .env to
     # recreate the service. That is stated, not hidden: see
     # README.md#trust-boundary.)
     environment:
       GH_TOKEN: ${PILLAR_DEPLOY_GH_TOKEN:-}
+      # Optional: blank, no deploy is recorded on GitHub. The agent's own
+      # HTTP client sends it; gh runs with an environment built from nothing
+      # and gets only the token above (exec.go).
+      GITHUB_DEPLOYMENTS_TOKEN: ${PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN:-}
       PILLAR_DEPLOY_MAIL_FROM: ${PILLAR_DEPLOY_MAIL_FROM:-}
       PILLAR_DEPLOY_MAIL_TO: ${PILLAR_DEPLOY_MAIL_TO:-}
       PILLAR_DEPLOY_INTERVAL: ${PILLAR_DEPLOY_INTERVAL:-5m}

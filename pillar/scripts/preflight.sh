@@ -244,6 +244,14 @@ if [ -z "$(trim "$(env_get PILLAR_DEPLOY_GH_TOKEN)")" ]; then
 else
     ok "PILLAR_DEPLOY_GH_TOKEN set"
 fi
+deployments_token="$(trim "$(env_get PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN)")"
+if [ -z "${deployments_token}" ]; then
+    ok "PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN blank: deploys are not recorded on GitHub (optional, README.md#deploys-on-github)"
+elif [ "${deployments_token}" = "$(trim "$(env_get PILLAR_DEPLOY_GH_TOKEN)")" ]; then
+    bad "PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN is the same as PILLAR_DEPLOY_GH_TOKEN: make it a token of its own - the agent will not start"
+else
+    ok "PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN set: deploys are recorded on GitHub"
+fi
 for key in PILLAR_DEPLOY_MAIL_FROM PILLAR_DEPLOY_MAIL_TO; do
     v="$(trim "$(env_get "${key}")")"
     addr="${v##*<}"; addr="${addr%>}"

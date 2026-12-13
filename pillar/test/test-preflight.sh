@@ -134,6 +134,11 @@ out="$(run 'PILLAR_DEPLOY_MAIL_FROM=Pillar <you@example.com>')"
 has "${out}" "FAIL  PILLAR_DEPLOY_MAIL_FROM is still the placeholder you@example.com" "placeholder from with a name"
 ok "the agent's token and mail addresses"
 
+has "$(run '')" "ok    PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN blank: deploys are not recorded" "deployments off"
+has "$(run 'PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN=github_pat_y')" "ok    PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN set" "deployments on"
+has "$(run 'PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN=github_pat_x')" "FAIL  PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN is the same as PILLAR_DEPLOY_GH_TOKEN" "deployments token reused"
+ok "the deployments token is optional, and its own"
+
 for v in 5m 1h 90s 1m30s; do
     out="$(run "PILLAR_DEPLOY_INTERVAL=${v}")"
     case "${v}" in

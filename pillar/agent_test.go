@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -50,21 +51,29 @@ func (i *interrupt) hit(step string) bool {
 	return false
 }
 
+// commitOf is the commit the fake attestation of d names: d's letter, 40
+// times.
+func commitOf(d string) string { return strings.Repeat(d[len("sha256:"):len("sha256:")+1], 40) }
+
 type fakeVerifier struct {
-	bad   map[string]bool
-	calls []string
-	stop  *interrupt
+	bad      map[string]bool
+	noCommit map[string]bool // verifies, but names no commit
+	calls    []string
+	stop     *interrupt
 }
 
-func (f *fakeVerifier) Verify(_ context.Context, d string) (string, error) {
+func (f *fakeVerifier) Verify(_ context.Context, d string) (string, string, error) {
 	f.calls = append(f.calls, d)
 	if f.stop.hit("verify") {
-		return "", context.Canceled
+		return "", "", context.Canceled
 	}
 	if f.bad[d] {
-		return "x509: certificate signed by an unknown workflow", errors.New("exit status 1")
+		return "", "x509: certificate signed by an unknown workflow", errors.New("exit status 1")
 	}
-	return "Verification succeeded!", nil
+	if f.noCommit[d] {
+		return "", "", nil
+	}
+	return commitOf(d), "", nil
 }
 
 // fakeEngine is a Docker with an image store and one container. The health
@@ -148,6 +157,37 @@ func (f *fakeProber) Healthy(context.Context) error {
 	return nil
 }
 
+// fakeDeployments is GitHub's deployments API: each call is logged as
+// "<commit's letter> <state>" or "inactive <id>".
+type fakeDeployments struct {
+	calls []string
+	descs []string
+	last  int64
+	fail  bool
+}
+
+func (f *fakeDeployments) Record(_ context.Context, commit, digest, state, desc string) (int64, error) {
+	if commit != commitOf(digest) {
+		return 0, errors.New("commit " + commit + " is not the one " + digest + " was built from")
+	}
+	if f.fail {
+		return 0, errors.New("HTTP 401 Bad credentials")
+	}
+	f.last++
+	f.calls = append(f.calls, commit[:1]+" "+state)
+	f.descs = append(f.descs, desc)
+	return f.last, nil
+}
+
+func (f *fakeDeployments) Deactivate(_ context.Context, id int64, desc string) error {
+	if f.fail {
+		return errors.New("HTTP 401 Bad credentials")
+	}
+	f.calls = append(f.calls, fmt.Sprintf("inactive %d", id))
+	f.descs = append(f.descs, desc)
+	return nil
+}
+
 type sentMail struct{ subject, body string }
 
 type fakeMailer struct{ sent []sentMail }
@@ -165,6 +205,7 @@ type rig struct {
 	docker *fakeEngine
 	health *fakeProber
 	mail   *fakeMailer
+	github *fakeDeployments
 	stop   *interrupt
 	clock  time.Time
 }
@@ -176,15 +217,16 @@ func newRig(t *testing.T) *rig {
 	r := &rig{
 		t:      t,
 		reg:    &fakeRegistry{},
-		verify: &fakeVerifier{bad: map[string]bool{}, stop: stop},
+		verify: &fakeVerifier{bad: map[string]bool{}, noCommit: map[string]bool{}, stop: stop},
 		docker: e,
 		health: &fakeProber{engine: e, sick: map[string]bool{}, stop: stop},
 		mail:   &fakeMailer{},
+		github: &fakeDeployments{},
 		stop:   stop,
 		clock:  time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC),
 	}
 	r.a = &agent{
-		reg: r.reg, verify: r.verify, docker: r.docker, health: r.health, mail: r.mail,
+		reg: r.reg, verify: r.verify, docker: r.docker, health: r.health, mail: r.mail, github: r.github,
 		store: store{dir: t.TempDir()},
 		now:   func() time.Time { return r.clock },
 		log:   log.New(io.Discard, "", 0),
@@ -224,7 +266,8 @@ func (r *rig) interrupted(step string) error {
 	return err
 }
 
-// running puts the rig in the state of a NAS already running d, healthy.
+// running puts the rig in the state of a NAS already running d, healthy,
+// with its commit known and its GitHub deployment live as id 100.
 func (r *rig) running(d string) {
 	r.t.Helper()
 	r.docker.present[d] = true
@@ -233,6 +276,29 @@ func (r *rig) running(d string) {
 		if err := r.a.store.set(f, d); err != nil {
 			r.t.Fatal(err)
 		}
+	}
+	if err := r.a.store.setCommit(d, commitOf(d)); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.a.store.setDeployment(100); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// wantGitHub checks what was recorded on GitHub, in order.
+func (r *rig) wantGitHub(calls ...string) {
+	r.t.Helper()
+	if strings.Join(r.github.calls, ", ") != strings.Join(calls, ", ") {
+		r.t.Fatalf("GitHub calls: %q, want %q", r.github.calls, calls)
+	}
+}
+
+// wantLive checks the id in github-deployment; 0 is none.
+func (r *rig) wantLive(id int64) {
+	r.t.Helper()
+	got, err := r.a.store.deployment()
+	if err != nil || got != id {
+		r.t.Fatalf("live deployment %d (%v), want %d", got, err, id)
 	}
 }
 
@@ -901,5 +967,185 @@ func TestInstallByHandRejectsNonDigests(t *testing.T) {
 	}
 	if len(r.verify.calls) != 0 {
 		t.Fatal("verified a non-digest")
+	}
+}
+
+// --- recorded on GitHub ----------------------------------------------------
+
+func TestGitHubHealthyDeploy(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	// One deployment, of the commit the attestation named. GitHub itself
+	// marks A's older deployment inactive (auto_inactive).
+	r.wantGitHub("b success")
+	r.wantLive(1)
+	if !strings.Contains(r.github.descs[0], short(digB)) {
+		t.Errorf("description %q does not name the digest", r.github.descs[0])
+	}
+}
+
+func TestGitHubRollBack(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.health.sick[digB] = true
+	r.deploy()
+	// B failed; A, put back and healthy, is the live one again.
+	r.wantGitHub("b failure", "a success")
+	r.wantLive(2)
+}
+
+func TestGitHubRollBackTargetUnhealthyToo(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.health.sick[digA] = true
+	r.health.sick[digB] = true
+	r.deploy()
+	// Both failed, and A's deployment that showed as live is not any more.
+	r.wantGitHub("b failure", "a failure", "inactive 100")
+	r.wantLive(0)
+}
+
+func TestGitHubRollBackPullFails(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.docker.present[digA] = false
+	r.docker.pullFail[digA] = true
+	r.reg.digest = digB
+	r.health.sick[digB] = true
+	r.deploy()
+	r.wantGitHub("inactive 100", "b failure")
+	r.wantLive(0)
+}
+
+func TestGitHubFirstDeployUnhealthy(t *testing.T) {
+	r := newRig(t)
+	r.reg.digest = digA
+	r.health.sick[digA] = true
+	r.deploy()
+	// Nothing was live, so nothing goes inactive.
+	r.wantGitHub("a failure")
+	r.wantLive(0)
+}
+
+// A failed verify records nothing on GitHub: the attestation is what names
+// the commit, and an image that fails it names none the agent can trust.
+// The email still goes.
+func TestGitHubNothingOnAFailedVerify(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.verify.bad[digB] = true
+	r.tick()
+	for i := 0; i < maxAttempts; i++ {
+		r.tick()
+	}
+	r.wantMail(1, "attestation failed")
+	r.wantGitHub()
+	r.wantLive(100)
+}
+
+// A pull that fails after the verify changes nothing on the NAS, so nothing
+// is recorded either.
+func TestGitHubNothingOnAFailedPull(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.docker.pullFail[digB] = true
+	r.tick()
+	for i := 0; i < maxAttempts; i++ {
+		r.tick()
+	}
+	r.wantMail(1, "pull failed")
+	r.wantGitHub()
+}
+
+// A digest put back that was verified before its commit was kept (before
+// reporting existed) is skipped; the failed one is still recorded.
+func TestGitHubUnknownCommitSkipped(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	os.Remove(filepath.Join(r.a.store.dir, "commits"))
+	r.reg.digest = digB
+	r.health.sick[digB] = true
+	r.deploy()
+	r.wantGitHub("b failure")
+	r.wantLive(100)
+}
+
+// gh's answer naming no commit stops nothing: the deploy goes ahead and is
+// not recorded.
+func TestGitHubNoCommitStillDeploys(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.verify.noCommit[digB] = true
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digB, digB, digB)
+	r.wantGitHub()
+}
+
+// GitHub failing is logged, and the deploy is as it would have been.
+func TestGitHubFailureChangesNothing(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.github.fail = true
+	r.reg.digest = digB
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantState(digB, digB, digB)
+	r.wantMail(0, "")
+	r.wantLive(100)
+}
+
+// Off when the token is blank: no calls, but commits are still kept, so a
+// roll back after turning it on can name the commit it puts back.
+func TestGitHubOff(t *testing.T) {
+	r := newRig(t)
+	r.a.github = nil
+	r.reg.digest = digA
+	if err := r.deploy(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantGitHub()
+	if c, err := r.a.store.commit(digA); err != nil || c != commitOf(digA) {
+		t.Fatalf("commit of A %q, %v", c, err)
+	}
+}
+
+// A stop mid-health-check records nothing; the resumed start does.
+func TestGitHubInterruptedThenResumed(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	r.reg.digest = digB
+	r.tick()
+	r.interrupted("health " + short(digB))
+	r.wantGitHub()
+	if err := r.tick(); err != nil {
+		t.Fatal(err)
+	}
+	r.wantGitHub("b success")
+	if !strings.Contains(r.github.descs[0], "resumed") {
+		t.Errorf("description %q", r.github.descs[0])
+	}
+}
+
+func TestGitHubInstallByHand(t *testing.T) {
+	r := newRig(t)
+	r.running(digA)
+	if err := r.a.installByHand(context.Background(), digC); err != nil {
+		t.Fatal(err)
+	}
+	r.wantGitHub("c success")
+	if !strings.Contains(r.github.descs[0], "by hand") {
+		t.Errorf("description %q", r.github.descs[0])
 	}
 }

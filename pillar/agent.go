@@ -28,6 +28,9 @@ package main
 //  6. Wait for /healthz to answer 200. Healthy: record it as running and
 //     healthy. Not: refuse it, put the last healthy digest back, check that
 //     one, and email what happened either way.
+//  7. When PILLAR_DEPLOY_GITHUB_DEPLOYMENTS_TOKEN is set, record the outcome
+//     of 6 on GitHub as a deployment of the commit the attestation named
+//     (github.go). Best effort: a failure there is logged, nothing more.
 //
 // A stop (SIGTERM) at any step is not a failure: nothing is refused, rolled
 // back or emailed for it, and step 0 finishes the job on the next start.
@@ -73,9 +76,10 @@ type registry interface {
 }
 
 type verifier interface {
-	// Verify checks the attestation of serviceImage@digest. The output is
-	// gh's, for the email when it fails.
-	Verify(ctx context.Context, digest string) (output string, err error)
+	// Verify checks the attestation of serviceImage@digest. commit is the
+	// pillar commit the attestation says built it, or "" when that cannot
+	// be read. The output is gh's, for the email when it fails.
+	Verify(ctx context.Context, digest string) (commit, output string, err error)
 }
 
 type engine interface {
@@ -114,6 +118,8 @@ type agent struct {
 	// The service's /data, read-only, for the copy of its database taken
 	// before a new digest starts. Empty: no copy.
 	dataDir string
+	// Where deploys are recorded on GitHub. nil: they are not.
+	github deployments
 }
 
 func ref(digest string) string { return serviceImage + "@" + digest }
@@ -247,7 +253,7 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 		tries = fmt.Sprintf(" It was tried %d times, one check apart.", attempt)
 	}
 
-	out, err := a.verify.Verify(ctx, d)
+	commit, out, err := a.verify.Verify(ctx, d)
 	if ctx.Err() != nil {
 		a.unattempt(d, attempt)
 		return errInterrupted
@@ -267,6 +273,7 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 		return fmt.Errorf("%s did not verify: %w", short(d), err)
 	}
 	a.log.Printf("%s verified", short(d))
+	a.noteCommit(d, commit)
 
 	if err := a.docker.Pull(ctx, ref(d)); err != nil {
 		if ctx.Err() != nil {
@@ -307,6 +314,7 @@ func (a *agent) deploy(ctx context.Context, d string, st state, how string) erro
 	}
 	a.record(d, d)
 	a.log.Printf("%s is running and healthy", short(d))
+	a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (%s deploy of %s)", how, short(d)))
 	return nil
 }
 
@@ -359,6 +367,7 @@ func (a *agent) resume(ctx context.Context, d string, st state) error {
 	}
 	a.record(d, d)
 	a.log.Printf("%s is running and healthy", short(d))
+	a.report(ctx, d, deploySuccess, fmt.Sprintf("Healthy on the NAS (resumed deploy of %s)", short(d)))
 	return nil
 }
 
@@ -410,6 +419,7 @@ func (a *agent) rollBack(ctx context.Context, bad string, st state, how string, 
 		// one is the one that just failed. Stop it rather than leave it
 		// restarting, and say so.
 		stopped := a.stop(ctx, st)
+		a.report(ctx, bad, deployFailure, "Did not start healthy on the NAS; there was nothing healthy to put back, so it was stopped")
 		a.send(
 			fmt.Sprintf("Pillar: %s failed its health check, nothing to roll back to", short(bad)),
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\nThere is no earlier healthy image to put back. %s The app cannot reach the service until a good image is installed.\n\n"+
@@ -449,6 +459,7 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 				return errInterrupted
 			}
 			stopped := a.stop(ctx, st)
+			a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; putting %s back failed, so nothing runs", short(prev)))
 			a.send(
 				fmt.Sprintf("Pillar: %s failed, and the roll back to %s failed too", name, short(prev)),
 				fmt.Sprintf("The %s deploy of %s started, but %v.\n\nPutting back %s failed: it is no longer on the NAS and the pull failed (%v). %s The app cannot reach the service.\n\n"+
@@ -466,6 +477,9 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 		// as unhealthy, so `homelab status` does not show it green.
 		a.record(prev, prev)
 		a.unhealthy(prev)
+		a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; %s was put back and is not healthy either", short(prev)))
+		a.report(ctx, prev, deployFailure, fmt.Sprintf("Put back on the NAS after %s failed, and not healthy either", name))
+		a.deactivate(ctx, "Not healthy on the NAS any more")
 		a.send(
 			fmt.Sprintf("Pillar: %s failed, and %s is not healthy either", name, short(prev)),
 			fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s was put back, the last image that answered its health check, and it does not answer now either: %v.\n\n"+
@@ -474,6 +488,8 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 		return fmt.Errorf("%s unhealthy; %s back but unhealthy: %w", name, short(prev), err)
 	}
 	a.record(prev, prev)
+	a.report(ctx, bad, deployFailure, fmt.Sprintf("Did not start healthy on the NAS; rolled back to %s", short(prev)))
+	a.report(ctx, prev, deploySuccess, fmt.Sprintf("Put back on the NAS after %s failed; healthy", name))
 	a.send(
 		fmt.Sprintf("Pillar: %s failed its health check, rolled back to %s", name, short(prev)),
 		fmt.Sprintf("The %s deploy of %s started, but %v.\n\n%s is back and answering its health check. "+
@@ -491,6 +507,7 @@ func (a *agent) putBack(ctx context.Context, bad, prev string, st state, how str
 func (a *agent) stop(ctx context.Context, st state) string {
 	err := a.docker.Retire(ctx)
 	a.record("", st.Healthy)
+	a.deactivate(ctx, "No longer running on the NAS")
 	if err != nil {
 		return fmt.Sprintf("Taking it down failed too (%v), so it may still be running.", err)
 	}
@@ -544,6 +561,68 @@ func (a *agent) unhealthy(d string) {
 func (a *agent) refuse(d, reason string) {
 	if err := a.store.refuse(a.now(), d, reason); err != nil {
 		a.log.Printf("could not record %s as refused: %v", short(d), err)
+	}
+}
+
+// noteCommit keeps the commit d was built from, for report. It is kept
+// whether or not reporting is on, so turning it on later can still name the
+// commit of a digest a roll back puts back.
+func (a *agent) noteCommit(d, commit string) {
+	if commit == "" {
+		a.log.Printf("%s: gh's answer names no single commit, so its deploy is not recorded on GitHub", short(d))
+		return
+	}
+	if err := a.store.setCommit(d, commit); err != nil {
+		a.log.Printf("could not record the commit of %s: %v", short(d), err)
+	}
+}
+
+// report records on GitHub how deploying d went, as a deployment of the
+// commit its attestation named. Nothing happens when reporting is off, d is
+// "", or no commit is known for d (a digest verified before this existed).
+// A failure is logged and changes nothing else.
+func (a *agent) report(ctx context.Context, d, state, description string) {
+	if a.github == nil || d == "" {
+		return
+	}
+	commit, err := a.store.commit(d)
+	if err != nil {
+		a.log.Printf("GitHub: not recorded: could not read the commit of %s: %v", short(d), err)
+		return
+	}
+	if commit == "" {
+		a.log.Printf("GitHub: not recorded: no commit is known for %s", short(d))
+		return
+	}
+	id, err := a.github.Record(ctx, commit, d, state, description)
+	if err != nil {
+		a.log.Printf("GitHub: recording %s as %s: %v", commit[:12], state, err)
+		return
+	}
+	a.log.Printf("GitHub: %s recorded as %s (deployment %d)", commit[:12], state, id)
+	if state == deploySuccess {
+		if err := a.store.setDeployment(id); err != nil {
+			a.log.Printf("could not record GitHub deployment %d: %v", id, err)
+		}
+	}
+}
+
+// deactivate marks the GitHub deployment last recorded as success inactive,
+// when what runs is no longer healthy.
+func (a *agent) deactivate(ctx context.Context, description string) {
+	if a.github == nil {
+		return
+	}
+	id, err := a.store.deployment()
+	if err != nil || id == 0 {
+		return
+	}
+	if err := a.github.Deactivate(ctx, id, description); err != nil {
+		a.log.Printf("GitHub: marking deployment %d inactive: %v", id, err)
+		return
+	}
+	if err := a.store.setDeployment(0); err != nil {
+		a.log.Printf("could not clear GitHub deployment %d: %v", id, err)
 	}
 }
 
