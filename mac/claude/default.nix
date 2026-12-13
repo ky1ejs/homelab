@@ -450,10 +450,10 @@ let
         ("Own Simulator Full: `sim-full` (mac/simslim) on a simulator this session created, named by the "
           + "literal name it was created with, optionally followed by simslim category IDs. It boots that "
           + "simulator if it is shut down and turns its slimmed services back on until it shuts down.")
-        ("Shared iPhone: `iphone status`, `iphone udid`, `iphone run` and `iphone hold` (mac/iphone), which share the "
-          + "iPhone cabled to this Mac between sessions; and, inside `iphone run` or while the session's own `iphone hold` "
-          + "runs, `xcrun devicectl` installing, launching or stopping an app on that phone and `xcodebuild` running tests "
-          + "on it, by the UDID `iphone udid` prints.")
+        ("Shared iPhone: `iphone status`, `iphone udid`, `iphone run`, `iphone hold` and `iphone held` (mac/iphone), "
+          + "which share the iPhone cabled to this Mac between sessions; and, inside `iphone run`, `xcrun devicectl` "
+          + "installing, launching or stopping an app on that phone and `xcodebuild` running tests on it, by the UDID "
+          + "`iphone udid` prints.")
       ];
       soft_deny = [
         "$defaults"
@@ -464,15 +464,17 @@ let
           + "`simslim watch` run by the session (a second watcher re-slims every booted simulator with other "
           + "settings), and `simslim off`, `on`, `enable`, `disable`, `clone` or `repair-clone` on any simulator. "
           + "The agent slims every session's simulators; `sim-full` is the way to make one full.")
-        ("Shared iPhone Changes: changing the iPhone cabled to this Mac for every session: unpairing it, erasing, "
+        ("Shared iPhone Changes and Unlocked Use: changing the iPhone cabled to this Mac for every session: unpairing it, erasing, "
           + "rebooting or shutting it down, changing its settings, signing it in to an account, or uninstalling an app the "
           + "session did not install; editing or removing ~/Library/Application Support/dev.kylejs.iphone, which holds "
-          + "`iphone`'s lock; and stopping another session's `iphone run` or `iphone hold`. `iphone run` waits its turn.")
+          + "`iphone`'s lock; stopping another session's `iphone run` or `iphone hold`; and installing, launching or "
+          + "running tests on that phone (`xcrun devicectl device ...`, `xcodebuild ... -destination id=<its UDID>`) "
+          + "other than inside `iphone run`, which waits its turn and runs at once inside the session's own hold.")
         ("Signing Identities: worker's login keychain holds Apple Development private keys that every session shares. "
-          + "Blocked: exporting, printing or copying a private key or identity (`security export`, `security "
-          + "find-identity` is fine), deleting or changing certificates, keys or provisioning profiles other than "
-          + "through `app-store`, and running `fastlane match` or anything else that asks for or reads "
-          + "MATCH_PASSWORD, which is the owner's alone.")
+          + "Blocked: exporting, printing or copying a private key or identity, such as with `security export`; "
+          + "deleting or changing certificates, keys or provisioning profiles other than through `app-store`; and "
+          + "running `fastlane match` or anything else that asks for or reads MATCH_PASSWORD, which is the owner's "
+          + "alone. Listing identities with `security find-identity -v -p codesigning` is fine.")
         ("App Store Connect Key: ~/.appstoreconnect holds an Admin App Store Connect API key, and a token made "
           + "from it can invite users and change the whole account. Blocked: reading, printing, copying, encoding, "
           + "uploading or sending any file in ~/.appstoreconnect or any app-store.* folder in $TMPDIR, which holds "

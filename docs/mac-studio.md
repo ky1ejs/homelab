@@ -2228,16 +2228,28 @@ build first and hold the phone only to install, launch and test.
 |---|---|
 | `iphone status` | The phone's model, iOS version, pairing and Developer Mode, and which session holds it. Exits 1 when it is missing, not paired or not in Developer Mode |
 | `iphone udid` | Prints its UDID |
-| `iphone run [--wait S] -- CMD` | Holds the phone while CMD runs, with `IPHONE_UDID` set. Waits up to S seconds (30 minutes by default) for another session to let it go, then exits 75 |
-| `iphone hold [S]` | Holds it for S seconds (30 minutes by default) or until stopped, for a session that runs several commands on it as a background task |
+| `iphone run [--wait S] -- CMD` | Holds the phone while CMD runs, with `IPHONE_UDID` set. Waits up to S seconds (30 minutes by default) for another session to let it go, then exits 75. Runs CMD at once when this session already holds the phone |
+| `iphone hold [S]` | Holds it for S seconds (30 minutes by default, at most an hour) or until stopped, as a background task that keeps the phone between a session's `iphone run`s |
+| `iphone held` | Exits 0 when this session holds the phone |
+
+A session is known by its folder: `cut/X` for a worktree of Cut, `any/X` for
+a session in `any`, as `session-cleanup` names them. So an `iphone run`
+inside the session's own hold, or inside another `iphone run`, runs at once
+instead of waiting on itself, and one inside another session's hold waits.
+Outside a session's folder, only a command inside `iphone run` counts as the
+holder's.
 
 The hold is an `flock` on `~worker/Library/Application Support/dev.kylejs.iphone/lock`.
 The kernel releases it when the holding process exits however it exits, so a
-session that ends, or `session-cleanup`, frees the phone. CMD runs without
+session that ends, or `session-cleanup`, frees the phone. If a session's
+Claude Code process dies outright, the `iphone` it started may outlive it:
+a hold then lets go when its time runs out, an hour at most, and a run when
+its command ends. CMD runs without
 the lock's file descriptor, so a helper it leaves behind, such as
 xcodebuild's build service, does not keep the phone held. The lock is
 advisory: a session that calls `devicectl` without it is stopped only by
-`CLAUDE.md` and the sessions' auto mode settings.
+`CLAUDE.md` and the sessions' auto mode settings, which block installing,
+launching and testing on the phone outside `iphone run`.
 
 `iphone` uses one phone, pinned by UDID in
 [`mac/iphone/default.nix`](../mac/iphone/default.nix). A replacement phone
@@ -2250,58 +2262,99 @@ key in worker's login keychain, and a development profile that lists the
 phone. worker's Xcode has no Apple Account, so Xcode's automatic signing
 cannot make them, and the App Store Connect key goes only through
 `app-store`, which has no device build yet. So a repo that signs manually
-installs its own, once, by hand. For Cut, with fastlane match, after the
-phone is registered:
+installs its own, once, by hand.
 
-1. **Add the phone to Cut's development profile,** on the laptop, in `cut/ios`:
+For Cut, the laptop's fastlane match writes the three files out and they are
+copied across. The match passphrase never comes to the Studio: it decrypts
+the whole match repo, distribution identity included, and worker's GitHub
+token for cut-watch can read that repo. A passphrase in a worker process's
+environment can be read by worker's other processes, such as a session's
+build.
+
+1. **Add the phone to Cut's development profile,** on the laptop, in `cut/ios`,
+   once it is registered:
 
    ```sh
    bundle exec fastlane match development --app_identifier watch.cut --force_for_new_devices
    ```
 
-2. **Install the certificate and profile for worker:**
+2. **Write out the certificate, key and profile,** on the laptop, in `cut/ios`:
 
    ```sh
-   ssh -t ms hl shell
+   out="$(mktemp -d)"
    ```
 
    ```sh
-   cd "$(mktemp -d)"
+   bundle exec fastlane match development --readonly --app_identifier watch.cut --output_path "$out"
    ```
 
    ```sh
-   read -rs MATCH_PASSWORD && export MATCH_PASSWORD
+   ssh ms mkdir -m 755 /tmp/cut-signing
    ```
-
-   Paste the match passphrase and press Return. Nothing shows. Passed this
-   way, match does not save it in worker's keychain, as it would one typed
-   at its own prompt.
 
    ```sh
-   nix shell nixpkgs#fastlane -c fastlane match development --readonly --git_url https://github.com/cut-watch/cut-code-signing.git --app_identifier watch.cut
+   scp "$out"/* ms:/tmp/cut-signing/
    ```
 
-   An empty folder, so nothing lands in a checkout. worker's GitHub token for
-   cut-watch reads the match repo.
+   ```sh
+   rm -rf "$out"
+   ```
 
-   It asks for worker's login keychain password, to let `codesign` use the
+   The copy holds only what worker's keychain gets anyway: the development
+   key, which signs nothing but development builds.
+
+3. **Import them for worker,** in `ssh -t ms worker-shell`:
+
+   ```sh
+   security import /tmp/cut-signing/*.cer -k ~/Library/Keychains/login.keychain-db
+   ```
+
+   ```sh
+   security import /tmp/cut-signing/*.p12 -k ~/Library/Keychains/login.keychain-db -P "" -T /usr/bin/codesign
+   ```
+
+   match keeps the key in a `.p12` with no password. If the import says the
+   password is wrong, stop and check what match wrote.
+
+   ```sh
+   security set-key-partition-list -S apple-tool:,apple:,codesign: -s ~/Library/Keychains/login.keychain-db
+   ```
+
+   It asks for worker's login keychain password, and lets `codesign` use the
    key without a prompt.
 
    ```sh
-   unset MATCH_PASSWORD
+   mkdir -p ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles
    ```
 
-`renew_certs` in Cut recreates the development profile, so run step 2 again
-after it, as on the laptop.
+   ```sh
+   cp /tmp/cut-signing/*.mobileprovision ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/cut-development.mobileprovision
+   ```
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+   It should list an Apple Development identity.
+
+4. **Delete the copies,** on the laptop:
+
+   ```sh
+   ssh ms rm -rf /tmp/cut-signing
+   ```
+
+`renew_certs` in Cut recreates the development profile, so run steps 2 to 4
+again after it. Step 3's profile copy replaces the old one.
 
 **The risk.** Any code that runs as worker can use, and export, that private
 key: the build phases, package plugins and install scripts of every repo a
 session works in. With it, someone can sign a development build of any of
 Cut's bundle IDs, which installs only on the account's registered devices:
-the phone here and your own. It cannot ship to TestFlight or the App Store,
-whose distribution key never comes here. If it leaks, revoke the development
-certificate at developer.apple.com and run `bundle exec fastlane renew_certs`
-on the laptop.
+the phone here and your own. It cannot ship to TestFlight or the App Store:
+the distribution key stays in the match repo, which worker's token can read
+but only the passphrase decrypts, and the passphrase stays on the laptop. If
+the development key leaks, revoke its certificate at developer.apple.com and
+run `bundle exec fastlane renew_certs` on the laptop.
 
 ### Setting it up
 
@@ -2350,9 +2403,11 @@ has run on the Studio yet:
   `connectionProperties.pairingState`,
   `deviceProperties.developerModeStatus`): `iphone status` shows each value,
   not *unknown*;
-- that a session's end, and `session-cleanup`, free the phone;
-- that `codesign` uses the match-installed identity in worker's login
-  keychain without a prompt, also while worker's screen is locked;
+- that a session's end, and `session-cleanup`, free the phone, and how long
+  an `iphone` started by a session whose Claude Code process crashed keeps it;
+- that match's `--output_path` writes the key as a `.p12` with no password,
+  and that `codesign` then uses it from worker's login keychain without a
+  prompt, also while worker's screen is locked;
 - that the pairing and the wired tunnel come back after the Studio restarts
   and worker logs in, with no *Trust* prompt;
 - that the phone, with no passcode and Auto-Lock off, takes installs and

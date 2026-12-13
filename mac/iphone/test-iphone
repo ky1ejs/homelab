@@ -192,4 +192,47 @@ done
 run run --wait 1 -- true || fail "run after a stopped hold failed: $(cat "$out")"
 pgrep -f "^sleep 60$" >/dev/null && fail "hold left its sleep running"
 
+set +e
+run hold 3601; [ $? -eq 1 ] || fail "a hold over 3600 seconds did not exit 1"
+set -e
+grep -q "at most 3600 seconds" "$out" || fail "hold cap message: $(cat "$out")"
+
+# --- the session that holds it -----------------------------------------------------
+
+# Inside a session's own hold, held says so, run runs at once, and a second
+# hold is refused; another session's run still waits.
+(cd "$wt" && exec "$script" hold 60) >"$tmp/hold" 2>&1 &
+hold=$!; pids="$pids $hold"
+await "$tmp/hold" "holding the iPhone for 60 seconds"
+(cd "$wt" && "$script" held) || fail "held did not see the session's own hold"
+(cd "$HOME/code/any/sessions/s1" && "$script" held) && fail "held claimed another session's hold"
+(cd "$wt" && "$script" run --wait 1 -- touch "$tmp/own") >"$out" 2>&1 ||
+  fail "run inside the session's own hold failed: $(cat "$out")"
+[ -e "$tmp/own" ] || fail "run inside the session's own hold did not run its command"
+grep -q "already holds the iPhone, so this runs at once" "$out" || fail "own-hold message: $(cat "$out")"
+set +e
+(cd "$wt" && "$script" hold 5) >"$out" 2>&1; code=$?
+(cd "$HOME/code/any/sessions/s1" && "$script" run --wait 1 -- true) >/dev/null 2>&1; other=$?
+set -e
+[ "$code" -eq 1 ] || fail "a second hold in the same session exited $code: $(cat "$out")"
+[ "$other" -eq 75 ] || fail "another session's run did not wait for the hold: $other"
+kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
+
+# Outside a session's folder, only a command inside run counts as the holder:
+# a nested run runs at once, a second shell in the same folder waits.
+mkdir -p "$tmp/plain"
+(cd "$tmp/plain" && "$script" run --wait 1 -- "$script" run --wait 1 -- touch "$tmp/nested") >"$out" 2>&1 ||
+  fail "a nested run failed: $(cat "$out")"
+[ -e "$tmp/nested" ] || fail "a nested run did not run its command"
+(cd "$tmp/plain" && exec "$script" hold 60) >"$tmp/hold" 2>&1 &
+hold=$!; pids="$pids $hold"
+await "$tmp/hold" "holding the iPhone for 60 seconds"
+set +e
+(cd "$tmp/plain" && "$script" run --wait 1 -- true) >"$out" 2>&1; code=$?
+(cd "$tmp/plain" && "$script" held); held_code=$?
+set -e
+[ "$code" -eq 75 ] || fail "a second shell in a plain folder did not wait: $code $(cat "$out")"
+[ "$held_code" -eq 1 ] || fail "held claimed a plain folder's hold"
+kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
+
 echo "iphone: all checks passed"

@@ -17,11 +17,19 @@
 #                              holds the phone while CMD runs, with
 #                              IPHONE_UDID set to its UDID. Waits up to S
 #                              seconds (default 1800) for another session to
-#                              let it go, then exits 75
-#   iphone hold [S]            holds it for S seconds (default 1800), or until
-#                              stopped, for a session that runs several
-#                              commands on it. Start it as a background task
-#                              and stop that task when done
+#                              let it go, then exits 75. When this session
+#                              already holds it, runs CMD at once
+#   iphone hold [S]            holds it for S seconds (default 1800, at most
+#                              3600), or until stopped, between a session's
+#                              commands. Start it as a background task, and
+#                              stop that task when done
+#   iphone held                exits 0 when this session holds the phone
+#
+# "This session" is the holder's session ID: NAME/X for a worktree
+# ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X. So an
+# `iphone run` inside the session's own `iphone hold`, or inside another
+# `iphone run`, runs at once rather than waiting on itself. Outside a
+# session's folder, only a command inside `iphone run` counts as the holder's.
 #
 # The hold is an flock on a file in worker's home. The kernel releases it when
 # the holding process exits however it exits, so a session that dies, or
@@ -46,6 +54,7 @@ state="$HOME/Library/Application Support/dev.kylejs.iphone"
 lock="$state/lock"
 holder="$state/holder"
 default_wait_seconds=1800
+max_hold_seconds=3600
 # `hold`'s sleep, which the exit stops.
 sleeper=""
 
@@ -56,11 +65,14 @@ Usage:
   iphone udid                           prints its UDID
   iphone run [--wait S] -- CMD [ARG...] holds the phone while CMD runs
   iphone hold [S]                       holds it for S seconds, or until stopped
+  iphone held                           exits 0 when this session holds it
 
 `run` sets IPHONE_UDID for CMD and waits up to S seconds (default 1800) for
-another session to let the phone go, then exits 75. Run several steps in one
-hold with `iphone run -- sh -c '...'`, or start `iphone hold` as a background
-task and stop it when done.
+another session to let the phone go, then exits 75. When this session already
+holds the phone, it runs CMD at once. Run several steps in one hold with
+`iphone run -- sh -c '...'`, or start `iphone hold` (at most 3600 seconds) as
+a background task, run each step with `iphone run`, and stop the hold when
+done.
 USAGE
 }
 
@@ -150,6 +162,22 @@ cmd_status() {
   return "$ready"
 }
 
+# True when this session already holds the phone: the holder's session ID is
+# this one's, and either it names a session's folder or this runs inside
+# `iphone run`. A plain folder alone is not enough, since two shells can share
+# one.
+holds_it() {
+  local who mine
+  who="$(current_holder)"
+  [ -n "$who" ] || return 1
+  mine="$(session_id)"
+  [ "${who%%, pid *}" = "$mine" ] || return 1
+  case "$mine" in
+    /*) [ "${IPHONE_UDID:-}" = "$udid" ] ;;
+    *) return 0 ;;
+  esac
+}
+
 # Takes the phone on file descriptor 9, waiting up to $1 seconds, and records
 # the holder. Exits 75 when the wait runs out.
 take() {
@@ -185,7 +213,11 @@ cmd_run() {
   [ $# -gt 0 ] || { usage >&2; exit 2; }
   dev="$(device_json)"
   check_ready "$dev"
-  take "$wait_seconds" "$*"
+  if holds_it; then
+    echo "iphone: this session already holds the iPhone, so this runs at once" >&2
+  else
+    take "$wait_seconds" "$*"
+  fi
   set +e
   IPHONE_UDID="$udid" "$@" 9>&-
   status=$?
@@ -196,8 +228,10 @@ cmd_run() {
 cmd_hold() {
   local seconds="${1:-$default_wait_seconds}" dev
   is_seconds "$seconds" || die "hold takes a number of seconds"
+  [ "$seconds" -le "$max_hold_seconds" ] || die "hold takes at most $max_hold_seconds seconds"
   dev="$(device_json)"
   check_ready "$dev"
+  if holds_it; then die "this session already holds the iPhone"; fi
   take "$default_wait_seconds" "hold for $seconds seconds"
   echo "iphone: holding the iPhone for $seconds seconds. Stop this task to let it go."
   # In the background, so a stop reaches the traps at once rather than after
@@ -212,6 +246,7 @@ case "${1:-}" in
   udid) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; echo "$udid" ;;
   run) shift; cmd_run "$@" ;;
   hold) shift; [ $# -le 1 ] || { usage >&2; exit 2; }; cmd_hold "$@" ;;
+  held) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; holds_it ;;
   -h | --help | help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
