@@ -1,4 +1,4 @@
-module github.com/ky1ejs/homelab/fly-logs-mcp
+module github.com/ky1ejs/homelab/fly-mcp
 
 go 1.26.2
 

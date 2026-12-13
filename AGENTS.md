@@ -35,8 +35,8 @@ a document still describes the old behaviour.
 | `obsidian-vault/research-CLAUDE.md` | The research agent's standing instructions, installed into the scratch volume |
 | `vault-mcp/README.md` | MCP server behaviour, auth flow, tool surface |
 | `gmail-mcp/README.md` | Gmail connector: tools, the send-as rule, auth, the `-login` flow |
-| `fly-logs-mcp/README.md` | Fly logs connector: tools, bounds, the read-only token check, setup, what is not tested |
-| `fly-logs-mcp/.env.example` | The Fly token, the app allowlist and the OAuth pins |
+| `fly-mcp/README.md` | Fly connector: tools, bounds, the read-only token check, setup, what is not tested |
+| `fly-mcp/.env.example` | The Fly token, the app allowlist and the OAuth pins |
 | `mailer/README.md` | Mailer: the reply contract callers depend on (an unknown outcome is a closed connection, never a guess), its trust boundary, the one Google client, adding a sender |
 | `mailer/.env.example` | The mailer's account, recipient list, Google client and send limits. A new sender's From must be `MAILER_ACCOUNT` and its recipients on `MAILER_ALLOW_TO` |
 | `daily-brief/README.md` | Daily brief: the five containers and their trust boundary table, the setup steps, what is not tested |
@@ -60,8 +60,8 @@ header comments carry the rationale, not just the mechanics:
   the two are deliberately asymmetric: one denies the web and reads the vault,
   the other has the web and cannot see the vault. A change that makes them look
   more alike is almost certainly wrong in one of them
-- `vault-mcp/*.go`, `gmail-mcp/*.go`, `fly-logs-mcp/*.go`, `dashboard/*.go` — same convention.
-  `fly-logs-mcp/oauth.go` is `mac/diag-mcp/oauth.go`'s, so a fix to one is a
+- `vault-mcp/*.go`, `gmail-mcp/*.go`, `fly-mcp/*.go`, `dashboard/*.go` — same convention.
+  `fly-mcp/oauth.go` is `mac/diag-mcp/oauth.go`'s, so a fix to one is a
   fix to both, as for gmail-mcp's. In `dashboard/` the
   tests are part of the documentation too: `agent_test.go` states, in executable
   form, exactly what the socket-holding process will refuse

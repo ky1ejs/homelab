@@ -1,4 +1,4 @@
-# fly-logs-mcp
+# fly-mcp
 
 The recent logs of a few Fly.io apps as a claude.ai connector, read-only.
 
@@ -9,6 +9,10 @@ nothing else: it reads the log lines Fly still holds for an app, the same ones
 `fly logs --no-tail` prints, and it cannot deploy, restart, stop or change
 anything.
 
+The stack is named for Fly rather than for logs so that later read-only Fly
+tools can join it. Any that do stay under the same read-only token check and
+the same `FLY_APPS` allowlist.
+
 Built like [`gmail-mcp`](../gmail-mcp/) on purpose: a Go resource server on the
 same WorkOS AuthKit tenant, published by its own Funnel sidecar with its own
 tag. It keeps nothing on disk.
@@ -17,7 +21,7 @@ tag. It keeps nothing on disk.
 
 | Tool | What it does |
 |---|---|
-| `list_apps` | The apps on `FLY_LOGS_APPS`, the only ones `read_logs` can read |
+| `list_apps` | The apps on `FLY_APPS`, the only ones `read_logs` can read |
 | `read_logs` | One app's newest log lines, oldest first: time (UTC), region, Machine id, level and message |
 
 `read_logs` takes:
@@ -81,7 +85,7 @@ to say, so assume it might. It could not deploy, restart, stop, scale or
 change anything.
 
 **The allowlist narrows it here.** The token can read every app in the
-organization. `FLY_LOGS_APPS` is required, and `read_logs` refuses any app not
+organization. `FLY_APPS` is required, and `read_logs` refuses any app not
 on it before calling Fly. A blank list does not mean every app: the server
 will not start. To narrow the token itself to one app, see
 [Narrowing the token to one app](#narrowing-the-token-to-one-app).
@@ -129,7 +133,7 @@ each is pinned.
 On your own machine, signed in to `flyctl`:
 
 ```sh
-fly tokens create readonly <org> --name fly-logs-mcp --expiry 8760h
+fly tokens create readonly <org> --name fly-mcp --expiry 8760h
 ```
 
 `<org>` is the organization's slug, from `fly orgs list`. It prints one line
@@ -168,74 +172,74 @@ logs.
 Same as [`gmail-mcp`](../gmail-mcp/README.md#tailscale), with its own tag:
 
 ```jsonc
-"tagOwners": { "tag:fly-logs-mcp": ["autogroup:admin"] },
+"tagOwners": { "tag:fly-mcp": ["autogroup:admin"] },
 "nodeAttrs": [
-  { "target": ["tag:fly-logs-mcp"], "attr": ["funnel"] }
+  { "target": ["tag:fly-mcp"], "attr": ["funnel"] }
 ]
 ```
 
-The `grants` need no change: `tag:fly-logs-mcp` is in none, so it starts no
+The `grants` need no change: `tag:fly-mcp` is in none, so it starts no
 connections on the tailnet. Add its deny tests with the tag, so a later grant
 that lets it reach the Studio, the ad hoc builds or Pillar fails the save
 ([`docs/mac-studio.md`](../docs/mac-studio.md) has the full policy):
 
 ```jsonc
 "tests": [
-  // keep the existing tests; the Fly logs node reaches nothing
-  { "src": "tag:fly-logs-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "tag:pillar:443", "<your login>:22", "<your login>:443"] }
+  // keep the existing tests; the Fly node reaches nothing
+  { "src": "tag:fly-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "tag:pillar:443", "<your login>:22", "<your login>:443"] }
 ]
 ```
 
-Then an auth key tagged `tag:fly-logs-mcp`, not ephemeral.
+Then an auth key tagged `tag:fly-mcp`, not ephemeral.
 
 ### WorkOS
 
 The existing tenant. In **Connect -> Configuration**, add
-`https://fly-logs-mcp.<tailnet>.ts.net/mcp` as another **Resource Indicator**.
+`https://fly-mcp.<tailnet>.ts.net/mcp` as another **Resource Indicator**.
 `OAUTH_ALLOWED_SUBJECTS` is the same `user_...` id as `gmail-mcp`'s, and
 `OAUTH_ALLOWED_CLIENTS` is already claude.ai's value in `.env.example`.
 
 ### On the NAS
 
 ```sh
-cd /share/CE_CACHEDEV4_DATA/homelab/fly-logs-mcp
+cd /share/CE_CACHEDEV4_DATA/homelab/fly-mcp
 cp .env.example .env && chmod 600 .env
 ```
 
 Set the token without it landing in the shell's history:
 
 ```sh
-read -rs FLY_TOKEN && homelab env set fly-logs-mcp FLY_API_TOKEN "$FLY_TOKEN"; unset FLY_TOKEN
+read -rs FLY_TOKEN && homelab env set fly-mcp FLY_API_TOKEN "$FLY_TOKEN"; unset FLY_TOKEN
 ```
 
-Then the rest of `.env` (`FLY_LOGS_APPS`, the three `OAUTH_*` values and
+Then the rest of `.env` (`FLY_APPS`, the three `OAUTH_*` values and
 `TS_AUTHKEY`), and:
 
 ```sh
-homelab env check fly-logs-mcp
-homelab preflight fly-logs-mcp --fix
-homelab deploy fly-logs-mcp
-homelab logs fly-logs-mcp
+homelab env check fly-mcp
+homelab preflight fly-mcp --fix
+homelab deploy fly-mcp
+homelab logs fly-mcp
 ```
 
 The log's first lines say whether the token was accepted: `fly token
 read_only=true org_id=... expires=...`, or why it was refused.
 
-`homelab url fly-logs-mcp` prints the connector URL once the Funnel is up.
+`homelab url fly-mcp` prints the connector URL once the Funnel is up.
 
 ### Confirm auth is enforced
 
 ```sh
 # Expect 401, and a challenge naming the metadata document.
-curl -si -X POST https://fly-logs-mcp.<tailnet>.ts.net/mcp | grep -i -e '^HTTP' -e www-authenticate
+curl -si -X POST https://fly-mcp.<tailnet>.ts.net/mcp | grep -i -e '^HTTP' -e www-authenticate
 
-curl -s https://fly-logs-mcp.<tailnet>.ts.net/.well-known/oauth-protected-resource
+curl -s https://fly-mcp.<tailnet>.ts.net/.well-known/oauth-protected-resource
 ```
 
 ### In claude.ai
 
 **Settings -> Connectors -> Add custom connector**, URL
-`https://fly-logs-mcp.<tailnet>.ts.net/mcp`, client id and secret empty. Then
+`https://fly-mcp.<tailnet>.ts.net/mcp`, client id and secret empty. Then
 ask for `list_apps`, then `read_logs` for one app with `lines` 20.
 
 ## What the log records

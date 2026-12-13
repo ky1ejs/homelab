@@ -4,7 +4,7 @@
 # scripts/preflight.sh, run against scratch .env files. Needs nothing but bash
 # and coreutils:
 #
-#   cd fly-logs-mcp && test/test-preflight.sh
+#   cd fly-mcp && test/test-preflight.sh
 
 set -euo pipefail
 
@@ -34,9 +34,9 @@ mkdir -p "${work}/ts"
 # does not read.
 tok='fm2_bG9va3NsaWtlYXRva2Vu'
 good="FLY_API_TOKEN=FlyV1 ${tok}
-FLY_LOGS_APPS=orca-api, orca-web
+FLY_APPS=orca-api, orca-web
 OAUTH_ISSUER=https://auth.example.com
-OAUTH_RESOURCE=https://fly-logs-mcp.example.ts.net/mcp
+OAUTH_RESOURCE=https://fly-mcp.example.ts.net/mcp
 OAUTH_ALLOWED_SUBJECTS=user_01
 OAUTH_ALLOWED_CLIENTS=https://claude.ai/oauth/mcp-oauth-client-metadata
 APP_UID=$(id -u)
@@ -65,12 +65,12 @@ done
 ok "a blank, personal, OAuth or malformed token fails, and is never printed"
 
 for bad_apps in "" " , " "Orca-API" "orca_api" "orca-api,orca-api" "*" "-orca"; do
-    out="$(run "$(with "FLY_LOGS_APPS=${bad_apps}")")"
-    has "${out}" "FAIL  FLY_LOGS_APPS" "apps '${bad_apps}'"
+    out="$(run "$(with "FLY_APPS=${bad_apps}")")"
+    has "${out}" "FAIL  FLY_APPS" "apps '${bad_apps}'"
 done
 ok "a blank, mistyped, repeated or wildcard app list fails"
 
-out="$(run "$(with "OAUTH_RESOURCE=https://fly-logs-mcp.example.ts.net/")")"
+out="$(run "$(with "OAUTH_RESOURCE=https://fly-mcp.example.ts.net/")")"
 has "${out}" "FAIL  OAUTH_RESOURCE" "resource without /mcp"
 out="$(run "$(with "OAUTH_ALLOWED_SUBJECTS=")")"
 has "${out}" "FAIL  OAUTH_ALLOWED_SUBJECTS is blank" "no subjects"

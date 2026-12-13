@@ -1,4 +1,4 @@
-// fly-logs-mcp serves the recent logs of a few Fly.io apps to claude.ai as a
+// fly-mcp serves the recent logs of a few Fly.io apps to claude.ai as a
 // remote MCP server, so an agent can read why an app is crashing without
 // anyone at a terminal running `fly logs`. Fly's own MCP connector has no
 // tool that reads logs.
@@ -6,8 +6,8 @@
 // Read-only, three ways over: the Fly token must carry a read-only
 // organization caveat or the server will not start (token.go), the only Fly
 // call in the binary is the logs read (fly.go), and only apps named in
-// FLY_LOGS_APPS can be asked for (tools.go). The token can read every app in
-// its organization; FLY_LOGS_APPS is what narrows that here.
+// FLY_APPS can be asked for (tools.go). The token can read every app in
+// its organization; FLY_APPS is what narrows that here.
 //
 // Built like gmail-mcp on purpose: a resource server only, against the same
 // hosted authorization server (WorkOS AuthKit), published by its own Funnel
@@ -57,7 +57,7 @@ const maxApps = 50
 
 // loadConfig fails closed, as gmail-mcp's does: every value that gates
 // access is required, and a blank one refuses to start rather than meaning
-// "no check". FLY_LOGS_APPS is one of them: blank does not mean every app
+// "no check". FLY_APPS is one of them: blank does not mean every app
 // the token can read.
 func loadConfig(getenv func(string) string, now time.Time) (*config, error) {
 	c := &config{
@@ -66,7 +66,7 @@ func loadConfig(getenv func(string) string, now time.Time) (*config, error) {
 		oauthResource: strings.TrimSpace(getenv("OAUTH_RESOURCE")),
 		oauthSubjects: csv(getenv("OAUTH_ALLOWED_SUBJECTS")),
 		oauthClients:  csv(getenv("OAUTH_ALLOWED_CLIENTS")),
-		apps:          csv(getenv("FLY_LOGS_APPS")),
+		apps:          csv(getenv("FLY_APPS")),
 	}
 	if c.addr == "" {
 		c.addr = ":8080"
@@ -82,7 +82,7 @@ func loadConfig(getenv func(string) string, now time.Time) (*config, error) {
 	need("OAUTH_ALLOWED_SUBJECTS", len(c.oauthSubjects) > 0)
 	need("OAUTH_ALLOWED_CLIENTS", len(c.oauthClients) > 0)
 	need("FLY_API_TOKEN", strings.TrimSpace(getenv("FLY_API_TOKEN")) != "")
-	need("FLY_LOGS_APPS", len(c.apps) > 0)
+	need("FLY_APPS", len(c.apps) > 0)
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("required and not set: %s", strings.Join(missing, ", "))
 	}
@@ -91,15 +91,15 @@ func loadConfig(getenv func(string) string, now time.Time) (*config, error) {
 		return nil, fmt.Errorf("OAUTH_RESOURCE must be the connector URL exactly, https://<host>/mcp; got %q", c.oauthResource)
 	}
 	if len(c.apps) > maxApps {
-		return nil, fmt.Errorf("FLY_LOGS_APPS names %d apps; at most %d", len(c.apps), maxApps)
+		return nil, fmt.Errorf("FLY_APPS names %d apps; at most %d", len(c.apps), maxApps)
 	}
 	seen := map[string]bool{}
 	for _, a := range c.apps {
 		if !appNameRE.MatchString(a) {
-			return nil, fmt.Errorf("FLY_LOGS_APPS: %q is not a Fly app name (lower-case letters, digits and hyphens)", a)
+			return nil, fmt.Errorf("FLY_APPS: %q is not a Fly app name (lower-case letters, digits and hyphens)", a)
 		}
 		if seen[a] {
-			return nil, fmt.Errorf("FLY_LOGS_APPS names %q twice", a)
+			return nil, fmt.Errorf("FLY_APPS names %q twice", a)
 		}
 		seen[a] = true
 	}
@@ -189,7 +189,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("fly-logs-mcp", version)
+		fmt.Println("fly-mcp", version)
 		return
 	}
 	if *health {

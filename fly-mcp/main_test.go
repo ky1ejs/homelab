@@ -16,11 +16,11 @@ import (
 func testEnv(t *testing.T, over map[string]string) func(string) string {
 	env := map[string]string{
 		"OAUTH_ISSUER":           "https://auth.example.com",
-		"OAUTH_RESOURCE":         "https://fly-logs-mcp.example.ts.net/mcp",
+		"OAUTH_RESOURCE":         "https://fly-mcp.example.ts.net/mcp",
 		"OAUTH_ALLOWED_SUBJECTS": "user_01",
 		"OAUTH_ALLOWED_CLIENTS":  testClient,
 		"FLY_API_TOKEN":          "FlyV1 " + mintFly(t, flyio.LocationPermission, readOnlyOrg(42)),
-		"FLY_LOGS_APPS":          "orca-api, orca-web",
+		"FLY_APPS":               "orca-api, orca-web",
 	}
 	for k, v := range over {
 		env[k] = v
@@ -43,17 +43,17 @@ func TestLoadConfigFailsClosed(t *testing.T) {
 	cases := map[string]map[string]string{
 		"no issuer":         {"OAUTH_ISSUER": ""},
 		"no resource":       {"OAUTH_RESOURCE": ""},
-		"resource not /mcp": {"OAUTH_RESOURCE": "https://fly-logs-mcp.example.ts.net/"},
-		"resource http":     {"OAUTH_RESOURCE": "http://fly-logs-mcp.example.ts.net/mcp"},
+		"resource not /mcp": {"OAUTH_RESOURCE": "https://fly-mcp.example.ts.net/"},
+		"resource http":     {"OAUTH_RESOURCE": "http://fly-mcp.example.ts.net/mcp"},
 		"no subjects":       {"OAUTH_ALLOWED_SUBJECTS": " , "},
 		"no clients":        {"OAUTH_ALLOWED_CLIENTS": ""},
 		"no token":          {"FLY_API_TOKEN": ""},
 		"writable token":    {"FLY_API_TOKEN": writable},
-		"no apps":           {"FLY_LOGS_APPS": ""},
-		"app upper case":    {"FLY_LOGS_APPS": "Orca-API"},
-		"app with slash":    {"FLY_LOGS_APPS": "orca-api/../x"},
-		"app twice":         {"FLY_LOGS_APPS": "orca-api,orca-api"},
-		"app wildcard":      {"FLY_LOGS_APPS": "*"},
+		"no apps":           {"FLY_APPS": ""},
+		"app upper case":    {"FLY_APPS": "Orca-API"},
+		"app with slash":    {"FLY_APPS": "orca-api/../x"},
+		"app twice":         {"FLY_APPS": "orca-api,orca-api"},
+		"app wildcard":      {"FLY_APPS": "*"},
 	}
 	for name, over := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestHandlerNeedsAToken(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, resourceMetadataPath+"/mcp", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fly-logs-mcp.example.ts.net/mcp") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fly-mcp.example.ts.net/mcp") {
 		t.Errorf("metadata %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -1,4 +1,4 @@
-name: build-fly-logs-mcp
+name: build-fly-mcp
 
 # Path-filtered like every other stack: a change here must not rebuild or
 # republish another. Mirrors build-gmail-mcp.yml step for step.
@@ -6,24 +6,24 @@ on:
   push:
     branches: [main]
     paths:
-      - 'fly-logs-mcp/**'
-      - '!fly-logs-mcp/**.md'
-      - '.github/workflows/build-fly-logs-mcp.yml'
+      - 'fly-mcp/**'
+      - '!fly-mcp/**.md'
+      - '.github/workflows/build-fly-mcp.yml'
   pull_request:
     paths:
-      - 'fly-logs-mcp/**'
-      - '!fly-logs-mcp/**.md'
-      - '.github/workflows/build-fly-logs-mcp.yml'
+      - 'fly-mcp/**'
+      - '!fly-mcp/**.md'
+      - '.github/workflows/build-fly-mcp.yml'
   workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
-  # -> ghcr.io/<owner>/homelab/fly-logs-mcp
-  IMAGE_NAME: ${{ github.repository }}/fly-logs-mcp
+  # -> ghcr.io/<owner>/homelab/fly-mcp
+  IMAGE_NAME: ${{ github.repository }}/fly-mcp
 
 jobs:
   # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
-  #   cd fly-logs-mcp && docker run --rm -v "$PWD:/mnt" -w /mnt \
+  #   cd fly-mcp && docker run --rm -v "$PWD:/mnt" -w /mnt \
   #     koalaman/shellcheck:v0.11.0 --severity=style --shell=bash scripts/*.sh test/*.sh
   shellcheck:
     runs-on: ubuntu-latest
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: shellcheck
         run: |
-          cd fly-logs-mcp
+          cd fly-mcp
           docker run --rm -v "$PWD:/mnt" -w /mnt \
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
@@ -40,7 +40,7 @@ jobs:
       # The token, app list and OAuth checks in preflight.sh, against scratch
       # .env files.
       - name: test-preflight.sh
-        working-directory: fly-logs-mcp
+        working-directory: fly-mcp
         run: test/test-preflight.sh
 
   # These tests are the security boundary in executable form: a Fly token that
@@ -57,21 +57,21 @@ jobs:
       # Same guard as build-vault-mcp.yml, for the same 13 MB lesson.
       - name: no build artifacts committed
         run: |
-          big=$(git ls-tree -r --long HEAD -- fly-logs-mcp/ | awk '$4 > 1048576 {print $4" "$5}')
+          big=$(git ls-tree -r --long HEAD -- fly-mcp/ | awk '$4 > 1048576 {print $4" "$5}')
           if [ -n "$big" ]; then
-            echo "::error::tracked file(s) over 1MB under fly-logs-mcp/ - build artifact committed?"
+            echo "::error::tracked file(s) over 1MB under fly-mcp/ - build artifact committed?"
             echo "$big"
             exit 1
           fi
-          echo "no oversized tracked files under fly-logs-mcp/"
+          echo "no oversized tracked files under fly-mcp/"
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: fly-logs-mcp/go.mod
-          cache-dependency-path: fly-logs-mcp/go.sum
+          go-version-file: fly-mcp/go.mod
+          cache-dependency-path: fly-mcp/go.sum
 
       - name: gofmt
-        working-directory: fly-logs-mcp
+        working-directory: fly-mcp
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -79,13 +79,13 @@ jobs:
           fi
 
       - name: vet
-        working-directory: fly-logs-mcp
+        working-directory: fly-mcp
         run: go vet ./...
 
       # -race because the signing-key cache and the read slots are shared
       # across concurrent tool calls.
       - name: test
-        working-directory: fly-logs-mcp
+        working-directory: fly-mcp
         run: go test -race ./...
 
   build:
@@ -122,7 +122,7 @@ jobs:
       - id: push
         uses: docker/build-push-action@v6
         with:
-          context: ./fly-logs-mcp
+          context: ./fly-mcp
           # Single platform: the NAS is a Celeron J4125, x86-64.
           platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}
