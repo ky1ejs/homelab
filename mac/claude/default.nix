@@ -34,6 +34,8 @@
 #   the processes and simulators a session started and nothing else, and
 #   auto mode context for a Mac that many sessions share, and a SessionStart
 #   hook that puts the tool versions a repo pins on PATH, with mise;
+# - Xcode's own MCP tools in every session, from ./xcode-plugin (xcodePlugin
+#   below), once the Mac's owner turns on Xcode's headless mode;
 # - the heartbeat, every 5 minutes; `relogin`, for a lapsed sign-in; and
 #   `worker-shell`, a shell in worker's session for the one-time setup;
 # - xcbeautify and xcodegen on PATH, for Cut's ios/scripts, ffmpeg and
@@ -59,6 +61,7 @@
 #   read-write one for picked ones (docs/mac-studio.md says why no more).
 # - Hold the heartbeat's ping URLs, one for Remote Control and one for the
 #   host. They are secrets, kept in worker's home.
+# - Turn on Xcode's headless mode for xcodePlugin. It takes sudo, once.
 #
 # nix-darwin's launchd.user.agents install only for system.primaryUser
 # (kylejs), so the activation script below installs worker's own.
@@ -90,6 +93,18 @@ let
     };
   };
   claude = "${claudeCode}/bin/claude";
+
+  # Xcode's own MCP tools, as a plugin that every session the servers start
+  # loads: serverAgent points CLAUDE_CODE_PLUGIN_DIRS at it. The plugin runs
+  # `xcrun mcpbridge`, which talks to Xcode's headless mode (XcodeService),
+  # off until the Mac's owner turns it on (docs/mac-studio.md, "Xcode's
+  # tools"). A plugin, because nothing else adds a stdio MCP server to one
+  # user's sessions from a file Claude Code only reads: settings declare no
+  # stdio servers, Claude Code writes ~/.claude.json for itself,
+  # managed-mcp.json is for every user on the Mac and shuts out the servers a
+  # repo's .mcp.json declares, and remote-control passes no --mcp-config or
+  # --plugin-dir on to its sessions.
+  xcodePlugin = ./xcode-plugin;
 
   # worker's GitHub tokens, one per owner (./github-token): git's credential
   # helper, and the Studio's `gh`. It is the only gh on PATH because login
@@ -213,7 +228,10 @@ let
       "${sessionSettings}"
     ];
     WorkingDirectory = dir;
-    EnvironmentVariables = gitEnv // workerEnv // { PATH = path; };
+    EnvironmentVariables = gitEnv // workerEnv // {
+      PATH = path;
+      CLAUDE_CODE_PLUGIN_DIRS = "${xcodePlugin}";
+    };
     StandardOutPath = logFile name;
     StandardErrorPath = logFile name;
     RunAtLoad = true;
@@ -397,11 +415,19 @@ let
   #   guards simslim's watch agent, which every session's simulators share. The
   #   classifier reads autoMode from user, managed and --settings settings
   #   only, never from a repo's.
+  #
+  # Xcode's tools (xcodePlugin) share one XcodeService, so autoMode keeps a
+  # session to workspaces in its own folder and holds back the tools that run
+  # an app, on a simulator Xcode picks rather than one the session created.
+  # A deny rule keeps sessions off `xcrun mcp-server`, which turns the
+  # service on and off and holds its permissions: Cut's project settings
+  # allow `Bash(xcrun:*)`, and a deny rule beats an allow rule from any file.
   sessionSettings = pkgs.writeText "claude-session-settings.json" (builtins.toJSON {
     permissions.allow = [
       "Bash(session-cleanup)"
       "Bash(session-cleanup --dry-run)"
     ];
+    permissions.deny = [ "Bash(xcrun mcp-server:*)" ];
     hooks.SessionStart = [{
       hooks = [{ type = "command"; command = "${miseSessionStart}"; }];
     }];
@@ -435,6 +461,10 @@ let
         ("Own Simulator Full: `sim-full` (mac/simslim) on a simulator this session created, named by the "
           + "literal name it was created with, optionally followed by simslim category IDs. It boots that "
           + "simulator if it is shut down and turns its slimmed services back on until it shuts down.")
+        ("Own Xcode Workspace: Xcode's MCP tools (the xcode plugin) on a project or workspace in this session's own "
+          + "folder: `XcodeOpenWorkspace` with its absolute path, then reading its issues, building it, rendering "
+          + "previews, reading build settings, searching Apple's documentation and running a code snippet, and "
+          + "`XcodeCloseWorkspace` on it when done.")
       ];
       soft_deny = [
         "$defaults"
@@ -460,6 +490,11 @@ let
           + "builds-tailscale-state volume (docker compose -p builds, docker exec, stop, rm, volume rm); editing "
           + "files in ~/code/.builds-config; and sending a link to a build in ~/code/.builds to anyone but the user. "
           + "`app-store adhoc` is the way to publish a build, and `builds status` the way to look.")
+        ("Other Xcode Workspaces: Xcode's MCP tools on a project or workspace outside this session's own folder, "
+          + "or one found only with `XcodeListWorkspaces`, including closing it: one XcodeService serves every "
+          + "session. Also Xcode's `RunProject`, `StopProject`, `DeviceInteraction` and `InvokeDebuggerCommand` "
+          + "tools, which run or drive an app on a simulator Xcode picks, not one this session created; and "
+          + "`xcrun mcp-server` in any form, which controls the shared service and is for the Mac's owner.")
       ];
     };
   });

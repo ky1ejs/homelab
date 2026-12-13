@@ -59,6 +59,17 @@ Every simulator you boot here, iOS, tvOS, watchOS or visionOS, is slimmed by sim
 - `ffmpeg -nostdin -y -v error -i rec.mov -vf "select='eq(n,0)+gt(scene,0.1)',scale=600:-2" -fps_mode vfr scenes/%03d.png` keeps the first frame and every frame where the screen changes. Raise `0.1` if it keeps too many.
 - Make an empty folder for each run of a `%03d` command, such as a new `frames` or `scenes`. A run overwrites only the numbers it writes, so an earlier run's later frames stay behind.
 
+## Xcode's tools
+
+Xcode's own MCP tools come from the `xcode` plugin: compiler issues for a file, SwiftUI previews, Apple's documentation, build settings, a Swift snippet runner and builds. They run in Xcode's headless service, one process that every session on this Mac shares.
+
+- Open only a project or workspace in your own folder, by its absolute path, with `XcodeOpenWorkspace`. Pass that path, or the ID it returns, to every other tool. A generated project, such as Cut's `ios/Cut.xcodeproj`, exists only after the repo's setup has made it.
+- Close it with `XcodeCloseWorkspace` when you are done. Never close or use a workspace another session opened, including ones `XcodeListWorkspaces` shows.
+- Use the tools to read and check: issues, previews, documentation, settings. A build or test passes only when the repo's own scripts pass it, such as Cut's `ios/scripts/build-app.sh` and `ios/scripts/test-modules.sh`.
+- Don't use `RunProject`, `StopProject`, the `DeviceInteraction` tools or `InvokeDebuggerCommand`. They run or drive the app on a simulator Xcode picks, not one you created. Run apps on your own simulators, named as "Cleaning up what you start" says.
+- Don't run `xcrun mcp-server`. It controls the shared service, and is for the Mac's owner.
+- If the tools fail, or a call waits on a permission prompt, report it, carry on with the repo's scripts, and don't work around it.
+
 ## Shipping apps
 
 `app-store` signs any iOS, tvOS or visionOS app and uploads it to TestFlight with this Mac's App Store Connect API key. `app-store help` lists its commands.

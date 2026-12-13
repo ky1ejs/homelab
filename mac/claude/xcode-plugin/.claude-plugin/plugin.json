@@ -1,0 +1,5 @@
+{
+  "name": "xcode",
+  "description": "Xcode's own MCP tools, through xcrun mcpbridge and Xcode's headless mode. Installed by mac/claude in the homelab repo for worker's Remote Control sessions.",
+  "version": "1.0.0"
+}
