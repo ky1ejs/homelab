@@ -182,23 +182,29 @@ readable_by_service() {
 }
 
 # Whether a file holds what the service's apns.ParseKey accepts: one PEM
-# block of type PRIVATE KEY, PKCS#8, on curve P-256, which is the .p8 Apple
-# issues. It reads the file but never prints any of it, and returns a reason
-# rather than the contents. ParseKey's pem.Decode takes the first block, so
-# the first BEGIN line must be PRIVATE KEY's.
+# block of type PRIVATE KEY, PKCS#8, on curve P-256. It reads the file but
+# never prints any of it, and returns a reason rather than the contents.
+# ParseKey's pem.Decode takes the first block, so the first BEGIN line must
+# be PRIVATE KEY's.
 #
-# PKCS#8 for P-256 is a DER SEQUENCE of 128 to 191 bytes, so it opens with
-# 30 81 LL, then version 0 and the algorithm, id-ecPublicKey with
-# prime256v1: 02 01 00 30 13 06 07 2a8648ce3d0201 06 08 2a8648ce3d030107.
-# Those 27 bytes start on a 3-byte boundary, so in base64 they are "MIG",
-# one character that carries the low six bits of LL, and a fixed 32. That
-# lets the check read the algorithm with bash alone: no openssl, which the
-# NAS is not known to have, and no od. It does not check the key's private
-# scalar, which only the service can.
+# PKCS#8 for P-256 is a DER SEQUENCE that opens with its length, then
+# version 0 (02 01 00) and the algorithm, id-ecPublicKey with prime256v1
+# (30 13 06 07 2a8648ce3d0201 06 08 2a8648ce3d030107), then the private
+# key's OCTET STRING tag (04). The .p8 Apple issues, 150 bytes with its
+# curve and public point, and openssl's, 138 bytes, use the long length
+# form, 30 81 LL. A key with no public point, 67 bytes, uses the short one,
+# 30 LL. Either way the header and the 25 bytes after it fall on 3-byte
+# boundaries in base64: four characters that carry LL, then a fixed 32.
+# That lets the check read the algorithm and the length with bash alone:
+# no openssl, which the NAS is not known to have, and no od. It does not
+# check the private number inside, which only the service can.
+b64_index() {  # CHAR: its value in base64, 0 to 63
+    local a='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/' i
+    i="${a%%"$1"*}"
+    printf '%s' "${#i}"
+}
 apns_key_problem() {
-    local file="$1" size line inside=0 begun=0 ended=0 body="" ll len
-    local b64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-    local algo='AgEAMBMGByqGSM49AgEGCCqGSM49AwEH'
+    local file="$1" size line inside=0 begun=0 ended=0 body="" c1 c2 want len
     size="$(stat -c '%s' -- "${file}")"
     if [ "${size}" -eq 0 ]; then
         printf 'is empty (0 bytes): copy the .p8 again'; return 0
@@ -231,13 +237,26 @@ apns_key_problem() {
         printf 'is not valid base64 between its BEGIN and END lines'; return 0
     fi
     len="${len//[[:space:]]/}"
-    if [ "${body:0:3}" != "MIG" ] || [ "${body:4:32}" != "${algo}" ]; then
+    # Long form: 30 81 LL 02 | 01 00 30 ... 07 04.  "MIG" holds 30 81 and
+    # LL's top two bits (10, so LL is 128 to 191); the fourth character
+    # holds LL's low six.
+    if [ "${body:0:3}" = "MIG" ] && [ "${body:4:32}" = "AgEAMBMGByqGSM49AgEGCCqGSM49AwEH" ]; then
+        want=$((3 + 128 + $(b64_index "${body:3:1}")))
+    # Short form: 30 LL 02 | 01 00 30 ... 07 04.  "M" holds 30's top six
+    # bits, then LL's top four, its low four, and 02.
+    elif [ "${body:0:1}" = "M" ] && [ "${body:3:1}" = "C" ] \
+        && [ "${body:4:32}" = "AQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcE" ]; then
+        c1="$(b64_index "${body:1:1}")"
+        c2="$(b64_index "${body:2:1}")"
+        if [ "${c1}" -gt 7 ] || [ $((c2 % 4)) -ne 0 ]; then
+            printf 'is not a PKCS#8 key on P-256, which a .p8 from Apple is'; return 0
+        fi
+        want=$((2 + c1 * 16 + c2 / 4))
+    else
         printf 'is not a PKCS#8 key on P-256, which a .p8 from Apple is'; return 0
     fi
-    ll="${b64%%"${body:3:1}"*}"
-    ll=$((128 + ${#ll}))
-    if [ "${len}" -ne $((3 + ll)) ]; then
-        printf 'is cut short or has extra bytes: its key is %s bytes, its header says %s' "${len}" $((3 + ll))
+    if [ "${len}" -ne "${want}" ]; then
+        printf 'is cut short or has extra bytes: its key is %s bytes, its header says %s' "${len}" "${want}"
         return 0
     fi
     return 1

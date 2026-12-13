@@ -588,8 +588,10 @@ list.
 - Preflight's check of the key's contents reads its PEM block, its length
   and its algorithm (PKCS#8, EC, P-256), not the private number inside, so
   a key of the right shape that the service still refuses passes it. The
-  test builds keys of that shape by hand, and also checks real ones from
-  openssl where it is installed. Its use of `base64 -d` and `wc -c` has run
+  test builds keys of that shape by hand (Apple's 150 bytes, openssl's 138
+  and one with no public point, 67), and also checks real ones from openssl
+  where it is installed. Go's `x509.ParsePKCS8PrivateKey` took all three
+  hand-built shapes once, outside CI; CI does not run Go against them. Its use of `base64 -d` and `wc -c` has run
   only under GNU coreutils, not on the NAS.
 - The GitHub deployments calls are tested against a stand-in server, and
   gh's `--format json` answer against a copy of its shape: neither has run

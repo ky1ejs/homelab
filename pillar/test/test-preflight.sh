@@ -112,11 +112,17 @@ pem() {
 }
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 # The shape of the .p8 Apple issues: PKCS#8 (version 0, id-ecPublicKey on
-# prime256v1) holding a SEC1 key with its public point, 138 bytes. The
-# scalar and point are random: the check reads the structure, not the
-# numbers, and no real private key belongs in this repo.
+# prime256v1) holding a SEC1 key with its curve and public point, 150
+# bytes. The scalar and point are random: the check reads the structure,
+# not the numbers, and no real private key belongs in this repo.
 alg='020100301306072a8648ce3d020106082a8648ce3d030107'
-good_der="308187${alg}046d306b0201010420$(rand_hex 32)a144034200$(printf 04)$(rand_hex 64)"
+good_der="308193${alg}04793077020101 0420$(rand_hex 32)a00a06082a8648ce3d030107a14403420004$(rand_hex 64)"
+good_der="${good_der// /}"
+# openssl's: the same without the curve in the SEC1 part, 138 bytes.
+openssl_der="308187${alg}046d306b0201010420$(rand_hex 32)a14403420004$(rand_hex 64)"
+# And with no public point, 67 bytes: DER's short length form.
+bare_der="3041${alg}04273025020101 0420$(rand_hex 32)"
+bare_der="${bare_der// /}"
 pem "${good_der}" > "${p8}"
 for mode in 444 404; do
     chmod "${mode}" "${p8}"
@@ -148,7 +154,11 @@ bad_key() {
 
 chmod 644 "${p8}"
 pem "${good_der}" > "${p8}"
-key_says "ok    the APNs key is in place and is a P-256 private key" "good key"
+key_says "ok    the APNs key is in place and is a P-256 private key" "Apple's shape"
+pem "${openssl_der}" > "${p8}"
+key_says "ok    the APNs key is in place" "openssl's shape"
+pem "${bare_der}" > "${p8}"
+key_says "ok    the APNs key is in place" "no public point"
 body_line="$(sed -n 2p "${p8}")"
 hasnt "${out}" "${body_line}" "the key is never printed"
 # The service's pem.Decode takes CRLF lines and text before the block.
@@ -174,10 +184,14 @@ pem "${good_der}" | sed '2s/^..../!!!!/' > "${p8}"
 bad_key "is not valid base64" "bad base64"
 pem "${good_der}" | sed '3d' > "${p8}"
 bad_key "is cut short or has extra bytes" "a line lost"
-pem "308188${good_der#308187}00" > "${p8}"
+pem "308194${good_der#308193}00" > "${p8}"
 key_says "ok    the APNs key is in place" "a longer key whose header agrees"
-pem "308187${good_der#308187}00" > "${p8}"
+pem "${good_der}00" > "${p8}"
 bad_key "is cut short or has extra bytes" "a trailing byte"
+pem "${bare_der}00" > "${p8}"
+bad_key "is cut short or has extra bytes" "a trailing byte, short form"
+pem "3081${bare_der#30}" > "${p8}"
+bad_key "is not a PKCS#8 key on P-256" "a long form under 128"
 pem "308187020100301006072a8648ce3d020106052b81040022$(rand_hex 129)" > "${p8}"
 bad_key "is not a PKCS#8 key on P-256" "P-384 curve"
 pem "308187020100300d06092a864886f70d0101010500$(rand_hex 129)" > "${p8}"
