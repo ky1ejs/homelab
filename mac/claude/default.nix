@@ -420,7 +420,9 @@ let
   # read through them:
   # - deny rules block, by name, the tools that build, test, run or debug:
   #   they use the scheme's run destination, a simulator Xcode picks, which
-  #   may be another session's. Claude Code names a plugin's tools
+  #   may be another session's. They also block the tools that write, move
+  #   or delete files, since a session edits files with its own tools.
+  #   Claude Code names a plugin's tools
   #   mcp__plugin_<plugin>_<server>__<tool>. The names are Xcode 26.3's and
   #   the headless mode's as researched, not yet listed on the Mac
   #   (docs/mac-studio.md, "Xcode's tools"). A name that doesn't exist
@@ -447,6 +449,11 @@ let
       "InvokeDebuggerCommand"
       "ExecuteSnippet"
       "RunCodeSnippet"
+      "XcodeWrite"
+      "XcodeUpdate"
+      "XcodeMakeDir"
+      "XcodeRM"
+      "XcodeMV"
     ];
     hooks.SessionStart = [{
       hooks = [{ type = "command"; command = "${miseSessionStart}"; }];
@@ -513,7 +520,9 @@ let
           + "or one found only with `XcodeListWorkspaces`, including closing it: one XcodeService serves every "
           + "session. Also any Xcode tool that builds, tests, runs, drives or debugs an app, or runs a code snippet "
           + "(build, test, run, stop, `DeviceInteraction` and debugger tools), which use a simulator Xcode picks, not "
-          + "one this session created; and "
+          + "one this session created; any Xcode tool that writes, updates, moves or deletes files or makes folders "
+          + "(`XcodeWrite`, `XcodeUpdate`, `XcodeMV`, `XcodeRM`, `XcodeMakeDir`): the session edits files with its own "
+          + "tools; and "
           + "`xcrun mcp-server` in any form, which controls the shared service and is for the Mac's owner.")
       ];
     };

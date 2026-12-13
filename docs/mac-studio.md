@@ -1056,8 +1056,10 @@ such as Cut's Fly.io server. `claude remote-control` passes neither
 Xcode's tools that build, test, run, stop, debug or run a snippet. They use
 the scheme's run destination, a simulator Xcode picks, which may be another
 session's, and whether they bring Simulator onto worker's screen is
-untested. The names are Xcode 26.3's and the headless mode's, as
-researched, not yet listed on this Mac. A wrong name blocks nothing, so
+untested. They also block the tools that write, update, move or delete
+files and make folders, so a session edits files with its own tools and
+not through XcodeService. The names are Xcode 26.3's and the headless
+mode's, as researched, not yet listed on this Mac. A wrong name blocks nothing, so
 autoMode also holds back these tools, and the `DeviceInteraction` ones, by
 kind, and keeps each session to workspaces in its own folder. worker's
 `~/.claude/CLAUDE.md` ("Xcode's tools") says the same, and that builds and
@@ -1111,7 +1113,8 @@ no open workspaces.
 if it remembers to. One that is archived, crashes or is stopped by an apply
 leaves it open in XcodeService, and neither `session-cleanup` nor the sweep
 closes it. Once `xcrun mcp-server status` has been seen listing open
-workspaces, the sweep can close the ones whose folder is gone.
+workspaces, the sweep can close the ones whose folder is gone
+([#166](https://github.com/ky1ejs/homelab/issues/166)).
 
 The headless mode is an early preview in Xcode 27. A new Xcode pin
 ([Keeping it current](#keeping-it-current)) may change its commands or
@@ -1124,7 +1127,8 @@ tools.
   Claude Code 2.1.322 holds the variable, but loading it was not run, and a
   folder it rejects may stop the server;
 - a `cut` session's `/mcp` lists the server as `plugin:xcode:xcode`. Note
-  its tool names, and correct the deny rules in `default.nix` to match;
+  its tool names, including the ones that write, move or delete files, and
+  correct the deny rules and the soft_deny in `default.nix` to match;
 - in that session, after `./scripts/bootstrap`, `XcodeOpenWorkspace` on the
   worktree's `ios/Cut.xcodeproj` returns with no prompt,
   `XcodeRefreshCodeIssuesInFile` on a Swift file lists its issues, and

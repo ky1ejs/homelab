@@ -140,7 +140,8 @@ header comments carry the rationale, not just the mechanics:
   how sessions get the tool versions a repo pins with mise: `default.nix`,
   `docs/mac-studio.md`'s "Tool versions a repo pins", `worker-CLAUDE.md`'s
   "Tool versions" and `any-AGENTS.md`, and for Xcode's MCP tools:
-  `xcode-plugin/`, `default.nix`'s `xcodePlugin` and autoMode,
+  `xcode-plugin/`, `default.nix`'s `xcodePlugin`, its Xcode deny rules and
+  autoMode,
   `docs/mac-studio.md`'s and `worker-CLAUDE.md`'s "Xcode's tools" and
   `any-AGENTS.md`. CI runs
   `mac/claude/test-github-token`, and `mac/claude/test-worker-tmux`, which

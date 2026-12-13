@@ -65,6 +65,7 @@ Xcode's own MCP tools come from the `xcode` plugin. Use them to read: compiler i
 
 - Open only a project or workspace in your own folder, by its absolute path, with `XcodeOpenWorkspace`. Pass that path, or the ID it returns, to every other tool. A generated project, such as Cut's `ios/Cut.xcodeproj`, exists only after the repo's setup has made it.
 - Close it with `XcodeCloseWorkspace` when you are done, since nothing else closes it. Never close or use a workspace another session opened, including ones `XcodeListWorkspaces` shows.
+- Don't change files through them (`XcodeWrite`, `XcodeUpdate`, `XcodeMV`, `XcodeRM`, `XcodeMakeDir`); edit files with your own tools. In a generated project, such as Cut's, change its source, like `project.yml`, since the next setup remakes the project.
 - Don't build, test, run, drive, debug or run a snippet through them. Those tools use a simulator Xcode picks, which may be another session's, and most are blocked. Build and test with the repo's own scripts, such as Cut's `ios/scripts/build-app.sh` and `ios/scripts/test-modules.sh`, and run apps on your own simulators, named as "Cleaning up what you start" says.
 - Don't run `xcrun mcp-server`. It controls the shared service, and is for the Mac's owner.
 - If the tools fail, or a call waits on a permission prompt, report it, carry on with the repo's scripts, and don't work around it.
