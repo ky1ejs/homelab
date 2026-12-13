@@ -1064,9 +1064,12 @@ autoMode also holds back these tools, and the `DeviceInteraction` ones, by
 kind, and keeps each session to workspaces in its own folder. worker's
 `~/.claude/CLAUDE.md` ("Xcode's tools") says the same, and that builds and
 tests go through the repo's own scripts. Deny rules also catch
-`xcrun mcp-server` and `/usr/bin/xcrun mcp-server`, because Cut's project
-settings allow `Bash(xcrun:*)` and a deny rule beats that. Other spellings
-of the command fall to autoMode. Whether worker can change the service
+`xcrun mcp-server` and `xcrun mcpbridge`, plainly and by their
+`/usr/bin/xcrun` path, because Cut's project settings allow
+`Bash(xcrun:*)` and a deny rule beats that. Run from Bash, `mcpbridge`
+would reach every tool the plugin's deny rules block; the plugin starts it
+as its own process, not through Bash, so the rules don't stop the plugin.
+Other spellings of either command fall to autoMode. Whether worker can change the service
 with it, without sudo, is untested.
 
 **Turning it on is the owner's step, once**, and needs an admin. Do it
@@ -1173,6 +1176,10 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
    `sudo dscl . -change /Users/worker RealName OLD NEW`, then
    `sudo diskutil apfs updatePreboot /` so the FileVault unlock screen
    shows it too.
+
+   Then turn on Xcode's headless mode and check it, as [Xcode's
+   tools](#xcodes-tools) says, before step 2's apply adds the plugin to
+   every session.
 2. **Apply**, which installs Claude Code and writes worker's server:
    `~/homelab/mac/apply`. worker has no session yet, so nothing starts.
 3. **Restart, unlock and log worker in:** `ssh -t ms sudo shutdown -r now`,

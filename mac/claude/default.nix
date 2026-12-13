@@ -428,10 +428,12 @@ let
   #   (docs/mac-studio.md, "Xcode's tools"). A name that doesn't exist
   #   matches nothing, so autoMode's soft_deny backs them up by kind;
   # - autoMode keeps a session to workspaces in its own folder;
-  # - deny rules catch `xcrun mcp-server` as written plainly or by its path,
-  #   and the soft_deny backs up the other forms. Cut's project settings
-  #   allow `Bash(xcrun:*)`, and a deny rule beats an allow rule from any
-  #   file.
+  # - deny rules catch `xcrun mcp-server`, and `xcrun mcpbridge` run from
+  #   Bash, which would reach the tools blocked above, as written plainly or
+  #   by path; the soft_deny backs up the other forms. The plugin starts
+  #   mcpbridge as its own process, not through Bash, so they don't stop it.
+  #   Cut's project settings allow `Bash(xcrun:*)`, and a deny rule beats an
+  #   allow rule from any file.
   sessionSettings = pkgs.writeText "claude-session-settings.json" (builtins.toJSON {
     permissions.allow = [
       "Bash(session-cleanup)"
@@ -440,6 +442,8 @@ let
     permissions.deny = [
       "Bash(xcrun mcp-server:*)"
       "Bash(/usr/bin/xcrun mcp-server:*)"
+      "Bash(xcrun mcpbridge:*)"
+      "Bash(/usr/bin/xcrun mcpbridge:*)"
     ] ++ map (t: "mcp__plugin_xcode_xcode__${t}") [
       "BuildProject"
       "RunAllTests"
@@ -522,8 +526,8 @@ let
           + "(build, test, run, stop, `DeviceInteraction` and debugger tools), which use a simulator Xcode picks, not "
           + "one this session created; any Xcode tool that writes, updates, moves or deletes files or makes folders "
           + "(`XcodeWrite`, `XcodeUpdate`, `XcodeMV`, `XcodeRM`, `XcodeMakeDir`): the session edits files with its own "
-          + "tools; and "
-          + "`xcrun mcp-server` in any form, which controls the shared service and is for the Mac's owner.")
+          + "tools; running `xcrun mcpbridge` directly in any form, which reaches all of Xcode's tools around these rules; "
+          + "and `xcrun mcp-server` in any form, which controls the shared service and is for the Mac's owner.")
       ];
     };
   });
