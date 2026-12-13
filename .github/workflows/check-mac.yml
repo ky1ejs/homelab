@@ -362,11 +362,12 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache jq openssl coreutils python3 && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/app-store/test-app-store'
 
-      # Again under bash 3.2, which the mac studio runs it with.
+      # Again under bash 3.2, which the mac studio runs it with. Alpine's own
+      # flock is busybox's, which has no -w, so this installs util-linux's.
       - name: test iphone under bash 3.2
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
-            sh -c 'apk add -q --no-cache jq util-linux-misc coreutils procps && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/iphone/test-iphone'
+            sh -c 'apk add -q --no-cache jq flock coreutils procps && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/iphone/test-iphone'
 
       # Again under bash 3.2, which macOS runs it with, and Alpine's
       # OpenSSL 3 and busybox.

@@ -159,7 +159,7 @@ take() {
   if ! "$flock" -n 9 2>/dev/null; then
     who="$(cat "$holder" 2>/dev/null || true)"
     echo "iphone: waiting up to $wait_seconds seconds for the iPhone, held by ${who:-a session}" >&2
-    if ! "$flock" -w "$wait_seconds" 9 2>/dev/null; then
+    if ! "$flock" -w "$wait_seconds" 9; then
       echo "iphone: still held after $wait_seconds seconds, by $(cat "$holder" 2>/dev/null || echo "a session")" >&2
       exit 75
     fi
