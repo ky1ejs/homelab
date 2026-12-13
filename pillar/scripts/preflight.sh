@@ -387,11 +387,20 @@ service_check() {
 }
 timeout_() { if command -v timeout >/dev/null 2>&1; then timeout 60 "$@"; else "$@"; fi; }
 
+# The image's labels as JSON: `null` when it has none, which `index` would
+# fail on.
+labels=""
+if command -v docker >/dev/null 2>&1; then
+    labels="$(docker image inspect --format '{{ json .Config.Labels }}' "${SVC_IMAGE}" 2>&1)" && inspect_rc=0 || inspect_rc=$?
+fi
 if ! command -v docker >/dev/null 2>&1; then
     bad "docker not found: cannot run the service's own check of its settings"
-elif ! docker image inspect "${SVC_IMAGE}" >/dev/null 2>&1; then
+elif [ "${inspect_rc}" != 0 ] && [[ "${labels}" == *"No such image"* ]]; then
     note "no ${SVC_IMAGE} yet, so the service's own check is skipped: the agent installs it on its first deploy (README.md#checking-the-settings)"
-elif [ "$(docker image inspect --format '{{ index .Config.Labels "dev.kylejs.pillar.check-config" }}' "${SVC_IMAGE}" 2>/dev/null)" != "1" ]; then
+elif [ "${inspect_rc}" != 0 ]; then
+    # The daemon is down, or the socket refused: not a reason to skip.
+    bad "could not ask docker about ${SVC_IMAGE}: $(printf '%s\n' "${labels}" | tail -n1)"
+elif [[ "${labels}" != *'"dev.kylejs.pillar.check-config":"1"'* ]]; then
     # An image without the label has no check-config: its binary ignores the
     # argument and starts the service, so it is never run here.
     note "${SVC_IMAGE} predates check-config, so the service's own check is skipped until the agent deploys a newer one (README.md#checking-the-settings)"

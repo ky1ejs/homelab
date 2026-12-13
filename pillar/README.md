@@ -529,6 +529,7 @@ docker stop pillar-deploy
 | the Google client, `PILLAR_TOKEN_KEY`, the allowed account | `.env`, named for `pillar` only | `pillar` |
 | the sealed Google token, the database, reports, `vip.md` | `PILLAR_HOME/data`, 65532 0700 | `pillar` |
 | the APNs key | `PILLAR_HOME/apns`, read-only, outside `/data` | `pillar` |
+| the service's secrets and the APNs key, for a check | passed by preflight to a throwaway `check-config` container from the service's own image, with no network ([Checking the settings](#checking-the-settings)) | that container, until it exits |
 | the GitHub token, and the optional deployments token | `.env`, named for `pillar-deploy` only | `pillar-deploy`; gh gets only the first |
 | the Docker socket | `pillar-deploy` | `pillar-deploy`, which is as strong as root on the NAS |
 | port 8080 | `pillar_default` | `pillar-tailscale` and `pillar-deploy` |
@@ -607,8 +608,10 @@ list.
   docker: it checks the arguments, that secrets go by environment only, and
   that the names passed match compose's for the service. `docker run --pull
   never`, the label lookup and the command itself have not run on the NAS's
-  docker; the first `homelab preflight pillar` after the image with the
-  command is deployed is their test.
+  docker, and nor has `timeout 60` (QTS may have BusyBox's, whose oldest
+  versions want `-t 60`; preflight uses it only where `timeout` exists). The
+  first `homelab preflight pillar` after the image with the command is
+  deployed is their test.
 - The GitHub deployments calls are tested against a stand-in server, and
   gh's `--format json` answer against a copy of its shape: neither has run
   against GitHub. The first deploy with the token set is their test; the

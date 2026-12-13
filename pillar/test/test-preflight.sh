@@ -39,10 +39,14 @@ cat >> "${work}/bin/docker" <<'STANDIN'
 mode="$(cat "${w}/docker-mode")"
 case "$1 $2" in
     "image inspect")
-        [ "${mode}" = missing ] && { echo "Error: No such image" >&2; exit 1; }
-        if [ "$3" = --format ]; then
-            if [ "${mode}" = new ]; then echo 1; else echo '<no value>'; fi
-        fi
+        [ "${mode}" = missing ] && { echo "Error response from daemon: No such image: $5" >&2; exit 1; }
+        [ "${mode}" = down ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
+        [ "$3" = --format ] && [ "$4" = '{{ json .Config.Labels }}' ] || exit 98
+        case "${mode}" in
+            new) echo '{"dev.kylejs.pillar.check-config":"1","org.opencontainers.image.revision":"abc"}' ;;
+            old) echo '{"org.opencontainers.image.revision":"abc"}' ;;
+            bare) echo null ;;
+        esac
         exit 0 ;;
     "run "*)
         printf '%s\n' "$@" > "${w}/docker-args"
@@ -198,11 +202,18 @@ ok "the VIP list is counted by the service's rule"
 # PILLAR_HOME/apns exist from the APNs cases above.
 out="$(run "${apns}")"
 has "${out}" "warn  no pillar-service:running yet, so the service's own check is skipped" "no image"
-echo old > "${work}/docker-mode"
-out="$(run "${apns}")"
-has "${out}" "warn  pillar-service:running predates check-config" "old image"
+for m in old bare; do
+    echo "${m}" > "${work}/docker-mode"
+    out="$(run "${apns}")"
+    has "${out}" "warn  pillar-service:running predates check-config" "${m} image"
+done
 [ ! -e "${work}/docker-args" ] || die "an image without the label was run"
 ok "the check is skipped, with a warning, until the service's image has it"
+
+echo down > "${work}/docker-mode"
+out="$(run "${apns}")"
+has "${out}" "FAIL  could not ask docker about pillar-service:running: Cannot connect to the Docker daemon" "daemon down"
+ok "docker failing is a failure, not a skip"
 
 echo new > "${work}/docker-mode"
 echo 0 > "${work}/docker-rc"
@@ -216,7 +227,8 @@ PILLAR_TOKEN_KEY=${key}
 PILLAR_ORCA_API_KEY=${orca_key}")"
 has "${out}" "ok    the service accepts its settings (config ok: sign-in on, pushes on, Orca intake on)" "check passes"
 args="$(cat "${work}/docker-args")"
-for a in --rm --network none --read-only "type=bind,source=${work}/home/apns,target=/apns,readonly" pillar-service:running; do
+for a in --rm --pull never --network none --read-only --cap-drop ALL no-new-privileges:true --tmpfs /data \
+    "type=bind,source=${work}/home/apns,target=/apns,readonly" pillar-service:running; do
     grep -qxF -- "${a}" <<< "${args}" || die "docker run lacks ${a}:"$'\n'"${args}"
 done
 [ "$(tail -n1 <<< "${args}")" = check-config ] || die "the command is not check-config"
@@ -225,8 +237,7 @@ for v in "${secret}" "${key}" "${orca_key}"; do
 done
 envs="$(cat "${work}/docker-env")"
 for line in "PILLAR_GOOGLE_CLIENT_SECRET=${secret}" "PILLAR_TOKEN_KEY=${key}" "PILLAR_ORCA_API_KEY=${orca_key}" \
-    PILLAR_APNS_KEY_FILE=/apns/AuthKey_ABCDE12345.p8 PILLAR_LOG_LEVEL=info PILLAR_LISTEN_ADDR=:8080 \
-    PILLAR_DB_PATH=/data/pillar.db; do
+    PILLAR_APNS_KEY_FILE=/apns/AuthKey_ABCDE12345.p8 PILLAR_LOG_LEVEL=info; do
     grep -qxF -- "${line}" <<< "${envs}" || die "docker did not get ${line%%=*} as compose gives it"
 done
 ! grep -qF -- "${secret}" <<< "${out}" || die "preflight printed a secret"
@@ -239,7 +250,14 @@ passed_names="$(grep -A1 -xF -- -e <<< "${args}" | grep '^PILLAR_' | sort)"
 [ -n "${compose_names}" ] || die "found no names in docker-compose.yml"
 [ "${compose_names}" = "${passed_names}" ] ||
     die "preflight passes other names than compose:"$'\n'"$(diff <(echo "${compose_names}") <(echo "${passed_names}") || true)"
-ok "preflight passes the service the names compose does"
+# And compose's fixed values (the lines with no ${...}), one for one.
+compose_fixed="$(awk '/^  pillar:$/ { f = 1; next } /^  [a-z]/ { f = 0 }
+    f && /^      PILLAR_[A-Z_]+: / && !/\$\{/ { sub(/^ +/, ""); sub(/: /, "="); print }' "${here}/docker-compose.yml" | sort)"
+[ -n "${compose_fixed}" ] || die "found no fixed values in docker-compose.yml"
+while IFS= read -r line; do
+    grep -qxF -- "${line}" <<< "${envs}" || die "docker did not get ${line} as compose gives it"
+done <<< "${compose_fixed}"
+ok "preflight passes the service the names and fixed values compose does"
 
 echo 1 > "${work}/docker-rc"
 echo 'pillar-service: apns key: not a PEM PRIVATE KEY block' > "${work}/docker-out"
