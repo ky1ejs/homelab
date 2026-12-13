@@ -3584,7 +3584,7 @@ its view of the checkout are read-only.
 
 ## Fly.io logs as a connector, read-only
 
-**2026-12-13.** [`fly-logs-mcp`](../fly-logs-mcp/) is a fourth internet-facing
+**2026-12-13.** [`fly-mcp`](../fly-mcp/) is a fourth internet-facing
 MCP server, for one gap: Fly's own MCP connector can stop, restart and change
 Machines but has no tool that reads logs, so an agent watching an app
 crash-loop could see the exits and not the reason. This one reads the lines
@@ -3606,10 +3606,17 @@ to Fly and honoured with every right the account has.
 
 ### An allowlist for apps, required
 
-The read-only token reads the whole organization. `FLY_LOGS_APPS` names the
+The read-only token reads the whole organization. `FLY_APPS` names the
 apps this server will ask about, and blank refuses to start rather than
 meaning all. A token narrowed with `fly tokens attenuate` to one app is
 accepted too, and is the stronger control; it is documented but untested.
+
+### Named for Fly, not for logs
+
+Renamed from `fly-logs-mcp` before its first deploy, because it may do more
+on Fly later. Any tool added must keep the two guarantees above: the
+read-only token check, and `FLY_APPS` as the list of apps every tool may
+touch. Tool names still say what each one does (`read_logs`).
 
 ### Rejected
 

@@ -10,7 +10,7 @@ import (
 
 // The only outbound network path in this server.
 //
-// fly-logs-mcp holds a Fly.io token that can read every app in one
+// fly-mcp holds a Fly.io token that can read every app in one
 // organization, and it answers on a public hostname. So every outbound
 // request goes through a transport that refuses any host not named here,
 // rather than trusting that no code path, ours or a dependency's, ever dials

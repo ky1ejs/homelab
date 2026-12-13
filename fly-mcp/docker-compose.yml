@@ -11,17 +11,17 @@
 # sign-in step: `./scripts/preflight.sh --fix`, then `up`.
 
 services:
-  fly-logs-mcp:
+  fly-mcp:
     image: ${IMAGE:?set IMAGE in .env}
-    container_name: fly-logs-mcp
-    hostname: nas-fly-logs-mcp
+    container_name: fly-mcp
+    hostname: nas-fly-mcp
     user: "${APP_UID:-1002}:${APP_GID:-100}"
     # Named one by one, not env_file: .env also holds TS_AUTHKEY, and this
     # container has no use for the Funnel's credential. Blank values pass
     # through as blank, and the server refuses to start on them.
     environment:
       FLY_API_TOKEN: ${FLY_API_TOKEN:-}
-      FLY_LOGS_APPS: ${FLY_LOGS_APPS:-}
+      FLY_APPS: ${FLY_APPS:-}
       OAUTH_ISSUER: ${OAUTH_ISSUER:-}
       OAUTH_RESOURCE: ${OAUTH_RESOURCE:-}
       OAUTH_ALLOWED_SUBJECTS: ${OAUTH_ALLOWED_SUBJECTS:-}
@@ -43,7 +43,7 @@ services:
     # Fly's API over the network; it has no business near anything on the NAS.
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/usr/local/bin/fly-logs-mcp", "-healthcheck"]
+      test: ["CMD", "/usr/local/bin/fly-mcp", "-healthcheck"]
       interval: 60s
       timeout: 5s
       retries: 3
@@ -53,27 +53,27 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  # Publishes fly-logs-mcp at https://<TS_HOSTNAME>.<tailnet>.ts.net/mcp.
+  # Publishes fly-mcp at https://<TS_HOSTNAME>.<tailnet>.ts.net/mcp.
   #
   # Its own tailnet node and its own tag, not gmail-mcp's: each connector is
   # revoked, audited and granted Funnel separately. TS_HOSTNAME rather than
   # compose's `hostname:` for the DNS-collision reason in
   # vault-mcp/docker-compose.yml.
-  fly-logs-mcp-funnel:
+  fly-mcp-funnel:
     image: tailscale/tailscale:v1.102.2@sha256:321ce041508c19079b57a28b6666c8d81ab0b08accc0a2585b3ab663d557ac24
-    container_name: fly-logs-mcp-funnel
+    container_name: fly-mcp-funnel
     environment:
-      TS_HOSTNAME: ${TS_HOSTNAME:-fly-logs-mcp}
+      TS_HOSTNAME: ${TS_HOSTNAME:-fly-mcp}
       TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
       TS_STATE_DIR: /var/lib/tailscale
       TS_SERVE_CONFIG: /config/funnel.json
       TS_USERSPACE: "true"
-      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---advertise-tags=tag:fly-logs-mcp}
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---advertise-tags=tag:fly-mcp}
     volumes:
       - ./funnel.json:/config/funnel.json:ro
       - ${TS_STATE_HOST_PATH:?set TS_STATE_HOST_PATH in .env}:/var/lib/tailscale
     depends_on:
-      fly-logs-mcp:
+      fly-mcp:
         condition: service_healthy
     restart: unless-stopped
     mem_limit: ${FUNNEL_MEM_LIMIT:-128m}

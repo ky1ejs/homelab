@@ -16,13 +16,13 @@ import (
 
 // The tool surface: which apps may be read, and one app's recent log lines.
 // No tool takes a URL, a path, a token or a command; the one input that names
-// something at Fly, the app, must be on FLY_LOGS_APPS, and the two filters
+// something at Fly, the app, must be on FLY_APPS, and the two filters
 // are a machine id and a region code, checked by pattern before they reach
 // Fly's query string.
 
 type tools struct {
 	fly   *flyClient
-	apps  []string // FLY_LOGS_APPS, in the order given
+	apps  []string // FLY_APPS, in the order given
 	allow map[string]bool
 	now   func() time.Time
 	log   *slog.Logger
@@ -86,7 +86,7 @@ func (t *tools) checkRead(in readInput) (logQuery, string) {
 	q := logQuery{App: strings.TrimSpace(in.App), Machine: strings.TrimSpace(in.Machine), Region: strings.TrimSpace(in.Region), Lines: in.Lines}
 	switch {
 	case !t.allow[q.App]:
-		return q, "app must be one of: " + strings.Join(t.apps, ", ") + ". Another app needs adding to FLY_LOGS_APPS on the NAS."
+		return q, "app must be one of: " + strings.Join(t.apps, ", ") + ". Another app needs adding to FLY_APPS on the NAS."
 	case q.Lines < 0 || q.Lines > maxLines:
 		return q, fmt.Sprintf("lines must be from 1 to %d", maxLines)
 	case in.SinceMinutes < 0 || in.SinceMinutes > maxSinceMin:
@@ -132,7 +132,7 @@ func refusalFor(app string, err error) string {
 	if errors.As(err, &fe) {
 		switch {
 		case fe.status == 401 || fe.status == 403:
-			return "Fly refused the token for " + app + ". The token on the NAS may have expired or been revoked, or belong to another organization. Check `homelab logs fly-logs-mcp` there."
+			return "Fly refused the token for " + app + ". The token on the NAS may have expired or been revoked, or belong to another organization. Check `homelab logs fly-mcp` there."
 		case fe.status == 404:
 			return "Fly has no app named " + app + " that this token can see."
 		case fe.status == 429:
@@ -146,7 +146,7 @@ func refusalFor(app string, err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Sprintf("Fly's API did not answer within %s.", readTimeout)
 	}
-	return "Fly's API could not be reached. Check `homelab logs fly-logs-mcp` on the NAS."
+	return "Fly's API could not be reached. Check `homelab logs fly-mcp` on the NAS."
 }
 
 // render is the answer: a header saying what was read and what was left out,
@@ -264,7 +264,7 @@ func clean(s string, max int) string {
 func ptr[T any](v T) *T { return &v }
 
 func (t *tools) server() *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "fly-logs", Version: version}, &mcp.ServerOptions{
+	srv := mcp.NewServer(&mcp.Implementation{Name: "fly", Version: version}, &mcp.ServerOptions{
 		Instructions: "Read-only access to the recent logs of Fly.io apps: " + strings.Join(t.apps, ", ") + ". " +
 			"read_logs returns the newest lines Fly still holds for one app, which is the recent past only, filtered by Machine, region or minutes if asked. " +
 			"Nothing here can deploy, restart, stop or change an app. " +

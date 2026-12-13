@@ -209,8 +209,8 @@ Left out, on purpose:
      "tag:mac-studio-diag": ["autogroup:admin"],
      // Pillar's service on the NAS (pillar/README.md). Not in the Funnel nodeAttrs.
      "tag:pillar": ["autogroup:admin"],
-     // The Fly logs connector on the NAS (fly-logs-mcp/README.md). Funnel, no grant.
-     "tag:fly-logs-mcp": ["autogroup:admin"]
+     // The Fly connector on the NAS (fly-mcp/README.md). Funnel, no grant.
+     "tag:fly-mcp": ["autogroup:admin"]
    },
    "grants": [
      // Your devices reach everything, as under allow-all. The Funnel tags,
@@ -244,7 +244,7 @@ Left out, on purpose:
      // The internet-facing connectors reach nothing on the Studio.
      { "src": "tag:gmail-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900"] },
      { "src": "tag:vault-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900"] },
-     { "src": "tag:fly-logs-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900"] },
+     { "src": "tag:fly-mcp", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900"] },
      // The Studio reaches none of your devices.
      { "src": "tag:mac-studio", "deny": ["<your login>:22"] },
      // Your devices reach the ad hoc builds, which reach nothing, and the
@@ -253,7 +253,7 @@ Left out, on purpose:
      { "src": "tag:builds", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "<your login>:22", "<your login>:443"] },
      { "src": "tag:vault-mcp", "deny": ["tag:builds:443"] },
      { "src": "tag:gmail-mcp", "deny": ["tag:builds:443"] },
-     { "src": "tag:fly-logs-mcp", "deny": ["tag:builds:443"] },
+     { "src": "tag:fly-mcp", "deny": ["tag:builds:443"] },
      // The diagnostics connector reaches nothing.
      { "src": "tag:mac-studio-diag", "deny": ["tag:mac-studio:22", "tag:mac-studio:5900", "tag:builds:443", "<your login>:22", "<your login>:443"] },
      // Your devices and the Studio reach Pillar's service; the other tags
@@ -264,7 +264,7 @@ Left out, on purpose:
      { "src": "tag:gmail-mcp", "deny": ["tag:pillar:443"] },
      { "src": "tag:builds", "deny": ["tag:pillar:443"] },
      { "src": "tag:mac-studio-diag", "deny": ["tag:pillar:443"] },
-     { "src": "tag:fly-logs-mcp", "deny": ["tag:pillar:443"] },
+     { "src": "tag:fly-mcp", "deny": ["tag:pillar:443"] },
      { "src": "tag:pillar", "deny": ["<your login>:22", "<your login>:443", "tag:mac-studio:22", "tag:mac-studio:5900"] }
    ],
    "sshTests": [

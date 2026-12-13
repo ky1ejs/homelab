@@ -8,7 +8,7 @@
     "${TS_CERT_DOMAIN}:443": {
       "Handlers": {
         "/": {
-          "Proxy": "http://fly-logs-mcp:8080"
+          "Proxy": "http://fly-mcp:8080"
         }
       }
     }

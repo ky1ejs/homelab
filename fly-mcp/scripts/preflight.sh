@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 #
-# preflight.sh - assert the NAS is ready for fly-logs-mcp.
+# preflight.sh - assert the NAS is ready for fly-mcp.
 #
 #   ./scripts/preflight.sh          # check only, change nothing
 #   ./scripts/preflight.sh --fix    # also create, chown and chmod what is wrong
 #
-# Or from anywhere: `homelab preflight fly-logs-mcp [--fix]`. `homelab deploy
-# fly-logs-mcp` runs the check first and stops if it fails.
+# Or from anywhere: `homelab preflight fly-mcp [--fix]`. `homelab deploy
+# fly-mcp` runs the check first and stops if it fails.
 #
-# Run it on the NAS, as root, from fly-logs-mcp/. Same shape as
+# Run it on the NAS, as root, from fly-mcp/. Same shape as
 # gmail-mcp/scripts/preflight.sh, and like it, it reads .env rather than
 # hardcoding paths. It checks the Fly token's shape only, and never prints
 # it: the server reads the token's caveats at start and refuses one that can
-# do more than read, and `homelab logs fly-logs-mcp` then says why.
+# do more than read, and `homelab logs fly-mcp` then says why.
 #
 # Exit codes: 0 all good, 1 problems remain, 2 could not run the checks.
 
@@ -102,7 +102,7 @@ fi
 unset token parts
 
 # The same rules as loadConfig in main.go.
-apps="$(env_get FLY_LOGS_APPS)"
+apps="$(env_get FLY_APPS)"
 apps_ok=1
 seen=","
 count=0
@@ -112,20 +112,20 @@ for a in "${app_list[@]}"; do
     [ -z "${a}" ] && continue
     count=$((count + 1))
     if ! [[ "${a}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
-        bad "FLY_LOGS_APPS: ${a} is not a Fly app name (lower-case letters, digits and hyphens) - the server will not start"
+        bad "FLY_APPS: ${a} is not a Fly app name (lower-case letters, digits and hyphens) - the server will not start"
         apps_ok=0
     elif [[ "${seen}" == *",${a},"* ]]; then
-        bad "FLY_LOGS_APPS names ${a} twice - the server will not start"
+        bad "FLY_APPS names ${a} twice - the server will not start"
         apps_ok=0
     fi
     seen="${seen}${a},"
 done
 if [ "${count}" -eq 0 ]; then
-    bad "FLY_LOGS_APPS is blank: name the apps whose logs may be read, such as orca-api - the server will not start"
+    bad "FLY_APPS is blank: name the apps whose logs may be read, such as orca-api - the server will not start"
 elif [ "${count}" -gt 50 ]; then
-    bad "FLY_LOGS_APPS names ${count} apps, more than 50 - the server will not start"
+    bad "FLY_APPS names ${count} apps, more than 50 - the server will not start"
 elif [ "${apps_ok}" = "1" ]; then
-    ok "FLY_LOGS_APPS names ${count} app(s)"
+    ok "FLY_APPS names ${count} app(s)"
 fi
 
 for key in OAUTH_ISSUER OAUTH_ALLOWED_SUBJECTS OAUTH_ALLOWED_CLIENTS; do

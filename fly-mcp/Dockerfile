@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# fly-logs-mcp: the recent logs of a few Fly.io apps as a remote MCP server,
+# fly-mcp: the recent logs of a few Fly.io apps as a remote MCP server,
 # read-only. See README.md.
 #
 # PINNED by digest, and the same digests as gmail-mcp/Dockerfile and
@@ -27,7 +27,7 @@ COPY *.go ./
 RUN go vet ./... && go test ./...
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -ldflags="-s -w" -o /out/fly-logs-mcp .
+    go build -trimpath -ldflags="-s -w" -o /out/fly-mcp .
 
 FROM ${RUNTIME_IMAGE}
 
@@ -40,7 +40,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # ca-certificates -> every call this server makes is HTTPS to Fly or WorkOS
 # tini            -> PID 1 signal handling, so compose stop is not a SIGKILL
-# No curl: `fly-logs-mcp -healthcheck` is the container healthcheck.
+# No curl: `fly-mcp -healthcheck` is the container healthcheck.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -50,9 +50,9 @@ RUN apt-get update \
 RUN if ! getent group "${APP_GID}" >/dev/null; then groupadd -g "${APP_GID}" app; fi \
  && useradd -u "${APP_UID}" -g "${APP_GID}" -m -d /home/app -s /bin/bash app
 
-COPY --from=build /out/fly-logs-mcp /usr/local/bin/fly-logs-mcp
+COPY --from=build /out/fly-mcp /usr/local/bin/fly-mcp
 
-RUN fly-logs-mcp -version
+RUN fly-mcp -version
 
 ENV MCP_ADDR=:8080
 
@@ -64,4 +64,4 @@ WORKDIR /home/app
 EXPOSE 8080
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["/usr/local/bin/fly-logs-mcp"]
+CMD ["/usr/local/bin/fly-mcp"]
