@@ -675,7 +675,7 @@ echo "ok   heartbeat keeps stop notes until a ping carries them"
 # prints $tmp/la/now.
 part="$tmp/heartbeat-apple"
 {
-  sed -n '/^max_windowserver_ports=/p;/^max_relaunches_per_minute=/p;/^watched_apple_agents=/p' "$here/heartbeat"
+  sed -n '/^max_windowserver_ports=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
   sed -n "/^# WindowServer's Mach ports, which/,/^fi # WindowServer's ports\$/p" "$here/heartbeat"
   sed -n "/^# Apple's agents disabled in worker's session/,/^done # Apple's agents\$/p" "$here/heartbeat"
   echo 'printf "%s" "$problems"'
@@ -733,6 +733,11 @@ apple_check | grep -q "relaunched 280 times in 5 minutes in worker's session, 56
   || fail "heartbeat: no problem for 56 relaunches a minute: $(apple_check)"
 echo 355 >"$la/runs"; echo 1600 >"$la/now"
 [ -z "$(apple_check)" ] || fail "heartbeat: flagged 5 relaunches a minute: $(apple_check)"
+# A run 10 seconds later, as at load after an apply: one relaunch is not 6 a
+# minute, and the older record stays for the next run.
+echo 356 >"$la/runs"; echo 1610 >"$la/now"
+[ -z "$(apple_check)" ] || fail "heartbeat: flagged one relaunch in 10 seconds: $(apple_check)"
+[ "$(cat "$la/state/runs-com.apple.DiagnosticsReporter")" = "355 1600" ] || fail "heartbeat: replaced the record after a short gap"
 echo 3 >"$la/runs"; echo 1900 >"$la/now"
 [ -z "$(apple_check)" ] || fail "heartbeat: flagged a count that went down: $(apple_check)"
 [ "$(cat "$la/state/runs-com.apple.DiagnosticsReporter")" = "3 1900" ] || fail "heartbeat: did not record the new count"

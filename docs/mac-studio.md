@@ -686,6 +686,17 @@ disable lasts across logins and restarts. Nobody reads worker's screen, so
 nothing is lost: crash reports are still written to
 `/Library/Logs/DiagnosticReports`. kylejs's own copy is left on.
 
+If the apply warns that it could not stop the running copy, which System
+Integrity Protection may refuse for an Apple agent, the disable still counts
+from worker's next login, and the copy keeps running until then. When the
+heartbeat says it is relaunching, log worker out from the Apple menu while
+connected as kylejs, then [log worker in](#logging-worker-in) again.
+
+The apply records the labels it disabled in
+`/var/db/homelab-disabled-apple-agents`. A label taken out of
+`disabledAppleAgents` is enabled again at the next apply, and loads at
+worker's next login.
+
 The apply leaves the marker folder alone. Its files are Apple's, with no
 documented format, and with the agent off in worker's session the marker
 starts nothing there. kylejs's agent may clear it at kylejs's next login.
@@ -697,7 +708,8 @@ starts nothing there. kylejs's agent may clear it at kylejs's next login.
   disable undone by a macOS update or never applied pings `/fail`. Run
   `hl apply` again;
 - launchd's run count for it, from `launchctl print`, rises by no more than
-  5 a minute between two heartbeats. A disabled agent is not loaded, so this
+  5 a minute between two heartbeats at least 4 minutes apart, so the run at
+  load after an apply does not count one relaunch in seconds as a loop. A disabled agent is not loaded, so this
   watches for the loop coming back if the disable is lost.
 
 To check the disable, as kylejs:

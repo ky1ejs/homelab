@@ -87,6 +87,7 @@ max_sample_age_seconds=$((10 * 60))
 # their checks below.
 max_windowserver_ports=100000
 max_relaunches_per_minute=5
+min_relaunch_window_seconds=240
 # mac/claude/default.nix's disabledAppleAgents, the same list.
 watched_apple_agents="com.apple.DiagnosticsReporter"
 min_free_gb=150
@@ -565,7 +566,9 @@ fi # WindowServer's ports
 # prints a job's runs since it was loaded; the rate is the runs since the last
 # heartbeat over the time since then. A count lower than the last means the
 # job was loaded again, at a login, so that run only records it. A disabled
-# job is not loaded, so it has no count.
+# job is not loaded, so it has no count. Runs closer together than 4 minutes,
+# such as the run at load after an apply, keep the older record, so one
+# relaunch in a few seconds does not read as a loop.
 disabled_agents="$(launchctl print-disabled "gui/$uid" 2>/dev/null || true)"
 for label in $watched_apple_agents; do
   case "$disabled_agents" in
@@ -580,10 +583,13 @@ for label in $watched_apple_agents; do
   if [ -n "$runs" ] && [ -f "$runs_file" ]; then
     read -r last_runs last_runs_at <"$runs_file" || true
   fi
+  record=true
   case "$last_runs.$last_runs_at" in
     *[!0-9.]* | .* | *.) ;;
     *)
-      if [ "$runs" -ge "$last_runs" ] && [ "$runs_now" -gt "$last_runs_at" ]; then
+      if [ "$runs" -ge "$last_runs" ] && [ $((runs_now - last_runs_at)) -lt "$min_relaunch_window_seconds" ]; then
+        record=false
+      elif [ "$runs" -ge "$last_runs" ]; then
         relaunches=$((runs - last_runs))
         per_minute=$((relaunches * 60 / (runs_now - last_runs_at)))
         if [ "$per_minute" -gt "$max_relaunches_per_minute" ]; then
@@ -593,7 +599,7 @@ for label in $watched_apple_agents; do
       ;;
   esac
   if [ -n "$runs" ]; then
-    echo "$runs $runs_now" >"$runs_file"
+    if $record; then echo "$runs $runs_now" >"$runs_file"; fi
   else
     rm -f "$runs_file"
   fi

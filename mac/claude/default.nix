@@ -718,7 +718,27 @@ in
         # a warning, not a failed apply; ./heartbeat reports a label that is
         # still not disabled. A loop over one constant word is a shellcheck
         # warning (SC2043), so the labels go in a variable first.
+        #
+        # The labels this disabled are kept in a file only root writes, so a label
+        # taken out of the list is enabled again at the next apply, as a
+        # removed agent above is booted out. It loads at worker's next login.
         disabled_labels="${lib.concatStringsSep " " disabledAppleAgents}"
+        disabled_record=/var/db/homelab-disabled-apple-agents
+        if [ -f "$disabled_record" ]; then
+          while read -r label; do
+            [ -n "$label" ] || continue
+            case " $disabled_labels " in
+              *" $label "*) ;;
+              *)
+                echo "enabling $label for ${user} again: no longer in disabledAppleAgents" >&2
+                if ! launchctl enable "gui/$uid/$label"; then
+                  echo "warning: launchctl could not enable $label; run: sudo launchctl enable gui/$uid/$label" >&2
+                fi
+                ;;
+            esac
+          done <"$disabled_record"
+        fi
+        for label in $disabled_labels; do echo "$label"; done >"$disabled_record"
         for label in $disabled_labels; do
           disabled=$(launchctl print-disabled "gui/$uid" 2>/dev/null || true)
           case "$disabled" in
@@ -733,7 +753,7 @@ in
           if $has_session && launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
             echo "stopping $label for ${user}" >&2
             if ! launchctl bootout "gui/$uid/$label" 2>/dev/null; then
-              echo "warning: launchctl could not stop $label; it stays loaded until ${user} logs in again" >&2
+              echo "warning: launchctl could not stop $label; it runs until ${user} logs out. If it is relaunching in a loop, log ${user} out and in again (docs/mac-studio.md, Diagnostics Reporter)" >&2
             fi
           fi
         done
