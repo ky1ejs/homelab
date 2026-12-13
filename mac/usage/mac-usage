@@ -34,10 +34,11 @@
 # - Host: load, CPU, memory, swap and swap writes, memory pressure and free
 #   memory percentage, free disk, booted simulators, and the CPU and memory of
 #   the VMs, Claude, Xcode and the simulators, from ps, top, vm_stat and
-#   sysctl. Memory by group is top's physical footprint (parse_top_mem), not
-#   ps's resident size, which counts shared pages in every process. Each
-#   session's Xcode processes and booted simulators, and their CPU
-#   (attribute_sessions). Power and thermal pressure from powermetrics: CPU,
+#   sysctl. WindowServer's Mach port count, from top, for the heartbeat's
+#   alert (mac/claude/heartbeat). Memory by group is top's physical
+#   footprint (parse_top_mem), not ps's resident size, which counts shared
+#   pages in every process. Each session's Xcode processes and booted
+#   simulators, and their CPU (attribute_sessions). Power and thermal pressure from powermetrics: CPU,
 #   GPU and ANE power only, so a floor under the power at the wall. No history before the
 #   daemon first ran. Each is a reading once a minute, so a spike shorter
 #   than that can fall between two; swap writes are a counter, so they miss
@@ -367,6 +368,32 @@ def parse_top_mem(s):
     return out
 
 
+COUNT_UNITS = {"": 1, "K": 1000, "M": 1000 ** 2}
+
+
+def windowserver_pids(ps):
+    """WindowServer's pids, from `ps -axo pid=,%cpu=,rss=,args=`. There is one
+    from the FileVault unlock on, the login window's included."""
+    out = []
+    for line in ps.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[0].isdigit() and os.path.basename(parts[3].split()[0]) == "WindowServer":
+            out.append(int(parts[0]))
+    return out
+
+
+def parse_top_ports(s):
+    """pid -> Mach port names, from `top -l 1 -stats pid,ports`: top's #PORTS
+    column. A count reads like "1234", "1234+" or, should top shorten it,
+    "305K"; K and M are taken as thousands and millions."""
+    out = {}
+    for line in s.splitlines():
+        m = re.match(r"\s*(\d+)\s+(\d+)([KM]?)[+-]?\s*$", line)
+        if m:
+            out[int(m.group(1))] = int(m.group(2)) * COUNT_UNITS[m.group(3)]
+    return out
+
+
 def parse_ppids(s):
     """pid -> parent pid, from `ps -axo pid=,ppid=`."""
     out = {}
@@ -661,6 +688,21 @@ def cmd_sample(_args):
     except Exception as e:  # noqa: BLE001
         rec["by_session"] = None
         print("tracing sessions failed: %r" % e, file=sys.stderr)
+    # WindowServer's Mach ports. On 2026-12-12 macOS killed it when its port
+    # space filled, which logged worker out; worker's heartbeat
+    # (mac/claude/heartbeat) alerts from this field over 100,000. Root
+    # only: top reads another user's process's ports as root. None means
+    # top's output could not be read, which the heartbeat reports too.
+    if os.geteuid() == 0:
+        ws = windowserver_pids(ps)
+        ports = {}
+        if ws:
+            cmd = ["/usr/bin/top", "-l", "1", "-stats", "pid,ports"]
+            for pid in ws:
+                cmd += ["-pid", str(pid)]
+            ports = parse_top_ports(run(cmd))
+        counts = [ports[p] for p in ws if p in ports]
+        rec["windowserver_ports"] = max(counts) if counts else None
     console = run(["/usr/bin/stat", "-f", "%Su", "/dev/console"]).strip()
     rec["console"] = console or None
     if os.geteuid() == 0:

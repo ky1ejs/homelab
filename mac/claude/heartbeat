@@ -53,6 +53,11 @@
 #   full of cache;
 # - mac/usage's root sampler wrote a host sample in the last 10 minutes, so
 #   its launchd daemon is still running;
+# - WindowServer holds no more than 100,000 Mach ports, from that sample. It
+#   was killed at 305,834 on 2026-12-12, which logged worker out;
+# - each of Apple's agents in watched_apple_agents is disabled in worker's
+#   session, and was relaunched no more than 5 times a minute since the last
+#   run, the loop that preceded the 2026-12-12 logout;
 # - the disk has at least 150 GB free. Under that it names worker's biggest
 #   folders from the last sweep (./sweep-sessions). Cut's CI stops taking jobs
 #   at 50 GB (mac/ci), so this gives time to clear space first. Only a fall
@@ -78,6 +83,12 @@ max_xcodebuild_seconds=$((2 * 60 * 60))
 # mac/cli/homelab's status_host() copies max_swap_mb and min_free_gb.
 max_swap_mb=$((8 * 1024))
 max_sample_age_seconds=$((10 * 60))
+# WindowServer's Mach ports, and an Apple agent's relaunches a minute: see
+# their checks below.
+max_windowserver_ports=100000
+max_relaunches_per_minute=5
+# mac/claude/default.nix's disabledAppleAgents, the same list.
+watched_apple_agents="com.apple.DiagnosticsReporter"
 min_free_gb=150
 critical_free_gb=75
 max_sync_age_seconds=$((30 * 60))
@@ -525,6 +536,68 @@ if [ -z "$newest_sample" ]; then
 elif [ $(( $(date +%s) - $(stat -f %m "$newest_sample") )) -gt "$max_sample_age_seconds" ]; then
   add_problem "mac-usage last sampled the host at $(date -r "$(stat -f %m "$newest_sample")" '+%Y-%m-%d %H:%M'): its daemon has stopped"
 fi
+
+# WindowServer's Mach ports, which mac/usage's root sampler reads with top
+# into each host sample: worker cannot read another user's process's ports.
+# On 2026-12-12 macOS killed WindowServer when its port space filled at
+# 305,834, which logged worker out. Most of it had built up over three days,
+# so an alert at 100,000 comes days before that (docs/mac-studio.md,
+# "WindowServer's ports"). A sample that holds null means top's output was not
+# read, which would leave this check blind; a sample with no key is from
+# before the sampler read ports.
+if [ -n "$newest_sample" ]; then
+  sample="$(tail -n 1 "$newest_sample")"
+  ws_ports="$(printf '%s\n' "$sample" | sed -n 's/.*"windowserver_ports":\([0-9][0-9]*\).*/\1/p')"
+  if [ -n "$ws_ports" ] && [ "$ws_ports" -gt "$max_windowserver_ports" ]; then
+    add_problem "WindowServer holds $ws_ports Mach ports, over $max_windowserver_ports. macOS killed it at 305,834 on 2026-12-12, which logged worker out. See docs/mac-studio.md, WindowServer's ports"
+  fi
+  case "$sample" in
+    *'"windowserver_ports":null'*)
+      add_problem "mac-usage could not read WindowServer's Mach ports, so nothing would warn before they fill. See docs/mac-studio.md, WindowServer's ports" ;;
+  esac
+fi # WindowServer's ports
+
+# Apple's agents disabled in worker's session (mac/claude/default.nix,
+# disabledAppleAgents, the same list), and their relaunches. A QueueDirectories
+# agent that cannot empty its folder is relaunched over and over: Diagnostics
+# Reporter was, about 56 times a minute from 2026-12-09, before the
+# 2026-12-12 logout (docs/mac-studio.md, "Diagnostics Reporter"). launchctl
+# prints a job's runs since it was loaded; the rate is the runs since the last
+# heartbeat over the time since then. A count lower than the last means the
+# job was loaded again, at a login, so that run only records it. A disabled
+# job is not loaded, so it has no count.
+disabled_agents="$(launchctl print-disabled "gui/$uid" 2>/dev/null || true)"
+for label in $watched_apple_agents; do
+  case "$disabled_agents" in
+    *"\"$label\" => disabled"* | *"\"$label\" => true"*) ;;
+    *) add_problem "$label is not disabled for worker, so its relaunch loop can come back: run hl apply (docs/mac-studio.md, Diagnostics Reporter)" ;;
+  esac
+  runs_file="$state_dir/runs-$label"
+  runs="$(launchctl print "gui/$uid/$label" 2>/dev/null | sed -n '/^[[:space:]]*runs = [0-9]/{s/[^0-9]//g;p;q;}' || true)"
+  runs_now="$(date +%s)"
+  last_runs=""
+  last_runs_at=""
+  if [ -n "$runs" ] && [ -f "$runs_file" ]; then
+    read -r last_runs last_runs_at <"$runs_file" || true
+  fi
+  case "$last_runs.$last_runs_at" in
+    *[!0-9.]* | .* | *.) ;;
+    *)
+      if [ "$runs" -ge "$last_runs" ] && [ "$runs_now" -gt "$last_runs_at" ]; then
+        relaunches=$((runs - last_runs))
+        per_minute=$((relaunches * 60 / (runs_now - last_runs_at)))
+        if [ "$per_minute" -gt "$max_relaunches_per_minute" ]; then
+          add_problem "$label relaunched $relaunches times in $(((runs_now - last_runs_at) / 60)) minutes in worker's session, $per_minute a minute. A loop like this filled WindowServer's Mach ports on 2026-12-12. See docs/mac-studio.md, Diagnostics Reporter"
+        fi
+      fi
+      ;;
+  esac
+  if [ -n "$runs" ]; then
+    echo "$runs $runs_now" >"$runs_file"
+  else
+    rm -f "$runs_file"
+  fi
+done # Apple's agents
 
 # vm.swapusage reads "total = 2048.00M  used = 512.25M  free = ...".
 swap_mb="$(sysctl -n vm.swapusage | awk '{for (i = 1; i <= NF; i++) if ($i == "used") { sub(/M$/, "", $(i + 2)); print int($(i + 2)) }}')"
