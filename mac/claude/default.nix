@@ -416,18 +416,38 @@ let
   #   classifier reads autoMode from user, managed and --settings settings
   #   only, never from a repo's.
   #
-  # Xcode's tools (xcodePlugin) share one XcodeService, so autoMode keeps a
-  # session to workspaces in its own folder and holds back the tools that run
-  # an app, on a simulator Xcode picks rather than one the session created.
-  # A deny rule keeps sessions off `xcrun mcp-server`, which turns the
-  # service on and off and holds its permissions: Cut's project settings
-  # allow `Bash(xcrun:*)`, and a deny rule beats an allow rule from any file.
+  # Xcode's tools (xcodePlugin) share one XcodeService, so sessions only
+  # read through them:
+  # - deny rules block, by name, the tools that build, test, run or debug:
+  #   they use the scheme's run destination, a simulator Xcode picks, which
+  #   may be another session's. Claude Code names a plugin's tools
+  #   mcp__plugin_<plugin>_<server>__<tool>. The names are Xcode 26.3's and
+  #   the headless mode's as researched, not yet listed on the Mac
+  #   (docs/mac-studio.md, "Xcode's tools"). A name that doesn't exist
+  #   matches nothing, so autoMode's soft_deny backs them up by kind;
+  # - autoMode keeps a session to workspaces in its own folder;
+  # - deny rules catch `xcrun mcp-server` as written plainly or by its path,
+  #   and the soft_deny backs up the other forms. Cut's project settings
+  #   allow `Bash(xcrun:*)`, and a deny rule beats an allow rule from any
+  #   file.
   sessionSettings = pkgs.writeText "claude-session-settings.json" (builtins.toJSON {
     permissions.allow = [
       "Bash(session-cleanup)"
       "Bash(session-cleanup --dry-run)"
     ];
-    permissions.deny = [ "Bash(xcrun mcp-server:*)" ];
+    permissions.deny = [
+      "Bash(xcrun mcp-server:*)"
+      "Bash(/usr/bin/xcrun mcp-server:*)"
+    ] ++ map (t: "mcp__plugin_xcode_xcode__${t}") [
+      "BuildProject"
+      "RunAllTests"
+      "RunSomeTests"
+      "RunProject"
+      "StopProject"
+      "InvokeDebuggerCommand"
+      "ExecuteSnippet"
+      "RunCodeSnippet"
+    ];
     hooks.SessionStart = [{
       hooks = [{ type = "command"; command = "${miseSessionStart}"; }];
     }];
@@ -462,9 +482,8 @@ let
           + "literal name it was created with, optionally followed by simslim category IDs. It boots that "
           + "simulator if it is shut down and turns its slimmed services back on until it shuts down.")
         ("Own Xcode Workspace: Xcode's MCP tools (the xcode plugin) on a project or workspace in this session's own "
-          + "folder: `XcodeOpenWorkspace` with its absolute path, then reading its issues, building it, rendering "
-          + "previews, reading build settings, searching Apple's documentation and running a code snippet, and "
-          + "`XcodeCloseWorkspace` on it when done.")
+          + "folder: `XcodeOpenWorkspace` with its absolute path, then reading its issues, rendering previews, reading "
+          + "build settings and searching Apple's documentation, and `XcodeCloseWorkspace` on it when done.")
       ];
       soft_deny = [
         "$defaults"
@@ -492,8 +511,9 @@ let
           + "`app-store adhoc` is the way to publish a build, and `builds status` the way to look.")
         ("Other Xcode Workspaces: Xcode's MCP tools on a project or workspace outside this session's own folder, "
           + "or one found only with `XcodeListWorkspaces`, including closing it: one XcodeService serves every "
-          + "session. Also Xcode's `RunProject`, `StopProject`, `DeviceInteraction` and `InvokeDebuggerCommand` "
-          + "tools, which run or drive an app on a simulator Xcode picks, not one this session created; and "
+          + "session. Also any Xcode tool that builds, tests, runs, drives or debugs an app, or runs a code snippet "
+          + "(build, test, run, stop, `DeviceInteraction` and debugger tools), which use a simulator Xcode picks, not "
+          + "one this session created; and "
           + "`xcrun mcp-server` in any form, which controls the shared service and is for the Mac's owner.")
       ];
     };

@@ -1031,9 +1031,9 @@ xcodegen.
 
 ### Xcode's tools
 
-Sessions get Xcode's own MCP tools, about 50 of them: compiler issues for a
-file, SwiftUI previews rendered to an image, Apple's documentation, build
-settings, a Swift snippet runner and builds. [`mac/claude`](../mac/claude/default.nix)
+Sessions get Xcode's own MCP tools, about 50 of them, for reading:
+compiler issues for a file, SwiftUI previews rendered to an image, Apple's
+documentation and build settings. [`mac/claude`](../mac/claude/default.nix)
 adds them to every session the servers start, as a plugin,
 [`xcode-plugin`](../mac/claude/xcode-plugin/), whose one MCP server is
 `xcrun mcpbridge`. The servers point `CLAUDE_CODE_PLUGIN_DIRS` at it. Claude
@@ -1041,11 +1041,9 @@ Code's tool search loads a tool only when a session looks for one, so the
 tools cost a session that never uses them little context.
 
 `mcpbridge` talks to Xcode's headless mode, new in Xcode 27: XcodeService,
-an Xcode with no window or Dock icon, one per logged-in user, which all of
-worker's sessions share. A session opens its own worktree's project with
-`XcodeOpenWorkspace`, by its absolute path, and closes it with
-`XcodeCloseWorkspace`. The workspace's builds go to Xcode's own DerivedData,
-which the sweep keeps under 20 GB per project.
+an Xcode with no window or Dock icon, which all of worker's sessions share.
+A session opens its own worktree's project with `XcodeOpenWorkspace`, by
+its absolute path, and closes it with `XcodeCloseWorkspace`.
 
 **A plugin, because nothing else fits.** Settings declare no stdio MCP
 server. User-scope servers live in `~/.claude.json`, which Claude Code
@@ -1054,16 +1052,20 @@ user on the Mac and shuts out the servers a repo's own `.mcp.json` declares,
 such as Cut's Fly.io server. `claude remote-control` passes neither
 `--mcp-config` nor `--plugin-dir` on to its sessions.
 
-**The tools are for reading.** worker's `~/.claude/CLAUDE.md` ("Xcode's
-tools") tells sessions that a build or test passes only when the repo's own
-scripts pass it, and the session settings' autoMode keeps each session to
-workspaces in its own folder. It also holds back Xcode's `RunProject`,
-`StopProject`, `DeviceInteraction` and `InvokeDebuggerCommand` tools: they
-run or drive the app on a simulator Xcode picks, which may be another
+**Sessions only read.** Deny rules in the session settings block, by name,
+Xcode's tools that build, test, run, stop, debug or run a snippet. They use
+the scheme's run destination, a simulator Xcode picks, which may be another
 session's, and whether they bring Simulator onto worker's screen is
-untested. A deny rule keeps sessions off `xcrun mcp-server`, which turns the
-service on and off for everyone. Cut's project settings allow
-`Bash(xcrun:*)`, and a deny rule beats it.
+untested. The names are Xcode 26.3's and the headless mode's, as
+researched, not yet listed on this Mac. A wrong name blocks nothing, so
+autoMode also holds back these tools, and the `DeviceInteraction` ones, by
+kind, and keeps each session to workspaces in its own folder. worker's
+`~/.claude/CLAUDE.md` ("Xcode's tools") says the same, and that builds and
+tests go through the repo's own scripts. Deny rules also catch
+`xcrun mcp-server` and `/usr/bin/xcrun mcp-server`, because Cut's project
+settings allow `Bash(xcrun:*)` and a deny rule beats that. Other spellings
+of the command fall to autoMode. Whether worker can change the service
+with it, without sudo, is untested.
 
 **Turning it on is the owner's step, once**, and needs an admin. Do it
 before the apply that adds the plugin:
@@ -1074,26 +1076,66 @@ before the apply that adds the plugin:
    ssh -t ms sudo xcrun mcp-server enable --unsafe-always-allow-all-agents
    ```
 
-2. In worker-shell, check that worker sees it on:
+2. In worker-shell, check what worker sees:
 
    ```sh
    xcrun mcp-server status --format json
    ```
 
-   `permission.enabled` and `unsafeAlwaysAllowAllAgents` read `true`. If
-   they read `false`, stop: the setting is per user, worker has no admin
-   rights to set its own, and the next step is not worked out yet.
+   `permission.enabled` and `unsafeAlwaysAllowAllAgents` should read
+   `true`.
 
-`--unsafe-always-allow-all-agents` lets any process in worker's session use
-XcodeService without asking. Without it, the first `XcodeOpenWorkspace`
-from each agent waits on a prompt on worker's screen, which nobody watches.
-It gives worker's sessions nothing they can't already do with `xcodebuild`,
-`simctl` and their own files. On 2026-11-20, on Xcode 27.1, worker's status
-read `enabled: false`, `running: false` and no open workspaces.
+3. As kylejs, check what kylejs sees:
+
+   ```sh
+   ssh ms xcrun mcp-server status --format json
+   ```
+
+Whether `enable` sets one machine-wide setting or one per user is untested.
+If worker reads `false`, it is per user and landed on root or kylejs:
+stop, since worker has no admin rights to set its own. If kylejs reads
+`true` as well, any agent kylejs runs on the Mac Studio can use kylejs's
+XcodeService without asking too. Today kylejs runs none, but decide whether
+to keep it. `sudo xcrun mcp-server reset-all` should undo it, which is also
+untested.
+
+`--unsafe-always-allow-all-agents` lets any process in a covered user's
+session use XcodeService without asking. Without it, the first
+`XcodeOpenWorkspace` from each agent waits on a prompt on worker's screen,
+which nobody watches. For worker it gives nothing its sessions can't
+already do with `xcodebuild`, `simctl` and their own files. On 2026-11-20,
+on Xcode 27.1, worker's status read `enabled: false`, `running: false` and
+no open workspaces.
+
+**Known gap: workspaces left open.** A session closes its workspace only
+if it remembers to. One that is archived, crashes or is stopped by an apply
+leaves it open in XcodeService, and neither `session-cleanup` nor the sweep
+closes it. Once `xcrun mcp-server status` has been seen listing open
+workspaces, the sweep can close the ones whose folder is gone.
 
 The headless mode is an early preview in Xcode 27. A new Xcode pin
 ([Keeping it current](#keeping-it-current)) may change its commands or
 tools.
+
+**Still to test**, after turning it on and the apply that adds the plugin:
+
+- each server still runs: `~worker/Library/Logs/claude-rc-cut.log` and
+  `claude-rc-any.log` show no error about `CLAUDE_CODE_PLUGIN_DIRS`.
+  Claude Code 2.1.322 holds the variable, but loading it was not run, and a
+  folder it rejects may stop the server;
+- a `cut` session's `/mcp` lists the server as `plugin:xcode:xcode`. Note
+  its tool names, and correct the deny rules in `default.nix` to match;
+- in that session, after `./scripts/bootstrap`, `XcodeOpenWorkspace` on the
+  worktree's `ios/Cut.xcodeproj` returns with no prompt,
+  `XcodeRefreshCodeIssuesInFile` on a Swift file lists its issues, and
+  `RenderPreview` returns an image, with nothing new on worker's screen;
+- with three sessions' workspaces open, XcodeService's memory in `top`;
+- whether `xcrun mcp-server status` lists a workspace after its worktree is
+  gone;
+- what a session sees from the tools before headless mode is on;
+- whether a run tool in a throwaway session keeps Simulator off worker's
+  screen. If it does, the run tools can be let through on a session's own
+  simulators.
 
 ### Setting it up
 
@@ -1755,22 +1797,7 @@ Before 2026-11-21, the end of the return window:
   command. In a Go module whose `go.mod` asks for a newer Go than 1.27,
   `go version` downloads and reports that release. After a sweep with no
   checkout pinning jq, `mise ls` lists no jq, and with one, it still lists
-  jq;
-- Xcode's tools ([Xcode's tools](#xcodes-tools)), after turning on headless
-  mode and the apply that adds the plugin. A `cut` session's `/mcp` lists
-  the plugin's `xcode` server: Claude Code 2.1.322 reads
-  `CLAUDE_CODE_PLUGIN_DIRS`, but that was seen only in its binary, not run.
-  In that session, after `./scripts/bootstrap`: `XcodeOpenWorkspace` on the worktree's
-  `ios/Cut.xcodeproj` returns with no prompt, `XcodeRefreshCodeIssuesInFile`
-  on a Swift file lists its issues, and `RenderPreview` returns an image,
-  with nothing new on worker's screen. With three sessions' workspaces open,
-  note XcodeService's memory in `top`. A session that ends without
-  `XcodeCloseWorkspace` leaves its workspace open: check whether
-  `xcrun mcp-server status` still lists it once its worktree is gone. Then
-  try `RunProject` once in a throwaway session and watch worker's screen:
-  if Simulator stays off it, autoMode can let the run tools through on a
-  session's own simulators. What a session sees from the tools before
-  headless mode is on is also untested.
+  jq.
 
 ## Building and shipping apps
 
