@@ -8,8 +8,11 @@ import (
 	"time"
 )
 
-// The trust test (DESIGN.md section 6). Every queued job that names an
-// entry's label is tested, and while any one fails, the entry is on hold:
+// The trust test (DESIGN.md section 6). Every queued job that a runner
+// registered for an entry could be given is tested: one whose labels are
+// all the entry's label or GitHub's default runner labels (reachable, in
+// scheduler.go), a wider set than the jobs counted as demand. While any one
+// fails, the entry is on hold:
 // nothing is registered for it, because a runner registered for the
 // trusted job could take the untrusted one instead (section 4), and its
 // idle runners are released at once.

@@ -1342,7 +1342,7 @@ func TestFailedSlotWriteChargesNothing(t *testing.T) {
 	e := newEnv(t, config(cutEntry()))
 	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
 	e.slots.assignErr = errors.New("disk full")
-	if _, err := e.s.Pass(context.Background()); err == nil {
+	if res := e.pass(); len(res.Errors) == 0 {
 		t.Fatal("a failed slot write was not reported")
 	}
 	if st := e.load(); len(st.Intents) != 0 || st.Entries["cut"].ServedSeq != 0 || !st.Entries["cut"].LastServed.IsZero() {
@@ -1353,6 +1353,247 @@ func TestFailedSlotWriteChargesNothing(t *testing.T) {
 	if got := e.pass().Assigned; len(got) != 1 {
 		t.Fatalf("assigned %v once the slot could be written", got)
 	}
+}
+
+// An untrusted job that a runner registered for the entry could be given
+// starts a hold, and nothing is assigned for the entry while it is queued,
+// though such a job is never demand. A runner registered for the entry has
+// the entry's label, and may have GitHub's default labels (self-hosted,
+// macOS, ARM64): section 4 leaves that unverified, so they are assumed. It
+// can be given any job whose labels are all among those, in any case. A
+// job with a label no such runner has starts no hold.
+func TestUntrustedJobWithDefaultLabelsHolds(t *testing.T) {
+	held := [][]string{
+		{"cut-mac", "self-hosted"},
+		{"cut-mac", "macOS"},
+		{"cut-mac", "ARM64"},
+		{"self-hosted", "cut-mac", "macOS", "ARM64"},
+		{"CUT-MAC", "Self-Hosted", "MACOS", "arm64"},
+		{"self-hosted"},
+		{"macOS", "ARM64"},
+		{"cut-mac"},
+		{},
+	}
+	for _, labels := range held {
+		t.Run(fmt.Sprintf("held %q", labels), func(t *testing.T) {
+			e := newEnv(t, config(cutEntry()))
+			e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+			e.gh.queue("cut-watch/cut", Run{Private: true, Event: "pull_request_target"}, 1, labels...)
+			for i := range 3 {
+				if got := e.pass().Assigned; len(got) != 0 {
+					t.Fatalf("pass %d: assigned %v with an untrusted job on %q queued", i, got, labels)
+				}
+				if !e.slots.holds["cut-watch/cut"] {
+					t.Fatalf("pass %d: no hold file written", i)
+				}
+				e.clock.advance(time.Minute)
+			}
+		})
+	}
+
+	notHeld := [][]string{
+		{"cut-mac", "gpu"},
+		{"self-hosted", "linux"},
+		{"macos-latest"},
+		{"orca"},
+	}
+	for _, labels := range notHeld {
+		t.Run(fmt.Sprintf("not held %q", labels), func(t *testing.T) {
+			e := newEnv(t, config(cutEntry()))
+			e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+			e.gh.queue("cut-watch/cut", Run{Private: true, Event: "pull_request_target"}, 1, labels...)
+			if got := e.pass().Assigned; len(got) != 1 {
+				t.Fatalf("assigned %v, want the trusted job's: no runner of the entry can take a job on %q", got, labels)
+			}
+			if e.slots.holds["cut-watch/cut"] {
+				t.Fatal("held for a job no runner of the entry can take")
+			}
+		})
+	}
+
+	// Eligibility stays as strict as before: on a trusted run, only a job
+	// whose every label is the entry's is demand.
+	t.Run("the same labels on a trusted run are not demand", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		for _, labels := range held {
+			if len(labels) == 1 && labels[0] == "cut-mac" {
+				continue
+			}
+			e.gh.queue("cut-watch/cut", Run{Private: true}, 1, labels...)
+		}
+		if got := e.pass().Assigned; len(got) != 0 {
+			t.Fatalf("assigned %v", got)
+		}
+		if e.slots.holds["cut-watch/cut"] {
+			t.Fatal("held with only trusted runs queued")
+		}
+	})
+}
+
+// A failed slot write is reported in Result.Errors and ends nothing else:
+// the other slot is still assigned, cleanup still runs, and the interval
+// is the normal one.
+func TestFailedSlotWriteKeepsThePassGoing(t *testing.T) {
+	orca := repoEntry("orca", 0)
+	e := newEnv(t, config(orca))
+	old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+	e.gh.runners[orca.target()] = []Runner{{ID: 7, Name: "mac-studio-1-" + old}}
+	e.gh.queue("ky1ejs/orca", Run{Private: true}, 2, "orca")
+	e.slots.slotErr = map[int]error{0: errors.New("disk full")}
+
+	res, err := e.s.Pass(context.Background())
+	if err != nil {
+		t.Fatalf("the pass ended on a failed slot write: %v", err)
+	}
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "slot 0") || !strings.Contains(res.Errors[0].Error(), "disk full") {
+		t.Fatalf("errors %v, want slot 0's write", res.Errors)
+	}
+	v0, _ := e.slots.Read(0)
+	v1, _ := e.slots.Read(1)
+	if len(res.Assigned) != 1 || v0.Assignment != nil || v1.Assignment == nil || v1.Assignment.ID != res.Assigned[0].ID {
+		t.Fatalf("assigned %v, slot 0 %v, slot 1 %v: want slot 1 alone", res.Assigned, v0.Assignment, v1.Assignment)
+	}
+	if res.Interval != 15*time.Second {
+		t.Fatalf("interval %v, want the normal 15s", res.Interval)
+	}
+	if len(e.gh.deleted) != 1 {
+		t.Fatalf("deleted %v: cleanup did not run", e.gh.deleted)
+	}
+	if st := e.load(); len(st.Intents) != 0 || st.Entries["orca"].ServedSeq == 0 {
+		t.Fatalf("state %+v: want slot 1's turn charged and no intent left", st)
+	}
+
+	e.slots.slotErr = nil
+	e.clock.advance(15 * time.Second)
+	got := e.pass().Assigned
+	if v0, _ := e.slots.Read(0); len(got) != 1 || v0.Assignment == nil || v0.Assignment.ID != got[0].ID {
+		t.Fatalf("assigned %v once slot 0 could be written, want the second job on it", got)
+	}
+}
+
+// A write that fails without landing leaves the job's demand for the next
+// free slot in the same pass: one job, slot 0's write fails, slot 1 gets it.
+func TestFailedSlotWriteLeavesItsDemand(t *testing.T) {
+	e := newEnv(t, config(repoEntry("orca", 0)))
+	e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+	e.slots.slotErr = map[int]error{0: errors.New("disk full")}
+	res := e.pass()
+	v1, _ := e.slots.Read(1)
+	if len(res.Errors) != 1 || len(res.Assigned) != 1 || v1.Assignment == nil || v1.Assignment.ID != res.Assigned[0].ID {
+		t.Fatalf("errors %v, assigned %v, slot 1 %v: want the one job on slot 1 in the same pass", res.Errors, res.Assigned, v1.Assignment)
+	}
+}
+
+// A failed slot write never leaves the state file and the slots' files
+// disagreeing past the next pass or start, whichever step failed.
+func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
+	t.Run("the file landed though the write failed", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.slots.slotErr = map[int]error{0: errors.New("sync failed")}
+		e.slots.landed = true
+		if res := e.pass(); len(res.Errors) != 1 || len(res.Assigned) != 0 {
+			t.Fatalf("errors %v, assigned %v", res.Errors, res.Assigned)
+		}
+		// The entry holds the slot, so its turn stays charged.
+		if st := e.load(); len(st.Intents) != 0 || st.Entries["orca"].ServedSeq != 1 || !st.Entries["orca"].LastServed.Equal(t0) {
+			t.Fatalf("state %+v after a failed write that landed: want no intent and the turn charged", st)
+		}
+		// The slot's file is the truth: the job has its runner already.
+		e.slots.slotErr = nil
+		e.clock.advance(15 * time.Second)
+		if got := e.pass().Assigned; len(got) != 0 || e.slots.live() != 1 {
+			t.Fatalf("assigned %v with the landed file there: the job has two", got)
+		}
+		// A start finds an untaken file and no intent: withdrawn, and the
+		// job assigned once again.
+		e.restart(FileStore{Path: e.path})
+		if e.slots.live() != 0 {
+			t.Fatal("the landed file outlived a start untaken")
+		}
+		e.clock.advance(15 * time.Second)
+		if got := e.pass().Assigned; len(got) != 1 || e.slots.live() != 1 {
+			t.Fatalf("assigned %v after the start, want one", got)
+		}
+	})
+	// The landed file is cut's turn and its one slot. Its turn alone sends
+	// the next slot to orca: a fresh charge is the newest, so with two
+	// slots the cap never decides after a landed write.
+	t.Run("a landed file is its entry's turn", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry(), repoEntry("orca", 0)))
+		e.gh.queue("cut-watch/cut", Run{Private: true}, 2, "cut-mac")
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.slots.slotErr = map[int]error{0: errors.New("sync failed")}
+		e.slots.landed = true
+		res := e.pass()
+		if len(res.Assigned) != 1 || res.Assigned[0].Entry != "orca" {
+			t.Fatalf("assigned %v, want orca's on slot 1: cut was just served", res.Assigned)
+		}
+	})
+	t.Run("the slot cannot be read back", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.slots.slotErr = map[int]error{0: errors.New("sync failed")}
+		e.slots.readErr = errors.New("unreadable")
+		res, err := e.s.Pass(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "unreadable") || !strings.Contains(err.Error(), "sync failed") {
+			t.Fatalf("err %v, want the read's and the write's", err)
+		}
+		if len(res.Assigned) != 0 {
+			t.Fatalf("assigned %v while slot 0's file is unknown", res.Assigned)
+		}
+		// The scheduler runs on: its next save keeps no intent and no turn.
+		e.slots.slotErr, e.slots.readErr, e.slots.readFails = nil, nil, false
+		e.gh.cancel("ky1ejs/orca", 1)
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if st := e.load(); len(st.Intents) != 0 || st.Entries["orca"].ServedSeq != 0 {
+			t.Fatalf("state %+v, want no intent and no turn charged", st)
+		}
+	})
+	t.Run("the save after the failed write failed too", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.slots.slotErr = map[int]error{0: errors.New("disk full")}
+		e.restart(&undoFailStore{FileStore: FileStore{Path: e.path}})
+		if _, err := e.s.Pass(context.Background()); err == nil {
+			t.Fatal("a failed save was not returned")
+		}
+		// The state file still has the intent, the slot no file: a start
+		// drops the intent and gives the turn back.
+		if st := e.load(); len(st.Intents) != 1 || e.slots.live() != 0 {
+			t.Fatalf("intents %v, live %d: not the case under test", st.Intents, e.slots.live())
+		}
+		e.slots.slotErr = nil
+		e.restart(FileStore{Path: e.path})
+		if st := e.load(); len(st.Intents) != 0 || st.Entries["orca"].ServedSeq != 0 {
+			t.Fatalf("state %+v after the start, want no intent and no turn charged", st)
+		}
+		e.clock.advance(15 * time.Second)
+		if got := e.pass().Assigned; len(got) != 1 {
+			t.Fatalf("assigned %v, want one", got)
+		}
+	})
+}
+
+// undoFailStore fails the one save after the first that carries an intent:
+// the save that would undo a failed slot write. Later saves work, so a
+// pass that went on past the failure would save its state without the
+// intent.
+type undoFailStore struct {
+	FileStore
+	intentSaved, failed bool
+}
+
+func (s *undoFailStore) Save(st State) error {
+	if s.intentSaved && !s.failed {
+		s.failed = true
+		return errors.New("disk full")
+	}
+	if len(st.Intents) > 0 {
+		s.intentSaved = true
+	}
+	return s.FileStore.Save(st)
 }
 
 // A withdraw or a release that fails changes nothing the scheduler counts:
