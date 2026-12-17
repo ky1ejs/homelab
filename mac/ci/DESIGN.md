@@ -50,9 +50,9 @@ App is installed on (the permissions page lists 109 write operations it grants):
 repository, change its visibility and settings, add collaborators, add a
 deploy key with write access (so push code), delete branch protection and
 rulesets, change its Actions settings including the fork approval policy,
-and create environments. That is owner-level control, more than any token
-worker holds now: worker's `ky1ejs` token is read and write without
-Administration (docs/mac-studio.md, "worker's GitHub tokens"). An
+and create environments. That is owner-level control; worker already holds it over cut-watch
+through its `cut-watch` token, but over `ky1ejs` repositories its token is read and write without
+Administration (docs/mac-studio.md, "worker's GitHub tokens"), so this is new there. An
 installation token can be narrowed to some repositories and permissions
 when it is minted, but the key can mint an unnarrowed one
 ([Create an installation access token](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app),
@@ -256,7 +256,7 @@ it, because it cannot steer a runner away from the untrusted job (section
 4), and it writes `release-<slot>` at once for every slot holding an idle
 runner of that repository, without waiting for section 4's two polls. It
 also writes `hold-<owner>--<repo>` while the hold lasts; the runner checks
-for that marker and for `release-<slot>` immediately before
+for that marker and for a `release-<slot>` naming its assignment just before
 `generate-jitconfig`, minutes after the poll that justified the
 assignment, and registers nothing if either is there.
 
@@ -317,9 +317,9 @@ written to a temporary name and renamed:
    so cleanup (below) never mistakes a runner mid-registration for an
    orphan, then registers with that scope and labels.
 4. To release a runner whose demand went away, the scheduler writes
-   `release-<slot>`. The runner's watcher treats it like a drain: removes
+   `release-<slot>` holding the assignment's ID; the runner obeys only a release matching its `assigned-<slot>.json`, and its watcher treats it like a drain: removes
    the runner only if GitHub says it is not busy, stops the VM, exits 0.
-5. When the run ends, the runner deletes `assigned-<slot>.json`.
+5. When the run ends, the runner deletes `assigned-<slot>.json` and `release-<slot>`. The scheduler deletes a slot's `release-` file before writing it an assignment, and on start removes every `release-` and `hold-` file, rewriting holds from its first poll.
 
 **State.** In memory: per repository, the ETags, its backoff and when it
 was last served; per slot, its assignment. Saved to `scheduler.json` after
@@ -332,19 +332,10 @@ runner list, matching runners named `mac-studio-<slot>-...` to slots. An
 matching jobs exceed assignments in flight plus registered idle runners.
 The tests run two polls against one queued job and expect one assignment.
 
-**Fairness.** Each entry has a `priority` (integer) and `maxSlots`. Unmet
-demand is ordered by effective priority, `priority + floor(minutes waited
-/ 10)`, then by the oldest queued job's `created_at`. Aging alone does not
-bound a wait: higher-priority jobs queued before a job, or within its
-margin after it, age too and stay ahead, so behind a backlog the wait is
-that backlog's runtime. The bound comes from `maxSlots`, which caps how many
-slots one entry holds while another entry has demand, and defaults to
-`slots - 1`, so 1. With it, an entry with demand gets the next slot that
-frees once the other entry holds its cap: its wait is at most one running
-job of another entry, whatever the priorities. Priority and aging then only
-order jobs within that. An entry alone on the Studio still uses both slots.
-HOMELAB-7's tests check this bound, with a backlog of 20 higher-priority
-jobs.
+**Fairness.** Each entry has a `priority` (integer) and `maxSlots`. A freed
+slot goes to the entry with demand, under its `maxSlots`, that has waited longest since it was last served; `priority` breaks ties, then the oldest
+queued job's `created_at`; inside an entry, jobs go oldest first. So with E entries with demand, each other entry is served at most once before
+an entry is: its wait is at most `ceil(E / slots)` jobs' running time, whatever the priorities or backlogs. `maxSlots` (default `slots - 1`, so 1) caps an entry while another has demand; an entry alone still uses both slots. HOMELAB-7's tests check the bound with three entries, two with 20-job backlogs.
 
 **Backoff.** A failed poll backs that repository off 30 seconds, doubling
 to 15 minutes; a 403 or 429 waits as section 3 says. A slot that fails a
@@ -363,11 +354,10 @@ only when the *Mac CI* check is down, and today's heartbeat counts any
 running slot that is not parked and has no recent error as healthy, which
 an `idle` slot is. So with the switch on, a dead scheduler must take the
 check down, or Cut's jobs wait on the Studio until GitHub fails them after
-24 hours. The scheduler writes `scheduler.health` (the epoch of its last
-complete poll of every entry, and the last error) after each poll. In
-scheduler mode the heartbeat pings `/fail` when that file is missing or
-older than 3 poll intervals and at least 5 minutes, or when the Cut entry's
-polls have failed for over 10 minutes; an `idle` slot counts as healthy only
+24 hours. After each pass of its poll loop, whatever each entry returned or however long another entry is backed off, the scheduler writes
+`scheduler.health`: the epoch the pass ended, the interval it chose, the epoch of the Cut entry's last successful poll, and the last error.
+In scheduler mode the heartbeat pings `/fail` when that file is missing, when its pass is older than 3 of its own intervals and at least 5
+minutes, or when Cut's last successful poll is over 10 minutes old; another entry's backoff never ages the file. An `idle` slot counts as healthy only
 while the scheduler is. Its other fatal checks read the Cut entry's files:
 the image of Cut's profile (`cut-ci`, section 9) and the key files of Cut's
 App (section 2). A missing image or key of any other entry is a note, not a
@@ -550,7 +540,7 @@ For Kyle, after the tasks merge:
    counted.
 5. With the switch on: one queued job gives one assignment and one runner;
    cancelling the run releases the runner within two polls; two repositories'
-   jobs share the slots by priority.
+   jobs take turns at the slots.
 6. A scheduler restart mid-job: the slot's job finishes, no duplicate runner
    appears, no orphan stays in the runner list.
 7. A drain (`hl drain wait 1`) on an `idle` slot returns at once, and on a
