@@ -1,7 +1,7 @@
 #!/bin/bash
 # mac/ci/test-build-image - checks ./build-image and ./build-services-image
 # on Linux in CI, run unchanged against stand-ins for tart, ci-drain, id,
-# sw_vers, sleep and mkdir. Inside the build VM, ./image-setup runs for real, under
+# sw_vers, sleep, mkdir and cat. Inside the build VM, ./image-setup runs for real, under
 # bash, against stand-ins for the macOS and download commands it calls
 # (sudo, xcodebuild, xcrun, curl, unzip, tar, shasum, brew, docker and the
 # tools it installs), each of which logs what it was asked.
@@ -158,6 +158,31 @@ case "$("$real_mkdir" --version 2>/dev/null || true)" in
 esac
 printf '#!/bin/bash\nexec %q "$@"\n' "$real_mkdir" >"$fake/mkdir"
 chmod +x "$fake/mkdir"
+# cat: the real one, except that while $T/gate exists, a read of the lock's
+# PID waits until two reads have arrived there (for at most 2 seconds), so
+# both builds read the stale PID together. With $T/gate-stagger too, the
+# second read then answers 0.2 seconds late, after the first build has taken
+# the lock over. Two builds started together otherwise reach the lock tens of
+# milliseconds apart, and a takeover that lets both through goes unseen in
+# most rounds: two at once is what the takeover folder is for, one late is
+# what the PID check is for.
+stub "$fake/cat" '
+real_cat='"$(printf %q "$(command -v cat)")"'
+if [ -e "$T/gate" ] && [ "$*" = "$T/state/build-image.lock/pid" ]; then
+  echo "$$" >>"$T/gate"
+  i=0
+  while [ "$(wc -l <"$T/gate")" -lt 2 ] && [ "$i" -lt 200 ]; do
+    "$REAL_SLEEP" 0.01
+    i=$((i + 1))
+  done
+  read_pid="$("$real_cat" "$@")" || exit
+  if [ -e "$T/gate-stagger" ] && [ "$(grep -n "^$$\$" "$T/gate" | cut -d: -f1)" = 2 ]; then
+    "$REAL_SLEEP" 0.2
+  fi
+  printf "%s\n" "$read_pid"
+  exit
+fi
+exec "$real_cat" "$@"'
 # build-services-image fetches and reads main's Compose file from the clone.
 stub "$fake/git" '
 printf "%s\n" "$*" >>"$T/git.log"
@@ -493,11 +518,15 @@ done
 pass "a lock whose build-image is gone, or that holds no PID, is taken over"
 
 # Two builds that find one stale lock at once: one of them takes it over and
-# builds, and slot 2 is never held twice.
+# builds, and slot 2 is never held twice. The gate (the cat stand-in) has
+# both read the stale PID together, and in every other round has the second
+# act on it late.
 for round in 1 2 3 4 5 6 7 8 9 10; do
   new_case cut-ci
   mkdir -p "$CI_STATE/build-image.lock"
   echo "$dead" >"$CI_STATE/build-image.lock/pid"
+  : >"$T/gate"
+  [ $((round % 2)) = 1 ] || : >"$T/gate-stagger"
   PATH="$fake:$PATH" "$here/build-image" >"$T/out1" 2>&1 & first=$!
   PATH="$fake:$PATH" "$here/build-image" macos >"$T/out2" 2>&1 || true
   wait "$first" || true
