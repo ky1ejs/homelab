@@ -108,6 +108,9 @@ func (t *trustChecks) forkApprovalOK(ctx context.Context, gh GitHub, e Entry) bo
 // of the owning organisation. Anything else fails, an error or a rate limit
 // included. For a personal account the membership call answers no; which
 // accounts are organisations is GitHub's to say, not the config's.
+//
+// trusted never calls it once the installation is rate limited, and a
+// limit met in the permission read stops the membership read here.
 func (t *trustChecks) actorOK(ctx context.Context, gh GitHub, e Entry, login string) bool {
 	if login == "" {
 		return false
@@ -117,9 +120,6 @@ func (t *trustChecks) actorOK(ctx context.Context, gh GitHub, e Entry, login str
 		return ok
 	}
 	in := e.installation()
-	if _, limited := t.limited[in]; limited {
-		return false
-	}
 	t.calls++
 	perm, err := gh.CollaboratorPermission(ctx, in, e.repo(), login)
 	if err != nil {

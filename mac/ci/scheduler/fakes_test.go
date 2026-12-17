@@ -47,17 +47,29 @@ type fakeGitHub struct {
 	forkPolicy map[string]string // repo -> policy
 	perms      map[string]string // repo + "\x00" + user -> permission
 	members    map[string]bool   // org + "\x00" + user
-	permErr    error             // answers CollaboratorPermission and IsOrgMember
-	forkErr    error             // answers ForkApprovalPolicy
-	runnersErr error             // answers ListRunners and DeleteRunner
-	trustCalls int               // fork-approval, permission and membership reads
+	// An error comes with the answer that would pass, so a test shows the
+	// error alone fails the check.
+	permErr    error // answers CollaboratorPermission and IsOrgMember
+	memberErr  error // answers IsOrgMember alone
+	forkErr    error // answers ForkApprovalPolicy
+	runnersErr error // answers ListRunners and DeleteRunner
+	trustCalls int   // fork-approval, permission and membership reads
 
-	runners map[Target][]Runner
-	deleted []string
+	deleteErr   error // answers DeleteRunner alone
+	runners     map[Target][]Runner
+	deleted     []string
+	deleteCalls int
 
-	runsCalls map[string][]time.Time // repo -> when ListRuns(queued) was called
-	notMod    int
-	clock     *fakeClock
+	runsCalls    map[string][]time.Time // repo -> when ListRuns(queued) was called
+	notModRuns   int                    // runs lists answered 304
+	notModJobs   int                    // jobs lists answered 304
+	runnersCalls int
+	// crashOnRunners stops the scheduler in cleanup, after its slot writes.
+	crashOnRunners bool
+	// dupRuns lists a queued run in the in-progress list too, as a run that
+	// starts between the two calls is.
+	dupRuns bool
+	clock   *fakeClock
 }
 
 func newFakeGitHub(c *fakeClock) *fakeGitHub {
@@ -128,6 +140,15 @@ func (g *fakeGitHub) start(repo string, id int64, runner string) {
 	defer g.mu.Unlock()
 	j := g.job(repo, id)
 	j.Status, j.RunnerName = StatusInProgress, runner
+	g.repo(repo).version++
+}
+
+// setStatus gives a job a status of GitHub's without a runner, such as
+// "waiting" or "pending".
+func (g *fakeGitHub) setStatus(repo string, id int64, status string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.job(repo, id).Status = status
 	g.repo(repo).version++
 }
 
@@ -210,12 +231,12 @@ func (g *fakeGitHub) ListRuns(_ context.Context, _ Installation, repo Repo, stat
 	r := g.repo(repo.String())
 	tag := fmt.Sprintf("%q", fmt.Sprintf("runs-%s-%d", status, r.version))
 	if etag == tag {
-		g.notMod++
+		g.notModRuns++
 		return Page[Run]{NotModified: true, Rate: g.rate}, nil
 	}
 	var out []Run
 	for _, fr := range r.runs {
-		if runStatus(fr) == status {
+		if st := runStatus(fr); st == status || (g.dupRuns && status == StatusInProgress && st == StatusQueued) {
 			out = append(out, fr.Run)
 		}
 	}
@@ -228,7 +249,7 @@ func (g *fakeGitHub) ListJobs(_ context.Context, _ Installation, repo Repo, runI
 	r := g.repo(repo.String())
 	tag := fmt.Sprintf("%q", fmt.Sprintf("jobs-%d-%d", runID, r.version))
 	if etag == tag {
-		g.notMod++
+		g.notModJobs++
 		return Page[Job]{NotModified: true, Rate: g.rate}, nil
 	}
 	var out []Job
@@ -247,7 +268,7 @@ func (g *fakeGitHub) ForkApprovalPolicy(_ context.Context, _ Installation, repo 
 	defer g.mu.Unlock()
 	g.trustCalls++
 	if g.forkErr != nil {
-		return "", g.forkErr
+		return requiredForkApproval, g.forkErr
 	}
 	return g.forkPolicy[strings.ToLower(repo.String())], nil
 }
@@ -257,7 +278,7 @@ func (g *fakeGitHub) CollaboratorPermission(_ context.Context, _ Installation, r
 	defer g.mu.Unlock()
 	g.trustCalls++
 	if g.permErr != nil {
-		return "", g.permErr
+		return "admin", g.permErr
 	}
 	if p, ok := g.perms[strings.ToLower(repo.String())+"\x00"+user]; ok {
 		return p, nil
@@ -270,7 +291,10 @@ func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, org, user st
 	defer g.mu.Unlock()
 	g.trustCalls++
 	if g.permErr != nil {
-		return false, g.permErr
+		return true, g.permErr
+	}
+	if g.memberErr != nil {
+		return true, g.memberErr
 	}
 	return g.members[org+"\x00"+user], nil
 }
@@ -278,6 +302,10 @@ func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, org, user st
 func (g *fakeGitHub) ListRunners(_ context.Context, _ Installation, t Target) ([]Runner, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.runnersCalls++
+	if g.crashOnRunners {
+		panic(errCrash)
+	}
 	if g.runnersErr != nil {
 		return nil, g.runnersErr
 	}
@@ -287,8 +315,12 @@ func (g *fakeGitHub) ListRunners(_ context.Context, _ Installation, t Target) ([
 func (g *fakeGitHub) DeleteRunner(_ context.Context, _ Installation, t Target, id int64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.deleteCalls++
 	if g.runnersErr != nil {
 		return g.runnersErr
+	}
+	if g.deleteErr != nil {
+		return g.deleteErr
 	}
 	for i, r := range g.runners[t] {
 		if r.ID == id {
@@ -313,6 +345,12 @@ type fakeSlots struct {
 	holds     map[string]bool
 	// crashAfterAssign stops the scheduler once the file is written.
 	crashAfterAssign bool
+	assignErr        error
+	withdrawErr      error
+	releaseErr       error
+	// takenAtWithdraw is the runner taking the file just before a
+	// Withdraw's rename, which then finds it gone.
+	takenAtWithdraw bool
 }
 
 func newFakeSlots(n int) *fakeSlots {
@@ -337,6 +375,9 @@ func (f *fakeSlots) Read(slot int) (SlotView, error) {
 func (f *fakeSlots) Assign(slot int, a Assignment) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.assignErr != nil {
+		return f.assignErr
+	}
 	v := &f.views[slot]
 	if v.Phase != PhaseIdle || v.Assignment != nil {
 		return fmt.Errorf("slot %d is %s with %v: not free", slot, v.Phase, v.Assignment)
@@ -354,7 +395,13 @@ func (f *fakeSlots) Assign(slot int, a Assignment) error {
 func (f *fakeSlots) Withdraw(slot int, id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.withdrawErr != nil {
+		return false, f.withdrawErr
+	}
 	v := &f.views[slot]
+	if f.takenAtWithdraw && v.Assignment != nil {
+		v.Taken = true
+	}
 	if v.Assignment == nil || v.Assignment.ID != id || v.Taken {
 		return false, nil
 	}
@@ -366,6 +413,9 @@ func (f *fakeSlots) Withdraw(slot int, id string) (bool, error) {
 func (f *fakeSlots) Release(slot int, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
 	f.releases[slot] = id
 	return nil
 }
@@ -379,6 +429,17 @@ func (f *fakeSlots) SetHold(repo Repo, on bool) error {
 		delete(f.holds, repo.String())
 	}
 	return nil
+}
+
+func (f *fakeSlots) Holds() ([]Repo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Repo
+	for name := range f.holds {
+		owner, repo, _ := strings.Cut(name, "/")
+		out = append(out, Repo{Owner: owner, Name: repo})
+	}
+	return out, nil
 }
 
 // take is the runner taking its assignment and naming its runner, before

@@ -14,7 +14,8 @@ import (
 // "State"). The record calls it a cache: on start the slots' own files are
 // the truth for what each slot holds. It still has two jobs the slots cannot
 // do. It carries what only the scheduler knows across a restart: when each
-// entry was last served (fairness), its backoffs, and the assignment
+// entry was last served (fairness), its backoffs, each installation's
+// rate-limit wait, and the assignment
 // counter, so no ID is used twice. And it records an assignment before the
 // scheduler acts on it, so a restart that finds the record knows exactly
 // what may have been in flight and can check the slot for it, rather than
@@ -36,6 +37,17 @@ type State struct {
 	Entries map[string]EntryState `json:"entries"`
 	// Intents are assignments saved before their file is written, by slot.
 	Intents map[int]Intent `json:"intents,omitempty"`
+	// RateLimits are the installations GitHub has told to wait, and until
+	// when (section 7, "Backoff"). Kept so a restart inside the wait, a
+	// crash loop included, sends that installation nothing before its reset.
+	RateLimits []RateLimit `json:"rateLimits,omitempty"`
+}
+
+// RateLimit is one installation's wait.
+type RateLimit struct {
+	App   string    `json:"app"`
+	Owner string    `json:"owner"`
+	Until time.Time `json:"until"`
 }
 
 // EntryState is what one entry carries across a restart.

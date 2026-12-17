@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -77,8 +78,8 @@ func TestOneQueuedJobOneAssignment(t *testing.T) {
 	if len(e.slots.assigns) != 1 || len(e.slots.releases) != 0 || len(e.slots.withdrawn) != 0 {
 		t.Fatalf("assigns %d, releases %v, withdrawn %v", len(e.slots.assigns), e.slots.releases, e.slots.withdrawn)
 	}
-	if e.gh.notMod == 0 {
-		t.Fatal("no poll was answered 304: the ETags were not sent back")
+	if e.gh.notModRuns == 0 || e.gh.notModJobs == 0 {
+		t.Fatalf("runs lists answered 304: %d, jobs lists: %d; an ETag was not sent back", e.gh.notModRuns, e.gh.notModJobs)
 	}
 }
 
@@ -141,6 +142,8 @@ func TestUntrustedRunNeverEligible(t *testing.T) {
 			setup: func(g *fakeGitHub) { g.permErr = errors.New("502") }},
 		{name: "public, the fork-approval read errs", entry: public, run: Run{},
 			setup: func(g *fakeGitHub) { g.forkErr = errors.New("502") }},
+		{name: "public, outsider, the membership read errs", entry: public, run: Run{Actor: "outsider", TriggeringActor: "outsider"},
+			setup: func(g *fakeGitHub) { g.memberErr = errors.New("502") }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -160,7 +163,34 @@ func TestUntrustedRunNeverEligible(t *testing.T) {
 		})
 	}
 
-	t.Run("mixed queue: an idle runner is released at once, nothing registered", func(t *testing.T) {
+	t.Run("mixed queue, a slot free: the trusted job gets no runner", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+		e.gh.queue("cut-watch/cut", Run{Private: true, Event: "issue_comment"}, 1, "cut-mac")
+		if got := e.pass().Assigned; len(got) != 0 {
+			t.Fatalf("assigned %v during a hold, with both slots free", got)
+		}
+		if !e.slots.holds["cut-watch/cut"] {
+			t.Fatal("no hold file written")
+		}
+	})
+
+	t.Run("a hold that starts after a clear poll writes the hold file", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+		e.pass()
+		if e.slots.holds["cut-watch/cut"] {
+			t.Fatal("held with only a trusted run queued")
+		}
+		e.clock.advance(15 * time.Second)
+		e.gh.queue("cut-watch/cut", Run{Private: true, Event: "pull_request_target"}, 1, "cut-mac")
+		e.pass()
+		if !e.slots.holds["cut-watch/cut"] {
+			t.Fatal("no hold file after the entry was first seen clear: a booting runner would register")
+		}
+	})
+
+	t.Run("mixed queue: an idle runner is released at once, an untaken one withdrawn", func(t *testing.T) {
 		e := newEnv(t, config(unflagged))
 		e.gh.queue("ky1ejs/pr-bar", Run{Private: true}, 2, "pr-bar")
 		if got := len(e.pass().Assigned); got != 2 {
@@ -169,10 +199,7 @@ func TestUntrustedRunNeverEligible(t *testing.T) {
 		e.slots.take(0, "mac-studio-0-20261217120000")
 		e.clock.advance(15 * time.Second)
 		e.gh.queue("ky1ejs/pr-bar", Run{Private: true, Event: "pull_request_target"}, 1, "pr-bar")
-		res := e.pass()
-		if len(res.Assigned) != 0 {
-			t.Fatalf("assigned %v during a hold", res.Assigned)
-		}
+		e.pass()
 		if e.slots.releases[0] == "" {
 			t.Fatal("the idle runner was not released in the same pass")
 		}
@@ -428,7 +455,7 @@ func TestRestartNeitherLosesNorDoubles(t *testing.T) {
 
 		e.clock.advance(time.Minute)
 		e.restart(FileStore{Path: e.path})
-		if st := e.load(); len(st.Intents) != 0 || !st.Entries["cut"].LastServed.IsZero() {
+		if st := e.load(); len(st.Intents) != 0 || !st.Entries["cut"].LastServed.IsZero() || st.Entries["cut"].ServedSeq != 0 {
 			t.Fatalf("restart did not drop the intent and give the turn back: %+v", st)
 		}
 		if got := len(e.pass().Assigned); got != 1 {
@@ -485,6 +512,9 @@ func TestRestartNeitherLosesNorDoubles(t *testing.T) {
 		if e.slots.live() != 1 || len(e.slots.assigns) != 1 {
 			t.Fatalf("live %d, assigns %d", e.slots.live(), len(e.slots.assigns))
 		}
+		if st := e.load().Entries["cut"]; st.ServedSeq != 1 {
+			t.Fatalf("the kept assignment's turn was given back: %+v", st)
+		}
 	})
 
 	t.Run("a hold and the backoff survive a restart until the entry's first poll", func(t *testing.T) {
@@ -512,6 +542,147 @@ func TestRestartNeitherLosesNorDoubles(t *testing.T) {
 		e.pass()
 		if e.slots.holds["cut-watch/cut"] {
 			t.Fatal("the hold stayed after a poll that found nothing untrusted")
+		}
+	})
+
+	t.Run("a hold no configured entry names is removed at start", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.slots.holds["ky1ejs/gone"] = true       // its entry was removed
+		e.slots.holds["cut-watch/cut-web"] = true // another repository of the same owner
+		e.slots.holds["Cut-Watch/CUT"] = true     // the configured one, spelled otherwise
+		e.restart(FileStore{Path: e.path})
+		if e.slots.holds["ky1ejs/gone"] || e.slots.holds["cut-watch/cut-web"] {
+			t.Fatalf("holds %v: a repository no entry names kept its hold", e.slots.holds)
+		}
+		if !e.slots.holds["Cut-Watch/CUT"] {
+			t.Fatal("a configured entry's hold went at the restart, before its first poll")
+		}
+	})
+
+	t.Run("a rate-limit wait survives a restart", func(t *testing.T) {
+		sibling := cutEntry()
+		sibling.Name, sibling.Repo, sibling.Label = "cut-web", "cut-web", "cut-web"
+		e := newEnv(t, config(cutEntry(), sibling, repoEntry("orca", 0)))
+		e.pass() // a clear pass, which runs the cleanup
+		e.clock.advance(15 * time.Second)
+		// Met in a pass with no cleanup, so the poll's own save keeps it.
+		reset := e.clock.Now().Add(30 * time.Minute)
+		e.gh.failNext("cut-watch/cut", &RateLimitError{Until: reset})
+		e.pass()
+		if st := e.load(); len(st.RateLimits) != 1 || !st.RateLimits[0].Until.Equal(reset) ||
+			st.RateLimits[0].App != "cut-mac-runners" || st.RateLimits[0].Owner != "cut-watch" {
+			t.Fatalf("the wait was not saved: %+v", st.RateLimits)
+		}
+		// Restarts inside the wait, as a crash loop would.
+		for e.clock.Now().Before(reset) {
+			e.clock.advance(time.Minute)
+			e.restart(FileStore{Path: e.path})
+			if e.clock.Now().Before(reset) {
+				e.pass()
+			}
+		}
+		if c, w := len(e.gh.queuedCalls("cut-watch/cut")), len(e.gh.queuedCalls("cut-watch/cut-web")); c != 2 || w != 1 {
+			t.Fatalf("cut polled %d times and cut-web %d before the reset, across restarts; want 2 and 1", c, w)
+		}
+		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n < 30 {
+			t.Fatalf("orca, on another installation, polled %d times", n)
+		}
+		e.pass()
+		if len(e.gh.queuedCalls("cut-watch/cut")) != 3 || len(e.gh.queuedCalls("cut-watch/cut-web")) != 2 {
+			t.Fatal("not polled at the reset")
+		}
+		if st := e.load(); len(st.RateLimits) != 0 {
+			t.Fatalf("a wait that is over is still saved: %+v", st.RateLimits)
+		}
+	})
+
+	t.Run("a rate-limit wait met in cleanup survives a restart", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		reset := t0.Add(20 * time.Minute)
+		e.gh.runnersErr = &RateLimitError{Until: reset}
+		e.pass() // polls, then cleanup meets the limit
+		e.gh.runnersErr = nil
+		e.restart(FileStore{Path: e.path})
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 1 {
+			t.Fatalf("polled %d times inside the wait cleanup met, across a restart; want 1", n)
+		}
+	})
+
+	t.Run("the runner takes the file as the restart withdraws it: kept, and its turn stays charged", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+		e.slots.crashAfterAssign = true
+		crashes(func() { e.pass() })
+		e.slots.crashAfterAssign = false
+		e.slots.takenAtWithdraw = true
+
+		e.restart(FileStore{Path: e.path})
+		e.slots.takenAtWithdraw = false
+		if len(e.slots.withdrawn) != 0 || e.slots.live() != 1 {
+			t.Fatalf("withdrawn %v, live %d: the runner had it", e.slots.withdrawn, e.slots.live())
+		}
+		if st := e.load().Entries["cut"]; st.ServedSeq != 1 || !st.LastServed.Equal(t0) {
+			t.Fatalf("the kept assignment's turn was given back: %+v", st)
+		}
+	})
+
+	t.Run("an intent for a slot that holds another assignment gives the turn back", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.slots.set(0, func(v *SlotView) {
+			v.Phase, v.Taken = "registered", true
+			v.Assignment = &Assignment{ID: "cut-1", Entry: "cut", RunnerName: "mac-studio-0-a", Written: t0}
+		})
+		// The second assignment was saved, but its file was never written:
+		// the slot was not free.
+		err := FileStore{Path: e.path}.Save(State{
+			Seq:     2,
+			Entries: map[string]EntryState{"cut": {LastServed: t0.Add(time.Minute), ServedSeq: 2}},
+			Intents: map[int]Intent{0: {
+				Assignment: Assignment{ID: "cut-2", Entry: "cut"},
+				Prev:       EntryState{LastServed: t0, ServedSeq: 1},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.restart(FileStore{Path: e.path})
+		if st := e.load(); len(st.Intents) != 0 || st.Entries["cut"].ServedSeq != 1 || !st.Entries["cut"].LastServed.Equal(t0) {
+			t.Fatalf("the unwritten assignment's turn was not given back: %+v", st)
+		}
+	})
+
+	t.Run("a registration backoff is not reset by a runner busy before the restart", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		_, jobs := e.gh.queue("ky1ejs/orca", Run{Private: true}, 5, "orca")
+		e.pass()
+		e.slots.take(0, "mac-studio-0-a")
+		e.slots.take(1, "mac-studio-1-a")
+		e.gh.start("ky1ejs/orca", jobs[0], "mac-studio-1-a")
+		e.clock.advance(15 * time.Second)
+		e.pass() // slot 1's registration worked
+		e.slots.set(0, func(v *SlotView) { v.Phase = PhaseFailed })
+		e.clock.advance(15 * time.Second)
+		e.pass() // slot 0's failed
+		e.slots.end(0)
+		e.restart(FileStore{Path: e.path})
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if st := e.load().Entries["orca"]; st.RegFailures != 1 || st.RegRetryAt.IsZero() {
+			t.Fatalf("a runner busy since before the restart reset the backoff: %+v", st)
+		}
+	})
+
+	t.Run("a stop after the file leaves no intent on disk", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+		e.gh.crashOnRunners = true // cleanup comes after the slot writes
+		if !crashes(func() { e.pass() }) {
+			t.Fatal("the pass did not reach cleanup")
+		}
+		if st := e.load(); len(st.Intents) != 0 || st.Seq != 1 {
+			t.Fatalf("after the file was written: %+v, want the assignment saved without its intent", st)
 		}
 	})
 }
@@ -639,6 +810,65 @@ func TestRegistrationFailureBacksOffItsEntry(t *testing.T) {
 	}
 }
 
+// Section 7: "Successes reset both". A runner of the entry's that GitHub
+// gives a job ends its registration backoff.
+func TestRegistrationSuccessResetsItsBackoff(t *testing.T) {
+	e := newEnv(t, config(repoEntry("orca", 0)))
+	_, jobs := e.gh.queue("ky1ejs/orca", Run{Private: true}, 5, "orca")
+	if got := len(e.pass().Assigned); got != 2 {
+		t.Fatalf("%d assignments, want 2", got)
+	}
+	e.slots.take(0, "mac-studio-0-a")
+	e.slots.take(1, "mac-studio-1-a")
+	e.slots.set(0, func(v *SlotView) { v.Phase = PhaseFailed })
+	e.clock.advance(15 * time.Second)
+	e.pass()
+	if st := e.load().Entries["orca"]; st.RegFailures != 1 {
+		t.Fatalf("registration failures %d, want 1", st.RegFailures)
+	}
+
+	// Slot 1's runner gets a job: a registration that worked.
+	e.gh.start("ky1ejs/orca", jobs[0], "mac-studio-1-a")
+	e.clock.advance(15 * time.Second)
+	e.pass()
+	if st := e.load().Entries["orca"]; st.RegFailures != 0 || !st.RegRetryAt.IsZero() {
+		t.Fatalf("after a success: %+v, want the backoff reset", st)
+	}
+	// So the failed slot, once free, is served at once.
+	e.slots.end(0)
+	e.clock.advance(15 * time.Second)
+	if got := e.pass().Assigned; len(got) != 1 {
+		t.Fatalf("assigned %v inside a backoff a success should have ended", got)
+	}
+	// And the next failure starts again at 2 minutes, and stands though
+	// slot 1's runner is still busy: one success resets once.
+	e.slots.take(0, "mac-studio-0-b")
+	e.slots.set(0, func(v *SlotView) { v.Phase = PhaseFailed })
+	e.clock.advance(15 * time.Second)
+	e.pass()
+	if st := e.load().Entries["orca"]; st.RegFailures != 1 || st.RegRetryAt.Sub(e.clock.Now()) != regBackoffBase {
+		t.Fatalf("the failure after a success: %+v, want 1 failure and 2 minutes", st)
+	}
+	e.clock.advance(15 * time.Second)
+	e.pass()
+	if st := e.load().Entries["orca"]; st.RegFailures != 1 || st.RegRetryAt.IsZero() {
+		t.Fatalf("a pass later, slot 1's runner still busy: %+v, want the failure to stand", st)
+	}
+}
+
+// Only a queued job is demand: one with no runner in another status, such
+// as a job waiting on an environment's approval, is not.
+func TestOnlyQueuedJobsAreDemand(t *testing.T) {
+	e := newEnv(t, config(repoEntry("orca", 0)))
+	_, jobs := e.gh.queue("ky1ejs/orca", Run{Private: true}, 3, "orca")
+	e.gh.start("ky1ejs/orca", jobs[0], "someone-elses-runner")
+	e.gh.setStatus("ky1ejs/orca", jobs[1], "waiting")
+	e.gh.setStatus("ky1ejs/orca", jobs[2], "pending")
+	if got := e.pass().Assigned; len(got) != 0 {
+		t.Fatalf("assigned %v for jobs that are not queued", got)
+	}
+}
+
 func TestPollInterval(t *testing.T) {
 	cases := []struct {
 		n, r int
@@ -649,6 +879,7 @@ func TestPollInterval(t *testing.T) {
 		{1, 15, Rate{}, 26 * time.Second}, // section 3: one Cut push of 15 runs
 		{5, 15, Rate{Remaining: 4000, Limit: 5000}, 38 * time.Second},
 		{1, 15, Rate{Remaining: 1000, Limit: 5000}, 52 * time.Second},
+		{1, 15, Rate{Remaining: 1250, Limit: 5000}, 26 * time.Second}, // a quarter left: not fewer
 	}
 	for _, c := range cases {
 		if got := pollInterval(c.n, c.r, c.rate); got != c.want {
@@ -744,6 +975,8 @@ func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
 		reset := t0.Add(5 * time.Minute)
 		e.gh.permErr = &RateLimitError{Until: reset}
 		e.gh.queue("ky1ejs/pr-bar", Run{}, 1, "pr-bar")
+		// A second run by someone else: its actor check would be a new read.
+		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "other", TriggeringActor: "other"}, 1, "pr-bar")
 
 		if got := e.pass().Assigned; len(got) != 0 {
 			t.Fatalf("assigned %v while the actor check was rate limited", got)
@@ -752,7 +985,7 @@ func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
 			t.Fatal("a rate-limited actor check did not hold the repository")
 		}
 		if e.gh.trustCalls != 2 {
-			t.Fatalf("%d trust reads, want 2: the fork policy and the permission, then nothing", e.gh.trustCalls)
+			t.Fatalf("%d trust reads, want 2: the fork policy and the first permission, then nothing", e.gh.trustCalls)
 		}
 		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 {
 			t.Fatalf("orca, on the same installation, was polled %d times after the rate limit", n)
@@ -768,6 +1001,7 @@ func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
 		}
 		e.gh.permErr = nil
 		e.gh.perms["ky1ejs/pr-bar\x00kyle"] = "admin"
+		e.gh.perms["ky1ejs/pr-bar\x00other"] = "write"
 		e.pass()
 		if len(e.gh.queuedCalls("ky1ejs/orca")) != 1 || e.slots.holds["ky1ejs/pr-bar"] {
 			t.Fatal("not polled again, or still held, after the reset")
@@ -790,6 +1024,53 @@ func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
 		e.pass()
 		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
 			t.Fatalf("not polled at the reset: %d", n)
+		}
+	})
+	orphans := func(e *env, n int) {
+		old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+		for i := range n {
+			e.gh.runners[cutEntry().target()] = append(e.gh.runners[cutEntry().target()],
+				Runner{ID: int64(i + 1), Name: fmt.Sprintf("mac-studio-%d-%s", i, old)})
+		}
+	}
+	t.Run("a poll limited in the pass cleanup is due: cleanup sends nothing", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		orphans(e, 2)
+		e.gh.failNext("cut-watch/cut", &RateLimitError{Until: t0.Add(time.Hour)})
+		e.pass()
+		if e.gh.deleteCalls != 0 {
+			t.Fatalf("%d delete requests to a rate-limited installation", e.gh.deleteCalls)
+		}
+	})
+	t.Run("a rate-limited delete stops the rest", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		orphans(e, 3)
+		reset := t0.Add(20 * time.Minute)
+		e.gh.deleteErr = &RateLimitError{Until: reset}
+		e.pass()
+		if e.gh.deleteCalls != 1 {
+			t.Fatalf("%d delete requests, want 1: the rest wait for the reset", e.gh.deleteCalls)
+		}
+		e.gh.deleteErr = nil
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 1 {
+			t.Fatalf("polled %d times inside the wait a delete met, want 1", n)
+		}
+	})
+	t.Run("a delete that fails otherwise goes on to the next", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		orphans(e, 3)
+		e.gh.deleteErr = errors.New("502")
+		res := e.pass()
+		if e.gh.deleteCalls != 3 || len(res.Errors) != 3 {
+			t.Fatalf("%d delete requests and errors %v, want 3 of each", e.gh.deleteCalls, res.Errors)
+		}
+		e.gh.deleteErr = nil
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+			t.Fatalf("a failed delete stopped the polls: %d", n)
 		}
 	})
 }
@@ -866,6 +1147,356 @@ func TestIntervalCountsActiveRunsAndTrustReads(t *testing.T) {
 		// R = 10 jobs lists + 1 fork-approval read + 10 permission reads.
 		if got := e.pass().Interval; got != 35*time.Second {
 			t.Fatalf("interval %v, want 35s: ceil(1.5 * (2 + 21))", got)
+		}
+	})
+}
+
+// --- rules the mutation runs found untested ------------------------------------
+//
+// Each test below fails under a one-line change to scheduler.go or trust.go
+// that the tests above let through.
+
+// Two registration results seen in one pass: the success is counted first,
+// so the failure stands.
+func TestRegistrationFailureAndSuccessInOnePass(t *testing.T) {
+	e := newEnv(t, config(repoEntry("orca", 0)))
+	_, jobs := e.gh.queue("ky1ejs/orca", Run{Private: true}, 5, "orca")
+	e.pass()
+	e.slots.take(0, "mac-studio-0-a")
+	e.slots.take(1, "mac-studio-1-a")
+	e.slots.set(0, func(v *SlotView) { v.Phase = PhaseFailed })
+	e.gh.start("ky1ejs/orca", jobs[0], "mac-studio-1-a")
+	e.clock.advance(15 * time.Second)
+	e.pass()
+	if st := e.load().Entries["orca"]; st.RegFailures != 1 || st.RegRetryAt.IsZero() {
+		t.Fatalf("%+v: the success wiped the failure seen with it", st)
+	}
+}
+
+// The registration backoff doubles from 2 minutes and stops at 30.
+func TestRegistrationBackoffDoublesToThirtyMinutes(t *testing.T) {
+	e := newEnv(t, config(cutEntry()))
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 20, "cut-mac")
+	e.slots.set(1, func(v *SlotView) { v.Drain = true })
+	for i, want := range []time.Duration{2, 4, 8, 16, 30, 30} {
+		for v, _ := e.slots.Read(0); v.Assignment == nil; v, _ = e.slots.Read(0) {
+			e.clock.advance(15 * time.Second)
+			e.pass()
+		}
+		e.slots.take(0, fmt.Sprintf("mac-studio-0-%d", i))
+		e.slots.set(0, func(v *SlotView) { v.Phase = PhaseFailed })
+		e.pass()
+		if st := e.load().Entries["cut"]; st.RegRetryAt.Sub(e.clock.Now()) != want*time.Minute {
+			t.Fatalf("failure %d: waits %v, want %v", i+1, st.RegRetryAt.Sub(e.clock.Now()), want*time.Minute)
+		}
+		e.slots.end(0)
+	}
+}
+
+// An entry not polled this pass is left alone: its runner is neither
+// released nor read.
+func TestUnpolledEntrysRunnerLeftAlone(t *testing.T) {
+	e := newEnv(t, config(cutEntry()))
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+	e.pass()
+	e.slots.take(0, "mac-studio-0-a")
+	e.gh.failNext("cut-watch/cut", errors.New("502"), errors.New("502"))
+	for range 3 {
+		e.clock.advance(30 * time.Second)
+		e.pass()
+	}
+	if len(e.slots.releases) != 0 || len(e.slots.withdrawn) != 0 {
+		t.Fatalf("released %v, withdrew %v while the entry could not be polled", e.slots.releases, e.slots.withdrawn)
+	}
+}
+
+// Surplus runners (section 4): untaken files go first, then the newest
+// runners; as many as the surplus; after two polls in a row, counted
+// afresh after each release.
+func TestSurplusRelease(t *testing.T) {
+	// two assigns at t0 and t0+15s, both taken and idle, one run each.
+	twoIdle := func(t *testing.T) (*env, []int64) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		r1, _ := e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.pass()
+		e.slots.take(0, "mac-studio-0-a")
+		e.clock.advance(15 * time.Second)
+		r2, _ := e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.pass()
+		e.slots.take(1, "mac-studio-1-a")
+		return e, []int64{r1, r2}
+	}
+	polls := func(e *env, n int) {
+		for range n {
+			e.clock.advance(15 * time.Second)
+			e.pass()
+		}
+	}
+
+	t.Run("an untaken file goes before a taken runner", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		r1, _ := e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.pass()
+		e.slots.take(0, "mac-studio-0-a")
+		e.gh.cancel("ky1ejs/orca", r1)
+		polls(e, 2)
+		if len(e.slots.withdrawn) != 1 || len(e.slots.releases) != 0 {
+			t.Fatalf("withdrew %v, released %v: want slot 1's untaken file withdrawn, slot 0 kept", e.slots.withdrawn, e.slots.releases)
+		}
+	})
+	t.Run("the newest runner goes first", func(t *testing.T) {
+		e, runs := twoIdle(t)
+		e.gh.cancel("ky1ejs/orca", runs[0])
+		polls(e, 2)
+		if e.slots.releases[1] == "" || e.slots.releases[0] != "" {
+			t.Fatalf("released %v, want slot 1's, the newer", e.slots.releases)
+		}
+	})
+	t.Run("every surplus runner goes", func(t *testing.T) {
+		e, runs := twoIdle(t)
+		e.gh.cancel("ky1ejs/orca", runs[0])
+		e.gh.cancel("ky1ejs/orca", runs[1])
+		polls(e, 2)
+		if e.slots.releases[0] == "" || e.slots.releases[1] == "" {
+			t.Fatalf("released %v, want both", e.slots.releases)
+		}
+	})
+	t.Run("after a release, the next surplus waits two polls again", func(t *testing.T) {
+		e, runs := twoIdle(t)
+		e.gh.cancel("ky1ejs/orca", runs[0])
+		polls(e, 2)
+		e.gh.cancel("ky1ejs/orca", runs[1])
+		polls(e, 1)
+		if e.slots.releases[0] != "" {
+			t.Fatal("slot 0 released after one poll of its own surplus")
+		}
+		polls(e, 1)
+		if e.slots.releases[0] == "" {
+			t.Fatal("slot 0 not released after two")
+		}
+	})
+	t.Run("two polls in a row, not two in all", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		r1, _ := e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.pass()
+		e.slots.take(0, "mac-studio-0-a")
+		e.gh.cancel("ky1ejs/orca", r1)
+		polls(e, 1) // surplus
+		r2, _ := e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		polls(e, 1) // matched again
+		e.gh.cancel("ky1ejs/orca", r2)
+		polls(e, 1) // surplus, the first in a row
+		if len(e.slots.releases) != 0 {
+			t.Fatalf("released %v after polls that were not in a row", e.slots.releases)
+		}
+	})
+}
+
+// Fairness's later tie-breaks (section 7): between entries served alike and
+// of one priority, the oldest queued job goes first, whatever order GitHub
+// lists the runs in; then the name.
+func TestFairnessTieBreaks(t *testing.T) {
+	t.Run("the oldest queued job", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("beta", 0), repoEntry("alpha", 0)))
+		e.slots.set(1, func(v *SlotView) { v.Drain = true })
+		// alpha's oldest job is in a run already in progress, listed after
+		// its newer queued run.
+		_, old := e.gh.queue("ky1ejs/alpha", Run{Private: true}, 2, "alpha")
+		e.gh.start("ky1ejs/alpha", old[0], "someone-elses-runner")
+		e.clock.advance(30 * time.Second)
+		e.gh.queue("ky1ejs/beta", Run{Private: true}, 1, "beta")
+		e.clock.advance(30 * time.Second)
+		e.gh.queue("ky1ejs/alpha", Run{Private: true}, 1, "alpha")
+		if got := e.pass().Assigned; len(got) != 1 || got[0].Entry != "alpha" {
+			t.Fatalf("assigned %v, want alpha, whose job has waited longest", got)
+		}
+	})
+	t.Run("then the name", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("beta", 0), repoEntry("alpha", 0)))
+		e.slots.set(1, func(v *SlotView) { v.Drain = true })
+		e.gh.queue("ky1ejs/beta", Run{Private: true}, 1, "beta")
+		e.gh.queue("ky1ejs/alpha", Run{Private: true}, 1, "alpha")
+		if got := e.pass().Assigned; len(got) != 1 || got[0].Entry != "alpha" {
+			t.Fatalf("assigned %v, want alpha", got)
+		}
+	})
+}
+
+// A slot whose file the runner has not taken yet is not free, whichever
+// entry has demand.
+func TestUntakenSlotIsNotWrittenOver(t *testing.T) {
+	e := newEnv(t, config(cutEntry(), repoEntry("orca", 0)))
+	e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+	e.pass() // slot 0, not yet taken
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+	e.clock.advance(15 * time.Second)
+	got := e.pass().Assigned
+	if v, _ := e.slots.Read(1); len(got) != 1 || v.Assignment == nil || v.Assignment.ID != got[0].ID {
+		t.Fatalf("assigned %v, want cut's on slot 1", got)
+	}
+}
+
+// A slot write that fails leaves the state as if it was never tried.
+func TestFailedSlotWriteChargesNothing(t *testing.T) {
+	e := newEnv(t, config(cutEntry()))
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+	e.slots.assignErr = errors.New("disk full")
+	if _, err := e.s.Pass(context.Background()); err == nil {
+		t.Fatal("a failed slot write was not reported")
+	}
+	if st := e.load(); len(st.Intents) != 0 || st.Entries["cut"].ServedSeq != 0 || !st.Entries["cut"].LastServed.IsZero() {
+		t.Fatalf("after a failed write: %+v, want no intent and no turn charged", st)
+	}
+	e.slots.assignErr = nil
+	e.clock.advance(15 * time.Second)
+	if got := e.pass().Assigned; len(got) != 1 {
+		t.Fatalf("assigned %v once the slot could be written", got)
+	}
+}
+
+// A withdraw or a release that fails changes nothing the scheduler counts:
+// the file may still be there, so its runner is still the job's.
+func TestFailedWithdrawOrReleaseKeepsTheRunner(t *testing.T) {
+	t.Run("withdraw", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.pass()
+		e.slots.withdrawErr = errors.New("rename failed")
+		e.clock.advance(time.Minute)
+		res := e.pass()
+		if len(res.Assigned) != 0 || len(res.Errors) == 0 {
+			t.Fatalf("assigned %v, errors %v: the job may have two runners", res.Assigned, res.Errors)
+		}
+	})
+	t.Run("release", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		e.pass()
+		e.slots.take(0, "mac-studio-0-a")
+		untrusted, _ := e.gh.queue("ky1ejs/orca", Run{Private: true, Event: "issue_comment"}, 1, "orca")
+		e.slots.releaseErr = errors.New("write failed")
+		e.clock.advance(15 * time.Second)
+		if res := e.pass(); len(res.Errors) == 0 {
+			t.Fatal("a failed release was not reported")
+		}
+		e.slots.releaseErr = nil
+		e.gh.cancel("ky1ejs/orca", untrusted)
+		e.clock.advance(15 * time.Second)
+		if got := e.pass().Assigned; len(got) != 0 {
+			t.Fatalf("assigned %v: the runner never told to release was not counted", got)
+		}
+	})
+}
+
+func TestCleanupDetails(t *testing.T) {
+	t.Run("a target shared by two entries is listed once", func(t *testing.T) {
+		sibling := cutEntry()
+		sibling.Name, sibling.Repo, sibling.Label = "cut-web", "cut-web", "cut-web"
+		e := newEnv(t, config(cutEntry(), sibling))
+		e.pass()
+		if e.gh.runnersCalls != 1 {
+			t.Fatalf("listed the runner group %d times", e.gh.runnersCalls)
+		}
+	})
+	t.Run("a runner exactly 10 minutes old is kept", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		stamp := e.clock.Now().In(time.Local).Add(-orphanMinAge).Format(runnerTimeFmt)
+		e.gh.runners[cutEntry().target()] = []Runner{{ID: 1, Name: "mac-studio-0-" + stamp}}
+		e.pass()
+		if len(e.gh.deleted) != 0 {
+			t.Fatalf("deleted %v: not over 10 minutes old", e.gh.deleted)
+		}
+	})
+}
+
+func TestRateDetails(t *testing.T) {
+	t.Run("a page without rate headers keeps the known rate", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.rate = Rate{Remaining: 1000, Limit: 5000}
+		if got := e.pass().Interval; got != 30*time.Second {
+			t.Fatalf("interval %v, want 30s, doubled", got)
+		}
+		e.gh.rate = Rate{}
+		e.clock.advance(30 * time.Second)
+		if got := e.pass().Interval; got != 30*time.Second {
+			t.Fatalf("interval %v after a page with no rate: the known rate was lost", got)
+		}
+	})
+	t.Run("a short rate-limit wait is not stretched by the poll backoff", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.failNext("cut-watch/cut", &RateLimitError{Until: t0.Add(5 * time.Second)})
+		e.pass()
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+			t.Fatalf("polled %d times; the reset had passed", n)
+		}
+		if st := e.load().Entries["cut"]; st.PollFailures != 0 {
+			t.Fatalf("a rate limit counted as a poll failure: %+v", st)
+		}
+	})
+	t.Run("a rate limit on the fork-approval read stops the installation", func(t *testing.T) {
+		public := repoEntry("pr-bar", 0)
+		public.Public, public.AllowPublicRepositories = true, true
+		e := newEnv(t, config(public, repoEntry("orca", 0)))
+		e.gh.forkErr = &RateLimitError{Until: t0.Add(time.Hour)}
+		e.gh.queue("ky1ejs/pr-bar", Run{}, 1, "pr-bar")
+		e.pass()
+		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 || e.gh.trustCalls != 1 {
+			t.Fatalf("after a rate-limited fork read: orca polled %d times, %d trust reads", n, e.gh.trustCalls)
+		}
+	})
+	t.Run("a rate limit on the membership read stops the installation", func(t *testing.T) {
+		public := repoEntry("pr-bar", 0)
+		public.Public, public.AllowPublicRepositories = true, true
+		e := newEnv(t, config(public, repoEntry("orca", 0)))
+		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+		e.gh.memberErr = &RateLimitError{Until: t0.Add(time.Hour)}
+		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "outsider", TriggeringActor: "outsider"}, 1, "pr-bar")
+		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "other", TriggeringActor: "other"}, 1, "pr-bar")
+		e.pass()
+		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 || e.gh.trustCalls != 3 {
+			t.Fatalf("after a rate-limited membership read: orca polled %d times, %d trust reads, want 0 and 3", n, e.gh.trustCalls)
+		}
+	})
+}
+
+func TestPollDetails(t *testing.T) {
+	t.Run("a run in both lists counts once", func(t *testing.T) {
+		e := newEnv(t, config(repoEntry("orca", 0)))
+		e.gh.dupRuns = true
+		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+		if got := e.pass().Assigned; len(got) != 1 {
+			t.Fatalf("assigned %v for one job", got)
+		}
+	})
+	t.Run("an actor is read once a pass, whatever the case of the login", func(t *testing.T) {
+		public := repoEntry("pr-bar", 0)
+		public.Public, public.AllowPublicRepositories = true, true
+		e := newEnv(t, config(public))
+		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+		e.gh.perms["ky1ejs/pr-bar\x00kyle"] = "admin"
+		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "kyle", TriggeringActor: "kyle"}, 1, "pr-bar")
+		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "Kyle", TriggeringActor: "KYLE"}, 1, "pr-bar")
+		if got := e.pass().Assigned; len(got) != 2 || e.gh.trustCalls != 2 {
+			t.Fatalf("assigned %v with %d trust reads, want 2 and 2", got, e.gh.trustCalls)
+		}
+	})
+	t.Run("membership reads count in R", func(t *testing.T) {
+		public := repoEntry("pr-bar", 0)
+		public.Public, public.AllowPublicRepositories = true, true
+		e := newEnv(t, config(public))
+		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+		for i := range 10 {
+			user := fmt.Sprintf("member%d", i)
+			e.gh.members["ky1ejs\x00"+user] = true
+			e.gh.queue("ky1ejs/pr-bar", Run{Actor: user, TriggeringActor: user}, 1, "pr-bar")
+		}
+		// R = 10 jobs lists + 1 fork-approval read + 10 permission reads +
+		// 10 membership reads.
+		if got := e.pass().Interval; got != 50*time.Second {
+			t.Fatalf("interval %v, want 50s: ceil(1.5 * (2 + 31))", got)
 		}
 	})
 }

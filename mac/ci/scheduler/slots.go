@@ -61,4 +61,7 @@ type Slots interface {
 	// SetHold writes or removes hold-<owner>--<repo> (section 6). Removing
 	// one that is not there is not an error.
 	SetHold(repo Repo, on bool) error
+	// Holds lists the repositories with a hold- file, so a start can remove
+	// those of entries no longer configured.
+	Holds() ([]Repo, error)
 }

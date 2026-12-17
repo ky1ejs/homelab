@@ -74,8 +74,10 @@ type Scheduler struct {
 	// released are assignments asked to release; they no longer count as
 	// supply for their entry's demand.
 	released map[string]bool
-	// failed are assignments whose failed registration has been counted.
+	// failed and worked are assignments whose failed or working
+	// registration has been counted.
 	failed      map[string]bool
+	worked      map[string]bool
 	lastCleanup time.Time
 }
 
@@ -105,12 +107,18 @@ type Result struct {
 // demand counted again (section 7, "State"), and an assigned- file the
 // runner took is kept, so its job is neither lost nor doubled.
 //
-// Hold and release files are kept, not removed as section 7 step 5 says.
-// The record rewrites holds "from its first poll", but an entry's first
-// poll after a start can wait out a saved backoff of up to 15 minutes, and
-// a runner booting meanwhile checks for the hold just before it registers
-// (section 6). So every entry's hold starts unknown: its hold file stays
-// as it was until the entry's first successful poll writes or removes it. A release- file
+// It also reads back each installation's rate-limit wait, so a restart
+// sends nothing to an installation before its reset.
+//
+// Hold and release files of configured entries are kept, not removed as
+// section 7 step 5 says; HOMELAB-17 corrects the record. The record
+// rewrites holds "from its first poll", but an entry's first poll after a
+// start can wait out a saved backoff of up to 15 minutes, and a runner
+// booting meanwhile checks for the hold just before it registers (section
+// 6). So every entry's hold starts unknown: its hold file stays as it was
+// until the entry's first successful poll writes or removes it. A hold file
+// that names no configured entry's repository is never polled again, so it
+// is removed here; no assignment can name that repository. A release- file
 // names one assignment and is deleted by the runner when its run ends, or
 // by Assign before the slot's next assignment, so keeping it releases
 // nothing the scheduler had not already released. Both readings serve
@@ -139,6 +147,24 @@ func New(cfg Config, d Deps) (*Scheduler, error) {
 		surplus:  map[string]int{},
 		released: map[string]bool{},
 		failed:   map[string]bool{},
+		worked:   map[string]bool{},
+	}
+	for _, rl := range st.RateLimits {
+		s.limit(Installation{App: rl.App, Owner: rl.Owner}, rl.Until)
+	}
+	holds, err := d.Slots.Holds()
+	if err != nil {
+		return nil, fmt.Errorf("listing the hold files: %w", err)
+	}
+	for _, repo := range holds {
+		configured := slices.ContainsFunc(cfg.Entries, func(e Entry) bool { return e.repo().Is(repo.String()) })
+		if configured {
+			continue
+		}
+		if err := d.Slots.SetHold(repo, false); err != nil {
+			return nil, fmt.Errorf("removing the hold of %s, which no entry names: %w", repo, err)
+		}
+		d.Log.Info("removed the hold of a repository no entry names", "repo", repo.String())
 	}
 	for slot := range cfg.Slots {
 		v, err := d.Slots.Read(slot)
@@ -158,6 +184,14 @@ func New(cfg Config, d Deps) (*Scheduler, error) {
 				if withdrawn {
 					d.Log.Info("withdrew an assignment left from before the restart", "slot", slot, "assignment", a.ID)
 				}
+			}
+			if kept {
+				// Whether it registered before the restart is unknown, so it
+				// never resets a backoff the state carried across: the reading
+				// that serves fewer jobs. For the same reason a slot still
+				// failed at start is counted again, whether or not it was
+				// counted before the stop.
+				s.worked[a.ID] = true
 			}
 			if kept && hadIntent && a.ID == intent.Assignment.ID {
 				d.Log.Info("kept an assignment the runner took before the restart", "slot", slot, "assignment", a.ID)
@@ -233,11 +267,14 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 		calls[in] += p.calls
 		polls[e.Name] = p
 	}
+	// Saved with the next save, the intent's included.
+	s.keepRateLimits(now)
 
 	// Each slot's assignment, by entry, and what has become of it.
 	occupied := map[string]int{}
 	supply := map[string][]int{} // slots whose runner waits for a job
 	live := map[string]bool{}
+	var worked, failed []*Assignment
 	for i, v := range views {
 		a := v.Assignment
 		if a == nil {
@@ -248,13 +285,9 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 		p := polls[a.Entry]
 		switch {
 		case v.Phase == PhaseFailed:
-			// A failed registration backs its entry off (section 7).
 			if !s.failed[a.ID] {
 				s.failed[a.ID] = true
-				es := s.st.Entries[a.Entry]
-				es.RegFailures++
-				es.RegRetryAt = now.Add(backoff(regBackoffBase, regBackoffMax, es.RegFailures))
-				s.st.Entries[a.Entry] = es
+				failed = append(failed, a)
 				s.d.Log.Warn("a slot failed a registration", "slot", i, "entry", a.Entry)
 			}
 		case !v.Taken && (v.Drain || now.Sub(a.Written) >= untakenLimit) && s.withdraw(i, a, &res):
@@ -265,21 +298,35 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 			// Not polled this pass: what it holds is unknown, so it is
 			// neither released nor counted.
 		case a.RunnerName != "" && p.taken[a.RunnerName]:
-			es := s.st.Entries[a.Entry]
-			es.RegFailures, es.RegRetryAt = 0, time.Time{}
-			s.st.Entries[a.Entry] = es
+			if !s.worked[a.ID] {
+				s.worked[a.ID] = true
+				worked = append(worked, a)
+			}
 		case !s.released[a.ID]:
 			supply[a.Entry] = append(supply[a.Entry], i)
 		}
 	}
-	for id := range s.released {
-		if !live[id] {
-			delete(s.released, id)
-		}
+	// A registration that worked resets its entry's backoff, and one that
+	// failed backs it off (section 7, "Backoff"). Each counts once, when it
+	// is first seen, so a runner busy for an hour does not wipe a failure
+	// on the other slot; and successes go first, so a failure seen in the
+	// same pass stands.
+	for _, a := range worked {
+		es := s.st.Entries[a.Entry]
+		es.RegFailures, es.RegRetryAt = 0, time.Time{}
+		s.st.Entries[a.Entry] = es
 	}
-	for id := range s.failed {
-		if !live[id] {
-			delete(s.failed, id)
+	for _, a := range failed {
+		es := s.st.Entries[a.Entry]
+		es.RegFailures++
+		es.RegRetryAt = now.Add(backoff(regBackoffBase, regBackoffMax, es.RegFailures))
+		s.st.Entries[a.Entry] = es
+	}
+	for _, seen := range []map[string]bool{s.released, s.failed, s.worked} {
+		for id := range seen {
+			if !live[id] {
+				delete(seen, id)
+			}
 		}
 	}
 
@@ -367,6 +414,7 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 	if now.Sub(s.lastCleanup) >= cleanupEvery {
 		s.cleanup(ctx, views, now, &res)
 		s.lastCleanup = now
+		s.keepRateLimits(now)
 	}
 
 	res.Interval = s.interval(calls)
@@ -391,6 +439,20 @@ func (s *Scheduler) limit(in Installation, until time.Time) {
 	if until.After(st.retryAt) {
 		st.retryAt = until
 	}
+}
+
+// keepRateLimits copies the waits not yet over into the state, in a fixed
+// order, for the next save.
+func (s *Scheduler) keepRateLimits(now time.Time) {
+	s.st.RateLimits = nil
+	for in, st := range s.inst {
+		if now.Before(st.retryAt) {
+			s.st.RateLimits = append(s.st.RateLimits, RateLimit{App: in.App, Owner: in.Owner, Until: st.retryAt})
+		}
+	}
+	slices.SortFunc(s.st.RateLimits, func(a, b RateLimit) int {
+		return strings.Compare(a.App+"\x00"+a.Owner, b.App+"\x00"+b.Owner)
+	})
 }
 
 func (s *Scheduler) noteRate(in Installation, r Rate) {
