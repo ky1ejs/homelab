@@ -91,15 +91,16 @@ case "$1" in
       *) echo 192.168.64.10 ;;
     esac ;;
   exec)
-    # started <seconds> <n>: waits, for at most 20 seconds, until the
-    # runner has begun its nth wait of that many seconds (see the header).
+    # started <seconds> <n>: waits until the runner has begun its nth wait
+    # of that many seconds (see the header), for at most 20 seconds by the
+    # clock, then notes it in $T/gave-up, which run_runner fails on.
     started() {
-      local i=0 n
+      local end=$(($(date +%s) + 20)) n
       while :; do
         n="$(grep -cx "$1" "$T/sleeps" 2>/dev/null)" || true
-        [ "${n:-0}" -lt "$2" ] && [ "$i" -lt 2000 ] || return 0
+        [ "${n:-0}" -lt "$2" ] || return 0
+        [ "$(date +%s)" -lt "$end" ] || { echo "wait $2 of $1 seconds never began" >>"$T/gave-up"; return 0; }
         "$REAL_SLEEP" 0.01
-        i=$((i + 1))
       done
     }
     if [ "$2" = -i ]; then
@@ -107,10 +108,12 @@ case "$1" in
       printf "%s\n" "$config" >"$T/jit.seen"
       # The idle watcher and the drain watcher, then the job limit, which
       # starts at the "Running job:" line.
-      started 7200 1
+      started "$CI_MAX_IDLE_SECONDS" 1
       started 10 1
       echo "Running job: build"
-      started 7200 2
+      n=1
+      [ "$CI_MAX_JOB_SECONDS" != "$CI_MAX_IDLE_SECONDS" ] || n=2
+      started "$CI_MAX_JOB_SECONDS" "$n"
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
     case "$*" in
@@ -122,10 +125,10 @@ case "$1" in
         started 600 "$(wc -l <"$T/copies")" ;;
       # The four forwarders on the Mac, killed in cleanup.
       *"/_ping")
-        i=0
-        while [ "$(cat "$T/socat.log" 2>/dev/null | wc -l)" -lt 4 ] && [ "$i" -lt 2000 ]; do
+        end=$(($(date +%s) + 20))
+        while [ "$(cat "$T/socat.log" 2>/dev/null | wc -l)" -lt 4 ]; do
+          [ "$(date +%s)" -lt "$end" ] || { echo "the four forwarders never started" >>"$T/gave-up"; break; }
           "$REAL_SLEEP" 0.01
-          i=$((i + 1))
         done ;;
     esac ;;
   *) echo "tart stand-in: no $1" >&2; exit 1 ;;
@@ -161,7 +164,7 @@ case "$method $url" in
     echo "[{\"id\": 41, \"account\": {\"login\": \"someone-else\"}}, {\"id\": 42, \"account\": {\"login\": \"cut-watch\"}}]" ;;
   "POST $api/app/installations/42/access_tokens") echo "{\"token\": \"ghs_TESTTOKEN\"}" ;;
   "GET $api/orgs/cut-watch/actions/runner-groups?per_page=100")
-    echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 7, \"name\": \"cut-mac\"}]}" ;;
+    echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 7, \"name\": \"cut-mac\"}, {\"id\": 9, \"name\": \"cut-mac-group\"}]}" ;;
   "POST $api/orgs/cut-watch/actions/runners/generate-jitconfig")
     echo "{\"runner\": {\"id\": 555}, \"encoded_jit_config\": \"JITCONFIGSECRET\"}" ;;
   "DELETE $api/orgs/cut-watch/actions/runners/555") ;;
@@ -252,6 +255,7 @@ run_runner() {
   rc=0
   env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
     timeout 60 "$here/runner" 1 >"$T/out" 2>&1 || rc=$?
+  [ ! -e "$T/gave-up" ] || fail "the runner did not do what a stand-in waited for: $(cat "$T/gave-up")"
   [ "$rc" -ne 124 ] || fail "the runner was still running after a minute: $(tail -n 5 "$T/out")"
   no_leftovers
 }
@@ -508,5 +512,17 @@ grep -qF '/usr/bin/rsync -a --delete "$HOME/Library/Caches/org.swift.swiftpm/"' 
   fail "the failed runner was not removed from GitHub: $(cat "$T/curl.calls")"
 [ ! -e "$state/auth-1" ] || fail "the header file outlived the run"
 pass "a failed runner: an error for the heartbeat, both VMs stopped and deleted, the runner removed from GitHub"
+
+# --- the group apart from the label, the idle limit apart from the job's ---
+
+reset
+CI_GROUP=cut-mac-group CI_MAX_IDLE_SECONDS=3600
+run_runner
+[ "$rc" -eq 0 ] || fail "the run with the settings apart exited $rc: $(cat "$T/out")"
+jq -e '.runner_group_id == 9 and .labels == ["cut-mac"]' "$T/body-generate-jitconfig" >/dev/null ||
+  fail "the group or the label mixed up: $(cat "$T/body-generate-jitconfig")"
+[ "$(grep -cx 3600 "$T/sleeps") $(grep -cx 7200 "$T/sleeps")" = "1 1" ] ||
+  fail "the idle and job limits mixed up: $(grep -x -e 3600 -e 7200 "$T/sleeps" | tr '\n' ' ')"
+pass "the group's id from CI_GROUP, the label from CI_LABEL, the idle wait from CI_MAX_IDLE_SECONDS"
 
 echo "all runner checks passed"
