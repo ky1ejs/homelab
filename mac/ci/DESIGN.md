@@ -9,8 +9,8 @@ later task of goal HOMELAB-1 builds on it; a change that departs from a
 decision here changes this record in the same commit.
 
 Written 2026-12-17 for HOMELAB-2; Kyle's answers to D1, D2 and D4 recorded
-the same day for HOMELAB-15. Nothing here changes a script, a Nix file or a
-workflow.
+the same day for HOMELAB-15, and to D6 (Orca HOMELAB-D8) for HOMELAB-17.
+Nothing here changes a script, a Nix file or a workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
 and the date it was read. docs.github.com itself did not resolve from the
@@ -72,8 +72,17 @@ holder, never by worker. Its interface to worker is two requests, for a
 repository on an allowlist worker cannot change:
 
 - give a JIT config: worker names the repository, the runner's name and
-  labels, and gets back the encoded JIT config and nothing else;
-- delete a runner: worker names the repository and the runner's ID.
+  labels, and gets back the encoded JIT config and the runner's numeric ID,
+  and nothing else;
+- delete a runner unless it is busy: worker names the repository and the
+  runner's ID; the key holder reads the runner's status itself and answers
+  deleted, busy or gone.
+
+Worker gets no read through these two requests, not even the status read
+the busy check needs. Kyle answered D6 with A (Orca
+HOMELAB-D8), which settles the runner's busy check and its deletion at
+repository scope only: the scheduler's reads ("Open: the reads", below)
+stay open for HOMELAB-18 to propose and Kyle to accept.
 
 It must refuse: a repository not on its allowlist; `ky1ejs/homelab` and
 `kylejs-macOS-bootstrap` whatever the allowlist says; a runner whose name
@@ -90,8 +99,9 @@ do in cut-watch today with the org App's key in its home. What it removes is
 the rest of the list above: no deleted repository, deploy key or changed
 setting through this key.
 
-**Open: the reads.** Kyle's answer names JIT configs and runner deletions.
-At repository scope the scheduler also reads: the runner list and a
+**Open: the reads.** Kyle's answer names JIT configs and runner deletions,
+and D6 (Orca HOMELAB-D8) puts the busy check a deletion needs inside the
+delete request. At repository scope the scheduler also reads: the runner list and a
 runner's status (Administration: read, the table above), the queue
 (Actions: read, section 3), the fork-approval policy (Administration: read,
 section 6) and the actor check (section 6). The key holder answering those
@@ -102,9 +112,25 @@ token with Administration: read would expose section 2's list of reads to
 worker on those repositories.
 
 **Builds:** HOMELAB-5 registers either way, by the repository entry's
-`scope`, with the label and group from the entry, and reads and deletes the
-runner at the same scope: at organisation scope with the org App's key, at
-repository scope through the key holder (HOMELAB-18).
+`scope`, with the label and group from the entry, and deletes the runner
+at the same scope: at organisation scope with the org App's key, at
+repository scope through the key holder's delete request (D6, Orca
+HOMELAB-D8; HOMELAB-18).
+
+At organisation scope `./runner` deletes on three paths (`mac/ci/runner` on
+main at 016b1f6). The drain watcher (`watch_for_drain`) and the idle limit
+(`watch_idle`) read the runner's `busy` first and delete only when it is
+false. The exit path (`cleanup`, on every exit) deletes without reading
+it: a runner that ran its job has removed itself, and that delete is a
+404. At repository scope every delete is the key holder's "delete unless
+busy", so the exit path's delete can come back busy where the
+organisation path's has no check, for example for a slot whose VM a
+limit stopped mid-job, while GitHub still reports its runner busy
+(whether it does for an offline runner is **unverified**). What the
+runner does with that answer, and what the key holder does with such a
+runner, is for HOMELAB-5 and HOMELAB-18 to settle. Section 7's cleanup,
+which deletes the Studio's offline runners once GitHub reports them not
+busy, is the record's backstop for a runner left registered.
 
 ## 2. One App or two
 
@@ -520,7 +546,7 @@ then, so cancelling is part of approving such a run. Whether a run waiting
 for approval already lists its jobs as `queued`, and so starts the hold
 before anyone approves it, is **unverified**: the approval page says only
 that it waits and expires after 30 days. It is to be checked on the Studio
-before the first public entry is served.
+before the first public entry is served (section 12, item 14).
 The scheduler sees jobs, never workflow files, so keeping a workflow that
 routes wrongly off the Studio is the admission rule below, applied when an
 entry is added.
@@ -589,7 +615,7 @@ written to a temporary name and renamed:
 4. To release a runner whose demand went away, the scheduler writes
    `release-<slot>` holding the assignment's ID; the runner obeys only a release matching its `assigned-<slot>.json`, and its watcher treats it like a drain: removes
    the runner only if GitHub says it is not busy, stops the VM, exits 0.
-5. When the run ends, the runner deletes `assigned-<slot>.json` and `release-<slot>`. The scheduler deletes a slot's `release-` file before writing it an assignment, and on start removes every `release-` and `hold-` file, rewriting holds from its first poll.
+5. When the run ends, the runner deletes `assigned-<slot>.json` and `release-<slot>`. The scheduler deletes a slot's `release-` file before writing it an assignment. On start it removes no `release-` file and no `hold-` file of a configured entry. Each entry's hold is kept until that entry's first successful poll writes or removes it: that poll can wait out a saved backoff of up to 15 minutes, and a runner booting meanwhile checks for the hold just before it registers (section 6). A `hold-` file naming no configured entry's repository is never polled again, so the start removes it. `release-` files are kept too: the runner obeys only a release naming its own assignment, and the file goes when that run ends or before the slot's next assignment, so keeping it releases nothing the scheduler had not already released.
 
 **State.** In memory: per repository, the ETags, its backoff and when it
 was last served; per slot, its assignment. Saved to `scheduler.json` after
@@ -644,17 +670,32 @@ HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
 and files, and the heartbeat's scheduler-mode rules above, with a test that
 a stale `scheduler.health` pings `/fail` while both slots are `idle`).
 
-## 8. `ci.repositories` in `mac/ci/default.nix`
+## 8. The repositories, in `mac/ci/settings.nix`
 
-A plain attribute set in the file's `let`, like `ci` today, checked by
-assertions. Cut's values are today's, so with the switch off the runner's
-environment is unchanged.
+A plain attribute set in its own file, `mac/ci/settings.nix`, which
+`mac/ci/default.nix` imports and `mac/ci/repositories.nix` checks with
+assertions; `mac/ci/test-config` tests each assertion. Cut's values are
+today's, so with the switch off the runner's environment is unchanged.
 
 ```nix
-ci = {
+{
   scheduler = false;          # section 11's switch
   slots = 2;                  # Apple's licence: two macOS VMs
+  cpu = 6;                    # per VM, for every slot
+  memoryMB = 8 * 1024;
+  minFreeGB = 50;             # below it the runners stop taking jobs
+  maxJobSeconds = 2 * 60 * 60;   # for every slot; no per-entry limit
+  maxIdleSeconds = 2 * 60 * 60;
   allowRepositoryScope = false;  # D1: true only via the key holder (HOMELAB-18)
+  profiles = {                # section 9; an entry names one by its key
+    ios = {
+      image = "cut-ci";
+      xcode = "...";            # read from mac/xcode-version
+      source = null;            # Cirrus Labs' image for the host's macOS and xcode
+      tools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" ];
+    };
+    macos = { image = "ci-macos"; xcode = "26.6"; source = "ghcr.io/cirruslabs/macos-tahoe-xcode:26.6"; tools = [ ]; };
+  };
   repositories = {
     cut = {
       owner = "cut-watch";
@@ -663,7 +704,7 @@ ci = {
       scope = "organization";  # or "repository"
       group = "cut-mac";       # organization scope only
       label = "cut-mac";       # unique across entries
-      profile = "ios";
+      profile = "ios";         # a key of profiles
       priority = 10;
       maxSlots = 1;            # while another entry has demand (section 7)
       public = false;
@@ -672,20 +713,50 @@ ci = {
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
     };
   };
-};
+}
 ```
 
-Assertions: `slots <= 2`; labels unique; `group` set exactly when the scope
-is `organization`; no entry for `ky1ejs/homelab` or
-`kylejs-macOS-bootstrap`; `public` equal to `allowPublicRepositories`
-(D2, section 6), so the two cannot disagree; the flag is a per-entry attribute,
-false by default, that only Kyle sets; `scope = "repository"` only with
-`allowRepositoryScope` (D1), which may be true only when repository-level
-registration goes through the key holder (section 1, HOMELAB-18), and stays
-false until that task has built it; service ports under 10000; `services`
-set on the Cut entry alone; with the scheduler off, exactly one entry, whose
-values feed today's `CI_*` variables. Entries with `scope = "repository"`,
-and no others, are the key holder's allowlist; how it reads them is HOMELAB-18's.
+Not options yet: `enabled`, and a maximum job time per entry
+(`maxJobSeconds` holds for every slot). The assertions refuse an entry or
+profile attribute they do not know, so `enabled` or `maxJobSeconds` on an
+entry fails the apply. They do not check the top-level set: an unknown
+attribute beside `scheduler` or `slots`, such as `enabled = false`, passes
+and does nothing. No assertion checks the values of `cpu`, `memoryMB`,
+`minFreeGB`, `maxJobSeconds` or `maxIdleSeconds`, which reach the runner's
+`CI_*` variables, so a wrong one fails only when a slot runs. Adding
+either option changes
+`repositories.nix` and this record.
+
+Assertions, all 28 of `repositories.nix`'s: `slots` 1 or 2; `scheduler`
+false until HOMELAB-8 builds the scheduler; with the scheduler off,
+exactly one entry, whose values feed today's `CI_*` variables, and which
+sets `services`; `allowRepositoryScope` false until HOMELAB-18 has built
+the key holder. Per entry: no attribute the checks do not know; none of
+the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
+`priority`) missing or empty; no repository listed twice; labels unique;
+no entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`; `scope`
+`organization` or `repository`; `group` set exactly when the scope is
+`organization`; `scope = "repository"` only with `allowRepositoryScope`
+(D1), which may be true only when repository-level registration goes
+through the key holder (section 1, HOMELAB-18); `profile` a key of
+`profiles`; `public` equal to `allowPublicRepositories` (D2, section 6), so
+the two cannot disagree, the flag being a per-entry attribute, false by
+default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
+`slots`; `caches` only `swiftpm`; `services` set on the Cut entry alone,
+as `{ ports; composeFile; }` with at least one port and a non-empty
+Compose file, each port under 10000. Per profile: a set; no attribute the
+checks do not know; an `image` of its own, a Tart name ending in none of
+the suffixes section 9 lists; an `xcode` of digits and dots; a `source`
+that is an OCI image or null; only `tools` that `mac/ci/image-setup` has.
+Repository names and labels are compared in lower case. Entries with
+`scope = "repository"`, and no others, are the key holder's allowlist; how
+it reads them is HOMELAB-18's.
+
+`repositories.nix` writes two JSON files in the Nix store: the slots'
+(`CI_REPOSITORIES`), with each entry and only the image of each profile an
+entry uses, and the builders' (`ci-builds.json`, `CI_BUILD_CONFIG`), with
+every profile in full, so a profile's Xcode bump restarts no slot (section
+9).
 
 Only Cut gets Docker for now. Since HOMELAB-9 the services image is per
 entry: `<entry>-services`, which `build-services-image <entry>` builds from
@@ -857,12 +928,26 @@ For Kyle, after the tasks merge:
     permission endpoint answers for `dependabot[bot]`; who the `actor` and
     `triggering_actor` of an approved fork run are; and what an installation
     token gets from the membership check for a non-member (section 6).
+14. Before the first public entry, whether a fork run waiting for approval
+    already holds its repository (section 6). On a public test repository
+    set to "Require approval for all external contributors", with the
+    switch on and an entry for it, open a pull request from a fork, by an
+    account with no write access, whose workflow names the Studio's label.
+    Before approving it, record whether
+    `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` lists a `queued`
+    job, and whether the scheduler writes `hold-<owner>--<repo>` in
+    `~/Library/Caches/ci`. If it does, every fork pull request that edits
+    `runs-on` to name the label holds the repository before anyone has
+    looked at it.
 
 ## Open decisions for Kyle
 
-D1, D2 and D4 are answered; D3 and D5 are still open. Each answer is Kyle's
-in Orca, with the options and the record's recommendation kept as they were
-weighed.
+D1, D2, D4 and D6 are answered; D3 and D5 are still open. The record
+numbers its decisions in the order it raised them, and each answer cites
+its Orca ID, which differs: D3 is Orca HOMELAB-D6, and D6 is Orca
+HOMELAB-D8. Each answer is Kyle's in Orca, with the options and the
+recommendation kept as they were weighed: the record's for D1 to D5,
+Orca's for D6.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -921,7 +1006,7 @@ that serves a public repository (section 2), which Kyle has not yet been
 asked to accept for a specific App, so no public entry is served until he
 does; Members: read for an organisation's App, which the actor check's
 membership half needs (section 6); and the Studio checks of section 12,
-item 13.
+items 13 and 14.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with
@@ -957,3 +1042,45 @@ reason to revisit, and adopting it is a new Go dependency decided here.
 D2's answer admits public repositories under B's controls, so D5 is
 reopened but still open: it has not been put to Kyle, and polling stands
 until it is.
+
+**D6. Deleting a repository-scope runner, and its busy check.**
+Orca HOMELAB-D8 asked: "How does the runner delete a repository-scope
+runner and check it is not busy, given the key holder's two-request
+interface?" Section 1's two requests did not fit together: deleting by ID
+needs the runner's ID, which the JIT config request passed back as
+"nothing else", and the runner's drain and idle paths delete only a runner
+GitHub says is not busy, which at repository scope is a read no answer had
+accepted. (The decision's background said the runner deletes only when not
+busy; its exit path does not, section 1.) The options, in its words:
+
+- A. ID returned, key holder checks busy: "The JIT request also returns
+  the runner's numeric ID. The delete request means "delete unless busy":
+  the key holder reads the runner's status itself and answers deleted,
+  busy or gone. Worker gets no read. HOMELAB-17 corrects section 1
+  ("nothing else" becomes "and the runner's ID"). PR 181 builds the
+  runner's side; HOMELAB-18 builds the key holder to match."
+- B. Delete by name, key holder checks busy: "The JIT request returns the
+  JIT config and nothing else, as written. The delete request names the
+  repository and the runner's name; the key holder looks the ID up, checks
+  busy, and answers deleted, busy or gone. One more GitHub call per
+  deletion. HOMELAB-17 corrects section 1 ("runner's ID" becomes
+  "runner's name")."
+- C. Leave repository scope to HOMELAB-18: "PR 181 drops the
+  repository-scope code: the runner fails with a clear message for a
+  repository entry. HOMELAB-18 designs the whole interface, reads
+  included, and brings it to you. HOMELAB-5's second criterion moves to
+  HOMELAB-18. The record stays as it is for now."
+
+Recommended **A**: "A runner's ID is an integer GitHub shows in the
+repository's settings, not a secret, and returning it saves a list call on
+every deletion. Putting the busy check inside the delete request keeps the
+interface at two requests and gives worker no read at all, which is the
+narrowest boundary of the three. B is equally safe and costs one more API
+call per deletion. C is the most cautious, but it leaves the runner's side
+unbuilt and unreviewed until HOMELAB-18."
+
+Decided 2026-12-17: **A** (Orca HOMELAB-D8). Section 1 records the two
+requests. It settles the runner's busy check and deletion at repository
+scope only; the scheduler's reads (section 1, "Open: the reads") stay
+HOMELAB-18's to propose and Kyle's to accept. How the runner's exit path
+treats a "busy" answer is still HOMELAB-5's and HOMELAB-18's (section 1).
