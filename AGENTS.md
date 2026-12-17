@@ -167,7 +167,11 @@ header comments carry the rationale, not just the mechanics:
   unchanged against stand-ins and records what one slot's run does: its
   GitHub calls, its tart calls in order, the cache copies and the cleanup.
   A change to what the runner calls or when is a change to that test.
-  A run serves the entry its caller names, or the CI_* one when none is.
+  A run serves the entry its caller names; with none named and
+  `CI_SCHEDULER=1`, which only the scheduler switch sets, the entry its
+  assignment names, after waiting in phase `idle`, which `mac/ci/drain`
+  counts safe to restart (`mac/ci/test-drain`); otherwise the CI_* one. A
+  taken assignment file that is not one is moved aside, never read twice.
   At repository scope it never reads a key or mints a token, and asks the
   key holder (`CI_KEY_HOLDER`) only for the two requests
   `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
@@ -197,8 +201,21 @@ header comments carry the rationale, not just the mechanics:
   claim in it keeps its docs link and read date
 - `mac/ci/scheduler/` — the scheduler `mac/ci/DESIGN.md` section 7
   describes, as a Go package: polling, the demand count, the trust test and
-  hold, fairness, backoff and its state file. Not yet a program or wired to
-  launchd (HOMELAB-8). Go 1.27 from `mac/flake.lock`, standard library
+  hold, fairness, backoff and its state file, with `files.go`, `vms.go`
+  and `client.go` its real slot files, VMs and GitHub, and
+  `cmd/ci-scheduler` the program. `mac/ci/default.nix` builds it from
+  `package.nix` and installs it as worker's agent
+  `dev.kylejs.ci-scheduler` only while `scheduler` in
+  `mac/ci/settings.nix` is on; off, the agents must equal main's, which
+  `mac/ci/test-config` checks. It has no drain: a restart must keep every
+  taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
+  The slot files it writes are `mac/ci/runner`'s, so a change to their
+  names or fields is a change to both and to `mac/ci/test-runner`'s
+  scheduler cases. It reads Apps' files only from `~/.config/ci/<app>/`,
+  as worker, and asks a token for no more than `Permissions` lists, never
+  Administration: write. `package.nix`'s `vendorHash` covers `go.sum`, so
+  a `go.mod` change moves it; `check-mac`'s `nix-build` job builds it on
+  Linux. Go 1.27 from `mac/flake.lock`, standard library
   only; `deadcode` is its one dependency, a pinned `tool` in `go.mod`,
   never linked in (D4). GitHub, the slots' files and the clock are
   interfaces with fakes in `fakes_test.go`, so no test reaches the network
@@ -212,9 +229,9 @@ header comments carry the rationale, not just the mechanics:
   to that file's shape is a change to `config.go`. It never registers a runner
   or holds the repository-scope App's key: deletions go through `Remover`,
   which is the key holder at repository scope (HOMELAB-18). CI runs gofmt,
-  `go vet`, `go test -race` (and the tests again in two time zones, since
-  runner names carry the Mac's local time) and `deadcode -test` on it in
-  `check-mac`'s `go` job
+  `go vet`, `go test -race` (and the tests again in three time zones,
+  since runner names carry the Mac's local time), `deadcode -test` and a
+  darwin/arm64 build on it in `check-mac`'s `go` job
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
   modules' commands. `default.nix` fills its user names, paths, CI slots and
   drain minutes from the config. It copies a few facts by hand, each marked

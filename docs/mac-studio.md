@@ -2347,7 +2347,7 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 | Docker | For an entry with `services`: a Linux VM beside each CI VM, 2 CPU cores, 2 GB, cloned from the entry's `<entry>-services` image (Cut's `cut-services`), on Softnet, deleted with it |
 | GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered by a GitHub App |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
-| Package cache | One SwiftPM cache per slot, `~worker/Library/Caches/ci/swiftpm-<slot>`, kept between jobs |
+| Package cache | One SwiftPM cache per slot, `~worker/Library/Caches/ci/swiftpm-<slot>`, kept between jobs; with the [scheduler switch](#the-scheduler-switch) on, one per entry and slot, `swiftpm-<entry>-<slot>` |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat) |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
 
@@ -2378,12 +2378,13 @@ simulator runtime and no consumer's tools. No entry uses it yet, and it is
 not built until someone runs `build-image macos`; whether Cirrus Labs
 publishes that tag is unverified.
 
-Until the scheduler is built, `scheduler` stays false and the one entry
-feeds the runner's settings, so each slot runs as it did when Cut was
-hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
+With `scheduler`, the switch, false, the default, the one entry feeds the
+runner's settings, so each slot runs as it did when Cut was hardcoded.
+[The scheduler switch](#the-scheduler-switch) has what turning it on
+changes. Every entry also reaches scripts as a JSON file in the Nix store,
 which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; the
-runner reads it only for a run that names an entry, which nothing does
-yet. It holds what a slot reads and no more: of the profiles, only
+runner reads it only for a run that names an entry, which with the switch
+off nothing does. It holds what a slot reads and no more: of the profiles, only
 the image of each one an entry uses. A change to it changes the agents'
 plists, so the apply drains and restarts both slots. The image builders
 read a second file, `CI_BUILD_CONFIG`, with every profile in full, which
@@ -2397,7 +2398,8 @@ its App, and the App's client ID and key stay files in worker's home
 and an apply stops on any of these:
 
 - more than 2 slots;
-- the scheduler on, or with it off, other than exactly one entry;
+- `scheduler` other than true or false, or with it off, other than exactly
+  one entry;
 - a repository or a label listed twice (GitHub's names ignore case);
 - an entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the
   Studio and the NAS deploy as root;
@@ -2423,7 +2425,8 @@ and an apply stops on any of these:
   is off, or a port of 10000 or more.
 
 [`mac/ci/test-config`](../mac/ci/test-config) tests each of those, and
-checks the agents against the ones main made before `repositories` existed.
+checks the agents against the ones main made before `repositories` existed,
+and, with the switch on, against those plus the scheduler's agent.
 [`mac/ci/test-build-image`](../mac/ci/test-build-image) builds each profile
 against a stand-in Tart, and checks that Cut's image gets the commands and
 versions it got before profiles.
@@ -2440,8 +2443,10 @@ minutes and tries again.
 
 Each run serves one entry of `repositories`. The slots' agents name none,
 so a run serves the entry [`mac/ci/default.nix`](../mac/ci/default.nix)
-puts in their environment, Cut's, exactly as before. The scheduler
-(HOMELAB-8) will name one, `runner <slot> <entry>`, and the run then reads
+puts in their environment, Cut's, exactly as before. With the switch on,
+the scheduler assigns each run its entry
+([The scheduler switch](#the-scheduler-switch)); by hand,
+`runner <slot> <entry>` names one. Either way the run then reads
 the entry's owner, repository, scope, group, label, App, image (its
 profile's), services and `maxJobSeconds`, if it sets one, from the slots'
 `CI_REPOSITORIES` file. How it registers depends on the entry's scope
@@ -2756,7 +2761,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
      beside it, `drain-<slot>.build-image`, so neither drops the other's.
   2. An idle runner is removed from GitHub and its VM stopped. A runner with a
      job finishes it.
-  3. Once the slot is parked, the apply restarts it on the new config and
+  3. Once the slot is parked, or, with the scheduler on, `idle` waiting for
+     an assignment with no VM, the apply restarts it on the new config and
      removes the file.
 
   The apply prints a line when it starts waiting and one a minute after.
@@ -2865,6 +2871,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   sudo rm -rf ~worker/Library/Caches/ci/swiftpm-1
   ```
 
+  With the scheduler on, each entry's is `swiftpm-<entry>-<slot>` instead.
+
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
   iOS timeouts, so a VM that hangs in a job can't hold a slot. The clock
   starts at the runner's "Running job:" line, so time spent waiting for a
@@ -2876,6 +2884,99 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   hours and is then stopped.
 - **The runners stop at 50 GB free** and the heartbeat fails, which sends
   Cut's jobs to GitHub until the disk is cleared.
+
+### The scheduler switch
+
+`scheduler` in [`mac/ci/settings.nix`](../mac/ci/settings.nix) is
+[`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 11's switch. It is off,
+and stays off until everything under *Before turning it on* is done.
+
+**Off**, the default: no scheduler is built or installed, `repositories`
+holds Cut alone, and both slots serve Cut as above. `mac/ci/test-config`
+checks the agents equal main's.
+
+**On**, the apply:
+
+- installs a third agent in worker's session, `dev.kylejs.ci-scheduler`,
+  [`mac/ci/scheduler`](../mac/ci/scheduler/) built with Nix, logging to
+  `~worker/Library/Logs/ci-scheduler.log`. It polls each entry's
+  repository for queued jobs with that entry's App, from
+  `~/.config/ci/<app>/client-id` and `<app>.pem`, files worker can already
+  read, and asks each App's installation for Actions: read and Metadata:
+  read, plus Self-hosted runners: write for an organisation-scope entry,
+  and Administration: read and Members: read for a public one (DESIGN.md
+  section 6), never Administration: write. It boots no VM and registers no runner;
+- sets `CI_SCHEDULER=1` on both slots. A slot then waits in phase `idle`,
+  with no VM and no runner, until the scheduler writes it an assignment
+  (`assign-<slot>.json` in `~worker/Library/Caches/ci`), takes it, boots
+  that entry's image and registers a runner with the entry's App, group and
+  label ([How a job runs](#how-a-job-runs)). Each entry gets its own
+  SwiftPM cache, `swiftpm-<entry>-<slot>`, and a public repository's is not
+  copied back; HOMELAB-6 replaces this with DESIGN.md section 10's caches.
+  `swiftpm-<slot>` is left as it was, for a rollback.
+
+A slot drains as before: waiting `idle` it parks on a request, and
+`ci-drain` counts `idle` safe to restart, since it holds no VM and no
+runner. The scheduler has no drain: restarting it, as an apply that changes
+its plist does, kills no job. On start it keeps every assignment a slot has
+taken, withdraws any it wrote that no slot took, then deletes what no live
+slot owns: a slot's VMs (`<image>-<n>` and `<entry>-services-<n>`) while
+that slot is `idle` with no assignment or past the slot count, and, at its
+first cleanup, runners named `mac-studio-<n>-...` that are offline, not
+busy, named in no assignment and over 10 minutes old, at organisation scope
+only. Repository scope stays refused until the key holder (HOMELAB-18).
+
+**Before turning it on**, all of:
+
+1. **HOMELAB-10 is merged.** Today's heartbeat counts an `idle` slot as
+   healthy, so with the scheduler dead the *Mac CI* check stays up and
+   Cut's jobs wait on the Studio until GitHub fails them after 24 hours.
+   HOMELAB-10 makes the heartbeat read the scheduler's health.
+2. **D3 is answered yes** (DESIGN.md section 3; Orca HOMELAB-D6):
+   `cut-mac-runners` gets Actions: read, with its installation's repository
+   access set to `cut` alone. Without it the scheduler cannot see Cut's
+   queue, and assigns nothing.
+3. **Cut's App files are in its own folder**, which a run the scheduler
+   names an entry for reads and the shared files never stand in for. In
+   `worker-shell`:
+
+   ```sh
+   mkdir -p ~/.config/ci/cut-mac-runners
+   (umask 077; cp ~/.config/ci/github-app-client-id ~/.config/ci/cut-mac-runners/client-id)
+   (umask 077; cp ~/.config/ci/github-app.pem ~/.config/ci/cut-mac-runners/cut-mac-runners.pem)
+   ```
+
+   Copied, not moved: the switch-off path still reads the shared files.
+
+**Turning it on**: set `scheduler = true;` in `mac/ci/settings.nix`, merge,
+and `hl apply`. Both slots' plists change, so the apply drains each before
+restarting it, and no job is killed. Then, as `kylejs`:
+
+```sh
+sudo tail -n 20 ~worker/Library/Logs/ci-scheduler.log   # "ci-scheduler starting", then its passes
+sudo cat ~worker/Library/Caches/ci/runner-1.phase       # "idle ..." while no job waits
+```
+
+Push to a Cut pull request: a slot's log shows `took assignment cut-...`,
+and the job runs on `mac-studio-<slot>-...`.
+
+#### Rollback to Cut-only
+
+1. For each entry but Cut's, set its repository's runner override (the
+   workflow template's equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to
+   `github` first, or its jobs queue until GitHub fails them after 24
+   hours.
+2. Set `scheduler = false;` and remove every entry but Cut's from
+   `repositories` (the assertion requires one entry), merge, and
+   `hl apply`. The plists change, so the apply drains each slot before
+   restarting it; no running job is killed. It removes the scheduler's
+   agent, and the slots serve Cut from `swiftpm-<slot>` and `cut-ci`, which
+   scheduler mode never renamed or moved.
+3. Nothing else is restored by hand. The scheduler's files in
+   `~worker/Library/Caches/ci` (`scheduler.json`, `hold-*`, any
+   `rejected-<slot>.json`) and the per-entry caches are left; delete them
+   when done with them. The second App can stay installed: with no
+   repository-scope entry, the key holder's allowlist is empty.
 
 ### Accepted risks
 
@@ -2954,8 +3055,21 @@ in `ci-runner-<slot>.log` and boot a fresh VM, with no `error` line.
 
 Not yet tested: runs that name an entry (added 2026-12-17). CI runs them
 against stand-ins for Tart, GitHub and the key holder, but nothing on the
-Studio names an entry until the scheduler (HOMELAB-8), and repository scope
+Studio names an entry until the scheduler switch is on, and repository scope
 waits on the key holder (HOMELAB-18). DESIGN.md section 12 lists the checks.
+
+Not yet tested: the scheduler switch (added 2026-12-17). It is off, and CI
+checks only that the agents with it off equal main's, those with it on, the
+scheduler built with Nix and for the Mac's CPU, its tests against fakes for
+GitHub, the slots and Tart, and the runner's and `ci-drain`'s side against
+stand-ins. Once [its prerequisites](#the-scheduler-switch) are done and it
+is on: `ci-scheduler.log` shows passes and no error; both slots sit in
+`idle` with no VM in `tart list` while nothing is queued; a Cut push gets a
+job on the Studio within a pass; `launchctl kickstart -k
+gui/$(id -u)/dev.kylejs.ci-scheduler` during a job leaves the job running;
+an apply that changes the runner drains an `idle` slot at once; and the
+rollback above returns both slots to `swiftpm-<slot>` with Cut's jobs
+passing. DESIGN.md section 12 lists the rest.
 
 Not yet tested: image profiles (added 2026-12-17). CI builds each profile
 against a stand-in Tart, which can't show that Tart or macOS answer the
