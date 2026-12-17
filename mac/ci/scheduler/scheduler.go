@@ -98,7 +98,10 @@ type Result struct {
 	// Interval is how long to wait before the next pass (section 3).
 	Interval time.Duration
 	Assigned []Assignment
-	// Errors are this pass's failed polls and slot writes, by entry.
+	// Errors are what failed this pass without ending it: polls, hold,
+	// withdraw, release and slot writes, and cleanup's reads and
+	// deletions, each naming its entry or slot. Pass says what follows
+	// each.
 	Errors []error
 }
 
@@ -222,9 +225,16 @@ type entryPoll struct {
 	calls  int             // jobs lists and trust checks: the interval's R
 }
 
-// Pass polls every entry that is due, then hands free slots out. It returns
-// an error only when it cannot read the slots or save its state; a failed
-// poll backs that entry off and is reported in Result.Errors.
+// Pass polls every entry that is due, hands free slots out, then cleans up
+// when cleanup is due. It returns an error only when it cannot read the
+// slots or save its state, and then at once, with Result as far as it got
+// and Interval zero: the caller waits its own way. Anything else that fails
+// is reported in Result.Errors and the pass goes on: a failed poll backs
+// that entry off; a failed hold, withdraw or release file changes nothing
+// the scheduler counts, so the step comes up again in a later pass; a
+// failed slot write gives the entry its turn back and leaves
+// its demand for the next free slot, this pass, or the next pass; and a
+// failed cleanup read or deletion waits for the next cleanup.
 func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 	now := s.d.Now()
 	var res Result
@@ -402,9 +412,25 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 		if !ok {
 			break
 		}
-		a, err := s.assign(i, e, now)
+		a, writeErr, err := s.assign(i, e, now)
 		if err != nil {
 			return res, err
+		}
+		if writeErr != nil {
+			res.Errors = append(res.Errors, fmt.Errorf("%s: %w", e.Name, writeErr))
+			s.d.Log.Warn("slot write failed", "slot", i, "entry", e.Name, "err", writeErr)
+			// The entry keeps its demand, so the next free slot may serve
+			// it, unless the file is on the slot after all: then it counts
+			// as written, or the job would get a second runner.
+			v, err := s.d.Slots.Read(i)
+			if err != nil {
+				return res, fmt.Errorf("slot %d: %w", i, err)
+			}
+			if v.Assignment != nil {
+				demand[e.Name]--
+				occupied[e.Name]++
+			}
+			continue
 		}
 		res.Assigned = append(res.Assigned, a)
 		demand[e.Name]--
@@ -462,7 +488,8 @@ func (s *Scheduler) noteRate(in Installation, r Rate) {
 }
 
 // poll lists the entry's queued and in-progress runs and their jobs, with
-// ETags, and tests each queued job on the entry's label (sections 3 and 6).
+// ETags, tests each queued job a runner of the entry could be given, and
+// counts those that match the entry's label (sections 3, 4 and 6).
 func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*entryPoll, error) {
 	in, repo := e.installation(), e.repo()
 	c := s.caches[e.Name]
@@ -510,7 +537,9 @@ func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*ent
 				p.taken[j.RunnerName] = true
 				continue
 			}
-			if j.Status == StatusQueued && matches(e, j.Labels) {
+			// Tested: every job the entry's runner could be given. Counted:
+			// only those of them that match.
+			if j.Status == StatusQueued && reachable(e, j.Labels) {
 				cands = append(cands, candidate{j, r})
 			}
 		}
@@ -529,7 +558,9 @@ func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*ent
 			}
 			continue
 		}
-		p.queued = append(p.queued, cd.job)
+		if matches(e, cd.job.Labels) {
+			p.queued = append(p.queued, cd.job)
+		}
 	}
 	p.calls += trust.calls - before
 	// Inside an entry, jobs go oldest first (section 7).
@@ -541,13 +572,42 @@ func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*ent
 // job: GitHub gives a job to a runner that has all of its labels (section
 // 4). Whether a JIT runner also carries the default labels (self-hosted,
 // macOS, ARM64) is unverified, so a job that names one of those is not
-// counted: the reading that serves fewer jobs.
+// counted: the reading that serves fewer jobs. It decides what is demand;
+// reachable decides what the trust test sees.
 func matches(e Entry, labels []string) bool {
 	if len(labels) == 0 {
 		return false
 	}
 	for _, l := range labels {
 		if !strings.EqualFold(l, e.Label) {
+			return false
+		}
+	}
+	return true
+}
+
+// defaultLabels are the labels GitHub gives a self-hosted runner besides
+// its own: self-hosted, its system and its architecture, the Studio's
+// macOS and ARM64 (section 4).
+var defaultLabels = []string{"self-hosted", "macOS", "ARM64"}
+
+// reachable is true when a runner registered for the entry could be given
+// the job: every label of the job is the entry's or a default label,
+// compared without case, as GitHub compares them. Section 4 leaves
+// unverified whether a JIT runner carries the default labels, so this
+// takes the cautious reading and assumes it does, the reverse of matches:
+// here a wrong guess would let an untrusted job onto a runner registered
+// for a trusted one, so the trust test sees every job either reading lets
+// the runner take. A job with no labels at all is reachable too: a runner
+// has every label of an empty list. Wider than matches on purpose, and
+// only for the trust test: a reachable job that does not match starts a
+// hold if its run fails the test, and is never demand.
+func reachable(e Entry, labels []string) bool {
+	for _, l := range labels {
+		if strings.EqualFold(l, e.Label) {
+			continue
+		}
+		if !slices.ContainsFunc(defaultLabels, func(d string) bool { return strings.EqualFold(l, d) }) {
 			return false
 		}
 	}
@@ -601,10 +661,16 @@ func (s *Scheduler) before(a, b Entry, oldest map[string]time.Time) bool {
 }
 
 // assign saves the intent, writes the slot's file, then saves again
-// without the intent (state.go has why).
-func (s *Scheduler) assign(slot int, e Entry, now time.Time) (Assignment, error) {
+// without the intent (state.go has why). writeErr is a failed write of the
+// slot's file, after which the state is saved as if it was never tried: no
+// intent, and the entry's turn given back. err is a failed save, the
+// undoing one included. A write that fails having put its file on disk
+// anyway leaves a file no intent records: Pass reads the slot back and
+// counts it, the next pass reads it like any other, so the job has that
+// runner and no second, and a start withdraws it untaken.
+func (s *Scheduler) assign(slot int, e Entry, now time.Time) (a Assignment, writeErr, err error) {
 	s.st.Seq++
-	a := Assignment{
+	a = Assignment{
 		ID:      fmt.Sprintf("%s-%d", e.Name, s.st.Seq),
 		Entry:   e.Name,
 		Owner:   e.Owner,
@@ -624,24 +690,25 @@ func (s *Scheduler) assign(slot int, e Entry, now time.Time) (Assignment, error)
 	es.LastServed, es.ServedSeq = now, s.st.Seq
 	s.st.Entries[e.Name] = es
 	if err := s.d.Store.Save(s.st); err != nil {
-		return a, fmt.Errorf("saving the assignment before writing it: %w", err)
+		return a, nil, fmt.Errorf("saving the assignment before writing it: %w", err)
 	}
-	if err := s.d.Slots.Assign(slot, a); err != nil {
+	if werr := s.d.Slots.Assign(slot, a); werr != nil {
+		writeErr = fmt.Errorf("slot %d: writing the assignment: %w", slot, werr)
 		prev := s.st.Intents[slot].Prev
 		es.LastServed, es.ServedSeq = prev.LastServed, prev.ServedSeq
 		s.st.Entries[e.Name] = es
 		delete(s.st.Intents, slot)
-		if serr := s.d.Store.Save(s.st); serr != nil {
-			return a, errors.Join(err, serr)
+		if err := s.d.Store.Save(s.st); err != nil {
+			return a, writeErr, fmt.Errorf("saving the state after a failed slot write: %w", errors.Join(writeErr, err))
 		}
-		return a, fmt.Errorf("slot %d: writing the assignment: %w", slot, err)
+		return a, writeErr, nil
 	}
 	delete(s.st.Intents, slot)
 	if err := s.d.Store.Save(s.st); err != nil {
-		return a, fmt.Errorf("saving the assignment after writing it: %w", err)
+		return a, nil, fmt.Errorf("saving the assignment after writing it: %w", err)
 	}
 	s.d.Log.Info("assigned", "slot", slot, "entry", e.Name, "assignment", a.ID)
-	return a, nil
+	return a, nil, nil
 }
 
 // withdraw returns true when the assign- file is gone; false when the

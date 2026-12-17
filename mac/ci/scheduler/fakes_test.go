@@ -346,8 +346,17 @@ type fakeSlots struct {
 	// crashAfterAssign stops the scheduler once the file is written.
 	crashAfterAssign bool
 	assignErr        error
-	withdrawErr      error
-	releaseErr       error
+	// slotErr fails Assign on one slot alone. With landed set, the file is
+	// written before the error, as a write whose file reached the disk but
+	// whose last step (a sync, say) failed.
+	slotErr map[int]error
+	landed  bool
+	// readErr fails every Read once a slotErr has been returned: a slot
+	// that cannot be read back after its write failed.
+	readErr     error
+	readFails   bool
+	withdrawErr error
+	releaseErr  error
 	// takenAtWithdraw is the runner taking the file just before a
 	// Withdraw's rename, which then finds it gone.
 	takenAtWithdraw bool
@@ -364,6 +373,9 @@ func newFakeSlots(n int) *fakeSlots {
 func (f *fakeSlots) Read(slot int) (SlotView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.readFails {
+		return SlotView{}, f.readErr
+	}
 	v := f.views[slot]
 	if v.Assignment != nil {
 		a := *v.Assignment
@@ -382,9 +394,17 @@ func (f *fakeSlots) Assign(slot int, a Assignment) error {
 	if v.Phase != PhaseIdle || v.Assignment != nil {
 		return fmt.Errorf("slot %d is %s with %v: not free", slot, v.Phase, v.Assignment)
 	}
+	err := f.slotErr[slot]
+	f.readFails = err != nil && f.readErr != nil
+	if err != nil && !f.landed {
+		return err
+	}
 	delete(f.releases, slot)
 	v.Assignment = &a
 	v.Taken = false
+	if err != nil {
+		return err
+	}
 	f.assigns = append(f.assigns, a)
 	if f.crashAfterAssign {
 		panic(errCrash)
