@@ -162,7 +162,12 @@ header comments carry the rationale, not just the mechanics:
   below: Apple's licence allows two macOS VMs at once. A VM reaches only the
   internet, through Softnet's default; never add `--net-softnet-allow` for a
   private range, which would let a pull request's code reach the LAN or the
-  tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s
+  tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s.
+  `mac/ci/DESIGN.md` is the design record for sharing the slots across
+  repositories: registration, the scheduler, the config, image profiles,
+  caches, the trust model and the switch. A change that departs from one of
+  its decisions changes the record in the same commit, and every GitHub
+  claim in it keeps its docs link and read date
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
   modules' commands. `default.nix` fills its user names, paths, CI slots and
   drain minutes from the config. It copies a few facts by hand, each marked
