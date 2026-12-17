@@ -17,8 +17,8 @@
 #
 # The runner's waits go through a stand-in sleep: a wait of 600 seconds or
 # more (the job and idle limits, the copy's timeout) lasts until its caller
-# dies, and any shorter one takes 0.05 seconds, so the runner's polling loops
-# run but do not spin.
+# dies, and any shorter one, a fraction of a second included, takes 0.05
+# seconds, so the runner's polling loops run but do not spin.
 #
 # Each wait it is asked for goes in $T/sleeps. The stand-ins answer at once,
 # so the runner kills its background subshells (the copy's timer, the
@@ -201,6 +201,7 @@ if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   echo "$n" >"$T/end-drain-after"
   [ "$n" -gt 0 ] || rm -f "$T/end-drain-after" "$HOME/Library/Caches/ci/drain-1"
 fi
+case "$1" in *[!0-9]*) exec "$REAL_SLEEP" 0.05 ;; esac
 if [ "$1" -ge 600 ]; then
   # Its caller is gone once it has a new parent, or init was its parent from
   # the start because the caller died first. kill -0 would not do: a dead
