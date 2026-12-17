@@ -1,0 +1,97 @@
+[
+  {
+    "EnvironmentVariables": {
+      "CI_CPU": "6",
+      "CI_GROUP": "cut-mac",
+      "CI_IMAGE": "cut-ci",
+      "CI_LABEL": "cut-mac",
+      "CI_MAX_IDLE_SECONDS": "7200",
+      "CI_MAX_JOB_SECONDS": "7200",
+      "CI_MEMORY_MB": "8192",
+      "CI_MIN_FREE_GB": "50",
+      "CI_ORG": "cut-watch",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_SERVICES_CPU": "2",
+      "CI_SERVICES_IMAGE": "cut-services",
+      "CI_SERVICES_MEMORY_MB": "2048",
+      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
+      "CI_SLOTS": "2",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "ExitTimeOut": 60,
+    "KeepAlive": true,
+    "Label": "dev.kylejs.ci-runner-1",
+    "LimitLoadToSessionType": "Aqua",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+      "/nix/store/@runner@",
+      "1"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-runner-1.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-runner-1.log",
+    "ThrottleInterval": 10
+  },
+  {
+    "EnvironmentVariables": {
+      "CI_CPU": "6",
+      "CI_GROUP": "cut-mac",
+      "CI_IMAGE": "cut-ci",
+      "CI_LABEL": "cut-mac",
+      "CI_MAX_IDLE_SECONDS": "7200",
+      "CI_MAX_JOB_SECONDS": "7200",
+      "CI_MEMORY_MB": "8192",
+      "CI_MIN_FREE_GB": "50",
+      "CI_ORG": "cut-watch",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_SERVICES_CPU": "2",
+      "CI_SERVICES_IMAGE": "cut-services",
+      "CI_SERVICES_MEMORY_MB": "2048",
+      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
+      "CI_SLOTS": "2",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "ExitTimeOut": 60,
+    "KeepAlive": true,
+    "Label": "dev.kylejs.ci-runner-2",
+    "LimitLoadToSessionType": "Aqua",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+      "/nix/store/@runner@",
+      "2"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-runner-2.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-runner-2.log",
+    "ThrottleInterval": 10
+  },
+  {
+    "EnvironmentVariables": {
+      "CI_CPU": "6",
+      "CI_GROUP": "cut-mac",
+      "CI_IMAGE": "cut-ci",
+      "CI_LABEL": "cut-mac",
+      "CI_MAX_IDLE_SECONDS": "7200",
+      "CI_MAX_JOB_SECONDS": "7200",
+      "CI_MEMORY_MB": "8192",
+      "CI_MIN_FREE_GB": "50",
+      "CI_ORG": "cut-watch",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_SERVICES_CPU": "2",
+      "CI_SERVICES_IMAGE": "cut-services",
+      "CI_SERVICES_MEMORY_MB": "2048",
+      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
+      "CI_SLOTS": "2",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "Label": "dev.kylejs.ci-heartbeat",
+    "LimitLoadToSessionType": "Aqua",
+    "ProgramArguments": [
+      "/nix/store/@heartbeat@"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-heartbeat.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-heartbeat.log",
+    "StartInterval": 300
+  }
+]
