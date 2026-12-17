@@ -5,14 +5,17 @@
 // untrusted runs (section 6), shares the slots fairly (section 7), and
 // keeps its state across restarts.
 //
-// It is a package, not yet a program: GitHub, the slots' files and the
-// clock are passed in, so every rule here is tested against fakes without
-// the network or a sleep. HOMELAB-8 wires it in behind the switch, with
-// the real GitHub client, the file protocol and the launchd agent.
+// GitHub, the slots' files and the clock are passed in, so every rule here
+// is tested against fakes without the network or a sleep. The real ones
+// are beside it: client.go talks to GitHub, files.go is the slots' file
+// protocol, vms.go the start's cleanup of VMs no slot owns, and run.go the
+// loop. cmd/ci-scheduler is the program, which mac/ci/default.nix runs as
+// worker's launchd agent dev.kylejs.ci-scheduler when the switch,
+// `scheduler` in mac/ci/settings.nix, is on (DESIGN.md section 11).
 //
 // What it never does: boot a VM, register a runner (the slot's runner does
-// that, from the assignment), remove a runner a slot owns, or hold the
-// repository-scope App's key (section 1: the key holder, HOMELAB-18).
+// that, from the assignment), remove a runner or a VM a slot owns, or hold
+// the repository-scope App's key (section 1: the key holder, HOMELAB-18).
 package scheduler
 
 import (
@@ -658,15 +661,27 @@ func (s *Scheduler) before(a, b Entry, oldest map[string]time.Time) bool {
 // without the intent (state.go has why). written says the slot now holds a
 // file, so it counts against the entry's demand and cap.
 //
+// A failed first save, the one that records the intent, writes nothing to
+// the slot and is undone in memory: the intent dropped and the entry's
+// turn given back, so no later save records an assignment the slots never
+// got. Whether the failed save reached the disk does not matter: a start
+// drops an intent whose slot has no file (New), and the next save that
+// works replaces it.
+//
 // writeErr is a failed write of the slot's file. assign then reads the
-// slot back. With no file there, the state is saved as if the write was
-// never tried: no intent, and the entry's turn given back. A write can
-// fail having put its file on disk anyway (a failed sync, say): then the
-// file counts as written and the turn stays charged, since the entry holds
-// the slot, but no intent is kept either. The next pass reads that file
-// like any other, so the job has that runner and no second, and a start
-// withdraws it untaken. Either way the state file never records an
-// assignment the slots lack.
+// slot back, and decides by what it reads:
+//   - no file there: the state is saved as if the write was never tried,
+//     no intent and the entry's turn given back;
+//   - a file there, though the write failed (a failed sync, say): it counts
+//     as written and the turn stays charged, since the entry holds the
+//     slot, but no intent is kept either. The next pass reads that file
+//     like any other, so the job has that runner and no second, and a
+//     start withdraws it untaken;
+//   - the slot cannot be read back: undone as if no file were there, in
+//     memory only, the turn given back, and nothing saved; err ends the
+//     pass, and the next pass reads the slot.
+//
+// Either way the state file never records an assignment the slots lack.
 //
 // err is a failed save, the undoing one included, or a slot that cannot be
 // read back: Pass ends on it.
@@ -692,6 +707,10 @@ func (s *Scheduler) assign(slot int, e Entry, now time.Time) (a Assignment, writ
 	es.LastServed, es.ServedSeq = now, s.st.Seq
 	s.st.Entries[e.Name] = es
 	if err := s.d.Store.Save(s.st); err != nil {
+		prev := s.st.Intents[slot].Prev
+		es.LastServed, es.ServedSeq = prev.LastServed, prev.ServedSeq
+		s.st.Entries[e.Name] = es
+		delete(s.st.Intents, slot)
 		return a, false, nil, fmt.Errorf("saving the assignment before writing it: %w", err)
 	}
 	if werr := s.d.Slots.Assign(slot, a); werr != nil {

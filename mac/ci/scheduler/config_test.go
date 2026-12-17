@@ -20,6 +20,7 @@ func TestLoadConfigReadsTheNixRepositoriesFile(t *testing.T) {
 		Scheduler: false,
 		Slots:     2,
 		Profiles:  map[string]bool{"ios": true},
+		Images:    map[string]string{"ios": "cut-ci"},
 		Entries: []Entry{{
 			Name: "cut", Owner: "cut-watch", Repo: "cut", App: "cut-mac-runners",
 			Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac",
