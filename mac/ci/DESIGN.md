@@ -331,6 +331,21 @@ deletes those named `mac-studio-` that are offline, not busy, and owned by
 no live slot. The runner already deletes its slot's VMs left by an earlier
 run when it starts; the scheduler deletes no VM.
 
+**Health, and Cut's fallback.** Cut's workflows go to GitHub's runners
+only when the *Mac CI* check is down, and today's heartbeat counts any
+running slot that is not parked and has no recent error as healthy, which
+an `idle` slot is. So with the switch on, a dead scheduler must take the
+check down, or Cut's jobs wait on the Studio until GitHub fails them after
+24 hours. The scheduler writes `scheduler.health` (the epoch of its last
+complete poll of every entry, and the last error) after each poll. In
+scheduler mode the heartbeat pings `/fail` when that file is missing or
+older than 3 poll intervals and at least 5 minutes, or when the Cut entry's
+polls have failed for over 10 minutes; an `idle` slot counts as healthy only
+while the scheduler is. Its other fatal checks read the Cut entry's files:
+the image of Cut's profile (`cut-ci`, section 9) and the key files of Cut's
+App (section 2). A missing image or key of any other entry is a note, not a
+failure, since it leaves Cut served.
+
 **Draining** is unchanged: a slot parks on a drain request in every phase
 it has today, and `idle` holds no VM and no runner, so `ci-drain` counts it
 safe to restart alongside `parked` and `failed`. A parked slot gets no
@@ -339,7 +354,8 @@ assignment. `build-image` borrows the last slot as today.
 **Builds:** HOMELAB-7 (the core, against fakes for GitHub and the slots);
 HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
 `ci-drain`'s `idle`); HOMELAB-10 (`hl ci`, `hl status` for the new phases
-and files, and a scheduler health line in the heartbeat).
+and files, and the heartbeat's scheduler-mode rules above, with a test that
+a stale `scheduler.health` pings `/fail` while both slots are `idle`).
 
 ## 8. `ci.repositories` in `mac/ci/default.nix`
 
@@ -394,9 +410,11 @@ Consumers install their own tools in their workflows; the image bakes only
 what every job of the profile needs, and `ios` keeps Cut's because Cut is
 its only user.
 
-**Naming.** `ci-<profile>`, with `ci-<profile>-new` while building and
-`ci-<profile>-prev` after. The `ios` profile keeps the name `cut-ci` until
-the switch is on, so switch-off applies change nothing.
+**Naming.** Each profile names its image in the config. The `ios`
+profile's image is `cut-ci`, today's, in both modes: turning the switch on
+neither renames nor rebuilds it, so the switch-off path always finds it.
+New profiles are `ci-<profile>`. While building, an image is `<image>-new`;
+after, the one it replaced is `<image>-prev`.
 
 **Rebuild and rollback.** `build-image <profile>` builds into `-new`, then
 renames the current image to `-prev` (deleting the older `-prev`) and `-new`
@@ -431,8 +449,10 @@ Per repository, so one repository's job never reads another's; per
 profile and Xcode version, so a toolchain change starts a fresh cache; per
 slot, so two jobs of one repository never write one folder at once.
 `<kind>` is from the entry's `caches` (`swiftpm` only for now). On the
-first scheduler-mode run, Cut's `swiftpm-<n>` is moved into its namespace
-rather than rebuilt.
+first scheduler-mode run, Cut's `swiftpm-<n>` is copied, not moved, into
+its namespace rather than rebuilt. The switch-off path keeps using
+`swiftpm-<n>`, so after a rollback Cut's cache is as it was when the switch
+went on: older, never missing, and `Package.resolved` pins what is built.
 
 **Not copied back** when:
 
@@ -468,6 +488,14 @@ equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to `github` first. The second
 App can stay installed: with no entry, nothing reads its key. To withdraw it
 fully, uninstall it on `ky1ejs`.
 
+What the switch-off path needs is untouched by scheduler mode, so the
+rollback restores nothing by hand: the image is still `cut-ci` (section 9,
+never renamed), its `cut-ci-prev` too if a rebuild ran, and the SwiftPM
+cache is still `swiftpm-<n>` (section 10, copied, never moved). If
+`build-image --rollback ios` ran while the switch was on, `cut-ci` is the
+older image, which is what that rollback asked for. Other profiles' images
+and caches stay on disk until deleted; they do not stop Cut's path.
+
 **Builds:** HOMELAB-8 (the switch), HOMELAB-12 (the rollback in
 docs/mac-studio.md).
 
@@ -497,6 +525,14 @@ For Kyle, after the tasks merge:
    run (a test fork PR, on a test repository) is not copied back.
 10. Softnet's checks from docs/mac-studio.md, step 7, pass in a `macos`
     profile VM too.
+11. With the switch on, stopping the scheduler (`launchctl bootout` of
+    `dev.kylejs.ci-scheduler`) takes the *Mac CI* check down within 15
+    minutes while both slots are `idle`, and the next Cut push runs on
+    GitHub's runner. Removing another entry's image or key leaves the check
+    up, with a note.
+12. The round trip: switch on, a Cut job passes; switch off and `hl apply`,
+    the runner logs show `cut-ci` and `swiftpm-<n>` in use and a Cut job
+    passes.
 
 ## Open decisions for Kyle
 
