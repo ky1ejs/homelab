@@ -91,6 +91,8 @@ status_file="$state/runner-$slot.status"
 phase_file="$state/runner-$slot.phase"
 # Written when this run removed its idle runner for a drain.
 drained_file="$state/drained-$slot"
+# A file for each background subshell this run has started (see stop_bg).
+bg_dir="$state/bg-$slot"
 # The slot's SwiftPM cache. Tart shares it with the VM, which sees it at
 # $guest_share. The VM copies it to and from its own disk rather than using it
 # in place, so git never works over the share.
@@ -135,6 +137,7 @@ drain_requested() {
 # on it, its grandchild.
 sample_softnet() {
   local sudo_pid softnet_pid
+  mark_started
   while kill -0 "$vm_pid" 2>/dev/null; do
     softnet_pid="$(pgrep -P "$vm_pid" softnet | head -n 1 || true)"
     if [ -z "$softnet_pid" ]; then
@@ -164,6 +167,33 @@ fail() {
   exit 1
 }
 
+# Background subshells this run kills. A forked subshell keeps the runner's
+# traps (below) until bash resets them, a moment after the fork. A TERM in
+# that moment either runs the runner's TERM trap in the subshell, or is lost
+# as bash resets them, and the subshell lives on: a timer the runner then
+# waits on for its full 10 minutes, or a watcher that stops a VM later. So
+# each such subshell runs mark_started as its first command, and the runner
+# kills it with stop_bg, which waits until it has. A TERM from elsewhere,
+# such as to the whole process group, can still land in that moment, so
+# cleanup also checks which shell it runs in.
+#
+# Marks this subshell as past its fork: a file named for its PID. $$ is the
+# runner's PID in every subshell too, and bash 3.2 has no $BASHPID, so exec
+# makes the command substitution's child the sh, whose parent is this shell.
+mark_started() { : >"$bg_dir/$(exec /bin/sh -c 'echo "$PPID"')" 2>/dev/null || true; }
+
+# Kills a subshell that runs mark_started first, once it has. Waits at most 2
+# seconds for that, and kills it then anyway. Returns 0.
+stop_bg() {
+  local i=0
+  [ -n "$1" ] || return 0
+  while [ ! -e "$bg_dir/$1" ] && kill -0 "$1" 2>/dev/null && [ "$i" -lt 20 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill "$1" 2>/dev/null || true
+}
+
 # Runs a command, and kills it if it runs longer than $1 seconds. Returns the
 # command's status, or 143 when it was killed. The command must be a program,
 # not a function, so the kill reaches it.
@@ -172,10 +202,10 @@ with_timeout() {
   shift
   "$@" &
   pid=$!
-  ( sleep "$seconds"; kill "$pid" 2>/dev/null ) &
+  ( mark_started; sleep "$seconds"; kill "$pid" 2>/dev/null ) &
   killer=$!
   wait "$pid" && status=0 || status=$?
-  kill "$killer" 2>/dev/null || true
+  stop_bg "$killer"
   wait "$killer" 2>/dev/null || true
   return "$status"
 }
@@ -348,6 +378,7 @@ github_login() {
 # out.
 watch_for_drain() {
   local busy
+  mark_started
   while sleep 10; do
     drain_requested || continue
     if [ $(($(date +%s) - login_at)) -gt 3000 ]; then
@@ -391,6 +422,7 @@ watch_for_job() {
         [ -z "$limit_pid" ] || continue
         (
           trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
+          mark_started
           nap "$CI_MAX_JOB_SECONDS" || exit 0
           log "job over $CI_MAX_JOB_SECONDS seconds: stopping $vm"
           tart stop "$vm"
@@ -399,7 +431,7 @@ watch_for_job() {
         ;;
     esac
   done
-  [ -z "$limit_pid" ] || kill "$limit_pid" 2>/dev/null || true
+  stop_bg "$limit_pid"
 }
 
 # A runner that has waited CI_MAX_IDLE_SECONDS for a job may be wedged: its
@@ -412,6 +444,7 @@ watch_for_job() {
 watch_idle() {
   local busy
   trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
+  mark_started
   nap "$CI_MAX_IDLE_SECONDS" || return 0
   # The token from registration lasts an hour.
   if github_login; then
@@ -441,11 +474,22 @@ login_at=0
 # Set while the cache folder may be half written; cleanup then deletes it, so
 # the next job starts with no cache rather than a broken one.
 drop_cache=""
+# Only the runner's own shell may clean up. Any subshell it forks (a
+# watcher, a timer, a process substitution, or a command before its exec)
+# holds these traps for a moment after its fork (see stop_bg). A TERM then,
+# from anywhere, makes it run `exit 143` and this, which would stop and
+# delete the VMs and remove the runner from GitHub while the job still uses
+# them. So this asks which shell it runs in, as mark_started does, and
+# returns unless it is the runner's own. If the question fails, it cleans
+# up, as before.
 cleanup() {
+  local me
   set +e
-  [ -n "$sampler_pid" ] && kill "$sampler_pid" 2>/dev/null
-  [ -n "$drain_watch_pid" ] && kill "$drain_watch_pid" 2>/dev/null
-  [ -n "$idle_watch_pid" ] && kill "$idle_watch_pid" 2>/dev/null
+  me="$(exec /bin/sh -c 'echo "$PPID"')"
+  [ -z "$me" ] || [ "$me" = "$$" ] || return 0
+  stop_bg "$sampler_pid"
+  stop_bg "$drain_watch_pid"
+  stop_bg "$idle_watch_pid"
   if [ -n "$vm_pid" ]; then
     tart stop "$vm" >/dev/null 2>&1 || kill "$vm_pid" 2>/dev/null
     wait "$vm_pid" 2>/dev/null
@@ -462,7 +506,10 @@ cleanup() {
     api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1
   fi
   rm -f "$auth_file"
+  rm -rf "$bg_dir"
 }
+rm -rf "$bg_dir"
+mkdir "$bg_dir"
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 
@@ -586,11 +633,11 @@ watch_idle &
 idle_watch_pid=$!
 if printf '%s\n' "$config" |
   tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job); then
-  kill "$idle_watch_pid" 2>/dev/null || true
+  stop_bg "$idle_watch_pid"
   idle_watch_pid=""
   log "runner $name finished"
   printf 'ok %s finished\n' "$(date +%s)" >"$status_file"
-  kill "$drain_watch_pid" 2>/dev/null || true
+  stop_bg "$drain_watch_pid"
   drain_watch_pid=""
   set_phase saving
   # Whatever the job resolved goes back for the next job on this slot. A VM
