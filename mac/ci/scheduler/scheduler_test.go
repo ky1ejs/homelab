@@ -1471,6 +1471,19 @@ func TestFailedSlotWriteKeepsThePassGoing(t *testing.T) {
 	}
 }
 
+// A write that fails without landing leaves the job's demand for the next
+// free slot in the same pass: one job, slot 0's write fails, slot 1 gets it.
+func TestFailedSlotWriteLeavesItsDemand(t *testing.T) {
+	e := newEnv(t, config(repoEntry("orca", 0)))
+	e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+	e.slots.slotErr = map[int]error{0: errors.New("disk full")}
+	res := e.pass()
+	v1, _ := e.slots.Read(1)
+	if len(res.Errors) != 1 || len(res.Assigned) != 1 || v1.Assignment == nil || v1.Assignment.ID != res.Assigned[0].ID {
+		t.Fatalf("errors %v, assigned %v, slot 1 %v: want the one job on slot 1 in the same pass", res.Errors, res.Assigned, v1.Assignment)
+	}
+}
+
 // A failed slot write never leaves the state file and the slots' files
 // disagreeing past the next pass or start, whichever step failed.
 func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
@@ -1482,8 +1495,9 @@ func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
 		if res := e.pass(); len(res.Errors) != 1 || len(res.Assigned) != 0 {
 			t.Fatalf("errors %v, assigned %v", res.Errors, res.Assigned)
 		}
-		if st := e.load(); len(st.Intents) != 0 {
-			t.Fatalf("intents %v left after a failed write", st.Intents)
+		// The entry holds the slot, so its turn stays charged.
+		if st := e.load(); len(st.Intents) != 0 || st.Entries["orca"].ServedSeq != 1 || !st.Entries["orca"].LastServed.Equal(t0) {
+			t.Fatalf("state %+v after a failed write that landed: want no intent and the turn charged", st)
 		}
 		// The slot's file is the truth: the job has its runner already.
 		e.slots.slotErr = nil
@@ -1502,7 +1516,10 @@ func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
 			t.Fatalf("assigned %v after the start, want one", got)
 		}
 	})
-	t.Run("a landed file counts against the entry's cap", func(t *testing.T) {
+	// The landed file is cut's turn and its one slot. Its turn alone sends
+	// the next slot to orca: a fresh charge is the newest, so with two
+	// slots the cap never decides after a landed write.
+	t.Run("a landed file is its entry's turn", func(t *testing.T) {
 		e := newEnv(t, config(cutEntry(), repoEntry("orca", 0)))
 		e.gh.queue("cut-watch/cut", Run{Private: true}, 2, "cut-mac")
 		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
@@ -1510,7 +1527,7 @@ func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
 		e.slots.landed = true
 		res := e.pass()
 		if len(res.Assigned) != 1 || res.Assigned[0].Entry != "orca" {
-			t.Fatalf("assigned %v, want orca's on slot 1: cut is at its one slot", res.Assigned)
+			t.Fatalf("assigned %v, want orca's on slot 1: cut was just served", res.Assigned)
 		}
 	})
 	t.Run("the slot cannot be read back", func(t *testing.T) {

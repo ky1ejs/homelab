@@ -232,9 +232,10 @@ type entryPoll struct {
 // is reported in Result.Errors and the pass goes on: a failed poll backs
 // that entry off; a failed hold, withdraw or release file changes nothing
 // the scheduler counts, so the step comes up again in a later pass; a
-// failed slot write gives the entry its turn back and leaves
-// its demand for the next free slot, this pass, or the next pass; and a
-// failed cleanup read or deletion waits for the next cleanup.
+// failed slot write gives the entry its turn back and leaves its demand
+// for the next free slot, this pass or the next, unless its file landed
+// anyway, which counts as written (assign has the details); and a failed
+// cleanup read or deletion waits for the next cleanup.
 func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 	now := s.d.Now()
 	var res Result
@@ -412,29 +413,23 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 		if !ok {
 			break
 		}
-		a, writeErr, err := s.assign(i, e, now)
+		a, written, writeErr, err := s.assign(i, e, now)
 		if err != nil {
 			return res, err
 		}
 		if writeErr != nil {
 			res.Errors = append(res.Errors, fmt.Errorf("%s: %w", e.Name, writeErr))
-			s.d.Log.Warn("slot write failed", "slot", i, "entry", e.Name, "err", writeErr)
-			// The entry keeps its demand, so the next free slot may serve
-			// it, unless the file is on the slot after all: then it counts
-			// as written, or the job would get a second runner.
-			v, err := s.d.Slots.Read(i)
-			if err != nil {
-				return res, fmt.Errorf("slot %d: %w", i, err)
-			}
-			if v.Assignment != nil {
-				demand[e.Name]--
-				occupied[e.Name]++
-			}
-			continue
+			s.d.Log.Warn("slot write failed", "slot", i, "entry", e.Name, "err", writeErr, "landed", written)
+		} else {
+			res.Assigned = append(res.Assigned, a)
 		}
-		res.Assigned = append(res.Assigned, a)
-		demand[e.Name]--
-		occupied[e.Name]++
+		// A failed write leaves the entry its demand, so the next free slot
+		// may serve it, unless its file landed after all: then it counts as
+		// written, or the job would get a second runner.
+		if written {
+			demand[e.Name]--
+			occupied[e.Name]++
+		}
 	}
 
 	if now.Sub(s.lastCleanup) >= cleanupEvery {
@@ -661,14 +656,22 @@ func (s *Scheduler) before(a, b Entry, oldest map[string]time.Time) bool {
 }
 
 // assign saves the intent, writes the slot's file, then saves again
-// without the intent (state.go has why). writeErr is a failed write of the
-// slot's file, after which the state is saved as if it was never tried: no
-// intent, and the entry's turn given back. err is a failed save, the
-// undoing one included. A write that fails having put its file on disk
-// anyway leaves a file no intent records: Pass reads the slot back and
-// counts it, the next pass reads it like any other, so the job has that
-// runner and no second, and a start withdraws it untaken.
-func (s *Scheduler) assign(slot int, e Entry, now time.Time) (a Assignment, writeErr, err error) {
+// without the intent (state.go has why). written says the slot now holds a
+// file, so it counts against the entry's demand and cap.
+//
+// writeErr is a failed write of the slot's file. assign then reads the
+// slot back. With no file there, the state is saved as if the write was
+// never tried: no intent, and the entry's turn given back. A write can
+// fail having put its file on disk anyway (a failed sync, say): then the
+// file counts as written and the turn stays charged, since the entry holds
+// the slot, but no intent is kept either. The next pass reads that file
+// like any other, so the job has that runner and no second, and a start
+// withdraws it untaken. Either way the state file never records an
+// assignment the slots lack.
+//
+// err is a failed save, the undoing one included, or a slot that cannot be
+// read back: Pass ends on it.
+func (s *Scheduler) assign(slot int, e Entry, now time.Time) (a Assignment, written bool, writeErr, err error) {
 	s.st.Seq++
 	a = Assignment{
 		ID:      fmt.Sprintf("%s-%d", e.Name, s.st.Seq),
@@ -690,25 +693,32 @@ func (s *Scheduler) assign(slot int, e Entry, now time.Time) (a Assignment, writ
 	es.LastServed, es.ServedSeq = now, s.st.Seq
 	s.st.Entries[e.Name] = es
 	if err := s.d.Store.Save(s.st); err != nil {
-		return a, nil, fmt.Errorf("saving the assignment before writing it: %w", err)
+		return a, false, nil, fmt.Errorf("saving the assignment before writing it: %w", err)
 	}
 	if werr := s.d.Slots.Assign(slot, a); werr != nil {
 		writeErr = fmt.Errorf("slot %d: writing the assignment: %w", slot, werr)
-		prev := s.st.Intents[slot].Prev
-		es.LastServed, es.ServedSeq = prev.LastServed, prev.ServedSeq
-		s.st.Entries[e.Name] = es
+		v, err := s.d.Slots.Read(slot)
+		if err != nil {
+			return a, false, writeErr, fmt.Errorf("slot %d: reading it back after a failed write: %w", slot, err)
+		}
+		written = v.Assignment != nil
+		if !written {
+			prev := s.st.Intents[slot].Prev
+			es.LastServed, es.ServedSeq = prev.LastServed, prev.ServedSeq
+			s.st.Entries[e.Name] = es
+		}
 		delete(s.st.Intents, slot)
 		if err := s.d.Store.Save(s.st); err != nil {
-			return a, writeErr, fmt.Errorf("saving the state after a failed slot write: %w", errors.Join(writeErr, err))
+			return a, written, writeErr, fmt.Errorf("saving the state after a failed slot write: %w", errors.Join(writeErr, err))
 		}
-		return a, writeErr, nil
+		return a, written, writeErr, nil
 	}
 	delete(s.st.Intents, slot)
 	if err := s.d.Store.Save(s.st); err != nil {
-		return a, nil, fmt.Errorf("saving the assignment after writing it: %w", err)
+		return a, true, nil, fmt.Errorf("saving the assignment after writing it: %w", err)
 	}
 	s.d.Log.Info("assigned", "slot", slot, "entry", e.Name, "assignment", a.ID)
-	return a, nil, nil
+	return a, true, nil, nil
 }
 
 // withdraw returns true when the assign- file is gone; false when the
