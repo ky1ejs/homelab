@@ -555,6 +555,11 @@ A per-entry services image (its naming, rebuild and disk cost, about 5 GB
 each by the 2026-12-17 diagnostics) is a decision for when a second
 consumer needs Docker, and changes this record.
 
+An entry may also carry `disabled = true` (default false): kept in the
+config, never polled or served. HOMELAB-7's criteria name "configured,
+enabled" repositories, and the scheduler's `Entry.Disabled` is that switch;
+HOMELAB-4 passes it through.
+
 **Builds:** HOMELAB-4, with a test that the switch-off environment and
 GitHub calls match today's.
 

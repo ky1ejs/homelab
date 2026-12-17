@@ -172,6 +172,20 @@ header comments carry the rationale, not just the mechanics:
   caches, the trust model and the switch. A change that departs from one of
   its decisions changes the record in the same commit, and every GitHub
   claim in it keeps its docs link and read date
+- `mac/ci/scheduler/` — the scheduler `mac/ci/DESIGN.md` section 7
+  describes, as a Go package: polling, the demand count, the trust test and
+  hold, fairness, backoff and its state file. Not yet a program or wired to
+  launchd (HOMELAB-8). Go 1.27 from `mac/flake.lock`, standard library
+  only; `deadcode` is its one dependency, a pinned `tool` in `go.mod`,
+  never linked in (D4). GitHub, the slots' files and the clock are
+  interfaces with fakes in `fakes_test.go`, so no test reaches the network
+  or sleeps. Each of its numbers (the backoffs, the interval, the 60-second
+  untaken limit, the two-poll surplus, the cleanup ages) is the record's,
+  so a change to one is a change to the record. It never registers a runner
+  or holds the repository-scope App's key: deletions go through `Remover`,
+  which is the key holder at repository scope (HOMELAB-18). CI runs gofmt,
+  `go vet`, `go test -race` and `deadcode -test` on it in `check-mac`'s
+  `go` job
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
   modules' commands. `default.nix` fills its user names, paths, CI slots and
   drain minutes from the config. It copies a few facts by hand, each marked
