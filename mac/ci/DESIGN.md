@@ -10,6 +10,8 @@ decision here changes this record in the same commit.
 
 Written 2026-12-17 for HOMELAB-2; Kyle's answers to D1, D2 and D4 recorded
 the same day for HOMELAB-15, and to D6 (Orca HOMELAB-D8) for HOMELAB-17.
+Corrected for HOMELAB-23 to match the runner and config of PR 181 and the
+scheduler's wider hold of PR 183.
 Nothing here changes a script, a Nix file or a workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
@@ -37,7 +39,9 @@ requirements](https://docs.github.com/en/actions/reference/runners/self-hosted-r
 (read 2026-12-17) says the same: `administration` for repositories,
 `organization_self_hosted_runners` for organisations. The delete endpoint
 "forces the removal" of a runner; whether it refuses a busy one, which
-`./runner`'s drain relies on, is **unverified**.
+`./runner`'s drain relies on at organisation scope, is **unverified**. At
+repository scope the drain relies on the key holder's "delete unless busy"
+instead (D6, Orca HOMELAB-D8).
 
 `runner_group_id` is required at repository level as well, though a
 personal account has no groups (section 5). Which value a repository-level
@@ -101,8 +105,9 @@ setting through this key.
 
 **Open: the reads.** Kyle's answer names JIT configs and runner deletions,
 and D6 (Orca HOMELAB-D8) puts the busy check a deletion needs inside the
-delete request. At repository scope the scheduler also reads: the runner list and a
-runner's status (Administration: read, the table above), the queue
+delete request, so worker's runner needs no read of a runner's status:
+the key holder's delete reads it. At repository scope the scheduler still
+reads: the runner list (Administration: read, the table above), the queue
 (Actions: read, section 3), the fork-approval policy (Administration: read,
 section 6) and the actor check (section 6). The key holder answering those
 too, or minting worker an installation token narrowed to read permissions
@@ -115,22 +120,40 @@ worker on those repositories.
 `scope`, with the label and group from the entry, and deletes the runner
 at the same scope: at organisation scope with the org App's key, at
 repository scope through the key holder's delete request (D6, Orca
-HOMELAB-D8; HOMELAB-18).
+HOMELAB-D8; HOMELAB-18), sending no read there.
 
 At organisation scope `./runner` deletes on three paths (`mac/ci/runner` on
-main at 016b1f6). The drain watcher (`watch_for_drain`) and the idle limit
-(`watch_idle`) read the runner's `busy` first and delete only when it is
-false. The exit path (`cleanup`, on every exit) deletes without reading
-it: a runner that ran its job has removed itself, and that delete is a
-404. At repository scope every delete is the key holder's "delete unless
-busy", so the exit path's delete can come back busy where the
-organisation path's has no check, for example for a slot whose VM a
-limit stopped mid-job, while GitHub still reports its runner busy
-(whether it does for an offline runner is **unverified**). What the
-runner does with that answer, and what the key holder does with such a
-runner, is for HOMELAB-5 and HOMELAB-18 to settle. Section 7's cleanup,
-which deletes the Studio's offline runners once GitHub reports them not
-busy, is the record's backstop for a runner left registered.
+main at 66efb5a). The drain watcher (`watch_for_drain`) and the idle limit
+(`watch_idle`), through `remove_if_idle`, read the runner's `busy` first
+and delete only when it is false. The exit path (`cleanup`'s
+`remove_runner`, on every exit) deletes without reading it: a runner that
+ran its job has removed itself, and that delete is a 404. At repository
+scope all three send the key holder's "delete unless busy" and nothing
+else, and only `deleted` or `gone` counts as removed; a failure or any
+other answer counts as not removed. On the drain and idle paths `busy`
+leaves the runner to its job. The exit path's delete can come back busy
+where the organisation path's has no check, for example for a slot whose
+VM a limit stopped mid-job, while GitHub still reports its runner busy
+(whether it does for an offline runner is **unverified**). The runner
+logs that answer, or a failure, and ends as it would have, never retrying
+or waiting, so the runner stays registered, offline. A `jitconfig`
+request killed at its limit (below) after GitHub registered the runner
+leaves one too, whose ID the run never learns. Nothing removes such a
+runner yet. Section 7's cleanup, the record's backstop for a runner left
+registered, lists a repository's runners before it deletes one, a read
+that "Open: the reads" leaves open and D6 does not give worker, so it
+waits on HOMELAB-18 settling the scheduler's reads.
+
+Each key holder request has 90 seconds (`key_holder_seconds`), after which
+the runner counts it as failed: no config at registration, which fails the
+run, and not removed on the other paths. What that bounds is narrower than
+it reads. At the limit the runner sends one TERM to the key holder's own
+process, with no KILL and nothing to its children, and the answer it reads
+has no size cap. So a key holder that ignores TERM still holds the run, a
+child it leaves can still register or delete a runner, and an answer
+without end fills the disk. The 90 seconds also exceed the slot agents'
+60-second `ExitTimeOut`, so launchd can stop a run in the middle of
+cleanup's delete. The fix is HOMELAB-18's, with the key holder.
 
 ## 2. One App or two
 
@@ -228,7 +251,11 @@ Per repository, with an installation token:
    jobs that waited on `needs`.
 2. For each such run, `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest`,
    keeping jobs whose `status` is `queued` and whose `labels` (the job's
-   `runs-on`) match an entry.
+   `runs-on`) a runner registered for the entry could be given: every
+   label the entry's or one of GitHub's default labels, or none (section
+   6). Only those that name the entry's label and nothing else are demand
+   (section 4);
+   the rest are there for section 6's trust test.
 
 Both need repository Actions: read
 ([List workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository),
@@ -362,13 +389,23 @@ What this means for the scheduler:
 - **Cancelled and superseded runs** (a newer push with
   `cancel-in-progress`) leave a runner with no job. When registered idle
   runners exceed demand for two polls in a row, the scheduler asks the
-  slot to release its runner (section 7), which removes it only once
-  GitHub says it is not busy, as a drain does today.
+  slot to release its runner (section 7), which removes it only once it
+  is not busy (section 7, step 4), as a drain does today.
 - **A runner no job takes** is released the same way, and in any case by
   the runner's own idle limit (`maxIdleSeconds`), lowered in scheduler mode
   to 15 minutes, since a runner is registered only against demand.
 - **Labels are unique per repository entry**: a consumer's workflow names
-  exactly its entry's label, so two entries never compete for a runner.
+  exactly its entry's label, so no two entries count the same job as
+  demand. That does not keep every job apart. A job whose labels are only
+  default ones (`self-hosted`, `macOS`, `ARM64`), or that has none, names
+  no entry's label, so if a JIT runner carries the default labels
+  (unverified, above) any runner at that target can take it, whichever
+  entry it was registered for: at organisation scope, any runner in the
+  group. Such a job is never demand, but when its run is untrusted it
+  holds the entry whose repository queued it (section 6). The hold
+  releases that entry's runners only; that a runner another entry
+  registered in the same group could still take the job is not settled
+  here.
 
 **Builds:** HOMELAB-7 (the demand count and its tests: cancellation,
 surplus, unique labels).
@@ -399,7 +436,10 @@ served at repository scope, which is what needs Administration (section 1).
 ## 6. Public repositories
 
 **What can queue a job a repository-level runner takes.** Any run whose job
-names the runner's label. On a public repository:
+names the runner's label, and, if a JIT runner also carries GitHub's
+default labels (unverified, section 4), any run whose job names only the
+label and those, only those (`self-hosted`, `macOS`, `ARM64`), or no label
+at all. On a public repository:
 
 - **`pull_request` from a fork.** The run uses the merge commit's workflow
   files (`GITHUB_SHA` is the merge commit), so a fork can add a job naming
@@ -433,10 +473,20 @@ Actions").
 all, its approval policy, `GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval`,
 must be `all_external_contributors`; this needs Administration: read
 ([REST: GitHub Actions permissions](https://docs.github.com/en/rest/actions/permissions#get-fork-pr-contributor-approval-permissions-for-a-repository),
-read 2026-12-17). Then, per queued matching job, its run's `event` must be
+read 2026-12-17). Then, per queued job that a runner registered for the
+entry could be given, its run's `event` must be
 `push`, `pull_request`, `workflow_dispatch` or `schedule`, its
 `head_repository` the repository itself, and its actors must pass the actor
-check below. While any matching job fails that test, the repository is on
+check below. Those jobs are the scheduler's `reachable` ones: every label
+the entry's or one of `self-hosted`, `macOS` and `ARM64`, compared without
+case, or no label at all. That takes the cautious reading of section 4's
+unverified default labels, the reverse of the demand count's, which counts
+only jobs that name the entry's label and nothing else: here a wrong guess
+would let an untrusted job onto a runner registered for a trusted one. So
+the hold starts on an untrusted job on the label, alone or with any of the
+default labels, on the default labels alone, or on none; a job a runner
+already has is not tested. While any such job fails
+that test, the repository is on
 hold: the scheduler registers **nothing** for
 it, because it cannot steer a runner away from the untrusted job (section
 4), and it writes `release-<slot>` at once for every slot holding an idle
@@ -500,7 +550,8 @@ Two consequences. Dependabot's runs have `actor` `dependabot[bot]`
 read 2026-12-17), and its pull requests come from branches of the
 repository itself; what the permission endpoint answers for a bot is
 **unverified**, and if it fails, every Dependabot run naming the Studio's
-label holds the repository, so the consumer's workflow routes
+label, or only default labels, or none, holds the repository, so the
+consumer's workflow routes
 `github.actor == 'dependabot[bot]'` to GitHub's runners. And who is the
 `actor` or `triggering_actor` of a fork run a maintainer approved, the
 fork's author or the maintainer, is **unverified**; the head repository
@@ -511,7 +562,7 @@ the event and head repository tests, not a replacement for them.
 |---|---|---|
 | Approval for all external contributors | GitHub (repository setting), checked by the scheduler | A maintainer approves a bad run; anyone with write access is exempt |
 | Hold: no registration, and idle runners released, while an untrusted job is queued | Scheduler and runner | Any untrusted job queued while one of the repository's runners is idle takes it, until the next poll releases it |
-| Hold's cost: the whole repository waits while any untrusted job is queued | The consumer's workflow, which routes untrusted events to GitHub's runners | A fork run whose workflow the fork edited to name the Studio's label, once a maintainer approves it, or any `issue_comment` or `pull_request_target` job a workflow wrongly routes there, fails the trust test and never gets a runner. It stays queued until someone cancels it or GitHub fails it after 24 hours (section 4), and none of the repository's trusted Studio jobs run meanwhile: those queued during the hold fail at their own 24 hours if it lasts that long |
+| Hold's cost: the whole repository waits while any untrusted job is queued | The consumer's workflow, which routes untrusted events to GitHub's runners | A fork run whose workflow the fork edited to name the Studio's label or only default labels (`self-hosted`, `macOS`, `ARM64`), once a maintainer approves it, or any job of an untrusted event (`issue_comment`, `pull_request_target`, `release`, `workflow_run`, `merge_group` and others) a workflow wrongly routes there or to those labels alone, on a private repository too, fails the trust test and never gets a runner from the scheduler. It holds the repository until another runner takes it, someone cancels it, or GitHub fails it after 24 hours (section 4), and none of the repository's trusted Studio jobs run meanwhile: those queued during the hold fail at their own 24 hours if it lasts that long |
 | Actor check: `actor` and `triggering_actor` have write access, or are members of the owning organisation | Scheduler, per poll, with Metadata: read (and Members: read for an organisation) | A user with write access, or any member of the organisation even with read only, runs what they like; a stolen account of one does too; a removed user passes until the next poll; a bot actor may fail and hold the repository (Dependabot, above) |
 | Entry admits a public repository only with `allowPublicRepositories`, set by Kyle | Config assertion (section 8) and scheduler, from each run's `repository.private` | The flag is a line in a reviewed file, not a signature: a pull request that sets it without Kyle is stopped only by review |
 | Repository-level runner, unique label | GitHub | None across repositories; within the repository, see above |
@@ -522,12 +573,20 @@ the event and head repository tests, not a replacement for them.
 | No App key, token or credential in the VM | Runner | The JIT config is in the VM; it registers one runner once |
 
 **What the hold costs the consumer.** An untrusted queued job blocks its
-repository until it is cancelled or fails at 24 hours, and the trusted jobs
-queued behind it can fail at their own 24 hours. The consumer's workflow
-therefore routes the events that run the default branch's workflow
-(`pull_request_target`, `issue_comment` and the rest of the list above) to
+repository until another runner takes it, it is cancelled or it fails at
+24 hours, and the trusted jobs queued behind it can fail at their own 24
+hours. The event and head repository tests apply to every run, private
+included, so this holds on a private repository such as Cut too: an
+untrusted event (`release`, `workflow_run`, `merge_group`, `issue_comment`
+and others) whose job names bare `self-hosted` holds it. The consumer's
+workflow therefore routes the events that run the default branch's workflow
+(`pull_request_target`, `issue_comment` and the rest of the list above),
+and every other event but the members' four, to
 GitHub's runners by its own `runs-on`, and names the Studio's label only for
-the members' events. For `pull_request` it routes by head repository: the
+the members' events. It never sends an untrusted event to the Studio's
+label, nor to `self-hosted`, `macOS` or `ARM64` alone, nor with no label:
+a runner registered for the entry may be given any of those (section 4),
+so each holds the repository. For `pull_request` it routes by head repository: the
 Studio's label only when `github.event.pull_request.head.repo.full_name`
 is `github.repository`, GitHub's runners otherwise. `runs-on` can read the
 `github` context
@@ -535,8 +594,11 @@ is `github.repository`, GitHub's runners otherwise. `runs-on` can read the
 read 2026-12-17). HOMELAB-12's template does all of this. A fork's run
 uses the merge commit's workflow files (above), so a fork that leaves the
 workflow alone runs on GitHub's runners, and only a fork that edits
-`runs-on` to name the label can reach the Studio. Three things keep that
-run off it. The approval setting: the run needs a maintainer's approval
+`runs-on` to name the label, or, if a JIT runner carries the default
+labels, to name bare `self-hosted` (or the other default labels alone), can
+reach the Studio. Its run holds the repository whichever it names, and
+whether or not a JIT runner carries the default labels, since the trust
+test assumes it does. Three things keep that run off it. The approval setting: the run needs a maintainer's approval
 first, and its procedure has the maintainer inspect the change
 ([Approving workflow runs from forks](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks),
 read 2026-12-17). The scheduler's trust test: once approved, its
@@ -566,7 +628,8 @@ entry's `public` or flag says: the fork-approval check, the actor check and
 section 10's push-only copy-back apply to every such run. An entry with the flag still
 stays on GitHub's runners when its repository cannot set "Require approval
 for all external contributors", or has a `pull_request_target` or
-comment-triggered workflow on the Studio's label, or needs secrets in pull
+comment-triggered workflow on the Studio's label, or on `self-hosted`,
+`macOS` or `ARM64` alone, or needs secrets in pull
 request jobs. And it costs Administration: read on the App that serves it
 (section 2), which Kyle has not yet been asked to accept for a specific App:
 until he does, no public entry is served.
@@ -614,7 +677,9 @@ written to a temporary name and renamed:
    orphan, then registers with that scope and labels.
 4. To release a runner whose demand went away, the scheduler writes
    `release-<slot>` holding the assignment's ID; the runner obeys only a release matching its `assigned-<slot>.json`, and its watcher treats it like a drain: removes
-   the runner only if GitHub says it is not busy, stops the VM, exits 0.
+   the runner only if it is not busy, stops the VM, exits 0. GitHub says
+   whether it is at organisation scope; at repository scope the key
+   holder's "delete unless busy" decides (section 1).
 5. When the run ends, the runner deletes `assigned-<slot>.json` and `release-<slot>`. The scheduler deletes a slot's `release-` file before writing it an assignment. On start it removes no `release-` file and no `hold-` file of a configured entry. Each entry's hold is kept until that entry's first successful poll writes or removes it: that poll can wait out a saved backoff of up to 15 minutes, and a runner booting meanwhile checks for the hold just before it registers (section 6). A `hold-` file naming no configured entry's repository is never polled again, so the start removes it. `release-` files are kept too: the runner obeys only a release naming its own assignment, and the file goes when that run ends or before the slot's next assignment, so keeping it releases nothing the scheduler had not already released.
 
 **State.** In memory: per repository, the ETags, its backoff and when it
@@ -684,7 +749,7 @@ today's, so with the switch off the runner's environment is unchanged.
   cpu = 6;                    # per VM, for every slot
   memoryMB = 8 * 1024;
   minFreeGB = 50;             # below it the runners stop taking jobs
-  maxJobSeconds = 2 * 60 * 60;   # for every slot; no per-entry limit
+  maxJobSeconds = 2 * 60 * 60;   # for every entry that sets none of its own
   maxIdleSeconds = 2 * 60 * 60;
   allowRepositoryScope = false;  # D1: true only via the key holder (HOMELAB-18)
   profiles = {                # section 9; an entry names one by its key
@@ -709,6 +774,7 @@ today's, so with the switch off the runner's environment is unchanged.
       maxSlots = 1;            # while another entry has demand (section 7)
       public = false;
       allowPublicRepositories = false;  # only Kyle sets it (section 6)
+      # maxJobSeconds = ...;   # optional, its own job limit; refused while the scheduler is off
       caches = [ "swiftpm" ];
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
     };
@@ -716,24 +782,39 @@ today's, so with the switch off the runner's environment is unchanged.
 }
 ```
 
-Not options yet: `enabled`, and a maximum job time per entry
-(`maxJobSeconds` holds for every slot). The assertions refuse an entry or
-profile attribute they do not know, so `enabled` or `maxJobSeconds` on an
-entry fails the apply. They do not check the top-level set: an unknown
-attribute beside `scheduler` or `slots`, such as `enabled = false`, passes
-and does nothing. No assertion checks the values of `cpu`, `memoryMB`,
-`minFreeGB`, `maxJobSeconds` or `maxIdleSeconds`, which reach the runner's
-`CI_*` variables, so a wrong one fails only when a slot runs. Adding
-either option changes
-`repositories.nix` and this record.
+Not an option yet: `enabled`. The assertions refuse an entry or profile
+attribute they do not know, so `enabled` on an entry fails the apply. They
+do not check the top-level set: an unknown attribute beside `scheduler` or
+`slots`, such as `enabled = false`, passes and does nothing. Adding it
+changes `repositories.nix` and this record.
 
-Assertions, all 28 of `repositories.nix`'s: `slots` 1 or 2; `scheduler`
+An entry's own job limit is an option since PR 181 (HOMELAB-5):
+`maxJobSeconds`, optional and with no default, so an entry without it
+writes the same JSON as before. `./runner` reads it only for a run that
+names the entry, in place of the slots' `maxJobSeconds`; a run that names
+none, as every run does while the scheduler is off, uses the slots'. So
+an assertion refuses it on any entry while the scheduler is off, and
+since another refuses the scheduler on until HOMELAB-8, no entry can set
+it yet.
+
+No assertion checks the values of `cpu`, `memoryMB`, `minFreeGB`, the
+slots' `maxJobSeconds` or `maxIdleSeconds`. They reach the runner's `CI_*`
+variables through `toString`, and `cpu` and `memoryMB` reach
+`build-image`'s too. A value `toString` cannot convert, such as a set,
+fails the apply; one it converts, such as `"six"`, fails, if at all, only
+when a script reads it; and a wrong but valid number need not fail.
+
+Assertions, all 31 of `repositories.nix`'s: `slots` 1 or 2; `scheduler`
 false until HOMELAB-8 builds the scheduler; with the scheduler off,
 exactly one entry, whose values feed today's `CI_*` variables, and which
 sets `services`; `allowRepositoryScope` false until HOMELAB-18 has built
 the key holder. Per entry: no attribute the checks do not know; none of
 the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
-`priority`) missing or empty; no repository listed twice; labels unique;
+`priority`) missing or empty; `owner`, `repo` and `app` plain names, of
+letters, digits, `.`, `_` and `-`, not `.` or `..` and not starting with
+`-`, since they go into GitHub URLs, the key holder's requests and the
+App's folder (`./runner`'s `plain_name` refuses the same); no repository
+listed twice; labels unique;
 no entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`; `scope`
 `organization` or `repository`; `group` set exactly when the scope is
 `organization`; `scope = "repository"` only with `allowRepositoryScope`
@@ -742,7 +823,8 @@ through the key holder (section 1, HOMELAB-18); `profile` a key of
 `profiles`; `public` equal to `allowPublicRepositories` (D2, section 6), so
 the two cannot disagree, the flag being a per-entry attribute, false by
 default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
-`slots`; `caches` only `swiftpm`; `services` set on the Cut entry alone,
+`slots`; `maxJobSeconds`, where set, a whole number over 0, and set on no
+entry while the scheduler is off; `caches` only `swiftpm`; `services` set on the Cut entry alone,
 as `{ ports; composeFile; }` with at least one port and a non-empty
 Compose file, each port under 10000. Per profile: a set; no attribute the
 checks do not know; an `image` of its own, a Tart name ending in none of
@@ -893,12 +975,15 @@ For Kyle, after the tasks merge:
 
 1. With the switch off, after `hl apply`: a Cut PR's iOS jobs pass and the
    runner logs read as before (HOMELAB-1's done-when 6).
-2. `DELETE` of a busy runner: refused or not (`./runner` assumes refused).
+2. `DELETE` of a busy runner: refused or not (`./runner` assumes refused at
+   organisation scope; at repository scope the key holder's "delete unless
+   busy" decides, section 1).
 3. A repository-level JIT registration on a `ky1ejs` repository, through
    the key holder: which `runner_group_id` it accepts, and whether the
-   runner also carries the default labels; and that the key holder refuses
+   runner also carries the default labels; that the key holder refuses
    `ky1ejs/homelab`, a repository off its allowlist and a request for its
-   key (HOMELAB-18).
+   key; and that it answers each request within the runner's 90-second
+   limit (section 1) (HOMELAB-18).
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
@@ -985,8 +1070,9 @@ through it (section 8).
   C's "no Administration" holds for private repositories only. For a
   public repository of cut-watch it would be on `cut-mac-runners`, which the
   record's rule forbids and which would reach the private `cut` too. B
-  also accepts that one approved fork run that names the Studio's label
-  can hold a repository for up to 24 hours (section 6).
+  also accepts that one approved fork run that names the Studio's label,
+  or only default labels (`self-hosted`, `macOS`, `ARM64`), can hold a
+  repository for up to 24 hours (section 6).
 
 The record recommended **A** for now; `ky1ejs/pr-bar` and `ky1ejs/orca`
 are public, so B (or making them private, or C of D1 plus a private group)
@@ -1082,5 +1168,7 @@ unbuilt and unreviewed until HOMELAB-18."
 Decided 2026-12-17: **A** (Orca HOMELAB-D8). Section 1 records the two
 requests. It settles the runner's busy check and deletion at repository
 scope only; the scheduler's reads (section 1, "Open: the reads") stay
-HOMELAB-18's to propose and Kyle's to accept. How the runner's exit path
-treats a "busy" answer is still HOMELAB-5's and HOMELAB-18's (section 1).
+HOMELAB-18's to propose and Kyle's to accept. PR 181 (HOMELAB-5) settled
+how the runner's exit path treats a "busy" answer: it logs it and leaves
+the runner registered. What removes that runner is HOMELAB-18's (section
+1).
