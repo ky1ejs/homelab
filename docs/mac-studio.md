@@ -54,8 +54,9 @@ ssh -t ms hl status
 | `hl git <args>` | `git` in `~/homelab` | kylejs |
 | `hl shell` | `worker-shell` | kylejs |
 | `hl relogin` | `relogin` | kylejs |
-| `hl image build [--source <img>]` | `build-image` | worker |
-| `hl image services [--source <img>]` | `build-services-image` | worker |
+| `hl image build [profile] [--source <img>]` | `build-image`: the profile's CI image, Cut's `ios` by default | worker |
+| `hl image build --rollback <profile>` | `build-image --rollback`: swap the profile's image with its `-prev` | worker |
+| `hl image services [repository] [--source <img>]` | `build-services-image`: the repository's Linux image for Docker, Cut's by default | worker |
 | `hl drain wait <slot> [minutes]` | `ci-drain wait dev.kylejs.ci-runner-<slot> <minutes> hl`, 45 minutes by default, the apply's wait, under its own holder name, `hl`. The slot takes no new job for up to the minutes plus 5. It returns once the slot's current job, if any, has ended, and says when the hold ends; `hl drain release` ends it sooner. If the job outlasts the wait, it releases the slot and exits 1 | either |
 | `hl drain release <slot>` | `ci-drain release` for the slot's `hl` hold and an apply's, as a cut-off apply leaves. Never `build-image`'s, which it renews every minute while it uses the slot | either |
 
@@ -2345,7 +2346,7 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 | Each VM | 6 CPU cores, 8 GB, cloned from the `cut-ci` image, on Softnet |
 | Docker | A Linux VM beside each CI VM: 2 CPU cores, 2 GB, cloned from the `cut-services` image, on Softnet, deleted with it |
 | GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered by a GitHub App |
-| Image | Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install |
+| Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per slot, `~worker/Library/Caches/ci/swiftpm-<slot>`, kept between jobs |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat) |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
@@ -2364,6 +2365,17 @@ Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
 `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
 services below.
 
+An image profile, in `profiles` beside the entries
+([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 9), is an image the slots
+clone: its Tart `image`, its `xcode` version, its `source` (null for Cirrus
+Labs' Xcode image for the host's macOS) and the `tools` it bakes in beyond
+the common macOS tooling. Each profile has its own Xcode. `ios` is Cut's:
+`cut-ci`, Xcode from `mac/xcode-version`, and all five tools. `macos` is for
+a macOS app: `ci-macos`, Xcode 26.6 from Cirrus Labs' Tahoe image, no
+simulator runtime and no consumer's tools. No entry uses it yet, and it is
+not built until someone runs `build-image macos`; whether Cirrus Labs
+publishes that tag is unverified.
+
 Until the scheduler is built, `scheduler` stays false and the one entry
 feeds the runner's settings, so each slot runs as it did when Cut was
 hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
@@ -2379,7 +2391,11 @@ and an apply stops on any of these:
 - a repository or a label listed twice (GitHub's names ignore case);
 - an entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the
   Studio and the NAS deploy as root;
-- an image profile `profiles` doesn't define;
+- an image profile `profiles` doesn't define; a profile without a version
+  of digits and dots in `xcode`, without its own `image`, with an image name
+  ending in `-new`, `-prev`, `-rollback` or a number (the names
+  `build-image` and the slots add), an empty `source`, an unknown
+  attribute, or a tool `mac/ci/image-setup` doesn't have;
 - a scope other than `organization` or `repository`, a `group` without
   organisation scope or organisation scope without one;
 - `scope = "repository"` without `allowRepositoryScope`, and
@@ -2389,11 +2405,16 @@ and an apply stops on any of these:
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a cache other than `swiftpm`;
 - `services` other than `ports` and `composeFile`, with no port or an empty
-  Compose file; `services` on any entry but Cut's, none on the entry while the scheduler
+  Compose file; `services` on any entry but Cut's (each entry's Docker
+  image is its own, `<entry>-services`, but a second one is still a decision
+  in DESIGN.md section 8), none on the entry while the scheduler
   is off, or a port of 10000 or more.
 
 [`mac/ci/test-config`](../mac/ci/test-config) tests each of those, and
 checks the agents against the ones main made before `repositories` existed.
+[`mac/ci/test-build-image`](../mac/ci/test-build-image) builds each profile
+against a stand-in Tart, and checks that Cut's image gets the commands and
+versions it got before profiles.
 
 ### How a job runs
 
@@ -2538,9 +2559,15 @@ the rest in `ssh -t ms worker-shell`.
    build-image
    ```
 
-   It pulls about 60 GB, boots a copy, runs
-   [`mac/ci/image-setup`](../mac/ci/image-setup) in it and saves it as
-   `cut-ci`. It picks the Cirrus Labs image from the host's macOS (26 is
+   With no profile it builds Cut's, `ios`; `build-image <profile>` builds
+   another from `profiles` in
+   [`mac/ci/settings.nix`](../mac/ci/settings.nix). It pulls about 60 GB,
+   boots a copy as `cut-ci-new`, runs
+   [`mac/ci/image-setup`](../mac/ci/image-setup) in it with the profile's
+   Xcode and tools, and only once that succeeds saves it as `cut-ci`. The
+   image it replaces stays as `cut-ci-prev`, and the older `-prev` is
+   deleted; a build that fails changes neither. For a profile with no
+   `source`, it picks the Cirrus Labs image from the host's macOS (26 is
    Tahoe, 27 is Golden Gate), because a guest can't be newer than its host.
    `build-image --source <image>` names another.
 
@@ -2550,11 +2577,13 @@ the rest in `ssh -t ms worker-shell`.
    build-services-image
    ```
 
-   It pulls Cirrus Labs' Ubuntu image, runs
+   With no repository it builds the one entry's with `services`, Cut's;
+   `build-services-image <repository>` names the entry. It pulls Cirrus
+   Labs' Ubuntu image, runs
    [`mac/ci/services-image-setup`](../mac/ci/services-image-setup) in a
-   copy, which installs Docker and pulls the images Cut's
-   `backend/docker-compose.yaml` names on main (read from worker's
-   `~/code/cut`). It flushes the disk, has the copy power itself off,
+   copy, which installs Docker and pulls the images the entry's Compose file
+   (Cut's `backend/docker-compose.yaml`) names on main, read from worker's
+   clone at `~/code/<repo>` (`~/code/cut`). It flushes the disk, has the copy power itself off,
    boots it again, checks that every service in the Compose file starts
    from the images on disk and becomes ready, and saves it as
    `cut-services`. If a service doesn't start, the old `cut-services`
@@ -2679,12 +2708,34 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
 
   The heartbeat counts a parked slot as unhealthy, with a note, so while both
   are parked Cut's jobs go to GitHub.
-- **The image moves with Xcode.** After `mac/xcode-version` changes and
-  `mac/bootstrap` runs, run `build-image` in `worker-shell`. Run it too after
+- **The image moves with Xcode.** Each image profile names its own Xcode
+  (`xcode` in `mac/ci/settings.nix`). Cut's, `ios`, takes
+  `mac/xcode-version`'s, so after that file changes and `mac/bootstrap`
+  runs, run `build-image` in `worker-shell`. Another profile moves only when
+  its own `xcode` changes, and then `build-image <profile>`. Run it too after
   an apply that changes a tool version the image bakes in (XcodeGen, the
   Apollo CLI and Periphery, in `mac/ci/default.nix`). Monthly, with the Xcode
-  chore, run it again for the image's macOS and tool updates. Jobs already
-  running keep their clones; new jobs get the new image. macOS runs at most
+  chore, run it again for each profile in use, for the image's macOS and
+  tool updates. Jobs already
+  running keep their clones; new jobs get the new image.
+
+  A build keeps the image it replaced as `<image>-prev` (`cut-ci-prev`). If
+  the new one breaks jobs, swap them back without a rebuild:
+
+  ```sh
+  build-image --rollback ios
+  ```
+
+  It only renames, so it borrows no slot and takes seconds; run again, it
+  swaps them back. A slot that clones the image in the moment it is renamed
+  fails that run and tries again 2 minutes later. The next build deletes the
+  `-prev`. The cost is disk: on 2026-12-17 the Studio's diagnostics showed
+  `cut-ci` at 84.6 GB (logical size), so a `-prev` holds up to about 85 GB
+  more until the next build, and a second profile with its own `-prev`
+  about 170 GB more again (DESIGN.md section 9). Whether that fits above the
+  50 GB the runners stop at has not been checked on the Studio. To free it,
+  delete the `-prev` with `tart delete cut-ci-prev` in `worker-shell`; the
+  next rollback then has nothing to swap. macOS runs at most
   two macOS VMs, and each slot keeps one booted while it waits for a job, so
   `build-image` borrows slot 2's: it drains the slot (waiting up to 150
   minutes for a job to finish, and then for the slot's VM to be deleted),
@@ -2701,7 +2752,9 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   ```
 - **The Linux image moves with Cut's Compose file.** Run
   `build-services-image` in `worker-shell` monthly with `build-image`, and
-  after Cut changes an image in `backend/docker-compose.yaml`. Until then a
+  after Cut changes an image in `backend/docker-compose.yaml`. It keeps no
+  `-prev`: a services image that doesn't start every service is never
+  saved, and the old one stays. Until then a
   job pulls the new image itself, which costs it the download. Linux VMs
   don't count towards the two-VM limit, so it drains no slot.
 - **To reset a slot's package cache**, delete its folder. The next job on
@@ -2791,6 +2844,15 @@ should still run (`pgrep -fl socat`). `tart list` fails while any VM runs.
 Not yet tested: the idle limit (added 2026-11-24). A slot that waits 2
 hours with no job should log `waited 7200 seconds with no job: removed it`
 in `ci-runner-<slot>.log` and boot a fresh VM, with no `error` line.
+
+Not yet tested: image profiles (added 2026-12-17). CI builds each profile
+against a stand-in Tart, which can't show that Tart or macOS answer the
+same. On the Studio, in `worker-shell`: `build-image` ends with `cut-ci`
+and `cut-ci-prev` in `tart list`, and a Cut job then passes;
+`build-image --rollback ios` swaps the two, and a job passes on each;
+`build-image macos` pulls `ghcr.io/cirruslabs/macos-tahoe-xcode:26.6` (the
+tag may not exist) and selects Xcode 26.6; and `df -g ~worker` with both
+profiles and their `-prev`s still shows more than 50 GB free.
 
 ## Linux containers
 
@@ -3657,6 +3719,10 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
 - Xcode moves when Cut's CI does: change `mac/xcode-version` in a PR, then run
   `~/homelab/mac/bootstrap` again on the Studio, which pulls, installs the
   new version and moves the link. Remove the old one with `xcodes uninstall <version>`.
+  The CI image of Cut's profile, `ios`, takes the same version: rebuild it
+  with `build-image` ([Day to day](#day-to-day)). Another image profile's
+  Xcode is its own `xcode` in `mac/ci/settings.nix` and comes with its
+  source image, not the host, so it doesn't move with this file.
   Then, once the new Xcode has opened once, delete the simulators no installed
   runtime supports, as worker in `worker-shell`: `xcrun simctl delete unavailable`.
   Delete the runtimes the new Xcode has newer ones for, too. Cut's
@@ -3720,7 +3786,8 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   Cut's main. To move it:
   1. Merge Cut's change.
   2. Copy both values into `mac/periphery/release.nix` in a PR here, merge
-     it, run `mac/apply --pull`, then `build-image` in `worker-shell`.
+     it, run `mac/apply --pull`, then `build-image` in `worker-shell`, which
+     rebuilds Cut's `ios` profile, the one that bakes Periphery in.
 - Tart, Softnet and idb's client and its Python dependencies also come from
   nixpkgs-unstable, so they move with the same flake update. A new Softnet
   changes the CI slots' plists, whose PATH names its store path, so the apply
