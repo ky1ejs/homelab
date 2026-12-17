@@ -534,7 +534,10 @@ the config can tell who wrote a line, so this is a review rule, not a check
 (the control table's residual risk). The scheduler also reads
 `repository.private` on every run it polls, and holds an entry whose
 repository reports `false` without the flag, so a private repository made
-public stops being served at the next poll. An entry with the flag still
+public stops being served at the next poll. "A public repository" in this
+record means a run that reports `repository.private: false`, whatever the
+entry's `public` or flag says: the fork-approval check, the actor check and
+section 10's push-only copy-back apply to every such run. An entry with the flag still
 stays on GitHub's runners when its repository cannot set "Require approval
 for all external contributors", or has a `pull_request_target` or
 comment-triggered workflow on the Studio's label, or needs secrets in pull
@@ -674,15 +677,15 @@ ci = {
 
 Assertions: `slots <= 2`; labels unique; `group` set exactly when the scope
 is `organization`; no entry for `ky1ejs/homelab` or
-`kylejs-macOS-bootstrap`; `public = true` only on an entry that has
-`allowPublicRepositories = true` (D2, section 6), a per-entry attribute,
+`kylejs-macOS-bootstrap`; `public` equal to `allowPublicRepositories`
+(D2, section 6), so the two cannot disagree; the flag is a per-entry attribute,
 false by default, that only Kyle sets; `scope = "repository"` only with
 `allowRepositoryScope` (D1), which may be true only when repository-level
 registration goes through the key holder (section 1, HOMELAB-18), and stays
 false until that task has built it; service ports under 10000; `services`
 set on the Cut entry alone; with the scheduler off, exactly one entry, whose
-values feed today's `CI_*` variables. Repository entries are the key
-holder's allowlist; how it reads them is HOMELAB-18's.
+values feed today's `CI_*` variables. Entries with `scope = "repository"`,
+and no others, are the key holder's allowlist; how it reads them is HOMELAB-18's.
 
 Only Cut gets Docker for now. There is one services image, `cut-services`,
 built from Cut's Compose file in worker's `~/code/cut`, with Cut's images
@@ -784,7 +787,8 @@ so the apply drains each slot before restarting it; no running job is
 killed. Other repositories' jobs would then queue until GitHub fails them
 after 24 hours, so set each one's runner override (the workflow template's
 equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to `github` first. The second
-App can stay installed: with no repository entry, the key holder's allowlist
+App can stay installed: with no entry with `scope = "repository"` (Cut's is
+organisation scope), the key holder's allowlist
 is empty and it refuses every request (section 1). To withdraw it fully,
 uninstall it on `ky1ejs`.
 
