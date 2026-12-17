@@ -150,6 +150,60 @@ seconds, with R from the last poll, and doubles it while
 push starting 15 runs gives `I = 26` seconds. Webhooks would be cheaper but
 need an inbound endpoint, which the Studio has no way in for.
 
+**Not the Runner Scale Set Client.** GitHub documents a third way: the
+Runner Scale Set Client, "a standalone Go-based module" for autoscaling
+outside Kubernetes, macOS included
+([Self-hosted runners reference, GitHub Actions Runner Scale Set Client](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#github-actions-runner-scale-set-client),
+read 2026-12-17), whose source is `actions/scaleset` (read at `v0.5.0` and
+`main` at f7a32d4, 2026-12-17). What it would and would not change:
+
+- **Permissions: none saved.** It registers at organisation or repository
+  scope with the same grants as section 1: Self-hosted runners: write, or
+  Administration: write
+  ([Authenticating ARC to the GitHub API](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/authenticate-to-the-api),
+  which its README cites, read 2026-12-17). It parses an `owner/repo` URL
+  as repository scope and fetches that repository's registration token,
+  but whether a scale set works on a personal account's repository is
+  **unverified**, so D1 stands either way.
+- **Outbound only: yes.** It long-polls GitHub's message API (held about 50
+  seconds), with one session per scale set.
+- **Binding: to the scale set, not the runner.** A scale set is a label at
+  one scope; a queued job arrives as a `JobAvailable` message, and "Every
+  JobAvailable the implementation wants must be passed to
+  Client.AcquireJobs, or the job stays unassigned" (`listener/listener.go`).
+  An acquired job still goes to any idle runner of the set. So section 4's
+  demand count becomes the set's `TotalAssignedJobs`, and section 6's hold
+  becomes a refusal to acquire. But the message carries the job's event,
+  owner, repository and run ID, not `head_repository`, so the fork test of
+  sections 6 and 10 still reads the run with Actions: read. Whether a job
+  left unacquired still reaches other runners with its labels, and how long
+  an acquired job waits for a runner before GitHub requeues it (the README
+  says only "in time", up to 3 times), against a Tart clone and boot, are
+  **unverified**.
+- **Maturity.** The README's first line is "Public Preview": "While the API
+  is stable, interfaces and examples in this repository may change". Five
+  tags, `v0.1.0` (2026-02-05) to `v0.5.0` (2026-10-23), MIT licence. The
+  message API it wraps (`_apis/runtime/runnerscalesets`) is on no REST
+  docs page. Its `go.mod` needs Go 1.27.3 and lists 7 direct and 259
+  indirect requirements, mostly its own lint tools; a module importing
+  `scaleset` and `scaleset/listener` at `v0.5.0` gets 3 `require` lines
+  (it, `golang-jwt/jwt/v5`, `google/uuid`) and links only those.
+- **Replaces:** section 3's run and job polling and its rate arithmetic,
+  section 4's count, section 6's hold. **Keeps:** the slots and their file
+  protocol, VMs, drain, fairness across entries (each set acquires on its
+  own, so the scheduler still decides which set gets a free slot), caches,
+  health, the switch, and Actions: read (D3) for the fork test.
+
+Decision: **keep polling**. The client's gain is a cleaner trust gate,
+which matters for public repositories, and D2 keeps those off the Studio.
+For the private entries it saves polls that the interval above holds
+under half the hourly limit, at the price of a pre-1.0 dependency in preview over an undocumented
+API, which reverses section 7's standard-library rule and needs Kyle's
+answer, and it leaves two timing questions open that decide whether it
+works with VMs that take minutes to boot. Revisit when D2 lets a public
+repository in or the client leaves preview; until then HOMELAB-7 builds
+on polling.
+
 **Builds:** HOMELAB-7, with a fake GitHub serving ETags and 304s.
 
 ## 4. How GitHub matches a job to a runner
