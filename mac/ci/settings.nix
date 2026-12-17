@@ -11,8 +11,10 @@
 # App, never a path to its key.
 {
   # DESIGN.md section 11's switch: off runs today's path, one entry whose
-  # values feed the runner's CI_* variables. ./repositories.nix refuses true
-  # until HOMELAB-8 builds the scheduler.
+  # values feed the runner's CI_* variables. On installs the scheduler's
+  # agent, and each slot waits for the entry the scheduler assigns it.
+  # Before turning it on, read docs/mac-studio.md, "The scheduler switch":
+  # it needs GitHub settings and files this config cannot make.
   scheduler = false;
 
   # Apple's licence allows two macOS VMs at once. ./repositories.nix refuses

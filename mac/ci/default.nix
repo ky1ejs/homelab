@@ -8,11 +8,17 @@
 # profiles, service ports under 10000, never ky1ejs/homelab or
 # kylejs-macOS-bootstrap, and the rest) and writes it to a JSON file in the
 # Nix store, which the agents name in CI_REPOSITORIES. Cut is the only entry.
-# The scheduler that would serve more than one (HOMELAB-7, HOMELAB-8) is not
-# built, so `scheduler` stays false, the one entry feeds the runner's CI_*
-# variables, and each slot runs exactly as it did with Cut hardcoded.
-# ./test-config compares the agents with testdata/agents.json and tests each
-# assertion.
+#
+# `scheduler` in ./settings.nix is the switch (DESIGN.md section 11). Off,
+# the default, the one entry feeds the runner's CI_* variables, and each
+# slot runs exactly as it did with Cut hardcoded; no scheduler is built or
+# installed. On, a third agent runs the scheduler (./scheduler), which
+# hands each slot the entry it serves next, and each slot waits in phase
+# `idle` for that (./runner). ./test-config compares the agents with
+# testdata/agents.json with the switch off and with
+# testdata/agents-scheduler.json with it on, and tests each assertion.
+# docs/mac-studio.md, "The scheduler switch", has how to turn it on and
+# the rollback to Cut-only.
 #
 # Each job runs in a fresh Tart VM that is deleted afterwards. worker runs two
 # runner slots, the most macOS VMs Apple's licence allows at once, each a
@@ -61,7 +67,9 @@ let
   };
   inherit (unstable) tart softnet;
 
-  ci = import ./settings.nix;
+  # ./settings.nix, through an internal option only so ./test-config can
+  # evaluate the agents with the switch on. The settings live in that file.
+  ci = config.homelab.ci.settings;
   checked = import ./repositories.nix { inherit lib; } ci;
   # While the scheduler is off, the one entry, Cut, feeds the runner's CI_*
   # variables. The `or`s and toStrings keep a malformed entry from stopping
@@ -133,15 +141,19 @@ let
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     CI_SERVICES_PORTS = lib.concatMapStringsSep " " toString services.ports;
     # Every entry, for scripts (./repositories.nix). ./runner reads an entry
-    # from it when its caller names one, which nothing does yet: the
-    # scheduler (HOMELAB-7, HOMELAB-8) will.
+    # from it when one is named: with the scheduler on, the one each
+    # assignment names.
     CI_REPOSITORIES = "${checked.file}";
   };
 
+  # With the scheduler on, each slot waits in phase `idle` for the
+  # scheduler's assignment and serves the entry it names (./runner,
+  # DESIGN.md section 7). Off, the variable is absent and the plists are
+  # main's from before the switch existed (./test-config).
   runnerAgent = slot: {
     Label = "dev.kylejs.ci-runner-${toString slot}";
     ProgramArguments = [ "${./runner}" (toString slot) ];
-    EnvironmentVariables = ciEnv;
+    EnvironmentVariables = ciEnv // lib.optionalAttrs ci.scheduler { CI_SCHEDULER = "1"; };
     StandardOutPath = logFile "runner-${toString slot}";
     StandardErrorPath = logFile "runner-${toString slot}";
     RunAtLoad = true;
@@ -164,6 +176,36 @@ let
     RunAtLoad = true;
     # mac/cli/homelab counts a heartbeat older than 3 of these as stopped.
     StartInterval = 300;
+    LimitLoadToSessionType = "Aqua";
+  };
+
+  # The scheduler (./scheduler, DESIGN.md section 7), built from the same
+  # package.nix CI builds on Linux. Evaluated only with the switch on.
+  scheduler = pkgs.callPackage ./scheduler/package.nix { };
+
+  # One agent in worker's session, only with the switch on. It reads the
+  # slots' JSON file, the one ./repositories.nix writes from ./settings.nix,
+  # and each entry's App files under ~/.config/ci/<app>, which worker can
+  # already read; it boots no VM and registers no runner. It has no drain
+  # command: an apply that restarts it kills no job, since a start keeps
+  # every assignment a runner has taken and withdraws only untaken ones.
+  # KeepAlive only after a failure: it exits 0, and stays down, when its
+  # file says the switch is off.
+  schedulerAgent = {
+    Label = "dev.kylejs.ci-scheduler";
+    ProgramArguments = [ "${scheduler}/bin/ci-scheduler" ];
+    EnvironmentVariables = {
+      PATH = path;
+      CI_REPOSITORIES = "${checked.file}";
+      CI_STATE = "${home}/Library/Caches/ci";
+      CI_CONFIG_DIR = "${home}/.config/ci";
+      TART_HOME = "${home}/.tart";
+    };
+    StandardOutPath = logFile "scheduler";
+    StandardErrorPath = logFile "scheduler";
+    RunAtLoad = true;
+    KeepAlive = { SuccessfulExit = false; };
+    ThrottleInterval = 30;
     LimitLoadToSessionType = "Aqua";
   };
 
@@ -211,32 +253,42 @@ let
   '';
 in
 {
-  homelab.worker.agents = (map runnerAgent (lib.range 1 ci.slots)) ++ [ heartbeatAgent ];
-
-  homelab.worker.drain = {
-    commands = lib.listToAttrs (map (slot:
-      lib.nameValuePair (runnerAgent slot).Label "${drain}/bin/ci-drain"
-    ) (lib.range 1 ci.slots));
-    # How long an apply waits for a slot's job before leaving the slot on its
-    # old config: a 40-minute deploy that started just before the apply, plus
-    # its VM's boot and cache copies.
-    minutes = 45;
+  options.homelab.ci.settings = lib.mkOption {
+    type = lib.types.attrsOf lib.types.anything;
+    default = import ./settings.nix;
+    internal = true;
+    description = "mac/ci/settings.nix. Edit that file; ./test-config alone sets this, to evaluate the agents with the scheduler on.";
   };
 
-  # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
-  inherit (checked) assertions;
+  config = {
+    homelab.worker.agents = (map runnerAgent (lib.range 1 ci.slots)) ++ [ heartbeatAgent ]
+      ++ lib.optional ci.scheduler schedulerAgent;
 
-  # socat runs the runner's forwarders between a job's two VMs.
-  environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];
+    homelab.worker.drain = {
+      commands = lib.listToAttrs (map (slot:
+        lib.nameValuePair (runnerAgent slot).Label "${drain}/bin/ci-drain"
+      ) (lib.range 1 ci.slots));
+      # How long an apply waits for a slot's job before leaving the slot on its
+      # old config: a 40-minute deploy that started just before the apply, plus
+      # its VM's boot and cache copies.
+      minutes = 45;
+    };
 
-  # Softnet needs root to make its vmnet interface, then drops to worker. Tart
-  # checks for it with `sudo --non-interactive softnet --help`, and Softnet
-  # re-runs itself under sudo. The Nix store cannot hold the setuid bit Tart
-  # would otherwise set, so worker may run this one binary as root, with no
-  # password and no other environment than the two variables it passes on.
-  # The rule names the store path, which the runner's PATH puts first.
-  security.sudo.extraConfig = ''
-    Defaults!${softnet}/bin/softnet env_keep += "SENTRY_DSN CIRRUS_SENTRY_TAGS"
-    ${user} ALL = (root) NOPASSWD: ${softnet}/bin/softnet
-  '';
+    # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
+    inherit (checked) assertions;
+
+    # socat runs the runner's forwarders between a job's two VMs.
+    environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];
+
+    # Softnet needs root to make its vmnet interface, then drops to worker. Tart
+    # checks for it with `sudo --non-interactive softnet --help`, and Softnet
+    # re-runs itself under sudo. The Nix store cannot hold the setuid bit Tart
+    # would otherwise set, so worker may run this one binary as root, with no
+    # password and no other environment than the two variables it passes on.
+    # The rule names the store path, which the runner's PATH puts first.
+    security.sudo.extraConfig = ''
+      Defaults!${softnet}/bin/softnet env_keep += "SENTRY_DSN CIRRUS_SENTRY_TAGS"
+      ${user} ALL = (root) NOPASSWD: ${softnet}/bin/softnet
+    '';
+  };
 }

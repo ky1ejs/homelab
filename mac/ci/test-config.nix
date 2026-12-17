@@ -53,9 +53,27 @@ let
     };
 
     # The rest of DESIGN.md section 8's, and the shape's own.
-    "the scheduler on" = {
+    # The switch (HOMELAB-8). On, several entries pass; repository scope is
+    # still refused, since nothing may hold Administration write yet.
+    "the scheduler on, Cut alone, passes" = {
       change = s: s // { scheduler = true; };
-      expect = "scheduler must be false until HOMELAB-8";
+      expect = null;
+    };
+    "the scheduler on with a second entry passes" = {
+      change = s: withEntry "pr-bar" other (s // { scheduler = true; });
+      expect = null;
+    };
+    "the scheduler on with an entry's own job limit passes" = {
+      change = s: withCut (e: e // { maxJobSeconds = 3600; }) (s // { scheduler = true; });
+      expect = null;
+    };
+    "the scheduler on still refuses repository scope" = {
+      change = s: withEntry "pr-bar" (removeAttrs other [ "group" ] // { scope = "repository"; }) (s // { scheduler = true; });
+      expect = ''scope = "repository" needs allowRepositoryScope'';
+    };
+    "a scheduler that is not true or false" = {
+      change = s: s // { scheduler = "yes"; };
+      expect = "scheduler must be true or false";
     };
     "a second entry with the scheduler off" = {
       change = withEntry "pr-bar" other;

@@ -34,6 +34,10 @@
 ci:
 
 let
+  # The switch, read so that a value other than true or false fails its own
+  # assertion below rather than Nix's type error.
+  on = ci.scheduler == true;
+
   # A null default marks a required attribute.
   defaults = {
     owner = null;
@@ -155,11 +159,11 @@ in
       message = "mac/ci: slots must be 1 or 2: Apple's licence allows two macOS VMs at once";
     }
     {
-      assertion = ci.scheduler == false;
-      message = "mac/ci: scheduler must be false until HOMELAB-8 builds the scheduler (DESIGN.md section 11)";
+      assertion = builtins.isBool ci.scheduler;
+      message = "mac/ci: scheduler must be true or false (DESIGN.md section 11)";
     }
     {
-      assertion = ci.scheduler || lib.length entries == 1;
+      assertion = on || lib.length entries == 1;
       message = "mac/ci: with the scheduler off, repositories must hold exactly one entry, whose values feed the runner's CI_* variables";
     }
     {
@@ -224,7 +228,7 @@ in
       "maxSlots must be between 1 and slots")
     (each (e: e ? maxJobSeconds && !(isInt e.maxJobSeconds && e.maxJobSeconds > 0))
       "maxJobSeconds must be a whole number of seconds over 0")
-    (each (e: !ci.scheduler && e ? maxJobSeconds)
+    (each (e: !on && e ? maxJobSeconds)
       "maxJobSeconds applies only when the scheduler names an entry: with it off, the slots use maxJobSeconds")
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
       ''caches may hold only "swiftpm"'')
@@ -239,7 +243,7 @@ in
       "services must be { ports; composeFile; }, with at least one port and a Compose file")
     (each (e: e.services != null && !(lib.all portOk (e.services.ports or [ ])))
       "each of services.ports must be under 10000, so slot N's copy fits at N * 10000 + port")
-    (each (e: !ci.scheduler && e.services == null)
+    (each (e: !on && e.services == null)
       "with the scheduler off, the entry needs services: the slots run ./runner with no entry named, which reads them from CI_SERVICES_* and always boots the services VM")
   ];
 }

@@ -8,7 +8,11 @@
 #    testdata/agents.json. That file was taken from main before Cut became
 #    an entry of ci.repositories, so a change to what a slot gets shows here.
 #    Nix store hashes and versions are replaced by the package's name, so a
-#    flake update that moves Softnet does not fail it.
+#    flake update that moves Softnet does not fail it. With the switch off,
+#    no scheduler agent and no CI_SCHEDULER exist.
+#    1b. With the switch on, set through the internal option
+#    homelab.ci.settings, they match testdata/agents-scheduler.json: the
+#    same agents, each slot with CI_SCHEDULER=1, plus the scheduler's.
 # 2. The slots' JSON file, which the agents name in CI_REPOSITORIES, matches
 #    testdata/repositories.json, byte for byte once formatted, and holds
 #    nothing that looks like a secret. That file is main's from before image
@@ -51,7 +55,7 @@ normalize() {
   sed -E 's#/nix/store/[0-9a-z]{32}-([A-Za-z][A-Za-z0-9_+.]*(-[A-Za-z][A-Za-z0-9_+.]*)*)(-[0-9][^/":]*)?#/nix/store/@\1@#g'
 }
 
-# 1. The agents.
+# 1. The agents, with the switch off.
 nix eval --no-update-lock-file --json "$config.homelab.worker.agents" \
   --apply 'as: builtins.filter (a: builtins.substring 0 13 a.Label == "dev.kylejs.ci") as' \
   > "$tmp/agents.raw.json"
@@ -60,6 +64,43 @@ if diff -u "$here/testdata/agents.json" "$tmp/agents.json"; then
   pass "the CI agents match testdata/agents.json"
 else
   fail "the CI agents differ from testdata/agents.json (diff above)"
+fi
+if jq -e 'any(.[]; .Label == "dev.kylejs.ci-scheduler" or (.EnvironmentVariables | has("CI_SCHEDULER")))' \
+  "$tmp/agents.raw.json" > /dev/null; then
+  fail "with the switch off, a scheduler agent or CI_SCHEDULER exists"
+else
+  pass "with the switch off, no scheduler agent and no CI_SCHEDULER"
+fi
+
+# 1b. The agents with the switch on, through the internal option
+# homelab.ci.settings, which only this test sets. They must match
+# testdata/agents-scheduler.json: the same two slots and heartbeat, each
+# slot with CI_SCHEDULER=1, and the scheduler's agent.
+nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
+  --apply 'c: builtins.filter (a: builtins.substring 0 13 a.Label == "dev.kylejs.ci")
+    ((c.extendModules { modules = [ ({ options, ... }: {
+      homelab.ci.settings = options.homelab.ci.settings.default // { scheduler = true; };
+    }) ]; }).config.homelab.worker.agents)' \
+  > "$tmp/agents-on.raw.json"
+jq -S . "$tmp/agents-on.raw.json" | normalize > "$tmp/agents-on.json"
+if diff -u "$here/testdata/agents-scheduler.json" "$tmp/agents-on.json"; then
+  pass "with the switch on, the CI agents match testdata/agents-scheduler.json"
+else
+  fail "with the switch on, the CI agents differ from testdata/agents-scheduler.json (diff above)"
+fi
+if [ "$(jq '[.[] | select(.Label == "dev.kylejs.ci-scheduler")] | length' "$tmp/agents-on.raw.json")" = 1 ] &&
+  jq -e '[.[] | select(.Label | startswith("dev.kylejs.ci-runner-")) | .EnvironmentVariables.CI_SCHEDULER == "1"] | length > 0 and all' \
+    "$tmp/agents-on.raw.json" > /dev/null; then
+  pass "with the switch on, one scheduler agent and every slot waits for it"
+else
+  fail "with the switch on, the scheduler agent or a slot's CI_SCHEDULER is missing"
+fi
+on_paths="$(jq -r '[.[].EnvironmentVariables.CI_REPOSITORIES] | unique | .[]' "$tmp/agents-on.raw.json")"
+if [ "$(printf '%s\n' "$on_paths" | wc -l)" -eq 1 ] && [ -f "$on_paths" ] &&
+  [ "$(jq .scheduler "$on_paths")" = true ]; then
+  pass "with the switch on, every agent names one repositories file, which says so"
+else
+  fail "with the switch on, the agents' repositories file is not one file saying scheduler true: $on_paths"
 fi
 
 # 2. The repositories file. Every agent names the same one.
