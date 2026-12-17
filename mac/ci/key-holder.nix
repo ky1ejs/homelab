@@ -31,10 +31,14 @@
 # there, every request fails.
 #
 # The allowlist is ./repositories.nix's keyHolderFile, from
-# ./settings.nix: today it lists no repository, so every request is
-# refused, and CI_KEY_HOLDER is not set in the slots' environment
-# (./default.nix).
-{ lib, pkgs, ... }:
+# ./settings.nix. Everything above is set only while that lists a
+# repository (homelab.ci.keyHolder.enable's default), as CI_KEY_HOLDER in
+# the slots' environment is (./default.nix). Today it lists none, so the
+# mac studio gets no user, folder, rule or command: the apply that first
+# adds them creates a user, which over SSH stops at activation as
+# mac/diag-mcp's did (docs/mac-studio.md, "The key holder").
+# ./test-config evaluates the mac studio's config with it on.
+{ config, lib, pkgs, ... }:
 
 let
   q = lib.escapeShellArg;
@@ -68,50 +72,58 @@ let
   '';
 in
 {
-  environment.systemPackages = [ request ];
-
-  users.knownUsers = [ user ];
-  users.knownGroups = [ user ];
-  users.users.${user} = {
-    uid = id;
-    gid = id;
-    description = "mac studio CI key holder";
-    home = "/var/empty";
-    createHome = false;
-    shell = "/usr/bin/false";
-    isHidden = true;
-  };
-  users.groups.${user} = {
-    gid = id;
-    description = "mac studio CI key holder";
+  options.homelab.ci.keyHolder.enable = lib.mkOption {
+    type = lib.types.bool;
+    default = checked.keyHolder.repositories != [ ];
+    description = "Whether to install the CI key holder, its user, folder and sudo rule.";
   };
 
-  # As mac/diag-mcp's: nix-darwin skips a known user whose name has another
-  # uid, but not a uid another name already has, so this stops the apply
-  # before anything changes.
-  system.activationScripts.preActivation.text = ''
-    for kind in Users Groups; do
-      if [ "$kind" = Users ]; then key=UniqueID; else key=PrimaryGroupID; fi
-      owner="$(dscl . -search "/$kind" "$key" ${toString id} 2>/dev/null | awk 'NR==1 {print $1}')"
-      if [ -n "$owner" ] && [ "$owner" != ${q user} ]; then
-        echo "error: mac/ci: ${toString id} is $owner's $key, not ${user}'s; pick another id for the key holder" >&2
-        exit 1
-      fi
-    done
-  '';
+  config = lib.mkIf config.homelab.ci.keyHolder.enable {
+    environment.systemPackages = [ request ];
 
-  # After the users exist. The folder only: what is in it is _cikeys's, and
-  # root never reads, moves or follows anything there.
-  system.activationScripts.users.text = lib.mkAfter ''
-    install -d -m 700 -o ${user} -g ${user} ${keyDir}
-  '';
+    users.knownUsers = [ user ];
+    users.knownGroups = [ user ];
+    users.users.${user} = {
+      uid = id;
+      gid = id;
+      description = "mac studio CI key holder";
+      home = "/var/empty";
+      createHome = false;
+      shell = "/usr/bin/false";
+      isHidden = true;
+    };
+    users.groups.${user} = {
+      gid = id;
+      description = "mac studio CI key holder";
+    };
 
-  # The one rule: worker runs this store path as _cikeys, with no password.
-  # sudo resets the environment, which ./key-holder ignores anyway, and
-  # passes the runner's TERM on. !use_pty keeps the answer off a terminal
-  # when someone runs it by hand.
-  security.sudo.extraConfig = ''
-    Defaults!${program} !use_pty
-    ${worker} ALL = (${user}) NOPASSWD: ${program}
-  '';
+    # As mac/diag-mcp's: nix-darwin skips a known user whose name has another
+    # uid, but not a uid another name already has, so this stops the apply
+    # before anything changes.
+    system.activationScripts.preActivation.text = ''
+      for kind in Users Groups; do
+        if [ "$kind" = Users ]; then key=UniqueID; else key=PrimaryGroupID; fi
+        owner="$(dscl . -search "/$kind" "$key" ${toString id} 2>/dev/null | awk 'NR==1 {print $1}')"
+        if [ -n "$owner" ] && [ "$owner" != ${q user} ]; then
+          echo "error: mac/ci: ${toString id} is $owner's $key, not ${user}'s; pick another id for the key holder" >&2
+          exit 1
+        fi
+      done
+    '';
+
+    # After the users exist. The folder only: what is in it is _cikeys's, and
+    # root never reads, moves or follows anything there.
+    system.activationScripts.users.text = lib.mkAfter ''
+      install -d -m 700 -o ${user} -g ${user} ${keyDir}
+    '';
+
+    # The one rule: worker runs this store path as _cikeys, with no password.
+    # sudo resets the environment, which ./key-holder ignores anyway, and
+    # passes the runner's TERM on. !use_pty keeps the answer off a terminal
+    # when someone runs it by hand.
+    security.sudo.extraConfig = ''
+      Defaults!${program} !use_pty
+      ${worker} ALL = (${user}) NOPASSWD: ${program}
+    '';
+  };
 }

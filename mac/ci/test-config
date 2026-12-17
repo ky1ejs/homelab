@@ -27,7 +27,8 @@
 #    allowlist holds the repository-scope entries alone, never
 #    ky1ejs/homelab or kylejs-macOS-bootstrap, whatever the assertions say.
 # 5. The key holder's user, its sudo rule, worker's command for it and its
-#    allowlist file, as the mac studio's config evaluates them.
+#    allowlist file, as the mac studio's config evaluates them: absent with
+#    no repository-scope entry, as now, and as set once it is on.
 #
 # A deliberate change to the agents or the file updates the testdata by
 # hand, in the same commit, so the review sees the difference.
@@ -141,15 +142,33 @@ cases="$(jq length "$tmp/cases.json")"
 #    shell; one sudo rule letting worker run its store path as that user
 #    and nothing else; worker's command running exactly that path through
 #    sudo; and its allowlist, a file in the Nix store from the config, with
-#    no repository in it yet. key-holder.nix's build fails if a placeholder
-#    is left in the script, but a darwin build can't run here.
-nix eval --no-update-lock-file --json "$config" --apply '
+#    no repository in it yet. With no repository on it, the mac studio's
+#    config installs none of these (its agents above have no
+#    CI_KEY_HOLDER), so this checks that, then evaluates the config with
+#    the key holder turned on. key-holder.nix's build fails if a
+#    placeholder is left in the script, but a darwin build can't run here.
+off="$(nix eval --no-update-lock-file --json "$config" --apply '
   c: {
+    enabled = c.homelab.ci.keyHolder.enable;
+    user = c.users.users ? _cikeys;
+    request = builtins.any (p: (p.name or "") == "ci-key-holder") c.environment.systemPackages;
+  }')"
+if [ "$off" = '{"enabled":false,"request":false,"user":false}' ]; then
+  pass "with no repository on its allowlist, the mac studio gets no key holder, user or command"
+else
+  fail "the key holder with no repository on its allowlist: $off"
+fi
+nix eval --no-update-lock-file --impure --json --expr "
+  let
+    c = ((builtins.getFlake \"$flake\").darwinConfigurations.mac-studio.extendModules {
+      modules = [ { homelab.ci.keyHolder.enable = true; } ];
+    }).config;
+  in {
     user = { inherit (c.users.users._cikeys) uid gid shell home isHidden; };
-    known = builtins.elem "_cikeys" c.users.knownUsers;
+    known = builtins.elem \"_cikeys\" c.users.knownUsers;
     sudo = c.security.sudo.extraConfig;
-    request = (builtins.head (builtins.filter (p: (p.name or "") == "ci-key-holder") c.environment.systemPackages)).text;
-  }' > "$tmp/keyholder.json"
+    request = (builtins.head (builtins.filter (p: (p.name or \"\") == \"ci-key-holder\") c.environment.systemPackages)).text;
+  }" > "$tmp/keyholder.json"
 if jq -e '.user == {uid: 472, gid: 472, shell: "/usr/bin/false", home: "/var/empty", isHidden: true} and .known' "$tmp/keyholder.json" >/dev/null; then
   pass "the key holder is its own hidden user, _cikeys, with no login shell"
 else

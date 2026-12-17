@@ -36,8 +36,10 @@
   maxIdleSeconds = 2 * 60 * 60;
 
   # D1 (DESIGN.md): repository-level registration only through the key
-  # holder, HOMELAB-18, which is not built. ./repositories.nix refuses true
-  # until it is, and refuses `scope = "repository"` without it.
+  # holder (./key-holder). It is built, but nothing removes a
+  # repository-scope runner left registered until the scheduler's reads
+  # are decided (DESIGN.md section 1), so ./repositories.nix refuses true
+  # until then, and refuses `scope = "repository"` without it.
   allowRepositoryScope = false;
 
   # The images the slots clone (DESIGN.md section 9). An entry names one by

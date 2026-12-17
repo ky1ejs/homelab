@@ -38,9 +38,9 @@
 # /orgs/<owner>/actions/runners. At repository scope the App needs
 # repository Administration: write, which is owner-level control of every
 # repository it is installed on, so its key is never worker's (D1): the
-# runner holds no key and mints no token for it. It asks the key holder, a
-# command run as another user that HOMELAB-18 builds and CI_KEY_HOLDER
-# names, for the two things DESIGN.md section 1 gives worker, and nothing
+# runner holds no key and mints no token for it. It asks the key holder
+# (./key-holder, run as its own user through sudo by the command
+# CI_KEY_HOLDER names), for the two things DESIGN.md section 1 gives worker, and nothing
 # else: no GitHub path, method or request body is the runner's to choose,
 # and it gets no read. What each request answers is decision HOMELAB-D8's:
 #   $CI_KEY_HOLDER jitconfig <owner>/<repo> <runner name> <label>
@@ -50,15 +50,17 @@
 #     deletes the runner unless it is busy, reading its status itself, and
 #     prints deleted, busy or gone (no such runner).
 # Each exits non-zero when the key holder refuses or fails, and one that
-# runs past 90 seconds is killed and fails (key_holder). The runner treats
-# a failure, or any other answer, as not removed, never as deleted.
+# runs past its limit (90 seconds, 12 in cleanup) is killed, with anything
+# it started, and fails, as does an answer over 64 KB (key_holder). The
+# runner treats a failure, or any other answer, as not removed, never as
+# deleted.
 # So at repository scope a drain or the idle limit sends a delete where it
 # would check busy at organisation scope: deleted or gone is removed, busy
 # leaves the runner to its job. Cleanup's delete, at exit, may be answered
 # busy too, where organisation scope deletes with no check: see
-# remove_runner. Until the key holder exists,
-# ./repositories.nix refuses a repository-scope entry, and the runner
-# refuses one when CI_KEY_HOLDER names no command.
+# remove_runner. Until the scheduler's reads are decided, which a runner
+# left registered waits on, ./repositories.nix refuses a repository-scope
+# entry, and the runner refuses one when CI_KEY_HOLDER names no command.
 #
 # Docker for the job. macOS guests can't run Docker: Apple's Virtualization
 # framework has no nested virtualization for them. So the Linux VM runs it,
@@ -423,7 +425,7 @@ connect_services() {
 # Called with errexit on (`connect_services || stop_services`), on the paths
 # where a forwarder or the VM has already died, so nothing here may fail. The
 # VM is thrown away, so it gets 2 seconds to shut down, not Tart's 30: the
-# whole cleanup must fit launchd's ExitTimeOut.
+# whole cleanup must fit launchd's ExitTimeOut (remove_runner adds it up).
 stop_services() {
   local pid
   # Each forwarder's connections run in children it forked, which outlive it.
@@ -532,36 +534,86 @@ org_runners_api() {
 # settled them (see "Registering" in the header).
 # - key_holder_jitconfig: asks for the runner config, with the entry's
 #   repository, the runner's name and its label, and prints the answer;
-# - key_holder_delete: asks it to delete the runner runner_id names unless
-#   it is busy, and prints its answer, deleted, busy or gone, or fails.
+# - key_holder_delete [<seconds>]: asks it to delete the runner runner_id
+#   names unless it is busy, and prints its answer, deleted, busy or gone,
+#   or fails. Cleanup gives it key_holder_exit_seconds; the rest, the
+#   default.
 # Both go through key_holder, which bounds them as api() bounds GitHub's.
 key_holder_jitconfig() {
-  key_holder jitconfig "$owner/$repo" "$name" "$label"
+  key_holder "$key_holder_seconds" jitconfig "$owner/$repo" "$name" "$label"
 }
 key_holder_delete() {
-  key_holder delete "$owner/$repo" "$runner_id"
+  key_holder "${1:-$key_holder_seconds}" delete "$owner/$repo" "$runner_id"
 }
 
-# Runs one key holder request and prints its answer. It gets
-# key_holder_seconds, three of api()'s 30-second calls, and is killed after
-# that, which fails the request (143) on every path: no config at
-# registration, not removed in a drain, the idle limit or cleanup. So a key
-# holder that never answers can't hold a run, its VM booted or deleted, past
-# that. Its answer goes to a file, not the caller's pipe, so a child it
-# leaves holding its stdout keeps no one waiting. Logs go to stderr, as
-# callers capture stdout.
+# Runs one key holder request, $2 on, and prints its answer. It gets $1
+# seconds: key_holder_seconds, three of api()'s 30-second calls, while the
+# run goes on; key_holder_exit_seconds in cleanup (below). The request runs
+# in a process group of its own. At the limit the runner sends the whole
+# group TERM, then KILL key_holder_grace seconds later, and the request
+# fails (143) on every path: no config at registration, not removed in a
+# drain, the idle limit or cleanup. Once the request ends, in time or not,
+# anything left in its group is killed, so a child it leaves can't register
+# or delete a runner afterwards. So a key holder that ignores TERM, or
+# leaves children, holds a run at most its limit and the grace, its VM
+# booted or deleted. The real key holder runs as _cikeys, through sudo,
+# whose processes worker can't signal: sudo passes the TERM on, and the
+# key holder bounds its own calls (./key-holder), but the runner never
+# waits on it past the KILL either way. Its answer goes through a FIFO to
+# head, which writes it to a file, not the caller's pipe, capped at
+# key_holder_max_bytes: one longer fails the request, and an answer without
+# end fills nothing. head is outside the request's group, so the runner
+# waits for the key holder alone, never for a child it leaves holding its
+# stdout. Logs go to stderr, as callers capture stdout.
 key_holder_seconds=90
+key_holder_grace=3
+key_holder_max_bytes=65536
 key_holder() {
-  local out status=0
+  local seconds="$1" out status=0
+  shift
   out="$(mktemp "$bg_dir/key-holder.XXXXXX")" || return 1
-  with_timeout "$key_holder_seconds" "$CI_KEY_HOLDER" "$@" </dev/null >"$out" || status=$?
-  if [ "$status" -eq 143 ]; then
-    log "the key holder did not answer $1 within $key_holder_seconds seconds" >&2
+  # Bash's notes on the job (its "Terminated" line) go nowhere; the key
+  # holder's own stderr goes to the log, through fd 3.
+  key_holder_run "$seconds" "$out" "$@" 3>&2 2>/dev/null || status=$?
+  if [ -e "$out.late" ]; then
+    status=143
+    log "the key holder did not answer $1 within $seconds seconds" >&2
+  elif [ "$status" -eq 0 ] && [ "$(wc -c <"$out")" -gt "$key_holder_max_bytes" ]; then
+    status=1
+    log "the key holder answered $1 with over $key_holder_max_bytes bytes" >&2
   elif [ "$status" -eq 0 ]; then
     cat "$out"
   fi
-  rm -f "$out"
+  rm -f "$out" "$out.late" "$out.fifo"
   return "$status"
+}
+# key_holder's job, in a subshell. The reader, head, starts first, in the
+# subshell's own process group. Then, with job control on, the key holder
+# and the timer each start in a group of their own, whose ID is their PID.
+# Returns the key holder's status.
+key_holder_run() {
+  (
+    local seconds="$1" out="$2" fifo="$2.fifo" reader job killer status=0
+    shift 2
+    mkfifo "$fifo" || exit 1
+    head -c $((key_holder_max_bytes + 1)) <"$fifo" >"$out" &
+    reader=$!
+    set -m
+    "$CI_KEY_HOLDER" "$@" </dev/null >"$fifo" 2>&3 &
+    job=$!
+    ( mark_started; sleep "$seconds"; touch "$out.late"
+      kill -TERM -- "-$job" 2>/dev/null; sleep "$key_holder_grace"; kill -KILL -- "-$job" 2>/dev/null ) &
+    killer=$!
+    wait "$job" || status=$?
+    # Whatever it left. Then no writer holds the FIFO, and head ends; the
+    # open and close below end it too if nothing ever opened the FIFO.
+    kill -KILL -- "-$job" 2>/dev/null || true
+    stop_bg "$killer"
+    kill -KILL -- "-$killer" 2>/dev/null || true
+    : 1<>"$fifo"
+    wait "$reader" || true
+    exit "$status"
+  )
 }
 
 # The runner's requests at the entry's scope.
@@ -585,15 +637,31 @@ request_jitconfig() {
 # removed. The runner stays registered, offline. Nothing removes it yet:
 # the scheduler's cleanup (DESIGN.md section 7, "Cleanup") lists a
 # repository's runners before it deletes one, a read DESIGN.md section 1
-# leaves open and HOMELAB-D8 doesn't give worker, so it waits on HOMELAB-18
-# settling the scheduler's reads.
+# leaves open and HOMELAB-D8 doesn't give worker, so it waits on Kyle
+# deciding the scheduler's reads.
+#
+# Its limit is key_holder_exit_seconds, not key_holder_seconds, so that the
+# whole cleanup fits the slot agents' ExitTimeOut (./default.nix) when
+# launchd stops a slot mid-run. Cleanup's waits, at most, side by side:
+#   stop_bg for the sampler and both watchers   3 x 2 =  6 seconds
+#   tart stop of the job's VM, Tart's default           30
+#   stop_services' tart stop --timeout 2                 2
+#   this delete: key_holder_exit_seconds                12
+#   then key_holder_grace before its KILL                3
+#                                               total   53, of ExitTimeOut 60
+# leaving 7 for the two tart deletes, the cache's rm and the rest, which
+# have no limit of their own. ./test-runner adds up these rows and checks
+# them against the values here and ExitTimeOut, so a new wait in cleanup
+# is a new row. At 90 seconds the delete alone would outlast ExitTimeOut. A delete answers in a few seconds; one that
+# doesn't is logged, and the runner left registered, as for busy.
+key_holder_exit_seconds=12
 remove_runner() {
   local answer
   if [ "$scope" != repository ]; then
     org_runners_api DELETE "/$runner_id" >/dev/null 2>&1
     return
   fi
-  answer="$(key_holder_delete)" || answer=""
+  answer="$(key_holder_delete "$key_holder_exit_seconds")" || answer=""
   case "$answer" in
     deleted | gone) ;;
     busy) log "the key holder found runner $name busy at exit: left registered" ;;

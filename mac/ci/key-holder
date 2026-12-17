@@ -56,7 +56,9 @@
 #
 # Its time, and its contract with mac/ci/runner. A config takes at most 3
 # calls, a delete 4, so at most 4 * MAX_TIME = 40 seconds of network, well
-# inside the runner's 90 (key_holder_seconds). It is one process at a time
+# inside the runner's 90 (key_holder_seconds) but not its 12 in cleanup at
+# exit (key_holder_exit_seconds), where the runner gives up first and
+# counts the runner not removed. It is one process at a time
 # with one child: each call runs in the background and is waited for, so a
 # TERM (sudo passes it on) kills the call and exits at once, 143, leaving no
 # child. The runner can't signal _cikeys's processes, so it doesn't wait on
@@ -207,9 +209,12 @@ case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-
 # could not remove, being killed, go after 10 minutes.
 find "$KEY_DIR" -mindepth 1 -maxdepth 1 -type d -name 'req.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
 work="$(mktemp -d "$KEY_DIR/req.XXXXXX")"
-call_pid=""
+# Kills every background job, which is api()'s call to GitHub if one is
+# running: from the job table, not a saved PID, since a TERM can run this
+# after the call starts and before any PID could be saved.
 cleanup() {
-  [ -z "$call_pid" ] || kill "$call_pid" 2>/dev/null || true
+  local job
+  for job in $(jobs -p); do kill "$job" 2>/dev/null || true; done
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -246,9 +251,7 @@ api() {
   [ -z "${3:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary @"$3")
   rm -f "$work/answer"
   /usr/bin/env -i "$CURL" "${args[@]}" "$API$path" >"$work/code" 2>"$work/curl.err" &
-  call_pid=$!
-  wait "$call_pid" || status=$?
-  call_pid=""
+  wait "$!" || status=$?
   if [ "$status" -ne 0 ]; then
     printf 'key-holder: could not reach GitHub for %s %s (curl %s)\n' "$method" "$path" "$status" >&2
     return 1

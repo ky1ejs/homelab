@@ -425,8 +425,20 @@ started="$(date +%s)"
 rc=0; wait "$pid" || rc=$?
 [ "$rc" -eq 143 ] || fail "the key holder TERMed mid-call exited $rc: $(cat "$T/err")"
 [ $(($(date +%s) - started)) -le 2 ] || fail "the key holder took over 2 seconds to exit on TERM"
-"$real_sleep" 0.2
-! kill -0 "$(cat "$T/curl.pid")" 2>/dev/null || fail "the key holder left its call to GitHub running"
+# The call was sent TERM as the key holder exited; on a loaded machine it
+# can take a moment to die, and once orphaned it is a zombie until reaped,
+# which counts as gone.
+call="$(cat "$T/curl.pid")"
+call_gone() {
+  kill -0 "$call" 2>/dev/null || return 0
+  [ -r "/proc/$call/stat" ] && [ "$(cut -d ' ' -f 3 "/proc/$call/stat" 2>/dev/null)" = Z ]
+}
+i=0
+until call_gone || [ "$i" -ge 20 ]; do
+  i=$((i + 1))
+  "$real_sleep" 0.1
+done
+call_gone || fail "the key holder left its call to GitHub running"
 [ ! -s "$T/out" ] || fail "the TERMed key holder printed $(cat "$T/out")"
 [ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the TERMed key holder left its request folder: $(ls "$keydir")"
 pass "a TERM mid-call: exits 143 at once, its call killed, nothing printed or left"

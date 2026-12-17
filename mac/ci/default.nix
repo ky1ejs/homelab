@@ -138,9 +138,10 @@ let
     # from it when its caller names one, which nothing does yet: the
     # scheduler (HOMELAB-7, HOMELAB-8) will.
     CI_REPOSITORIES = "${checked.file}";
-  } // lib.optionalAttrs (checked.keyHolder.repositories != [ ]) {
-    # worker's command for the key holder (./key-holder.nix), only once an
-    # entry registers at repository scope, so Cut's plists stay as they are.
+  } // lib.optionalAttrs config.homelab.ci.keyHolder.enable {
+    # worker's command for the key holder (./key-holder.nix), installed only
+    # once an entry registers at repository scope, so Cut's plists stay as
+    # they are.
     CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
   };
 
@@ -155,7 +156,8 @@ let
     KeepAlive = true;
     ThrottleInterval = 10;
     # Stopping a slot stops its VM; give it time to delete the VM and the
-    # runner registration.
+    # runner registration. ./runner's remove_runner adds up the cleanup it
+    # must fit, the key holder's exit-path limit included.
     ExitTimeOut = 60;
     ProcessType = "Interactive";
     LimitLoadToSessionType = "Aqua";
