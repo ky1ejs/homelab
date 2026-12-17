@@ -110,10 +110,9 @@ type Result struct {
 // It also reads back each installation's rate-limit wait, so a restart
 // sends nothing to an installation before its reset.
 //
-// Hold and release files of configured entries are kept, not removed as
-// section 7 step 5 says; HOMELAB-17 corrects the record. The record
-// rewrites holds "from its first poll", but an entry's first poll after a
-// start can wait out a saved backoff of up to 15 minutes, and a runner
+// Hold and release files of configured entries are kept (section 7 step
+// 5). An entry's first poll after a start can wait out a saved backoff of
+// up to 15 minutes, and a runner
 // booting meanwhile checks for the hold just before it registers (section
 // 6). So every entry's hold starts unknown: its hold file stays as it was
 // until the entry's first successful poll writes or removes it. A hold file

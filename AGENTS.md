@@ -194,12 +194,7 @@ header comments carry the rationale, not just the mechanics:
   interfaces with fakes in `fakes_test.go`, so no test reaches the network
   or sleeps. Each of its numbers (the backoffs, the interval, the 60-second
   untaken limit, the two-poll surplus, the cleanup ages) is the record's,
-  so a change to one is a change to the record. One departure from the
-  record stands until HOMELAB-17 corrects section 7 step 5: at start it
-  keeps hold and release files rather than removing them, so a configured
-  entry's hold stays until that entry's first successful poll, and only the
-  hold files of repositories no entry names are removed (`New` says why).
-  Each installation's rate-limit wait is saved in its state file with the
+  so a change to one is a change to the record. Each installation's rate-limit wait is saved in its state file with the
   backoffs, so a restart sends nothing before the reset. `config.go` reads the
   repositories file `mac/ci/repositories.nix` writes, key for key, and
   `config_test.go` loads `mac/ci/testdata/repositories.json`, so a change
