@@ -8,8 +8,9 @@ drain contract, the heartbeat and Cut's fallback to GitHub's runners. Every
 later task of goal HOMELAB-1 builds on it; a change that departs from a
 decision here changes this record in the same commit.
 
-Written 2026-12-17 for HOMELAB-2. Nothing here changes a script, a Nix file
-or a workflow.
+Written 2026-12-17 for HOMELAB-2; Kyle's answers to D1, D2 and D4 recorded
+the same day for HOMELAB-15. Nothing here changes a script, a Nix file or a
+workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
 and the date it was read. docs.github.com itself did not resolve from the
@@ -57,17 +58,53 @@ installation token can be narrowed to some repositories and permissions
 when it is minted, but the key can mint an unnarrowed one
 ([Create an installation access token](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app),
 read 2026-12-17), so the narrowing protects against a leaked token, not a
-leaked key. The key is a file in worker's home, which worker's Remote
-Control sessions can read (docs/mac-studio.md, "Accepted risks").
+leaked key. A key kept as a file in worker's home is readable by worker's
+Remote Control sessions (docs/mac-studio.md, "Accepted risks"), which is
+why D1 puts this one elsewhere.
 
 Consequence: an App with Administration is never installed on
 `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the Studio and the NAS
 deploy as root, and the config refuses either repository (section 8).
-Whether repository-level registration happens at all is decision D1.
+
+**Repository-level registration goes through the key holder** (D1, B).
+The second App's key (section 2) is held by a separate macOS user, the key
+holder, never by worker. Its interface to worker is two requests, for a
+repository on an allowlist worker cannot change:
+
+- give a JIT config: worker names the repository, the runner's name and
+  labels, and gets back the encoded JIT config and nothing else;
+- delete a runner: worker names the repository and the runner's ID.
+
+It must refuse: a repository not on its allowlist; `ky1ejs/homelab` and
+`kylejs-macOS-bootstrap` whatever the allowlist says; a runner whose name
+is not one of the Studio's (`mac-studio-`, section 7); labels other than
+the entry's; and any other request, including one for the key or for a
+token. Building it is task HOMELAB-18, which designs how it does this; this
+record fixes only the interface and the refusals. `allowRepositoryScope`
+(section 8) may be true only when registration goes through it.
+
+What it does not remove: worker can still ask for a JIT config for an
+allowlisted repository, so a compromised worker can register a runner that
+takes that repository's next job, secrets included. That is what worker can
+do in cut-watch today with the org App's key in its home. What it removes is
+the rest of the list above: no deleted repository, deploy key or changed
+setting through this key.
+
+**Open: the reads.** Kyle's answer names JIT configs and runner deletions.
+At repository scope the scheduler also reads: the runner list and a
+runner's status (Administration: read, the table above), the queue
+(Actions: read, section 3), the fork-approval policy (Administration: read,
+section 6) and the actor check (section 6). The key holder answering those
+too, or minting worker an installation token narrowed to read permissions
+on the allowlisted repositories (the narrowing above), are the two ways
+seen; which one is HOMELAB-18's to propose and Kyle's to accept. A narrowed
+token with Administration: read would expose section 2's list of reads to
+worker on those repositories.
 
 **Builds:** HOMELAB-5 registers either way, by the repository entry's
 `scope`, with the label and group from the entry, and reads and deletes the
-runner at the same scope.
+runner at the same scope: at organisation scope with the org App's key, at
+repository scope through the key holder (HOMELAB-18).
 
 ## 2. One App or two
 
@@ -89,7 +126,9 @@ is installed on **Only select repositories**
 ([Installing your own GitHub App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app),
 read 2026-12-17), never on the two deployed repositories. Each key reaches
 one account; a leak of the second does not reach cut-watch, and cut-watch's
-App never gains Administration. The second App exists only if D1 says yes.
+App never gains Administration. Kyle answered D1 with B, so the second App
+exists, and its key is held by the key holder (section 1, HOMELAB-18), not
+by worker.
 
 **Public entries need Administration: read, for each App.** The fork-approval
 check of section 6 (`GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval`)
@@ -118,10 +157,17 @@ token minted for the public repository alone would carry the read only
 there, but the key can mint one for `cut` too (section 1). Administration: read
 on `cut-mac-runners` would therefore reach `cut` as well as the public
 repository, and the rule forbids it. So serving a public repository of
-cut-watch needs a permission the record has not agreed to, and the choice
-is part of D2 (option B), not made here: until Kyle answers, no public
-repository of cut-watch is served. A new repository permission is also
-approved by cut-watch, as above.
+cut-watch needs a permission the record has not agreed to. Kyle's answer to
+D2 admits public repositories he hooks up, but does not settle this: he has
+not been asked to accept Administration: read for a specific App, on
+`cut-mac-runners` or on the second App. Until he accepts it for the App
+that would serve it, no public repository is served by that App. A new
+repository permission is also approved by cut-watch, as above.
+
+**Serving a public repository still costs Administration: read.** D2's
+answer does not remove the fork-approval check, so this section's cost
+stands for every public entry, and section 6's actor check adds its own
+(Members: read, for an organisation's repository).
 
 What Administration: read exposes, on each repository an App is installed on
 (45 endpoints in the data read, each a read; none changes anything): the
@@ -138,12 +184,14 @@ vulnerability-alert and automated-security-fix settings; and traffic
 full list. On `cut` that would be all of the above, including its deploy
 keys, branch protection and traffic, none of which D3 gives the App today.
 
-Each App's files live beside today's: `~/.config/ci/<app>/client-id` and
-`<app>.pem`, mode 600, with today's `github-app-client-id` and
-`github-app.pem` read as cut-watch's until HOMELAB-12 moves them.
+`cut-mac-runners`' files live beside today's: `~/.config/ci/<app>/client-id`
+and `<app>.pem`, mode 600, with today's `github-app-client-id` and
+`github-app.pem` read as cut-watch's until HOMELAB-12 moves them. The second
+App's key is never in worker's home: it is the key holder's (section 1),
+and where the key holder keeps it is HOMELAB-18's.
 
 **Builds:** HOMELAB-4 names the App per repository entry (`app`);
-HOMELAB-5 picks the key by it.
+HOMELAB-5 picks the key by it, or the key holder for the second App.
 
 ## 3. Finding queued jobs by polling
 
@@ -161,7 +209,8 @@ Both need repository Actions: read
 [List jobs for a workflow run](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run),
 read 2026-12-17). A job's `runner_name`, `runner_id` and `runner_group_id`
 are null until a runner is assigned. A run carries `event`,
-`head_repository` and `triggering_actor`, which section 6 uses.
+`head_repository`, `actor`, `triggering_actor` and `repository.private`,
+which section 6 uses.
 
 For Cut, `cut-mac-runners` needs Actions: read on `cut`, a new repository
 permission cut-watch approves, and its installation's repository access
@@ -186,7 +235,8 @@ on each account has its own.
 
 **Interval.** Each poll is 2 list calls per repository plus one jobs call
 per active run, `2N + R` for N repositories and R active runs on one
-installation. ETags make an idle poll free, but not a busy one: a jobs list
+installation; a public entry's actor checks (section 6) are counted in R
+too. ETags make an idle poll free, but not a busy one: a jobs list
 carries each step's status and times, and the in-progress runs list moves
 with `updated_at`, so while runs are active nearly every call is a full
 200. Polled every I seconds, that is `(2N + R) * 3600 / I` an hour; keeping
@@ -211,7 +261,7 @@ read 2026-12-17), whose source is `actions/scaleset` (read at `v0.5.0` and
   which its README cites, read 2026-12-17). It parses an `owner/repo` URL
   as repository scope and fetches that repository's registration token,
   but whether a scale set works on a personal account's repository is
-  **unverified**, so D1 stands either way. The sources lean against it:
+  **unverified**, so D1's answer stands either way. The sources lean against it:
   that page describes only an App "owned by an organization", and a scale
   set belongs to a runner group (`RunnerGroupID`), which section 5 says a
   personal account lacks. The example maps the `default` group to ID 1,
@@ -247,14 +297,17 @@ read 2026-12-17), whose source is `actions/scaleset` (read at `v0.5.0` and
   health, the switch, and Actions: read (D3) for the fork test.
 
 Decision: **keep polling**. The client's gain is a cleaner trust gate,
-which matters for public repositories, and D2 keeps those off the Studio.
-For the private entries it saves polls that the interval above holds
-under half the hourly limit, at the price of a pre-1.0 dependency in preview over an undocumented
-API, which reverses section 7's standard-library rule and needs Kyle's
-answer, and it leaves two timing questions open that decide whether it
-works with VMs that take minutes to boot. Revisit when D2 lets a public
-repository in or the client leaves preview (D5); until then HOMELAB-7 builds
-on polling.
+which matters for public repositories. When this was written D2 was open
+and the record recommended keeping public repositories off the Studio;
+Kyle has since admitted the public repositories he hooks up (D2), which is
+the condition D5 named for revisiting. D5 has not been put to him, so
+polling stands. For the private entries the client saves polls that the
+interval above holds under half the hourly limit, at the price of a pre-1.0
+dependency in preview over an undocumented API, which reverses section 7's
+standard-library rule and needs Kyle's answer, and it leaves two timing
+questions open that decide whether it works with VMs that take minutes to
+boot. Until Kyle answers D5, or the client leaves preview and D5 is asked
+again, HOMELAB-7 builds on polling.
 
 **Builds:** HOMELAB-7, with a fake GitHub serving ETags and 304s.
 
@@ -355,9 +408,10 @@ all, its approval policy, `GET /repos/{owner}/{repo}/actions/permissions/fork-pr
 must be `all_external_contributors`; this needs Administration: read
 ([REST: GitHub Actions permissions](https://docs.github.com/en/rest/actions/permissions#get-fork-pr-contributor-approval-permissions-for-a-repository),
 read 2026-12-17). Then, per queued matching job, its run's `event` must be
-`push`, `pull_request`, `workflow_dispatch` or `schedule` and its
-`head_repository` the repository itself. While any matching job fails that
-test, the repository is on hold: the scheduler registers **nothing** for
+`push`, `pull_request`, `workflow_dispatch` or `schedule`, its
+`head_repository` the repository itself, and its actors must pass the actor
+check below. While any matching job fails that test, the repository is on
+hold: the scheduler registers **nothing** for
 it, because it cannot steer a runner away from the untrusted job (section
 4), and it writes `release-<slot>` at once for every slot holding an idle
 runner of that repository, without waiting for section 4's two polls. It
@@ -366,11 +420,74 @@ for that marker and for a `release-<slot>` naming its assignment just before
 `generate-jitconfig`, minutes after the poll that justified the
 assignment, and registers nothing if either is there.
 
+**The actor check** (D2: "gate them based on the user being a collaborator
+or org member"). A run carries two users, both `Simple User` objects with a
+`login`: `actor`, "the user that triggered the initial workflow run", whose
+privileges every re-run uses, and `triggering_actor`, "the user that
+initiated the workflow run", which differs from `actor` on a re-run
+([Contexts reference, `github` context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context),
+[Get a workflow run](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run),
+read 2026-12-17). Both must pass, so an outsider's run re-run by a
+maintainer, which keeps the outsider's privileges, gets no runner. A user
+passes when either holds:
+
+- `GET /repos/{owner}/{repo}/collaborators/{username}/permission` returns
+  200 with `permission` `admin` or `write`. `permission` is the legacy base
+  role, with maintain mapped to write and triage to read, and is "the highest
+  role assigned to the collaborator after considering all sources of
+  grants, including: repo, teams, organization, and enterprise", so an
+  organisation member with write through a team or the base role passes
+  here. It needs repository Metadata: read
+  ([Get repository permissions for a user](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user),
+  [Permissions required for GitHub Apps, Metadata](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#repository-permissions-for-metadata),
+  read 2026-12-17, from `src/rest/data/fpt-2022-11-28/collaborators.json`
+  and `src/github-apps/data/fpt-2022-11-28/server-to-server-permissions.json`).
+  Both Apps already hold repository permissions; that every App with one is
+  given Metadata: read is **unverified**.
+- For a repository an organisation owns, `GET /orgs/{org}/members/{username}`
+  returns 204. It needs organisation Members: read, a new organisation
+  permission for that organisation's App, approved by the organisation
+  ([Check organization membership for a user](https://docs.github.com/en/rest/orgs/members#check-organization-membership-for-a-user),
+  [Permissions required for GitHub Apps, Members](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#organization-permissions-for-members),
+  read 2026-12-17). The page lists 204 for a member, 404 for a non-member
+  and 302 "if requester is not an organization member"; what an
+  installation token gets is **unverified**, so anything but 204 fails. A
+  personal account has no members, so for a `ky1ejs` repository only the
+  first test applies.
+
+Anything else fails, including an error or a rate limit, and holds the
+repository as any failed test does; the answer is cached per user for one
+poll only, so a removed collaborator stops passing at the next poll. That is
+one or two calls per distinct actor per poll, which section 3's interval
+counts in R. Not
+used: the pull request's `author_association` (`OWNER`, `MEMBER`,
+`COLLABORATOR` and others, in
+[Get a pull request](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request),
+read 2026-12-17) describes the pull request's author, not the run's actors,
+and a run's `pull_requests` are "open with a `head_sha` or `head_branch`
+that matches the workflow run" and "do not necessarily indicate pull
+requests that triggered the run", in a shape without that field (Get a
+workflow run, above).
+
+Two consequences. Dependabot's runs have `actor` `dependabot[bot]`
+([Dependabot on GitHub Actions](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-on-actions),
+read 2026-12-17), and its pull requests come from branches of the
+repository itself; what the permission endpoint answers for a bot is
+**unverified**, and if it fails, every Dependabot run naming the Studio's
+label holds the repository, so the consumer's workflow routes
+`github.actor == 'dependabot[bot]'` to GitHub's runners. And who is the
+`actor` or `triggering_actor` of a fork run a maintainer approved, the
+fork's author or the maintainer, is **unverified**; the head repository
+test refuses such a run either way. The actor check is a second test beside
+the event and head repository tests, not a replacement for them.
+
 | Control | Enforced by | Residual risk |
 |---|---|---|
 | Approval for all external contributors | GitHub (repository setting), checked by the scheduler | A maintainer approves a bad run; anyone with write access is exempt |
 | Hold: no registration, and idle runners released, while an untrusted job is queued | Scheduler and runner | Any untrusted job queued while one of the repository's runners is idle takes it, until the next poll releases it |
 | Hold's cost: the whole repository waits while any untrusted job is queued | The consumer's workflow, which routes untrusted events to GitHub's runners | A fork run whose workflow the fork edited to name the Studio's label, once a maintainer approves it, or any `issue_comment` or `pull_request_target` job a workflow wrongly routes there, fails the trust test and never gets a runner. It stays queued until someone cancels it or GitHub fails it after 24 hours (section 4), and none of the repository's trusted Studio jobs run meanwhile: those queued during the hold fail at their own 24 hours if it lasts that long |
+| Actor check: `actor` and `triggering_actor` have write access, or are members of the owning organisation | Scheduler, per poll, with Metadata: read (and Members: read for an organisation) | A user with write access, or any member of the organisation even with read only, runs what they like; a stolen account of one does too; a removed user passes until the next poll; a bot actor may fail and hold the repository (Dependabot, above) |
+| Entry admits a public repository only with `allowPublicRepositories`, set by Kyle | Config assertion (section 8) and scheduler, from each run's `repository.private` | The flag is a line in a reviewed file, not a signature: a pull request that sets it without Kyle is stopped only by review |
 | Repository-level runner, unique label | GitHub | None across repositories; within the repository, see above |
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
 | Internet only, no LAN or tailnet | VM (Softnet's default) | The VM reaches the Mac's bridge address, as today ("Accepted risks") |
@@ -403,18 +520,34 @@ then, so cancelling is part of approving such a run. Whether a run waiting
 for approval already lists its jobs as `queued`, and so starts the hold
 before anyone approves it, is **unverified**: the approval page says only
 that it waits and expires after 30 days. It is to be checked on the Studio
-before D2 B is turned on.
+before the first public entry is served.
 The scheduler sees jobs, never workflow files, so keeping a workflow that
 routes wrongly off the Studio is the admission rule below, applied when an
 entry is added.
 
-**A public repository stays on GitHub's runners** unless D2 allows it, and
-even then when it cannot set "Require approval for all external
-contributors", or has a `pull_request_target` or comment-triggered workflow
-on the Studio's label, or needs secrets in pull request jobs.
+**Which public repositories are served** (D2: "Only public repos that I
+hook up"). A public repository is served only when its entry has
+`allowPublicRepositories = true` (section 8). That flag is per entry, and
+only Kyle sets it: an agent may propose an entry, but the line that sets the
+flag is his, in the pull request that adds or changes the entry. Nothing in
+the config can tell who wrote a line, so this is a review rule, not a check
+(the control table's residual risk). The scheduler also reads
+`repository.private` on every run it polls, and holds an entry whose
+repository reports `false` without the flag, so a private repository made
+public stops being served at the next poll. "A public repository" in this
+record means a run that reports `repository.private: false`, whatever the
+entry's `public` or flag says: the fork-approval check, the actor check and
+section 10's push-only copy-back apply to every such run. An entry with the flag still
+stays on GitHub's runners when its repository cannot set "Require approval
+for all external contributors", or has a `pull_request_target` or
+comment-triggered workflow on the Studio's label, or needs secrets in pull
+request jobs. And it costs Administration: read on the App that serves it
+(section 2), which Kyle has not yet been asked to accept for a specific App:
+until he does, no public entry is served.
 
-**Builds:** HOMELAB-7 (the trust check and the hold, tested with fork,
-`pull_request_target` and mixed queues); HOMELAB-12 (the table in
+**Builds:** HOMELAB-7 (the trust check, the actor check and the hold,
+tested with fork, `pull_request_target`, re-run, outside-actor and mixed
+queues); HOMELAB-12 (the table in
 docs/mac-studio.md and the template's rules).
 
 ## 7. Scheduler
@@ -423,13 +556,13 @@ docs/mac-studio.md and the template's rules).
 signs JWTs, keeps a state machine across restarts, and must pass
 `go test -race` for the cap, dedupe, fairness, cancellation and restart
 (HOMELAB-1's done-when 3). bash 3.2 can do none of that testably. No new Go
-dependency, which this repo asks about first. It lives in
+dependency is linked into it, which this repo asks about first. It lives in
 `mac/ci/scheduler/`, built by Nix, and `check-mac`'s `go` job runs its
 tests as it does `mac/diag-mcp`'s. The engineering rules require a dead
 code check from a new module's first pull request; HOMELAB-7 adds
-`deadcode` (from `golang.org/x/tools`) to that job for this module, which
-needs `deadcode` pinned as a tool in its `go.mod`. That is a new Go
-dependency, a build tool only, so it waits on D4.
+`deadcode` (from `golang.org/x/tools`) to that job for this module, pinned
+as a `tool` in its `go.mod`. That is a new Go dependency, a build tool only,
+never linked into the scheduler, and Kyle approved it (D4, A).
 
 **Shape.** One launchd agent in worker's session,
 `dev.kylejs.ci-scheduler`, installed only when the switch is on. The slots
@@ -521,6 +654,7 @@ environment is unchanged.
 ci = {
   scheduler = false;          # section 11's switch
   slots = 2;                  # Apple's licence: two macOS VMs
+  allowRepositoryScope = false;  # D1: true only via the key holder (HOMELAB-18)
   repositories = {
     cut = {
       owner = "cut-watch";
@@ -533,6 +667,7 @@ ci = {
       priority = 10;
       maxSlots = 1;            # while another entry has demand (section 7)
       public = false;
+      allowPublicRepositories = false;  # only Kyle sets it (section 6)
       caches = [ "swiftpm" ];
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
     };
@@ -542,11 +677,15 @@ ci = {
 
 Assertions: `slots <= 2`; labels unique; `group` set exactly when the scope
 is `organization`; no entry for `ky1ejs/homelab` or
-`kylejs-macOS-bootstrap`; `public = true` only with
-`allowPublicRepositories` (D2); `scope = "repository"` only with
-`allowRepositoryScope` (D1); service ports under 10000; `services` set on
-the Cut entry alone; with the scheduler off, exactly one entry, whose values
-feed today's `CI_*` variables.
+`kylejs-macOS-bootstrap`; `public` equal to `allowPublicRepositories`
+(D2, section 6), so the two cannot disagree; the flag is a per-entry attribute,
+false by default, that only Kyle sets; `scope = "repository"` only with
+`allowRepositoryScope` (D1), which may be true only when repository-level
+registration goes through the key holder (section 1, HOMELAB-18), and stays
+false until that task has built it; service ports under 10000; `services`
+set on the Cut entry alone; with the scheduler off, exactly one entry, whose
+values feed today's `CI_*` variables. Entries with `scope = "repository"`,
+and no others, are the key holder's allowlist; how it reads them is HOMELAB-18's.
 
 Only Cut gets Docker for now. There is one services image, `cut-services`,
 built from Cut's Compose file in worker's `~/code/cut`, with Cut's images
@@ -554,11 +693,6 @@ preloaded; a second entry booting it would get Cut's services, not its own.
 A per-entry services image (its naming, rebuild and disk cost, about 5 GB
 each by the 2026-12-17 diagnostics) is a decision for when a second
 consumer needs Docker, and changes this record.
-
-An entry may also carry `disabled = true` (default false): kept in the
-config, never polled or served. HOMELAB-7's criteria name "configured,
-enabled" repositories, and the scheduler's `Entry.Disabled` is that switch;
-HOMELAB-4 passes it through.
 
 **Builds:** HOMELAB-4, with a test that the switch-off environment and
 GitHub calls match today's.
@@ -626,7 +760,8 @@ went on: older, never missing, and `Package.resolved` pins what is built.
 - the copy in failed or was cut short (today's rule: the folder is deleted);
 - the runner exited with an error, or a limit stopped the VM;
 - the scheduler has no record of which job the runner took, or that job
-  was not trusted by section 6's test (event and head repository). The
+  was not trusted by section 6's test (event and head repository, and for
+  a public repository the actor check). The
   scheduler sees the job's `runner_name` once it is in progress and writes
   `job-<slot>.json`; no record means no copy back;
 - for a public repository, the job was not a `push` to its default branch.
@@ -652,8 +787,10 @@ so the apply drains each slot before restarting it; no running job is
 killed. Other repositories' jobs would then queue until GitHub fails them
 after 24 hours, so set each one's runner override (the workflow template's
 equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to `github` first. The second
-App can stay installed: with no entry, nothing reads its key. To withdraw it
-fully, uninstall it on `ky1ejs`.
+App can stay installed: with no entry with `scope = "repository"` (Cut's is
+organisation scope), the key holder's allowlist
+is empty and it refuses every request (section 1). To withdraw it fully,
+uninstall it on `ky1ejs`.
 
 What the switch-off path needs is untouched by scheduler mode, so the
 rollback restores nothing by hand: the image is still `cut-ci` (section 9,
@@ -673,9 +810,11 @@ For Kyle, after the tasks merge:
 1. With the switch off, after `hl apply`: a Cut PR's iOS jobs pass and the
    runner logs read as before (HOMELAB-1's done-when 6).
 2. `DELETE` of a busy runner: refused or not (`./runner` assumes refused).
-3. A repository-level JIT registration on a `ky1ejs` repository: which
-   `runner_group_id` it accepts, and whether the runner also carries the
-   default labels.
+3. A repository-level JIT registration on a `ky1ejs` repository, through
+   the key holder: which `runner_group_id` it accepts, and whether the
+   runner also carries the default labels; and that the key holder refuses
+   `ky1ejs/homelab`, a repository off its allowlist and a request for its
+   key (HOMELAB-18).
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
@@ -701,8 +840,16 @@ For Kyle, after the tasks merge:
 12. The round trip: switch on, a Cut job passes; switch off and `hl apply`,
     the runner logs show `cut-ci` and `swiftpm-<n>` in use and a Cut job
     passes.
+13. Before the first public entry, on a public test repository: what the
+    permission endpoint answers for `dependabot[bot]`; who the `actor` and
+    `triggering_actor` of an approved fork run are; and what an installation
+    token gets from the membership check for a non-member (section 6).
 
 ## Open decisions for Kyle
+
+D1, D2 and D4 are answered; D3 and D5 are still open. Each answer is Kyle's
+in Orca, with the options and the record's recommendation kept as they were
+weighed.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -716,9 +863,17 @@ owner-level control of each installed repository (section 1).
   organisation, served at organisation scope with a group and no
   Administration.
 
-Recommend **C**, then B; A only for repositories whose loss would be cheap.
-Until decided, `allowRepositoryScope` stays false and only organisation
-entries are accepted.
+The record recommended **C**, then B; A only for repositories whose loss
+would be cheap.
+
+Decided 2026-12-17: **B** (Orca HOMELAB-D4). In Kyle's words: "I envisioned
+that this Mac Studio CI service could be hooked up to anything we like, as
+long as I authorize it." Repositories keep their owners; none moves into an
+organisation, so C's gain (no Administration anywhere) is given up, and A's
+key in worker's home is not chosen. The separate user is the key holder of
+section 1, and building it is HOMELAB-18. `allowRepositoryScope` stays false
+until that task has built it, and may be true only when registration goes
+through it (section 8).
 
 **D2. Public repositories on the Studio at all.**
 
@@ -735,9 +890,25 @@ entries are accepted.
   also accepts that one approved fork run that names the Studio's label
   can hold a repository for up to 24 hours (section 6).
 
-Recommend **A** for now; `ky1ejs/pr-bar` and `ky1ejs/orca` are public, so
-B (or making them private, or C of D1 plus a private group) is what lets
-them in. `allowPublicRepositories` stays false until decided.
+The record recommended **A** for now; `ky1ejs/pr-bar` and `ky1ejs/orca`
+are public, so B (or making them private, or C of D1 plus a private group)
+is what lets them in.
+
+Decided 2026-12-17: **only the public repositories Kyle hooks up, gated by
+who triggered the run** (Orca HOMELAB-D5). In Kyle's words: "Only public
+repos that I hook up. If we're concerned about runs, we could gate them
+based on the user being a collaborator or org member or something?" He
+named no letter; the record reads his answer as B's controls (section 6)
+for the repositories he hooks up, not A. So a public repository is served
+only when its entry has `allowPublicRepositories = true`, per entry and set
+only by Kyle, and section 6's trust test gains the actor check:
+both of a run's actors have write access or are members of the owning
+organisation. Still open under this answer: Administration: read on the App
+that serves a public repository (section 2), which Kyle has not yet been
+asked to accept for a specific App, so no public entry is served until he
+does; Members: read for an organisation's App, which the actor check's
+membership half needs (section 6); and the Studio checks of section 12,
+item 13.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with
@@ -745,6 +916,11 @@ setting the installation's repository access to `cut` only (it is *No
 repositories* now). It reads Cut's workflow runs, logs and artifacts, which
 worker's `cut-watch` token already can. Recommend **yes**, approved before
 the switch is turned on; with the switch off nothing uses it.
+
+Not yet answered (Orca HOMELAB-D6): Kyle asked how discovery should work,
+and that question is now Orca decision HOMELAB-D7. D3 waits on its answer;
+until then section 3's polling and this permission are as proposed, not
+decided.
 
 **D4. `deadcode` for the scheduler's module.**
 The dead code rule needs a checker in CI from the module's first pull
@@ -755,8 +931,16 @@ Go dependency.
   `check-mac`'s `go` job.
 - B. No: record the departure from the rule here, with the reason.
 
-Recommend **A**: a build tool only, never linked into the scheduler.
+The record recommended **A**: a build tool only, never linked into the
+scheduler.
 
-**D5 (deferred). The Runner Scale Set Client.** Not asked now: section 3
+Decided 2026-12-17: **A** (Orca HOMELAB-D3): `deadcode` pinned as a tool in
+the scheduler's `go.mod`, run in `check-mac`'s `go` job (section 7). B's
+recorded departure from the dead code rule is not needed.
+
+**D5 (deferred). The Runner Scale Set Client.** Not asked yet: section 3
 keeps polling. Choosing B in D2 reopens it, since its acquire gate is the
 reason to revisit, and adopting it is a new Go dependency decided here.
+D2's answer admits public repositories under B's controls, so D5 is
+reopened but still open: it has not been put to Kyle, and polling stands
+until it is.

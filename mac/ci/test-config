@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Tests mac/ci's Nix config by evaluating it: ./settings.nix, the checks in
+# ./repositories.nix, and the launchd agents ./default.nix makes from them.
+# Needs Nix and jq, so check-mac.yml runs it in its eval job. Run it from
+# anywhere: mac/ci/test-config.
+#
+# 1. The CI agents nix-darwin evaluates for the mac studio match
+#    testdata/agents.json. That file was taken from main before Cut became
+#    an entry of ci.repositories, so a change to what a slot gets shows here.
+#    Nix store hashes and versions are replaced by the package's name, so a
+#    flake update that moves Softnet does not fail it.
+# 2. The JSON file the agents name in CI_REPOSITORIES matches
+#    testdata/repositories.json and holds nothing that looks like a secret.
+# 3. Each case in ./test-config.nix fails the assertion it names, and Cut
+#    alone fails none.
+#
+# A deliberate change to the agents or the file updates the testdata by
+# hand, in the same commit, so the review sees the difference.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+mac="$(dirname "$here")"
+# path:, not the git checkout: Nix's git fetcher cannot read a worktree
+# that shares its objects with another clone. The lock file still applies.
+flake="path:$mac"
+config="$flake#darwinConfigurations.mac-studio.config"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+failures=0
+fail() {
+  echo "FAIL: $*"
+  failures=$((failures + 1))
+}
+pass() {
+  echo "ok: $*"
+}
+
+normalize() {
+  sed -E 's#/nix/store/[0-9a-z]{32}-([A-Za-z][A-Za-z0-9_+.]*(-[A-Za-z][A-Za-z0-9_+.]*)*)(-[0-9][^/":]*)?#/nix/store/@\1@#g'
+}
+
+# 1. The agents.
+nix eval --no-update-lock-file --json "$config.homelab.worker.agents" \
+  --apply 'as: builtins.filter (a: builtins.substring 0 13 a.Label == "dev.kylejs.ci") as' \
+  > "$tmp/agents.raw.json"
+jq -S . "$tmp/agents.raw.json" | normalize > "$tmp/agents.json"
+if diff -u "$here/testdata/agents.json" "$tmp/agents.json"; then
+  pass "the CI agents match testdata/agents.json"
+else
+  fail "the CI agents differ from testdata/agents.json (diff above)"
+fi
+
+# 2. The repositories file. Every agent names the same one.
+paths="$(jq -r '[.[].EnvironmentVariables.CI_REPOSITORIES] | unique | .[]' "$tmp/agents.raw.json")"
+if [ "$(printf '%s\n' "$paths" | wc -l)" -ne 1 ] || [ -z "$paths" ]; then
+  fail "the agents name more or fewer than one CI_REPOSITORIES: $paths"
+else
+  case "$paths" in
+    /nix/store/*-ci-repositories.json) pass "CI_REPOSITORIES is a file in the Nix store" ;;
+    *) fail "CI_REPOSITORIES is not in the Nix store: $paths" ;;
+  esac
+  if [ ! -f "$paths" ]; then
+    fail "the evaluation did not write $paths"
+  else
+    jq -S . "$paths" > "$tmp/repositories.json"
+    if diff -u "$here/testdata/repositories.json" "$tmp/repositories.json"; then
+      pass "the repositories file matches testdata/repositories.json"
+    else
+      fail "the repositories file differs from testdata/repositories.json (diff above)"
+    fi
+    if grep -Eiq 'pem|private|client.?id|secret|token|password|ping|/users/|\.config' "$paths"; then
+      fail "the repositories file holds something that looks like a secret or a path in a home"
+    else
+      pass "the repositories file holds no key, ID, token or home path"
+    fi
+  fi
+fi
+
+# 3. The assertions.
+nix eval --no-update-lock-file --impure --json --expr "
+  let
+    lib = (builtins.getFlake \"$flake\").inputs.nixpkgs.lib;
+  in import $here/test-config.nix {
+    inherit lib;
+    settings = import $here/settings.nix;
+    check = import $here/repositories.nix { inherit lib; };
+  }" > "$tmp/cases.json"
+while IFS=$'\t' read -r ok name failed; do
+  if [ "$ok" = true ]; then
+    pass "$name"
+  else
+    fail "$name: the assertions failed with: $failed"
+  fi
+done < <(jq -r 'to_entries[] | [(.value.ok | tostring), .key, (.value.failed | join(" | "))] | @tsv' "$tmp/cases.json")
+cases="$(jq length "$tmp/cases.json")"
+
+if [ "$failures" -ne 0 ]; then
+  echo "$failures failed"
+  exit 1
+fi
+echo "all passed ($cases assertion cases)"
