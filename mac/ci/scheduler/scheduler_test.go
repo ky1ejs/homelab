@@ -1551,15 +1551,18 @@ func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
 	})
 }
 
-// undoFailStore fails every save after the first that carries an intent:
-// the save that would undo a failed slot write.
+// undoFailStore fails the one save after the first that carries an intent:
+// the save that would undo a failed slot write. Later saves work, so a
+// pass that went on past the failure would save its state without the
+// intent.
 type undoFailStore struct {
 	FileStore
-	intentSaved bool
+	intentSaved, failed bool
 }
 
 func (s *undoFailStore) Save(st State) error {
-	if s.intentSaved {
+	if s.intentSaved && !s.failed {
+		s.failed = true
 		return errors.New("disk full")
 	}
 	if len(st.Intents) > 0 {
