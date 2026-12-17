@@ -100,15 +100,22 @@ and `src/rest/data/fpt-2022-11-28/actions.json` in `github/docs`). The
 second App already holds Administration: write, which GitHub lists beside the
 same endpoints. That write includes read for them is **unverified**: the data
 lists each endpoint at one level. A public repository of `ky1ejs` is served
-by that App, which sees nothing it could not already change, on the
-repositories it is installed on and no others.
+by that App. If write includes read, it gains nothing; if not, it needs
+read added, and gains the list below on the repositories it is installed
+on, including traffic and rule suites, which no write endpoint in the data
+changes.
 
 **The rule stays as written.** "cut-watch's App never gains Administration"
 covers every level, read included, and nothing in this section changes it.
 `cut-mac-runners` would be the App for a public repository of cut-watch, and it
 holds Actions: read on `cut` (section 3, D3), so it must stay installed on
-`cut`, which is private. An App's permissions apply to every repository in its
-installation, with no way to limit one to some of them. Administration: read
+`cut`, which is private. Installing an App grants the repository permissions
+it requested, and the installer chooses which repositories it can access
+([Reviewing and modifying installed GitHub Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps),
+read 2026-12-17). That page offers no choice of permissions per repository;
+that none exists is not said in those words, so it is **unverified**. A
+token minted for the public repository alone would carry the read only
+there, but the key can mint one for `cut` too (section 1). Administration: read
 on `cut-mac-runners` would therefore reach `cut` as well as the public
 repository, and the rule forbids it. So serving a public repository of
 cut-watch needs a permission the record has not agreed to, and the choice
@@ -128,8 +135,8 @@ configuration, Dependabot runner settings, Copilot code review settings,
 deployment protection rule apps and immutable releases settings;
 vulnerability-alert and automated-security-fix settings; and traffic
 (clones, views, popular paths and referrers). The permissions page has the
-full list. On `cut` that would be its deploy keys, branch protection and
-traffic, none of which D3 gives the App today.
+full list. On `cut` that would be all of the above, including its deploy
+keys, branch protection and traffic, none of which D3 gives the App today.
 
 Each App's files live beside today's: `~/.config/ci/<app>/client-id` and
 `<app>.pem`, mode 600, with today's `github-app-client-id` and
@@ -304,7 +311,7 @@ assignment, and registers nothing if either is there.
 |---|---|---|
 | Approval for all external contributors | GitHub (repository setting), checked by the scheduler | A maintainer approves a bad run; anyone with write access is exempt |
 | Hold: no registration, and idle runners released, while an untrusted job is queued | Scheduler and runner | Any untrusted job queued while one of the repository's runners is idle takes it, until the next poll releases it |
-| Hold's cost: the whole repository waits while any untrusted job is queued | The consumer's workflow, which routes untrusted events to GitHub's runners | A fork run a maintainer approves, or any `issue_comment` or `pull_request_target` job naming the Studio's label, fails the trust test and never gets a runner. It stays queued until someone cancels it or GitHub fails it after 24 hours (section 4), and none of the repository's trusted Studio jobs run meanwhile: those queued during the hold fail at their own 24 hours if it lasts that long |
+| Hold's cost: the whole repository waits while any untrusted job is queued | The consumer's workflow, which routes untrusted events to GitHub's runners | A fork run whose workflow the fork edited to name the Studio's label, once a maintainer approves it, or any `issue_comment` or `pull_request_target` job a workflow wrongly routes there, fails the trust test and never gets a runner. It stays queued until someone cancels it or GitHub fails it after 24 hours (section 4), and none of the repository's trusted Studio jobs run meanwhile: those queued during the hold fail at their own 24 hours if it lasts that long |
 | Repository-level runner, unique label | GitHub | None across repositories; within the repository, see above |
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
 | Internet only, no LAN or tailnet | VM (Softnet's default) | The VM reaches the Mac's bridge address, as today ("Accepted risks") |
@@ -318,16 +325,29 @@ queued behind it can fail at their own 24 hours. The consumer's workflow
 therefore routes the events that run the default branch's workflow
 (`pull_request_target`, `issue_comment` and the rest of the list above) to
 GitHub's runners by its own `runs-on`, and names the Studio's label only for
-the members' events. HOMELAB-12's template does this. It cannot route a
-fork's `pull_request`: that run uses the fork's merge commit's workflow, so
-the fork picks its own `runs-on`. Two things keep that off the Studio, and
-neither is a check of the workflow file: the repository's approval setting,
-under which an external contributor's run waits and queues no job until a
-maintainer approves it, and the maintainer, who cancels an approved run that
-names the label, because it holds the repository until then. Cancelling is
-part of approving a fork run. The scheduler sees jobs, never workflow files,
-so keeping a workflow that routes wrongly off the Studio is the admission rule
-below, applied when an entry is added.
+the members' events. For `pull_request` it routes by head repository: the
+Studio's label only when `github.event.pull_request.head.repo.full_name`
+is `github.repository`, GitHub's runners otherwise. `runs-on` can read the
+`github` context
+([Contexts reference, Context availability](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability),
+read 2026-12-17). HOMELAB-12's template does all of this. A fork's run
+uses the merge commit's workflow files (above), so a fork that leaves the
+workflow alone runs on GitHub's runners, and only a fork that edits
+`runs-on` to name the label can reach the Studio. Three things keep that
+run off it. The approval setting: the run needs a maintainer's approval
+first, and its procedure has the maintainer inspect the change
+([Approving workflow runs from forks](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks),
+read 2026-12-17). The scheduler's trust test: once approved, its
+`head_repository` is the fork, so no runner is registered for it. The
+hold: the maintainer cancels it, because it holds the repository until
+then, so cancelling is part of approving such a run. Whether a run waiting
+for approval already lists its jobs as `queued`, and so starts the hold
+before anyone approves it, is **unverified**: the approval page says only
+that it waits and expires after 30 days. It is to be checked on the Studio
+before D2 B is turned on.
+The scheduler sees jobs, never workflow files, so keeping a workflow that
+routes wrongly off the Studio is the admission rule below, applied when an
+entry is added.
 
 **A public repository stays on GitHub's runners** unless D2 allows it, and
 even then when it cannot set "Require approval for all external
@@ -641,11 +661,15 @@ entries are accepted.
 - A. Never: public repositories stay on GitHub's runners.
 - B. Only with section 6's controls, and no secrets in pull request jobs.
   Its cost is Administration: read on the App that serves a public
-  repository (section 2): the second App already holds it, but for a
+  repository (section 2). Under A or B of D1 the second App holds
+  Administration: write, which may include it (unverified, section 2).
+  Under C of D1 a public repository moved into an organisation is served
+  by that organisation's App, which then needs Administration: read too, so
+  C's "no Administration" holds for private repositories only. For a
   public repository of cut-watch it would be on `cut-mac-runners`, which the
   record's rule forbids and which would reach the private `cut` too. B
-  also accepts that one approved fork run can hold a repository for up to
-  24 hours (section 6).
+  also accepts that one approved fork run that names the Studio's label
+  can hold a repository for up to 24 hours (section 6).
 
 Recommend **A** for now; `ky1ejs/pr-bar` and `ky1ejs/orca` are public, so
 B (or making them private, or C of D1 plus a private group) is what lets
