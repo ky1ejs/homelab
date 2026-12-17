@@ -396,16 +396,14 @@ What this means for the scheduler:
   to 15 minutes, since a runner is registered only against demand.
 - **Labels are unique per repository entry**: a consumer's workflow names
   exactly its entry's label, so no two entries count the same job as
-  demand. That does not keep every job apart. A job whose labels are only
-  default ones (`self-hosted`, `macOS`, `ARM64`), or that has none, names
-  no entry's label, so if a JIT runner carries the default labels
-  (unverified, above) any runner at that target can take it, whichever
+  demand. That does not keep every job apart. A job with no labels can go
+  to any runner at that target, and one whose labels are only default ones
+  (`self-hosted`, `macOS`, `ARM64`) can too if a JIT runner carries them
+  (unverified, above), whichever
   entry it was registered for: at organisation scope, any runner in the
   group. Such a job is never demand, but when its run is untrusted it
-  holds the entry whose repository queued it (section 6). The hold
-  releases that entry's runners only; that a runner another entry
-  registered in the same group could still take the job is not settled
-  here.
+  holds the entry whose repository queued it (section 6). What that leaves
+  open in a shared group is D7, below.
 
 **Builds:** HOMELAB-7 (the demand count and its tests: cancellation,
 surplus, unique labels).
@@ -436,10 +434,10 @@ served at repository scope, which is what needs Administration (section 1).
 ## 6. Public repositories
 
 **What can queue a job a repository-level runner takes.** Any run whose job
-names the runner's label, and, if a JIT runner also carries GitHub's
-default labels (unverified, section 4), any run whose job names only the
-label and those, only those (`self-hosted`, `macOS`, `ARM64`), or no label
-at all. On a public repository:
+names the runner's label, or no label at all, and, if a JIT runner also
+carries GitHub's default labels (unverified, section 4), any run whose job
+names only the label and those, or only those (`self-hosted`, `macOS`,
+`ARM64`). On a public repository:
 
 - **`pull_request` from a fork.** The run uses the merge commit's workflow
   files (`GITHUB_SHA` is the merge commit), so a fork can add a job naming
@@ -1027,7 +1025,7 @@ For Kyle, after the tasks merge:
 
 ## Open decisions for Kyle
 
-D1, D2, D4 and D6 are answered; D3 and D5 are still open. The record
+D1, D2, D4 and D6 are answered; D3, D5 and D7 are still open. The record
 numbers its decisions in the order it raised them, and each answer cites
 its Orca ID, which differs: D3 is Orca HOMELAB-D6, and D6 is Orca
 HOMELAB-D8. Each answer is Kyle's in Orca, with the options and the
@@ -1070,9 +1068,8 @@ through it (section 8).
   C's "no Administration" holds for private repositories only. For a
   public repository of cut-watch it would be on `cut-mac-runners`, which the
   record's rule forbids and which would reach the private `cut` too. B
-  also accepts that one approved fork run that names the Studio's label,
-  or only default labels (`self-hosted`, `macOS`, `ARM64`), can hold a
-  repository for up to 24 hours (section 6).
+  also accepts that one approved fork run that names the Studio's label
+  can hold a repository for up to 24 hours (section 6).
 
 The record recommended **A** for now; `ky1ejs/pr-bar` and `ky1ejs/orca`
 are public, so B (or making them private, or C of D1 plus a private group)
@@ -1092,7 +1089,8 @@ that serves a public repository (section 2), which Kyle has not yet been
 asked to accept for a specific App, so no public entry is served until he
 does; Members: read for an organisation's App, which the actor check's
 membership half needs (section 6); and the Studio checks of section 12,
-items 13 and 14.
+items 13 and 14. Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
+follows from a fork run on default labels alone, or on none (section 6).
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with
@@ -1172,3 +1170,11 @@ HOMELAB-18's to propose and Kyle's to accept. PR 181 (HOMELAB-5) settled
 how the runner's exit path treats a "busy" answer: it logs it and leaves
 the runner registered. What removes that runner is HOMELAB-18's (section
 1).
+
+**D7. Untrusted jobs a runner group shares.** Not asked yet. A job with no
+labels, or default labels alone if a JIT runner has them (section 12, item
+3), can go to any runner in the group (section 4). A hold releases only the
+held entry's runners; the group's other entries keep registering for their
+own demand, and any of their runners can be given the held job. A
+repository the group allows that no entry names is polled by nothing, so
+such a job there starts no hold unless the group is limited (section 5).
