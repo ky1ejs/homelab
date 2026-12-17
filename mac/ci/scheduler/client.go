@@ -41,8 +41,20 @@ import (
 // deletes: Actions: read for the queue (section 3, D3), Metadata: read,
 // and Self-hosted runners: write at organisation scope for the cleanup's
 // list and delete; and, only for an installation that serves a public
-// entry, Administration: read and Members: read for the trust test
-// (section 6).
+// entry, Administration: read and, on an organisation, Members: read for
+// the trust test (section 6). Members: read is an organisation permission
+// ("Permissions required for GitHub Apps", Organization permissions for
+// "Members"), which an installation on a personal account cannot hold, so
+// the token asks for it only when GET /app/installations says the
+// installation's account is an Organization (token, orgOnly). For such a
+// repository the actor check is the collaborator permission alone, as
+// section 6 says: "A personal account has no members".
+//
+// What it caches it drops when GitHub says it is stale, and asks again
+// once: the installation ID on a 404 from POST
+// /app/installations/{id}/access_tokens (the App reinstalled), and the
+// token on a 401 (revoked, or a clock behind GitHub's). Once only, so a
+// bad key or a removed installation is one error per call, never a loop.
 type Client struct {
 	// BaseURL is https://api.github.com; the tests point it at a fake.
 	BaseURL string
@@ -54,9 +66,20 @@ type Client struct {
 	Permissions map[Installation]map[string]string
 
 	mu            sync.Mutex
-	installations map[Installation]int64
+	installations map[Installation]install
 	tokens        map[Installation]token
 }
+
+// install is an installation as GET /app/installations lists it: its ID,
+// and its account's type, "Organization" or "User".
+type install struct {
+	id   int64
+	kind string
+}
+
+// orgOnly are the organisation permissions Permissions may list, which a
+// token for an installation on a personal account never asks for.
+var orgOnly = []string{"members", "organization_self_hosted_runners"}
 
 type token struct {
 	value   string
@@ -64,7 +87,8 @@ type token struct {
 }
 
 // Permissions is what each installation's token asks for, from the
-// entries it serves (see Client).
+// entries it serves (see Client), on an organisation; token drops orgOnly
+// for a personal account.
 func Permissions(cfg Config) map[Installation]map[string]string {
 	out := map[Installation]map[string]string{}
 	for _, e := range cfg.Entries {
@@ -177,41 +201,39 @@ func (c *Client) token(ctx context.Context, in Installation) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("signing in as %s: %w", in.App, err)
 	}
-	id, ok := c.installations[in]
-	if !ok {
-		resp, err := c.do(ctx, "Bearer "+jwt, http.MethodGet, "/app/installations?per_page=100", "", nil)
+	var resp response
+	for attempt := 0; ; attempt++ {
+		inst, err := c.installation(ctx, jwt, in)
 		if err != nil {
 			return "", err
 		}
-		var list []struct {
-			ID      int64 `json:"id"`
-			Account struct {
-				Login string `json:"login"`
-			} `json:"account"`
+		// "Create an installation access token for an app", POST
+		// /app/installations/{installation_id}/access_tokens: permissions
+		// the installation lacks are refused, so a personal account's
+		// token never names an organisation permission.
+		perms := map[string]string{}
+		for k, v := range c.Permissions[in] {
+			perms[k] = v
 		}
-		if err := json.Unmarshal(resp.body, &list); err != nil {
-			return "", fmt.Errorf("the App's installations: %w", err)
-		}
-		for _, i := range list {
-			if strings.EqualFold(i.Account.Login, in.Owner) {
-				id, ok = i.ID, true
+		if inst.kind != "Organization" {
+			for _, k := range orgOnly {
+				delete(perms, k)
 			}
 		}
-		if !ok {
-			return "", fmt.Errorf("%s has no installation on %s", in.App, in.Owner)
+		body, err := json.Marshal(map[string]any{"permissions": perms})
+		if err != nil {
+			return "", err
 		}
-		if c.installations == nil {
-			c.installations = map[Installation]int64{}
+		resp, err = c.do(ctx, "Bearer "+jwt, http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", inst.id), "", body)
+		if err == nil {
+			break
 		}
-		c.installations[in] = id
-	}
-	body, err := json.Marshal(map[string]any{"permissions": c.Permissions[in]})
-	if err != nil {
-		return "", err
-	}
-	resp, err := c.do(ctx, "Bearer "+jwt, http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", id), "", body)
-	if err != nil {
-		return "", err
+		// A 404 is an installation ID that no longer exists, as after a
+		// reinstall: look it up again, once.
+		if resp.status != http.StatusNotFound || attempt > 0 {
+			return "", err
+		}
+		delete(c.installations, in)
 	}
 	var t struct {
 		Token     string    `json:"token"`
@@ -227,14 +249,76 @@ func (c *Client) token(ctx context.Context, in Installation) (string, error) {
 	return t.Token, nil
 }
 
+// installation is the App's installation on in.Owner, from the cache or
+// GET /app/installations ("List installations for the authenticated app"),
+// whose answer gives each installation's account and its `type`. The
+// caller holds c.mu.
+func (c *Client) installation(ctx context.Context, jwt string, in Installation) (install, error) {
+	if inst, ok := c.installations[in]; ok {
+		return inst, nil
+	}
+	resp, err := c.do(ctx, "Bearer "+jwt, http.MethodGet, "/app/installations?per_page=100", "", nil)
+	if err != nil {
+		return install{}, err
+	}
+	var list []struct {
+		ID      int64 `json:"id"`
+		Account struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"account"`
+	}
+	if err := json.Unmarshal(resp.body, &list); err != nil {
+		return install{}, fmt.Errorf("the App's installations: %w", err)
+	}
+	for _, i := range list {
+		if strings.EqualFold(i.Account.Login, in.Owner) {
+			inst := install{id: i.ID, kind: i.Account.Type}
+			if c.installations == nil {
+				c.installations = map[Installation]install{}
+			}
+			c.installations[in] = inst
+			return inst, nil
+		}
+	}
+	return install{}, fmt.Errorf("%s has no installation on %s", in.App, in.Owner)
+}
+
+// isOrganisation says whether the installation's account is an
+// organisation, looking the installation up if need be.
+func (c *Client) isOrganisation(ctx context.Context, in Installation) (bool, error) {
+	if _, err := c.token(ctx, in); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.installations[in].kind == "Organization", nil
+}
+
 // get is a GET as the installation. A 304 comes back as a response, not an
 // error; so does any status in ok.
 func (c *Client) get(ctx context.Context, in Installation, path, etag string, ok ...int) (response, error) {
-	tok, err := c.token(ctx, in)
-	if err != nil {
-		return response{}, err
+	return c.asInstallation(ctx, in, http.MethodGet, path, etag, ok...)
+}
+
+// asInstallation sends one request with the installation's token. A 401
+// drops that token, and the request goes once more with a new one.
+func (c *Client) asInstallation(ctx context.Context, in Installation, method, path, etag string, ok ...int) (response, error) {
+	for attempt := 0; ; attempt++ {
+		tok, err := c.token(ctx, in)
+		if err != nil {
+			return response{}, err
+		}
+		resp, err := c.do(ctx, "Bearer "+tok, method, path, etag, nil, ok...)
+		if resp.status != http.StatusUnauthorized || attempt > 0 {
+			return resp, err
+		}
+		c.mu.Lock()
+		if c.tokens[in].value == tok {
+			delete(c.tokens, in)
+		}
+		c.mu.Unlock()
 	}
-	return c.do(ctx, "Bearer "+tok, http.MethodGet, path, etag, nil, ok...)
 }
 
 // do sends one request. Answers in 2xx, a 304 and any status in ok come
@@ -415,8 +499,16 @@ func (c *Client) CollaboratorPermission(ctx context.Context, in Installation, re
 }
 
 // IsOrgMember is true only for a 204 (section 6): a 404 or a 302 is no,
-// and anything else an error.
+// and anything else an error. GET /orgs/{org}/members/{username} ("Check
+// organization membership for a user") needs Members: read, which a
+// personal account's installation never holds and its token never asks
+// for, so there it is no, with no call: "A personal account has no
+// members" (section 6).
 func (c *Client) IsOrgMember(ctx context.Context, in Installation, org, user string) (bool, error) {
+	isOrg, err := c.isOrganisation(ctx, in)
+	if err != nil || !isOrg {
+		return false, err
+	}
 	resp, err := c.get(ctx, in, "/orgs/"+url.PathEscape(org)+"/members/"+url.PathEscape(user), "", http.StatusNotFound, http.StatusFound)
 	if err != nil {
 		return false, err
@@ -462,10 +554,6 @@ func (c *Client) DeleteRunner(ctx context.Context, in Installation, t Target, ru
 	if t.Repo != "" {
 		return errRepositoryScope
 	}
-	tok, err := c.token(ctx, in)
-	if err != nil {
-		return err
-	}
-	_, err = c.do(ctx, "Bearer "+tok, http.MethodDelete, fmt.Sprintf("/orgs/%s/actions/runners/%d", url.PathEscape(t.Owner), runnerID), "", nil, http.StatusNotFound)
+	_, err := c.asInstallation(ctx, in, http.MethodDelete, fmt.Sprintf("/orgs/%s/actions/runners/%d", url.PathEscape(t.Owner), runnerID), "", http.StatusNotFound)
 	return err
 }

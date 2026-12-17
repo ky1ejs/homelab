@@ -56,8 +56,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/app/installations":
-		fmt.Fprint(w, `[{"id": 41, "account": {"login": "someone"}}, {"id": 42, "account": {"login": "Cut-Watch"}}]`)
-	case r.URL.Path == "/app/installations/42/access_tokens" && r.Method == http.MethodPost:
+		// As "List installations for the authenticated app" answers: each
+		// installation's account, with its type.
+		fmt.Fprint(w, `[{"id": 41, "account": {"login": "someone", "type": "User"}},
+			{"id": 42, "account": {"login": "Cut-Watch", "type": "Organization"}},
+			{"id": 43, "account": {"login": "ky1ejs", "type": "User"}}]`)
+	case (r.URL.Path == "/app/installations/42/access_tokens" || r.URL.Path == "/app/installations/43/access_tokens") &&
+		r.Method == http.MethodPost:
 		var body struct {
 			Permissions map[string]string `json:"permissions"`
 		}
@@ -164,6 +169,166 @@ func TestPermissionsByEntry(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v\nwant\n%v", got, want)
+	}
+}
+
+// A public repository on a personal account, such as ky1ejs/pillar: its
+// installation's token never names Members: read, an organisation
+// permission the installation cannot hold, and the actor check makes no
+// membership call there, so only the collaborator permission counts
+// (DESIGN.md section 6: "A personal account has no members").
+func TestClientPersonalAccountAsksNoOrganisationPermission(t *testing.T) {
+	pillar := Entry{
+		Name: "pillar", Owner: "ky1ejs", Repo: "pillar", App: "cut-mac-runners",
+		Scope: ScopeRepository, Label: "pillar-mac", Profile: "macos", Priority: 5,
+		Public: true, AllowPublicRepositories: true,
+	}
+	// A public entry on the organisation, which can grant Members: read.
+	public := cutEntry()
+	public.Public, public.AllowPublicRepositories = true, true
+	c, api := newClient(t, config(public, pillar))
+	ctx := context.Background()
+	in := pillar.installation()
+	api.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/repos/ky1ejs/pillar/collaborators/kyle/permission":
+			fmt.Fprint(w, `{"permission": "admin"}`)
+		case "/repos/ky1ejs/pillar/collaborators/outsider/permission":
+			fmt.Fprint(w, `{"permission": "read"}`)
+		default:
+			return false
+		}
+		return true
+	}
+	if p, err := c.CollaboratorPermission(ctx, in, pillar.repo(), "kyle"); err != nil || p != "admin" {
+		t.Fatalf("permission %q %v", p, err)
+	}
+	if member, err := c.IsOrgMember(ctx, in, "ky1ejs", "outsider"); err != nil || member {
+		t.Fatalf("member %v %v on a personal account, want no", member, err)
+	}
+	want := []map[string]string{{"actions": "read", "metadata": "read", "administration": "read"}}
+	if !reflect.DeepEqual(api.perms, want) {
+		t.Fatalf("token asked for %v, want %v", api.perms, want)
+	}
+	for _, call := range api.calls {
+		if strings.HasPrefix(call, "GET /orgs/") {
+			t.Fatalf("a membership call for a personal account: %v", api.calls)
+		}
+	}
+	// The same App on an organisation still asks for Members: read there.
+	if member, err := c.IsOrgMember(ctx, cut, "cut-watch", "someone"); err != nil || member {
+		t.Fatalf("member %v %v, want the fake's 404, no", member, err)
+	}
+	if len(api.perms) != 2 || api.perms[1]["members"] != "read" || !strings.HasPrefix(api.calls[len(api.calls)-1], "GET /orgs/cut-watch/members/someone") {
+		t.Fatalf("the organisation: token %v, calls %v", api.perms, api.calls)
+	}
+}
+
+// A 401 drops the cached token and the call goes once more with a new one;
+// a second 401 is an error, not a loop.
+func TestClientMintsAgainOnceAfterA401(t *testing.T) {
+	c, api := newClient(t, config(cutEntry()))
+	ctx := context.Background()
+	fails := 1
+	api.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/actions/runs") {
+			return false
+		}
+		if fails > 0 {
+			fails--
+			w.WriteHeader(http.StatusUnauthorized)
+			return true
+		}
+		fmt.Fprint(w, `{"workflow_runs": []}`)
+		return true
+	}
+	if _, err := c.ListRuns(ctx, cut, Repo{"cut-watch", "cut"}, StatusQueued, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"GET /app/installations?per_page=100",
+		"POST /app/installations/42/access_tokens",
+		"GET /repos/cut-watch/cut/actions/runs?status=queued&per_page=100",
+		"POST /app/installations/42/access_tokens",
+		"GET /repos/cut-watch/cut/actions/runs?status=queued&per_page=100",
+	}
+	if !reflect.DeepEqual(api.calls, want) {
+		t.Fatalf("calls\n%v\nwant\n%v", api.calls, want)
+	}
+	api.calls, fails = nil, 5
+	if _, err := c.ListRuns(ctx, cut, Repo{"cut-watch", "cut"}, StatusQueued, ""); err == nil {
+		t.Fatal("two 401s read as an answer")
+	}
+	// The cached token, a 401, one new token, a 401: no third try.
+	if len(api.calls) != 3 {
+		t.Fatalf("after two 401s: %v, want two tries and one mint", api.calls)
+	}
+}
+
+// A 404 from the token request is an installation ID that no longer
+// exists, as after the App is reinstalled: the ID is looked up again,
+// once.
+func TestClientLooksUpAgainOnceAfterA404(t *testing.T) {
+	c, api := newClient(t, config(cutEntry()))
+	ctx := context.Background()
+	reinstalled := false
+	api.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			fmt.Fprint(w, `{"workflow_runs": []}`)
+		case r.URL.Path == "/app/installations" && reinstalled:
+			fmt.Fprint(w, `[{"id": 99, "account": {"login": "cut-watch", "type": "Organization"}}]`)
+		case r.URL.Path == "/app/installations/42/access_tokens" && reinstalled:
+			http.NotFound(w, r)
+		case r.URL.Path == "/app/installations/99/access_tokens":
+			fmt.Fprintf(w, `{"token": "ghs_TOKEN", "expires_at": %q}`, t0.Add(2*time.Hour).Format(time.RFC3339))
+		default:
+			return false
+		}
+		return true
+	}
+	if _, err := c.ListRuns(ctx, cut, Repo{"cut-watch", "cut"}, StatusQueued, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The token expires; meanwhile the App was reinstalled.
+	reinstalled = true
+	c.mu.Lock()
+	delete(c.tokens, cut)
+	c.mu.Unlock()
+	api.calls = nil
+	if _, err := c.ListRuns(ctx, cut, Repo{"cut-watch", "cut"}, StatusQueued, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"POST /app/installations/42/access_tokens",
+		"GET /app/installations?per_page=100",
+		"POST /app/installations/99/access_tokens",
+		"GET /repos/cut-watch/cut/actions/runs?status=queued&per_page=100",
+	}
+	if !reflect.DeepEqual(api.calls, want) {
+		t.Fatalf("calls\n%v\nwant\n%v", api.calls, want)
+	}
+	// Removed outright: the lookup finds nothing, and the call fails once.
+	api.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.URL.Path == "/app/installations":
+			fmt.Fprint(w, `[{"id": 99, "account": {"login": "cut-watch", "type": "Organization"}}]`)
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			http.NotFound(w, r)
+		default:
+			return false
+		}
+		return true
+	}
+	c.mu.Lock()
+	delete(c.tokens, cut)
+	c.mu.Unlock()
+	api.calls = nil
+	if _, err := c.ListRuns(ctx, cut, Repo{"cut-watch", "cut"}, StatusQueued, ""); err == nil {
+		t.Fatal("a removed installation read as an answer")
+	}
+	if len(api.calls) != 3 {
+		t.Fatalf("for a removed installation: %v, want one mint, one lookup, one mint", api.calls)
 	}
 }
 
