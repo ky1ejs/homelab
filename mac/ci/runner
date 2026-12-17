@@ -3,21 +3,51 @@
 # the VM. launchd runs one copy per slot, in worker's session, and starts it
 # again when it exits, so each slot takes one job after another.
 #
+# Each run serves one repository entry of mac/ci/settings.nix (DESIGN.md
+# section 8): the one its caller names, or, with none named, the entry
+# ./default.nix put in the CI_* variables. The slots' launchd agents name
+# none, so while the scheduler is off they serve that one entry as before.
+#
 # One run:
-# 1. Checks the disk has room and the image and GitHub App files exist.
-# 2. Deletes this slot's VM if a crash left one behind, clones the image to it
+# 1. Checks the disk has room, the entry's image exists, and the entry has a
+#    way to register its runner: its GitHub App's files at organisation
+#    scope, the key holder at repository scope (see "Registering" below).
+# 2. Deletes this slot's VMs if a crash left them behind, clones the image
 #    and boots it headless on Softnet, so it reaches the internet but not the
-#    LAN, the tailnet or the other VM. Beside it, it boots a Linux VM cloned
-#    from the services image, also on Softnet, which serves Docker for the
-#    job (see "Docker for the job" below).
+#    LAN, the tailnet or the other VM. If the entry has services, it boots
+#    beside it a Linux VM cloned from the entry's services image, also on
+#    Softnet, which serves Docker for the job (see "Docker for the job"
+#    below). An entry with no services gets neither that VM nor Docker.
 # 3. Once the VM's guest agent answers, copies this slot's SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
 #    cloning every package again.
-# 4. Asks GitHub for a just-in-time runner config in the org's runner group.
-#    That runner takes one job and is gone.
+# 4. Asks GitHub for a just-in-time runner config with the entry's label:
+#    in the entry's runner group at organisation scope, for the entry's
+#    repository at repository scope. That runner takes one job and is gone.
 # 5. Runs the runner in the VM until its job ends, copies the VM's SwiftPM
-#    cache back for the next job, then stops and deletes both VMs, and
+#    cache back for the next job, then stops and deletes the VMs, and
 #    removes the runner from GitHub if it never took a job.
+#
+# Registering (DESIGN.md sections 1 and 2). At organisation scope the runner
+# signs in as the entry's GitHub App, finds the App's installation on the
+# entry's owner, and mints a token for that organisation's self-hosted
+# runners only, which registers, checks and removes the runner under
+# /orgs/<owner>/actions/runners. At repository scope the App needs
+# repository Administration: write, which is owner-level control of every
+# repository it is installed on, so its key is never worker's (D1): the
+# runner holds no key and mints no token for it, and hands each request to
+# the key holder, a command run as another user that HOMELAB-18 builds.
+# CI_KEY_HOLDER names it, and the runner calls it as
+#   $CI_KEY_HOLDER <method> <path>
+# with GitHub's path, /repos/<owner>/<repo>/actions/runners/..., and a
+# POST's body on stdin. It prints GitHub's answer, and exits non-zero when it
+# refuses or fails. The runner sends it three requests: the JIT config (POST
+# .../generate-jitconfig), whose answer must carry the runner's id as
+# GitHub's does; whether the runner is busy (GET .../<id>); and its removal
+# (DELETE .../<id>). The key holder mints its own token, with Administration:
+# write, and decides which of these it answers. Until it exists,
+# ./repositories.nix refuses a repository-scope entry, and the runner refuses
+# one when CI_KEY_HOLDER names no command.
 #
 # Docker for the job. macOS guests can't run Docker: Apple's Virtualization
 # framework has no nested virtualization for them. So the Linux VM runs it,
@@ -30,12 +60,12 @@
 #   privacy lets through where it blocks socat;
 # - in the CI VM, two socats per port listen on 127.0.0.1:P and [::1]:P and
 #   forward to the gateway's N * 10000 + P.
-# The ports are Docker's API (2375) and those Cut's Compose file publishes
-# (CI_SERVICES_PORTS). The job's environment gets DOCKER_HOST=tcp://
+# The ports are Docker's API (2375) and those the entry's Compose file
+# publishes (its services.ports). The job's environment gets DOCKER_HOST=tcp://
 # 127.0.0.1:2375, so `docker compose` runs its containers in the Linux VM and
 # they answer on the job's localhost, as on a laptop. Docker is a convenience,
 # not a requirement: if the Linux VM or a forwarder fails, the job runs
-# without it, and Cut's end-to-end job skips with a warning.
+# without it, and a job that needs it skips with a warning of its own.
 #
 # An apply that changes a slot's plist drains the slot first (./drain): the
 # slot takes no new job, a job already running finishes, and only then does
@@ -50,15 +80,24 @@
 # It writes where it is to ~/Library/Caches/ci/runner-<slot>.phase, which
 # ./drain reads: `parked` and `failed` are safe to restart.
 #
-# Usage: runner <slot>. The rest comes from the environment, set by
-# mac/ci/default.nix: CI_ORG, CI_GROUP, CI_LABEL, CI_IMAGE, CI_CPU,
-# CI_MEMORY_MB, CI_MIN_FREE_GB, CI_MAX_JOB_SECONDS, CI_MAX_IDLE_SECONDS,
-# CI_SERVICES_IMAGE,
-# CI_SERVICES_CPU, CI_SERVICES_MEMORY_MB, CI_SERVICES_PORTS.
+# Usage: runner <slot> [<entry>]. The rest comes from the environment, set by
+# mac/ci/default.nix. With <entry>, the entry's owner, repo, scope, group,
+# label, App, image (its profile's), services and job limit come from the
+# slots' JSON file, CI_REPOSITORIES, and its services VM is cloned from
+# <entry>-services. With none, the entry is CI_ORG, CI_GROUP, CI_LABEL and
+# CI_IMAGE at organisation scope, with services from CI_SERVICES_IMAGE and
+# CI_SERVICES_PORTS. Either way: CI_CPU, CI_MEMORY_MB, CI_MIN_FREE_GB,
+# CI_MAX_JOB_SECONDS (unless the entry sets maxJobSeconds),
+# CI_MAX_IDLE_SECONDS, and, for services, CI_SERVICES_CPU and
+# CI_SERVICES_MEMORY_MB; at repository scope, CI_KEY_HOLDER.
 #
-# Files in worker's home, outside this repo (docs/mac-studio.md, "iOS CI"):
-# - ~/.config/ci/github-app-client-id: the GitHub App's client ID;
-# - ~/.config/ci/github-app.pem: its private key, mode 600.
+# Files in worker's home, outside this repo (docs/mac-studio.md, "iOS CI"),
+# read at organisation scope only:
+# - ~/.config/ci/<app>/client-id and ~/.config/ci/<app>/<app>.pem, mode 600:
+#   the client ID and private key of the App a named entry gives (DESIGN.md
+#   section 2), when that folder exists;
+# - otherwise ~/.config/ci/github-app-client-id and ~/.config/ci/github-app.pem,
+#   cut-watch's App's until HOMELAB-12 moves them.
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps the slot's SwiftPM cache in
@@ -74,15 +113,16 @@
 #   forwarders' errors, each line timestamped.
 set -euo pipefail
 
-slot="${1:?usage: runner <slot>}"
-: "${CI_ORG:?}" "${CI_GROUP:?}" "${CI_LABEL:?}" "${CI_IMAGE:?}"
+slot="${1:?usage: runner <slot> [<entry>]}"
+entry="${2:-}"
 : "${CI_CPU:?}" "${CI_MEMORY_MB:?}" "${CI_MIN_FREE_GB:?}" "${CI_MAX_JOB_SECONDS:?}" "${CI_MAX_IDLE_SECONDS:?}"
-: "${CI_SERVICES_IMAGE:?}" "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_PORTS:?}"
+if [ -z "$entry" ]; then
+  : "${CI_ORG:?}" "${CI_GROUP:?}" "${CI_LABEL:?}" "${CI_IMAGE:?}"
+  : "${CI_SERVICES_IMAGE:?}" "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_PORTS:?}"
+fi
 
 conf="$HOME/.config/ci"
 state="$HOME/Library/Caches/ci"
-vm="${CI_IMAGE}-${slot}"
-svc_vm="${CI_SERVICES_IMAGE}-${slot}"
 svc_log="$HOME/Library/Logs/ci-services-$slot.log"
 status_file="$state/runner-$slot.status"
 # ./drain's requests: each holds the epoch until which this slot takes no new
@@ -167,6 +207,76 @@ fail() {
   exit 1
 }
 
+# A GitHub owner, repository, App or Tart image name: it goes into URLs,
+# paths and VM names.
+plain_name() {
+  case "$1" in '' | null | *[!A-Za-z0-9._-]*) return 1 ;; esac
+}
+
+# The entry this run serves: owner, repo, scope, group, label, app, image,
+# svc_image (empty for no services), svc_ports and max_job.
+if [ -z "$entry" ]; then
+  scope=organization owner="$CI_ORG" repo="" group="$CI_GROUP" label="$CI_LABEL" app=""
+  image="$CI_IMAGE" svc_image="$CI_SERVICES_IMAGE" svc_ports="$CI_SERVICES_PORTS"
+  max_job="$CI_MAX_JOB_SECONDS"
+else
+  plain_name "$entry" || fail "not an entry name: $entry"
+  [ -r "${CI_REPOSITORIES:-}" ] || fail "entry $entry: CI_REPOSITORIES names no file to read it from"
+  # One field a line; a missing one reads as an empty line.
+  fields="$(jq -r --arg e "$entry" '
+    .profiles as $profiles | .repositories[$e] // empty |
+    (.owner // ""), (.repo // ""), (.scope // ""), (.group // ""), (.label // ""), (.app // ""),
+    ($profiles[.profile // ""].image // ""),
+    (if .services == null then "" else "yes" end),
+    ((.services.ports // []) | map(tostring) | join(" ")),
+    (.maxJobSeconds // "" | tostring)' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
+  [ -n "$fields" ] || fail "no entry $entry in $CI_REPOSITORIES"
+  {
+    read -r owner; read -r repo; read -r scope; read -r group; read -r label; read -r app
+    read -r image; read -r services; read -r svc_ports; read -r max_job
+  } <<<"$fields"
+  [ -n "$max_job" ] || max_job="$CI_MAX_JOB_SECONDS"
+  plain_name "$app" || fail "entry $entry: not an App name: '$app'"
+  [ -n "$label" ] || fail "entry $entry: no label"
+  # The entry's own services image, as build-services-image names it.
+  svc_image=""
+  if [ -n "$services" ]; then
+    svc_image="$entry-services"
+    : "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}"
+    [ -n "$svc_ports" ] || fail "entry $entry: services with no ports"
+  fi
+fi
+plain_name "$owner" || fail "entry ${entry:-from CI_ORG}: not an owner name: '$owner'"
+plain_name "$image" || fail "entry ${entry:-from CI_IMAGE}: not an image name: '$image'"
+case "$max_job" in '' | *[!0-9]*) fail "entry $entry: maxJobSeconds is not a number: '$max_job'" ;; esac
+for port in $svc_ports; do
+  case "$port" in *[!0-9]*) fail "entry ${entry:-from CI_SERVICES_PORTS}: not a port: '$port'" ;; esac
+done
+# Where GitHub keeps the entry's runners, and who answers for them.
+case "$scope" in
+  organization)
+    [ -n "$group" ] || fail "entry $entry: organisation scope with no runner group"
+    runners_path="/orgs/$owner/actions/runners"
+    registrar=GitHub
+    ;;
+  repository)
+    plain_name "$repo" || fail "entry $entry: not a repository name: '$repo'"
+    runners_path="/repos/$owner/$repo/actions/runners"
+    registrar="the key holder"
+    ;;
+  *) fail "entry $entry: unknown scope '$scope'" ;;
+esac
+vm="${image}-${slot}"
+svc_vm=""
+[ -z "$svc_image" ] || svc_vm="${svc_image}-${slot}"
+# The App's files: its own folder for a named entry, when there is one.
+client_id_file="$conf/github-app-client-id"
+key_file="$conf/github-app.pem"
+if [ -n "$app" ] && [ -d "$conf/$app" ]; then
+  client_id_file="$conf/$app/client-id"
+  key_file="$conf/$app/$app.pem"
+fi
+
 # Background subshells this run kills. A forked subshell keeps the runner's
 # traps (below) until bash resets them, a moment after the fork. A TERM in
 # that moment either runs the runner's TERM trap in the subshell, or is lost
@@ -226,13 +336,13 @@ host_port() { echo $((slot * 10000 + $1)); }
 # Boots this slot's Linux VM. Any failure here is a warning: the job runs
 # without Docker. Sets svc_pid.
 start_services_vm() {
-  if ! vm_exists "$CI_SERVICES_IMAGE"; then
-    log "warning: no $CI_SERVICES_IMAGE image (build-services-image in worker-shell): no Docker for this job"
+  if ! vm_exists "$svc_image"; then
+    log "warning: no $svc_image image (build-services-image in worker-shell): no Docker for this job"
     return 1
   fi
-  if ! { tart clone "$CI_SERVICES_IMAGE" "$svc_vm" &&
+  if ! { tart clone "$svc_image" "$svc_vm" &&
     tart set "$svc_vm" --cpu "$CI_SERVICES_CPU" --memory "$CI_SERVICES_MEMORY_MB"; }; then
-    log "warning: could not clone $CI_SERVICES_IMAGE: no Docker for this job"
+    log "warning: could not clone $svc_image: no Docker for this job"
     return 1
   fi
   printf '%s booting %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$svc_vm" >>"$svc_log"
@@ -276,7 +386,7 @@ connect_services() {
   # soon as the VM's side closes its half. Docker's API, Postgres, Redis and
   # S3 don't do that while a client still sends. -G: it gives up connecting
   # after that many seconds.
-  for port in $CI_SERVICES_PORTS; do
+  for port in $svc_ports; do
     socat -t 3600 "TCP-LISTEN:$(host_port "$port"),bind=$gw,reuseaddr,fork,range=$ci_ip/32" "EXEC:/usr/bin/nc -G 10 $svc_ip $port" \
       2> >(stamp >>"$svc_log") &
     forwarder_pids="$forwarder_pids $!"
@@ -309,7 +419,7 @@ stop_services() {
     wait "$svc_pid" 2>/dev/null || true
     svc_pid=""
   fi
-  if vm_exists "$svc_vm"; then tart delete "$svc_vm" || log "warning: could not delete $svc_vm"; fi
+  if [ -n "$svc_vm" ] && vm_exists "$svc_vm"; then tart delete "$svc_vm" || log "warning: could not delete $svc_vm"; fi
   return 0
 }
 
@@ -332,9 +442,13 @@ free_gb="$(df -g "$HOME" | awk 'NR == 2 { print $4 }')"
 if [ "$free_gb" -lt "$CI_MIN_FREE_GB" ]; then
   fail "only ${free_gb} GB free, under ${CI_MIN_FREE_GB} GB"
 fi
-vm_exists "$CI_IMAGE" || fail "no $CI_IMAGE image: run build-image in worker-shell"
-[ -s "$conf/github-app-client-id" ] || fail "no $conf/github-app-client-id"
-[ -s "$conf/github-app.pem" ] || fail "no $conf/github-app.pem"
+vm_exists "$image" || fail "no $image image: run build-image in worker-shell"
+if [ "$scope" = organization ]; then
+  [ -s "$client_id_file" ] || fail "no $client_id_file"
+  [ -s "$key_file" ] || fail "no $key_file"
+elif [ -z "${CI_KEY_HOLDER:-}" ] || [ ! -x "$CI_KEY_HOLDER" ]; then
+  fail "entry $entry registers at repository scope, through the key holder (DESIGN.md section 1, HOMELAB-18), and CI_KEY_HOLDER names no command"
+fi
 
 # GitHub API calls. The Authorization header goes in a file, not on curl's
 # command line, which any user on the Mac can read with ps.
@@ -349,25 +463,55 @@ api() {
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
-# An installation token for the App, limited to the org's self-hosted
-# runners. The App's JWT lasts 9 minutes and the token an hour, so each run
-# makes its own.
+# An installation token for the App, from its installation on the entry's
+# owner, limited to that organisation's self-hosted runners. The App's JWT
+# lasts 9 minutes and the token an hour, so each run makes its own. Sets
+# login_error when the App has no installation there. At repository scope
+# the key holder signs in, so this does nothing.
 github_login() {
   local client_id now header payload sig installation token
-  client_id="$(tr -d '[:space:]' <"$conf/github-app-client-id")"
+  login_error=""
+  [ "$scope" = organization ] || return 0
+  client_id="$(tr -d '[:space:]' <"$client_id_file")"
   now="$(date +%s)"
   header="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
   payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$client_id" | b64url)"
-  sig="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$conf/github-app.pem" -binary | b64url)"
+  sig="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key_file" -binary | b64url)"
   printf 'Authorization: Bearer %s.%s.%s\n' "$header" "$payload" "$sig" >"$auth_file"
 
+  # GitHub's names ignore case, as ./repositories.nix's checks do.
   installation="$(api "$api_url/app/installations" |
-    jq -r --arg o "$CI_ORG" '.[] | select(.account.login == $o) | .id')"
-  [ -n "$installation" ] || return 1
+    jq -r --arg o "$owner" '.[] | select((.account.login | ascii_downcase) == ($o | ascii_downcase)) | .id')" ||
+    return 1
+  if [ -z "$installation" ]; then
+    login_error="${app:-the App} has no installation on $owner"
+    return 1
+  fi
   token="$(api -X POST "$api_url/app/installations/$installation/access_tokens" \
     -d '{"permissions":{"organization_self_hosted_runners":"write"}}' | jq -r .token)"
   [ -n "$token" ] && [ "$token" != null ] || return 1
   printf 'Authorization: Bearer %s\n' "$token" >"$auth_file"
+}
+
+# One of GitHub's runner endpoints at the entry's scope: $1 the method, $2
+# the path under $runners_path, and a POST's body on stdin. Prints GitHub's
+# answer. Organisation scope sends it with the installation token from
+# github_login; repository scope hands it to the key holder (see
+# "Registering" in the header).
+runners_api() {
+  if [ "$scope" = repository ]; then
+    if [ "$1" = POST ]; then
+      "$CI_KEY_HOLDER" "$1" "$runners_path$2"
+    else
+      "$CI_KEY_HOLDER" "$1" "$runners_path$2" </dev/null
+    fi
+    return
+  fi
+  case "$1" in
+    GET) api "$api_url$runners_path$2" ;;
+    POST) api -X POST "$api_url$runners_path$2" -d @- ;;
+    *) api -X "$1" "$api_url$runners_path$2" ;;
+  esac
 }
 
 # While the runner waits, a drain request removes it from GitHub, if it has
@@ -385,12 +529,12 @@ watch_for_drain() {
       github_login || continue
       login_at="$(date +%s)"
     fi
-    busy="$(api "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" | jq -r .busy)" || continue
+    busy="$(runners_api GET "/$runner_id" | jq -r .busy)" || continue
     if [ "$busy" != false ]; then
       sleep 20
       continue
     fi
-    if api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1; then
+    if runners_api DELETE "/$runner_id" >/dev/null 2>&1; then
       touch "$drained_file"
       log "a drain request holds this slot: removed idle runner $name, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
@@ -423,8 +567,8 @@ watch_for_job() {
         (
           trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
           mark_started
-          nap "$CI_MAX_JOB_SECONDS" || exit 0
-          log "job over $CI_MAX_JOB_SECONDS seconds: stopping $vm"
+          nap "$max_job" || exit 0
+          log "job over $max_job seconds: stopping $vm"
           tart stop "$vm"
         ) &
         limit_pid=$!
@@ -438,7 +582,7 @@ watch_for_job() {
 # VM hung or lost its network, and the heartbeat can't tell. If GitHub says
 # it has no job, this removes it and stops the VM, as a drain does, and the
 # slot starts again. If it has a job, or GitHub can't be asked, the VM gets
-# CI_MAX_JOB_SECONDS more and is then stopped: longer than watch_for_job's
+# the job limit more and is then stopped: longer than watch_for_job's
 # limit for a job that started now, so this only ends a job whose "Running
 # job:" line never arrived. The parent kills this when the runner exits.
 watch_idle() {
@@ -448,17 +592,17 @@ watch_idle() {
   nap "$CI_MAX_IDLE_SECONDS" || return 0
   # The token from registration lasts an hour.
   if github_login; then
-    busy="$(api "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" | jq -r .busy)" || busy=""
+    busy="$(runners_api GET "/$runner_id" | jq -r .busy)" || busy=""
     if [ "$busy" = false ] &&
-      api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1; then
+      runners_api DELETE "/$runner_id" >/dev/null 2>&1; then
       touch "$drained_file"
       log "runner $name waited $CI_MAX_IDLE_SECONDS seconds with no job: removed it, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
       return 0
     fi
   fi
-  nap "$CI_MAX_JOB_SECONDS" || return 0
-  log "runner $name still running $((CI_MAX_IDLE_SECONDS + CI_MAX_JOB_SECONDS)) seconds after it registered: stopping $vm"
+  nap "$max_job" || return 0
+  log "runner $name still running $((CI_MAX_IDLE_SECONDS + max_job)) seconds after it registered: stopping $vm"
   tart stop "$vm" >/dev/null 2>&1 || true
 }
 
@@ -503,7 +647,7 @@ cleanup() {
   # A runner that ran its job has already removed itself, and this is a 404.
   if [ -n "$runner_id" ]; then
     [ $(($(date +%s) - login_at)) -lt 3000 ] || github_login
-    api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1
+    runners_api DELETE "/$runner_id" >/dev/null 2>&1
   fi
   rm -f "$auth_file"
   rm -rf "$bg_dir"
@@ -515,14 +659,18 @@ trap 'exit 143' TERM INT
 
 # 2. Fresh VMs.
 for v in "$vm" "$svc_vm"; do
-  if vm_exists "$v"; then
+  if [ -n "$v" ] && vm_exists "$v"; then
     log "deleting $v, left by an earlier run"
     tart stop "$v" >/dev/null 2>&1 || true
     tart delete "$v"
   fi
 done
-start_services_vm || true
-tart clone "$CI_IMAGE" "$vm"
+if [ -n "$svc_image" ]; then
+  start_services_vm || true
+else
+  log "entry $entry has no services: no Docker for this job"
+fi
+tart clone "$image" "$vm"
 tart set "$vm" --cpu "$CI_CPU" --memory "$CI_MEMORY_MB"
 log "booting $vm"
 vm_log="$HOME/Library/Logs/ci-vm-$slot.log"
@@ -570,28 +718,43 @@ else
 fi
 
 # Docker for the job, or a warning and none.
-connect_services || stop_services
+[ -z "$svc_image" ] || connect_services || stop_services
 
-# 4. A one-job runner in the org's runner group, unless an apply is waiting
-# to restart this slot. Then the VM goes, and the next run parks.
+# 4. A one-job runner at the entry's scope, unless an apply is waiting to
+# restart this slot. Then the VM goes, and the next run parks.
 if drain_requested; then
   log "a drain request holds this slot: deleting $vm instead of taking a job"
   exit 0
 fi
-github_login || fail "GitHub App sign-in failed: check the App is installed on $CI_ORG"
+github_login || fail "GitHub App sign-in failed: ${login_error:-check the App is installed on $owner}"
 login_at="$(date +%s)"
-group_id="$(api "$api_url/orgs/$CI_ORG/actions/runner-groups?per_page=100" |
-  jq -r --arg g "$CI_GROUP" '.runner_groups[] | select(.name == $g) | .id')"
-[ -n "$group_id" ] || fail "no runner group $CI_GROUP in $CI_ORG"
+if [ "$scope" = organization ]; then
+  group_id="$(api "$api_url/orgs/$owner/actions/runner-groups?per_page=100" |
+    jq -r --arg g "$group" '.runner_groups[] | select(.name == $g) | .id')"
+  [ -n "$group_id" ] || fail "no runner group $group in $owner"
+else
+  # A personal account has no runner groups, but GitHub requires the field
+  # at repository scope too. 1 is believed to be the Default group's ID
+  # (DESIGN.md sections 1 and 12: unverified).
+  group_id=1
+fi
 
 name="mac-studio-$slot-$(date +%Y%m%d%H%M%S)"
-jit="$(jq -n --arg name "$name" --argjson group "$group_id" --arg label "$CI_LABEL" \
+jit="$(jq -n --arg name "$name" --argjson group "$group_id" --arg label "$label" \
   '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' |
-  api -X POST "$api_url/orgs/$CI_ORG/actions/runners/generate-jitconfig" -d @-)" ||
-  fail "GitHub refused a runner config"
+  runners_api POST /generate-jitconfig)" ||
+  fail "$registrar refused a runner config"
 runner_id="$(jq -r .runner.id <<<"$jit")"
 config="$(jq -r .encoded_jit_config <<<"$jit")"
 unset jit
+# Cleanup removes the runner by this ID, so it must be one.
+case "$runner_id" in
+  '' | *[!0-9]*)
+    runner_id=""
+    fail "$registrar's runner config carried no runner ID"
+    ;;
+esac
+[ -n "$config" ] && [ "$config" != null ] || fail "$registrar's answer carried no runner config"
 
 # 5. The config goes in on stdin, not the command line. A login shell, so
 # Homebrew's tools are on PATH as they are for a person at the VM. With
@@ -600,8 +763,8 @@ unset jit
 # in every step's environment. The forwarders live until the VM goes.
 vm_prelude=""
 if [ -n "$svc_ready" ]; then
-  for port in $CI_SERVICES_PORTS; do
-    # Both loopbacks: Cut's URLs say localhost, which macOS tries as ::1
+  for port in $svc_ports; do
+    # Both loopbacks: a job's URLs may say localhost, which macOS tries as ::1
     # first, and Docker on a laptop publishes on both.
     to="TCP:$svc_ready:$(host_port "$port")"
     vm_prelude="${vm_prelude}socat -t 3600 TCP-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork $to </dev/null >/dev/null 2>&1 & "
