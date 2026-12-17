@@ -133,7 +133,7 @@ jobs:
             --exclude=SC2016,SC1112 activate
 
   go:
-    name: the diagnostics connector in Go
+    name: the diagnostics connector and the CI scheduler in Go
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,13 +154,13 @@ jobs:
       # (vet, -race and darwin/arm64) is most of this job when they are cold.
       # -count=1 still runs every test; the caches only skip recompiling
       # packages whose inputs are unchanged. Keyed on the pinned Go (in the
-      # lock file) and go.sum, falling back to an older cache.
+      # lock file) and both modules' go.sum, falling back to an older cache.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum') }}
+          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum', 'mac/ci/scheduler/go.sum') }}
           restore-keys: |
             go-
 
@@ -177,6 +177,29 @@ jobs:
             go vet ./...
             go test -race -count=1 ./...
             GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+          '
+
+      # The CI scheduler (mac/ci/DESIGN.md section 7): formatting, vet, its
+      # tests with the race detector and in two more time zones (runner
+      # names carry the Mac's local time), and the dead code check, on the
+      # same Go. deadcode is pinned as a tool in its go.mod (decision D4, Orca
+      # HOMELAB-D3) and is never linked into the scheduler. It exits 0 with
+      # findings, so the step fails on any output. -test makes the tests its
+      # roots: the module has no program until HOMELAB-8 adds one, and
+      # without a main package deadcode refuses to run.
+      - name: test the CI scheduler
+        working-directory: mac/ci/scheduler
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          nix shell --no-update-lock-file --inputs-from ../.. nixpkgs#go_1_27 -c sh -ec '
+            test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
+            go vet ./...
+            go test -race -count=1 ./...
+            TZ=America/Los_Angeles go test -count=1 ./...
+            TZ=Asia/Tokyo go test -count=1 ./...
+            dead=$(go tool deadcode -test ./...)
+            test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
           '
 
   nix-build:

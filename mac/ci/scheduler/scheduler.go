@@ -1,0 +1,778 @@
+// Package scheduler decides which repository each of the Mac Studio's CI
+// slots serves next. It is the core of mac/ci/DESIGN.md section 7: it polls
+// the configured repositories for queued jobs it may serve (section 3),
+// counts demand rather than tying runners to jobs (section 4), refuses
+// untrusted runs (section 6), shares the slots fairly (section 7), and
+// keeps its state across restarts.
+//
+// It is a package, not yet a program: GitHub, the slots' files and the
+// clock are passed in, so every rule here is tested against fakes without
+// the network or a sleep. HOMELAB-8 wires it in behind the switch, with
+// the real GitHub client, the file protocol and the launchd agent.
+//
+// What it never does: boot a VM, register a runner (the slot's runner does
+// that, from the assignment), remove a runner a slot owns, or hold the
+// repository-scope App's key (section 1: the key holder, HOMELAB-18).
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The record's numbers (section 7, and section 3 for the interval).
+const (
+	pollBackoffBase = 30 * time.Second
+	pollBackoffMax  = 15 * time.Minute
+	regBackoffBase  = 2 * time.Minute
+	regBackoffMax   = 30 * time.Minute
+
+	// An assign- file the runner has not taken in this long is withdrawn
+	// and its demand counted again (step 3).
+	untakenLimit = 60 * time.Second
+
+	// Registered runners above demand for this many polls in a row are
+	// released (section 4).
+	surplusPolls = 2
+
+	cleanupEvery  = 10 * time.Minute
+	orphanMinAge  = 10 * time.Minute
+	runnerPrefix  = "mac-studio-"
+	runnerTimeFmt = "20060102150405" // mac/ci/runner: date +%Y%m%d%H%M%S
+
+	minInterval = 15 * time.Second
+)
+
+// Deps are the scheduler's outside world.
+type Deps struct {
+	GitHub  GitHub
+	Remover Remover
+	Slots   Slots
+	Store   Store
+	Now     func() time.Time
+	Log     *slog.Logger
+}
+
+// Scheduler is not safe for concurrent use: one loop calls Pass.
+type Scheduler struct {
+	cfg Config
+	d   Deps
+	st  State
+
+	caches map[string]*pollCache
+	inst   map[Installation]*instState
+	// held is what each entry's hold file is known to be, "on" or "off";
+	// an entry not in it is unknown, as every entry is after a start.
+	held    map[string]string
+	surplus map[string]int
+	// released are assignments asked to release; they no longer count as
+	// supply for their entry's demand.
+	released map[string]bool
+	// failed and worked are assignments whose failed or working
+	// registration has been counted.
+	failed      map[string]bool
+	worked      map[string]bool
+	lastCleanup time.Time
+}
+
+type pollCache struct {
+	runsETag map[string]string
+	runs     map[string][]Run
+	jobsETag map[int64]string
+	jobs     map[int64][]Job
+}
+
+type instState struct {
+	retryAt time.Time
+	rate    Rate
+}
+
+// Result is what one pass did.
+type Result struct {
+	// Interval is how long to wait before the next pass (section 3).
+	Interval time.Duration
+	Assigned []Assignment
+	// Errors are this pass's failed polls and slot writes, by entry.
+	Errors []error
+}
+
+// New validates the config, reads the state back, and reconciles it with
+// the slots: an assign- file the runner never took is withdrawn and its
+// demand counted again (section 7, "State"), and an assigned- file the
+// runner took is kept, so its job is neither lost nor doubled.
+//
+// It also reads back each installation's rate-limit wait, so a restart
+// sends nothing to an installation before its reset.
+//
+// Hold and release files of configured entries are kept, not removed as
+// section 7 step 5 says; HOMELAB-17 corrects the record. The record
+// rewrites holds "from its first poll", but an entry's first poll after a
+// start can wait out a saved backoff of up to 15 minutes, and a runner
+// booting meanwhile checks for the hold just before it registers (section
+// 6). So every entry's hold starts unknown: its hold file stays as it was
+// until the entry's first successful poll writes or removes it. A hold file
+// that names no configured entry's repository is never polled again, so it
+// is removed here; no assignment can name that repository. A release- file
+// names one assignment and is deleted by the runner when its run ends, or
+// by Assign before the slot's next assignment, so keeping it releases
+// nothing the scheduler had not already released. Both readings serve
+// fewer jobs than clearing.
+func New(cfg Config, d Deps) (*Scheduler, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if d.Log == nil {
+		d.Log = slog.New(slog.DiscardHandler)
+	}
+	st, err := d.Store.Load()
+	if err != nil {
+		return nil, fmt.Errorf("reading the state: %w", err)
+	}
+	if st.Entries == nil {
+		st.Entries = map[string]EntryState{}
+	}
+	s := &Scheduler{
+		cfg:      cfg,
+		d:        d,
+		st:       st,
+		caches:   map[string]*pollCache{},
+		inst:     map[Installation]*instState{},
+		held:     map[string]string{},
+		surplus:  map[string]int{},
+		released: map[string]bool{},
+		failed:   map[string]bool{},
+		worked:   map[string]bool{},
+	}
+	for _, rl := range st.RateLimits {
+		s.limit(Installation{App: rl.App, Owner: rl.Owner}, rl.Until)
+	}
+	holds, err := d.Slots.Holds()
+	if err != nil {
+		return nil, fmt.Errorf("listing the hold files: %w", err)
+	}
+	for _, repo := range holds {
+		configured := slices.ContainsFunc(cfg.Entries, func(e Entry) bool { return e.repo().Is(repo.String()) })
+		if configured {
+			continue
+		}
+		if err := d.Slots.SetHold(repo, false); err != nil {
+			return nil, fmt.Errorf("removing the hold of %s, which no entry names: %w", repo, err)
+		}
+		d.Log.Info("removed the hold of a repository no entry names", "repo", repo.String())
+	}
+	for slot := range cfg.Slots {
+		v, err := d.Slots.Read(slot)
+		if err != nil {
+			return nil, fmt.Errorf("slot %d: %w", slot, err)
+		}
+		intent, hadIntent := st.Intents[slot]
+		kept := false
+		if a := v.Assignment; a != nil {
+			kept = v.Taken
+			if !v.Taken {
+				withdrawn, err := d.Slots.Withdraw(slot, a.ID)
+				if err != nil {
+					return nil, fmt.Errorf("slot %d: withdrawing %s: %w", slot, a.ID, err)
+				}
+				kept = !withdrawn
+				if withdrawn {
+					d.Log.Info("withdrew an assignment left from before the restart", "slot", slot, "assignment", a.ID)
+				}
+			}
+			if kept {
+				// Whether it registered before the restart is unknown, so it
+				// never resets a backoff the state carried across: the reading
+				// that serves fewer jobs. For the same reason a slot still
+				// failed at start is counted again, whether or not it was
+				// counted before the stop.
+				s.worked[a.ID] = true
+			}
+			if kept && hadIntent && a.ID == intent.Assignment.ID {
+				d.Log.Info("kept an assignment the runner took before the restart", "slot", slot, "assignment", a.ID)
+			}
+		}
+		// An intent whose assignment did not survive gives its entry back
+		// the turn it was charged.
+		if hadIntent && !(kept && v.Assignment.ID == intent.Assignment.ID) {
+			name := intent.Assignment.Entry
+			es := s.st.Entries[name]
+			es.LastServed, es.ServedSeq = intent.Prev.LastServed, intent.Prev.ServedSeq
+			s.st.Entries[name] = es
+			d.Log.Info("dropped an assignment saved but not handed over", "slot", slot, "assignment", intent.Assignment.ID)
+		}
+	}
+	s.st.Intents = nil
+	if err := d.Store.Save(s.st); err != nil {
+		return nil, fmt.Errorf("saving the state: %w", err)
+	}
+	return s, nil
+}
+
+// entryPoll is one entry's answer for this pass.
+type entryPoll struct {
+	queued []Job           // queued jobs on the entry's label, trusted
+	hold   string          // why the entry is on hold, or ""
+	taken  map[string]bool // runner names that have a job
+	calls  int             // jobs lists and trust checks: the interval's R
+}
+
+// Pass polls every entry that is due, then hands free slots out. It returns
+// an error only when it cannot read the slots or save its state; a failed
+// poll backs that entry off and is reported in Result.Errors.
+func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
+	now := s.d.Now()
+	var res Result
+
+	views := make([]SlotView, s.cfg.Slots)
+	for i := range views {
+		v, err := s.d.Slots.Read(i)
+		if err != nil {
+			return res, fmt.Errorf("slot %d: %w", i, err)
+		}
+		views[i] = v
+	}
+
+	polls := map[string]*entryPoll{}
+	calls := map[Installation]int{}
+	trust := newTrustChecks()
+	for _, e := range s.cfg.Entries {
+		in := e.installation()
+		es := s.st.Entries[e.Name]
+		if now.Before(s.instState(in).retryAt) || now.Before(es.PollRetryAt) {
+			continue
+		}
+		p, err := s.poll(ctx, e, trust)
+		// A rate limit met in the trust test stops the installation too.
+		for limited, until := range trust.limited {
+			s.limit(limited, until)
+		}
+		if err != nil {
+			if !s.limitOn(in, err) {
+				es.PollFailures++
+				es.PollRetryAt = now.Add(backoff(pollBackoffBase, pollBackoffMax, es.PollFailures))
+			}
+			s.st.Entries[e.Name] = es
+			res.Errors = append(res.Errors, fmt.Errorf("%s: %w", e.Name, err))
+			s.d.Log.Warn("poll failed", "entry", e.Name, "err", err)
+			continue
+		}
+		es.PollFailures, es.PollRetryAt = 0, time.Time{}
+		s.st.Entries[e.Name] = es
+		calls[in] += p.calls
+		polls[e.Name] = p
+	}
+	// Saved with the next save, the intent's included.
+	s.keepRateLimits(now)
+
+	// Each slot's assignment, by entry, and what has become of it.
+	occupied := map[string]int{}
+	supply := map[string][]int{} // slots whose runner waits for a job
+	live := map[string]bool{}
+	var worked, failed []*Assignment
+	for i, v := range views {
+		a := v.Assignment
+		if a == nil {
+			continue
+		}
+		live[a.ID] = true
+		occupied[a.Entry]++
+		p := polls[a.Entry]
+		switch {
+		case v.Phase == PhaseFailed:
+			if !s.failed[a.ID] {
+				s.failed[a.ID] = true
+				failed = append(failed, a)
+				s.d.Log.Warn("a slot failed a registration", "slot", i, "entry", a.Entry)
+			}
+		case !v.Taken && (v.Drain || now.Sub(a.Written) >= untakenLimit) && s.withdraw(i, a, &res):
+			// Untaken too long, or the slot is draining: withdrawn, and its
+			// demand counted again. If the runner took it first, it falls
+			// through and counts as the slot's runner.
+		case p == nil:
+			// Not polled this pass: what it holds is unknown, so it is
+			// neither released nor counted.
+		case a.RunnerName != "" && p.taken[a.RunnerName]:
+			if !s.worked[a.ID] {
+				s.worked[a.ID] = true
+				worked = append(worked, a)
+			}
+		case !s.released[a.ID]:
+			supply[a.Entry] = append(supply[a.Entry], i)
+		}
+	}
+	// A registration that worked resets its entry's backoff, and one that
+	// failed backs it off (section 7, "Backoff"). Each counts once, when it
+	// is first seen, so a runner busy for an hour does not wipe a failure
+	// on the other slot; and successes go first, so a failure seen in the
+	// same pass stands.
+	for _, a := range worked {
+		es := s.st.Entries[a.Entry]
+		es.RegFailures, es.RegRetryAt = 0, time.Time{}
+		s.st.Entries[a.Entry] = es
+	}
+	for _, a := range failed {
+		es := s.st.Entries[a.Entry]
+		es.RegFailures++
+		es.RegRetryAt = now.Add(backoff(regBackoffBase, regBackoffMax, es.RegFailures))
+		s.st.Entries[a.Entry] = es
+	}
+	for _, seen := range []map[string]bool{s.released, s.failed, s.worked} {
+		for id := range seen {
+			if !live[id] {
+				delete(seen, id)
+			}
+		}
+	}
+
+	// Holds and surplus, then demand.
+	demand := map[string]int{}
+	oldest := map[string]time.Time{}
+	for _, e := range s.cfg.Entries {
+		p := polls[e.Name]
+		if p == nil {
+			continue
+		}
+		if p.hold != "" {
+			if s.held[e.Name] != "on" {
+				s.d.Log.Warn("entry on hold", "entry", e.Name, "why", p.hold)
+				if err := s.d.Slots.SetHold(e.repo(), true); err != nil {
+					res.Errors = append(res.Errors, fmt.Errorf("%s: hold: %w", e.Name, err))
+				} else {
+					s.held[e.Name] = "on"
+				}
+			}
+			// Release every idle runner at once, without waiting for
+			// section 4's two polls (section 6).
+			for _, i := range supply[e.Name] {
+				s.release(i, views[i], &res)
+			}
+			s.surplus[e.Name] = 0
+			continue
+		}
+		if s.held[e.Name] != "off" {
+			if err := s.d.Slots.SetHold(e.repo(), false); err != nil {
+				res.Errors = append(res.Errors, fmt.Errorf("%s: hold: %w", e.Name, err))
+			} else {
+				s.held[e.Name] = "off"
+			}
+		}
+		waiting := supply[e.Name]
+		if len(waiting) > len(p.queued) {
+			s.surplus[e.Name]++
+			if s.surplus[e.Name] >= surplusPolls {
+				// Untaken assignments go first, then the newest runners.
+				slices.SortStableFunc(waiting, func(x, y int) int {
+					if views[x].Taken != views[y].Taken {
+						if !views[x].Taken {
+							return -1
+						}
+						return 1
+					}
+					return views[y].Assignment.Written.Compare(views[x].Assignment.Written)
+				})
+				for _, i := range waiting[:len(waiting)-len(p.queued)] {
+					s.release(i, views[i], &res)
+				}
+				s.surplus[e.Name] = 0
+			}
+			continue
+		}
+		s.surplus[e.Name] = 0
+		if now.Before(s.st.Entries[e.Name].RegRetryAt) {
+			continue
+		}
+		if d := len(p.queued) - len(waiting); d > 0 {
+			demand[e.Name] = d
+			oldest[e.Name] = p.queued[0].CreatedAt
+		}
+	}
+
+	// Free slots, lowest first, each to the entry fairness picks.
+	for i, v := range views {
+		if v.Phase != PhaseIdle || v.Drain || v.Assignment != nil {
+			continue
+		}
+		e, ok := s.pick(demand, occupied, oldest)
+		if !ok {
+			break
+		}
+		a, err := s.assign(i, e, now)
+		if err != nil {
+			return res, err
+		}
+		res.Assigned = append(res.Assigned, a)
+		demand[e.Name]--
+		occupied[e.Name]++
+	}
+
+	if now.Sub(s.lastCleanup) >= cleanupEvery {
+		s.cleanup(ctx, views, now, &res)
+		s.lastCleanup = now
+		s.keepRateLimits(now)
+	}
+
+	res.Interval = s.interval(calls)
+	if err := s.d.Store.Save(s.st); err != nil {
+		return res, fmt.Errorf("saving the state: %w", err)
+	}
+	return res, nil
+}
+
+func (s *Scheduler) instState(in Installation) *instState {
+	st := s.inst[in]
+	if st == nil {
+		st = &instState{}
+		s.inst[in] = st
+	}
+	return st
+}
+
+// limit sends nothing more to the installation until the reset (section 3).
+func (s *Scheduler) limit(in Installation, until time.Time) {
+	st := s.instState(in)
+	if until.After(st.retryAt) {
+		st.retryAt = until
+	}
+}
+
+// keepRateLimits copies the waits not yet over into the state, in a fixed
+// order, for the next save.
+func (s *Scheduler) keepRateLimits(now time.Time) {
+	s.st.RateLimits = nil
+	for in, st := range s.inst {
+		if now.Before(st.retryAt) {
+			s.st.RateLimits = append(s.st.RateLimits, RateLimit{App: in.App, Owner: in.Owner, Until: st.retryAt})
+		}
+	}
+	slices.SortFunc(s.st.RateLimits, func(a, b RateLimit) int {
+		return strings.Compare(a.App+"\x00"+a.Owner, b.App+"\x00"+b.Owner)
+	})
+}
+
+func (s *Scheduler) noteRate(in Installation, r Rate) {
+	if r.Limit > 0 {
+		s.instState(in).rate = r
+	}
+}
+
+// poll lists the entry's queued and in-progress runs and their jobs, with
+// ETags, and tests each queued job on the entry's label (sections 3 and 6).
+func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*entryPoll, error) {
+	in, repo := e.installation(), e.repo()
+	c := s.caches[e.Name]
+	if c == nil {
+		c = &pollCache{runsETag: map[string]string{}, runs: map[string][]Run{}, jobsETag: map[int64]string{}, jobs: map[int64][]Job{}}
+		s.caches[e.Name] = c
+	}
+	var runs []Run
+	seen := map[int64]bool{}
+	for _, status := range []string{StatusQueued, StatusInProgress} {
+		page, err := s.d.GitHub.ListRuns(ctx, in, repo, status, c.runsETag[status])
+		if err != nil {
+			return nil, err
+		}
+		s.noteRate(in, page.Rate)
+		if !page.NotModified {
+			c.runs[status], c.runsETag[status] = page.Items, page.ETag
+		}
+		for _, r := range c.runs[status] {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				runs = append(runs, r)
+			}
+		}
+	}
+	p := &entryPoll{taken: map[string]bool{}}
+	type candidate struct {
+		job Job
+		run Run
+	}
+	var cands []candidate
+	for _, r := range runs {
+		page, err := s.d.GitHub.ListJobs(ctx, in, repo, r.ID, c.jobsETag[r.ID])
+		if err != nil {
+			return nil, err
+		}
+		p.calls++
+		s.noteRate(in, page.Rate)
+		if !page.NotModified {
+			c.jobs[r.ID], c.jobsETag[r.ID] = page.Items, page.ETag
+		}
+		for _, j := range c.jobs[r.ID] {
+			if j.RunnerName != "" {
+				// A runner has it, whatever the status says.
+				p.taken[j.RunnerName] = true
+				continue
+			}
+			if j.Status == StatusQueued && matches(e, j.Labels) {
+				cands = append(cands, candidate{j, r})
+			}
+		}
+	}
+	for id := range c.jobs {
+		if !seen[id] {
+			delete(c.jobs, id)
+			delete(c.jobsETag, id)
+		}
+	}
+	before := trust.calls
+	for _, cd := range cands {
+		if why := trust.trusted(ctx, s.d.GitHub, e, cd.run); why != "" {
+			if p.hold == "" {
+				p.hold = why
+			}
+			continue
+		}
+		p.queued = append(p.queued, cd.job)
+	}
+	p.calls += trust.calls - before
+	// Inside an entry, jobs go oldest first (section 7).
+	slices.SortStableFunc(p.queued, func(a, b Job) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return p, nil
+}
+
+// matches is true when a runner with only the entry's label could take the
+// job: GitHub gives a job to a runner that has all of its labels (section
+// 4). Whether a JIT runner also carries the default labels (self-hosted,
+// macOS, ARM64) is unverified, so a job that names one of those is not
+// counted: the reading that serves fewer jobs.
+func matches(e Entry, labels []string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	for _, l := range labels {
+		if !strings.EqualFold(l, e.Label) {
+			return false
+		}
+	}
+	return true
+}
+
+// pick chooses the entry a free slot serves (section 7, "Fairness"): among
+// entries with demand and under their cap, the one that has waited longest
+// since it was last served, by the order of assignments; then the higher priority; then the oldest
+// queued job; then the name, so the choice never depends on map order. An
+// entry's cap is its maxSlots while another entry has demand, and every
+// slot when it is alone.
+func (s *Scheduler) pick(demand, occupied map[string]int, oldest map[string]time.Time) (Entry, bool) {
+	var best Entry
+	found := false
+	for _, e := range s.cfg.Entries {
+		if demand[e.Name] <= 0 {
+			continue
+		}
+		others := false
+		for name, d := range demand {
+			if name != e.Name && d > 0 {
+				others = true
+			}
+		}
+		limit := s.cfg.Slots
+		if others {
+			limit = s.cfg.maxSlots(e)
+		}
+		if occupied[e.Name] >= limit {
+			continue
+		}
+		if !found || s.before(e, best, oldest) {
+			best, found = e, true
+		}
+	}
+	return best, found
+}
+
+func (s *Scheduler) before(a, b Entry, oldest map[string]time.Time) bool {
+	if sa, sb := s.st.Entries[a.Name].ServedSeq, s.st.Entries[b.Name].ServedSeq; sa != sb {
+		return sa < sb
+	}
+	if a.Priority != b.Priority {
+		return a.Priority > b.Priority
+	}
+	if oa, ob := oldest[a.Name], oldest[b.Name]; !oa.Equal(ob) {
+		return oa.Before(ob)
+	}
+	return a.Name < b.Name
+}
+
+// assign saves the intent, writes the slot's file, then saves again
+// without the intent (state.go has why).
+func (s *Scheduler) assign(slot int, e Entry, now time.Time) (Assignment, error) {
+	s.st.Seq++
+	a := Assignment{
+		ID:      fmt.Sprintf("%s-%d", e.Name, s.st.Seq),
+		Entry:   e.Name,
+		Owner:   e.Owner,
+		Repo:    e.Repo,
+		Scope:   e.Scope,
+		Group:   e.Group,
+		Labels:  []string{e.Label},
+		Profile: e.Profile,
+		Docker:  e.Docker,
+		Written: now,
+	}
+	es := s.st.Entries[e.Name]
+	if s.st.Intents == nil {
+		s.st.Intents = map[int]Intent{}
+	}
+	s.st.Intents[slot] = Intent{Assignment: a, Prev: es}
+	es.LastServed, es.ServedSeq = now, s.st.Seq
+	s.st.Entries[e.Name] = es
+	if err := s.d.Store.Save(s.st); err != nil {
+		return a, fmt.Errorf("saving the assignment before writing it: %w", err)
+	}
+	if err := s.d.Slots.Assign(slot, a); err != nil {
+		prev := s.st.Intents[slot].Prev
+		es.LastServed, es.ServedSeq = prev.LastServed, prev.ServedSeq
+		s.st.Entries[e.Name] = es
+		delete(s.st.Intents, slot)
+		if serr := s.d.Store.Save(s.st); serr != nil {
+			return a, errors.Join(err, serr)
+		}
+		return a, fmt.Errorf("slot %d: writing the assignment: %w", slot, err)
+	}
+	delete(s.st.Intents, slot)
+	if err := s.d.Store.Save(s.st); err != nil {
+		return a, fmt.Errorf("saving the assignment after writing it: %w", err)
+	}
+	s.d.Log.Info("assigned", "slot", slot, "entry", e.Name, "assignment", a.ID)
+	return a, nil
+}
+
+// withdraw returns true when the assign- file is gone; false when the
+// runner took it first, or the rename failed and the file may still be there.
+func (s *Scheduler) withdraw(slot int, a *Assignment, res *Result) bool {
+	ok, err := s.d.Slots.Withdraw(slot, a.ID)
+	if err != nil {
+		res.Errors = append(res.Errors, fmt.Errorf("slot %d: withdrawing %s: %w", slot, a.ID, err))
+		return false
+	}
+	if ok {
+		s.d.Log.Info("withdrew", "slot", slot, "assignment", a.ID)
+	}
+	return ok
+}
+
+// release ends an assignment whose demand went away: withdrawn if the
+// runner has not taken it, otherwise a release- file the runner obeys once
+// GitHub says its runner is not busy (section 7, step 4).
+func (s *Scheduler) release(slot int, v SlotView, res *Result) {
+	a := v.Assignment
+	if !v.Taken && s.withdraw(slot, a, res) {
+		return
+	}
+	// Taken, or taken while we tried to withdraw it: the runner obeys a
+	// release that names its assignment, and ignores one that does not.
+	if err := s.d.Slots.Release(slot, a.ID); err != nil {
+		res.Errors = append(res.Errors, fmt.Errorf("slot %d: releasing %s: %w", slot, a.ID, err))
+		return
+	}
+	s.released[a.ID] = true
+	s.d.Log.Info("released", "slot", slot, "assignment", a.ID)
+}
+
+// cleanup deletes runners the Studio registered and nothing owns any more:
+// named mac-studio-, offline, not busy, named in no assignment, and over 10
+// minutes old by their name (section 7, "Cleanup").
+func (s *Scheduler) cleanup(ctx context.Context, views []SlotView, now time.Time, res *Result) {
+	named := map[string]bool{}
+	for _, v := range views {
+		if v.Assignment != nil && v.Assignment.RunnerName != "" {
+			named[v.Assignment.RunnerName] = true
+		}
+	}
+	done := map[Target]bool{}
+	for _, e := range s.cfg.Entries {
+		t, in := e.target(), e.installation()
+		if done[t] || now.Before(s.instState(in).retryAt) {
+			continue
+		}
+		done[t] = true
+		runners, err := s.d.GitHub.ListRunners(ctx, in, t)
+		if err != nil {
+			s.limitOn(in, err)
+			res.Errors = append(res.Errors, fmt.Errorf("%s: listing runners: %w", e.Name, err))
+			continue
+		}
+		for _, r := range runners {
+			if r.Online || r.Busy || named[r.Name] {
+				continue
+			}
+			born, ok := runnerBorn(r.Name)
+			if !ok || now.Sub(born) <= orphanMinAge {
+				continue
+			}
+			if err := s.d.Remover.DeleteRunner(ctx, in, t, r.ID); err != nil {
+				res.Errors = append(res.Errors, fmt.Errorf("%s: deleting runner %s: %w", e.Name, r.Name, err))
+				if s.limitOn(in, err) {
+					break
+				}
+				continue
+			}
+			s.d.Log.Info("deleted an orphaned runner", "entry", e.Name, "runner", r.Name)
+		}
+	}
+}
+
+// limitOn applies a rate limit, if err is one, and says whether it was.
+func (s *Scheduler) limitOn(in Installation, err error) bool {
+	var rl *RateLimitError
+	if errors.As(err, &rl) {
+		s.limit(in, rl.Until)
+		return true
+	}
+	return false
+}
+
+// runnerBorn reads the time from mac/ci/runner's names,
+// mac-studio-<slot>-<YYYYmmddHHMMSS>, in the Mac's local time as `date`
+// writes it. A name it cannot read is never deleted.
+func runnerBorn(name string) (time.Time, bool) {
+	rest, ok := strings.CutPrefix(name, runnerPrefix)
+	if !ok {
+		return time.Time{}, false
+	}
+	_, stamp, ok := strings.Cut(rest, "-")
+	if !ok {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation(runnerTimeFmt, stamp, time.Local)
+	return t, err == nil
+}
+
+// interval is section 3's: per installation, max(15, ceil(1.5 * (2N + R)))
+// seconds for N entries and R jobs lists and trust checks, doubled while
+// fewer than a quarter of its requests remain; the longest of them.
+func (s *Scheduler) interval(calls map[Installation]int) time.Duration {
+	n := map[Installation]int{}
+	for _, e := range s.cfg.Entries {
+		n[e.installation()]++
+	}
+	longest := minInterval
+	for in, entries := range n {
+		longest = max(longest, pollInterval(entries, calls[in], s.instState(in).rate))
+	}
+	return longest
+}
+
+func pollInterval(n, r int, rate Rate) time.Duration {
+	sec := max(15, int(math.Ceil(1.5*float64(2*n+r))))
+	if rate.Limit > 0 && rate.Remaining*4 < rate.Limit {
+		sec *= 2
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// backoff is base after the first failure, doubling, never above most.
+func backoff(base, most time.Duration, failures int) time.Duration {
+	d := base
+	for i := 1; i < failures && d < most; i++ {
+		d *= 2
+	}
+	return min(d, most)
+}
