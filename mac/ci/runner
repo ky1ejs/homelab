@@ -49,8 +49,9 @@
 #   $CI_KEY_HOLDER delete <owner>/<repo> <runner ID>
 #     deletes the runner unless it is busy, reading its status itself, and
 #     prints deleted, busy or gone (no such runner).
-# Each exits non-zero when the key holder refuses or fails. The runner
-# treats a failure, or any other answer, as not removed, never as deleted.
+# Each exits non-zero when the key holder refuses or fails, and one that
+# runs past 90 seconds is killed and fails (key_holder). The runner treats
+# a failure, or any other answer, as not removed, never as deleted.
 # So at repository scope a drain or the idle limit sends a delete where it
 # would check busy at organisation scope: deleted or gone is removed, busy
 # leaves the runner to its job. Cleanup's delete, at exit, may be answered
@@ -221,9 +222,12 @@ fail() {
 }
 
 # A GitHub owner, repository, App or Tart image name: it goes into URLs,
-# paths and VM names.
+# paths and VM names. Not "." or "..", which name another path, and not
+# starting with "-", which reads as an option. GitHub allows none of them
+# as a name, so this refuses no name that could work. ./repositories.nix
+# refuses the same for owner, repo and app.
 plain_name() {
-  case "$1" in '' | null | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$1" in '' | null | . | .. | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
 # The entry this run serves: owner, repo, scope, group, label, app, image,
@@ -530,11 +534,34 @@ org_runners_api() {
 #   repository, the runner's name and its label, and prints the answer;
 # - key_holder_delete: asks it to delete the runner runner_id names unless
 #   it is busy, and prints its answer, deleted, busy or gone, or fails.
+# Both go through key_holder, which bounds them as api() bounds GitHub's.
 key_holder_jitconfig() {
-  "$CI_KEY_HOLDER" jitconfig "$owner/$repo" "$name" "$label" </dev/null
+  key_holder jitconfig "$owner/$repo" "$name" "$label"
 }
 key_holder_delete() {
-  "$CI_KEY_HOLDER" delete "$owner/$repo" "$runner_id" </dev/null
+  key_holder delete "$owner/$repo" "$runner_id"
+}
+
+# Runs one key holder request and prints its answer. It gets
+# key_holder_seconds, three of api()'s 30-second calls, and is killed after
+# that, which fails the request (143) on every path: no config at
+# registration, not removed in a drain, the idle limit or cleanup. So a key
+# holder that never answers can't hold a run, its VM booted or deleted, past
+# that. Its answer goes to a file, not the caller's pipe, so a child it
+# leaves holding its stdout keeps no one waiting. Logs go to stderr, as
+# callers capture stdout.
+key_holder_seconds=90
+key_holder() {
+  local out status=0
+  out="$(mktemp "$bg_dir/key-holder.XXXXXX")" || return 1
+  with_timeout "$key_holder_seconds" "$CI_KEY_HOLDER" "$@" </dev/null >"$out" || status=$?
+  if [ "$status" -eq 143 ]; then
+    log "the key holder did not answer $1 within $key_holder_seconds seconds" >&2
+  elif [ "$status" -eq 0 ]; then
+    cat "$out"
+  fi
+  rm -f "$out"
+  return "$status"
 }
 
 # The runner's requests at the entry's scope.
@@ -554,21 +581,22 @@ request_jitconfig() {
 # the runner with no busy check, and ignores the answer, as before. At
 # repository scope the key holder's delete still refuses a busy runner, as
 # one is when a limit stopped its VM mid-job: that is logged and cleanup
-# carries on. The runner stays registered, offline, until GitHub no longer
-# shows it busy (once it fails the job the runner lost, which is expected
-# but not tested), when the scheduler's cleanup removes it (DESIGN.md
-# section 7, "Cleanup"). It never retries or waits, and only deleted or gone
-# is removed.
+# carries on. It never retries or waits, and only deleted or gone is
+# removed. The runner stays registered, offline. Nothing removes it yet:
+# the scheduler's cleanup (DESIGN.md section 7, "Cleanup") lists a
+# repository's runners before it deletes one, a read DESIGN.md section 1
+# leaves open and HOMELAB-D8 doesn't give worker, so it waits on HOMELAB-18
+# settling the scheduler's reads.
 remove_runner() {
   local answer
   if [ "$scope" != repository ]; then
     org_runners_api DELETE "/$runner_id" >/dev/null 2>&1
     return
   fi
-  answer="$(key_holder_delete 2>/dev/null)" || answer=""
+  answer="$(key_holder_delete)" || answer=""
   case "$answer" in
     deleted | gone) ;;
-    busy) log "the key holder found runner $name busy at exit: left registered for the scheduler's cleanup" ;;
+    busy) log "the key holder found runner $name busy at exit: left registered" ;;
     *) log "the key holder failed, or answered other than deleted, busy or gone, to removing runner $name at exit: left registered" ;;
   esac
 }
@@ -814,7 +842,12 @@ if [ "$scope" = organization ]; then
 fi
 
 name="mac-studio-$slot-$(date +%Y%m%d%H%M%S)"
-jit="$(request_jitconfig)" || fail "$registrar refused a runner config"
+if [ "$scope" = repository ]; then
+  jit="$(request_jitconfig)" ||
+    fail "the key holder refused a runner config, or gave none within $key_holder_seconds seconds"
+else
+  jit="$(request_jitconfig)" || fail "$registrar refused a runner config"
+fi
 if [ "$scope" = repository ]; then
   # Exactly the two fields HOMELAB-D8 gives the answer, and a numeric ID:
   # anything more is the key holder passing on what it should not.

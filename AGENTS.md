@@ -172,9 +172,11 @@ header comments carry the rationale, not just the mechanics:
   key holder (`CI_KEY_HOLDER`) only for the two requests
   `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
   HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
-  delete unless busy, answered deleted, busy or gone. It gets no read, and
-  takes nothing but deleted or gone for removed. A named entry reads its
-  App's key from `~/.config/ci/<app>/` only, never the shared files.
+  delete unless busy, answered deleted, busy or gone. It gets no read,
+  takes nothing but deleted or gone for removed, and gives each request a
+  time limit, so a key holder that hangs can't hold a run. A named entry
+  reads its App's key from `~/.config/ci/<app>/` only, never the shared
+  files.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs

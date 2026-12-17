@@ -100,6 +100,11 @@ let
     };
     "no services ports" = { change = withCut (e: e // { services = e.services // { ports = [ ]; }; }); expect = "at least one port"; };
     "no Compose file" = { change = withCut (e: e // { services = removeAttrs e.services [ "composeFile" ]; }); expect = "and a Compose file"; };
+    "an owner of .." = { change = withCut (e: e // { owner = ".."; }); expect = "not starting with '-' (cut)"; };
+    "a repo of ." = { change = withCut (e: e // { repo = "."; }); expect = "not starting with '-' (cut)"; };
+    "an App starting with -" = { change = withCut (e: e // { app = "-x"; }); expect = "not starting with '-' (cut)"; };
+    "an owner with a slash" = { change = withCut (e: e // { owner = "cut-watch/x"; }); expect = "not starting with '-' (cut)"; };
+    "an App with dots, a leading one too, passes" = { change = withCut (e: e // { app = ".cut.mac_runners-2"; }); expect = null; };
     "an empty Compose file" = { change = withCut (e: e // { services = e.services // { composeFile = ""; }; }); expect = "and a Compose file"; };
     "services that are not a set" = { change = withCut (e: e // { services = "yes"; }); expect = "services must be"; };
     "a required attribute missing" = {
@@ -205,7 +210,8 @@ let
     "a new unused profile leaves the slots' file" = { change = withProfile "tvos" { image = "ci-tvos"; xcode = "26.4"; }; slots = "same"; };
     "removing an unused profile leaves the slots' file" = { change = s: s // { profiles = removeAttrs s.profiles [ "macos" ]; }; slots = "same"; };
     # What a slot reads does change it, so the cases above can tell.
-    "the image of Cut's profile changes the slots' file" = { change = withProfile "ios" (ios // { image = "cut-ci2"; }); slots = "changed"; };  };
+    "the image of Cut's profile changes the slots' file" = { change = withProfile "ios" (ios // { image = "cut-ci2"; }); slots = "changed"; };
+  };
   before = check settings;
 in
 lib.mapAttrs (name: c:

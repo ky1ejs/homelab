@@ -2472,9 +2472,16 @@ profile's), services and `maxJobSeconds`, if it sets one, from the slots'
   delete at exit can be answered `busy` too, as when a limit stopped the
   VM mid-job, where organisation scope deletes with no check: the run logs
   it and ends as it would have, never retrying. That runner stays
-  registered, offline, until GitHub no longer shows it busy, which should
-  follow once GitHub fails the job it lost (not tested); the scheduler's
-  cleanup (DESIGN.md section 7) then removes it. The key
+  registered, offline, and nothing removes it yet: the scheduler's cleanup
+  (DESIGN.md section 7) lists a repository's runners before it deletes
+  one, a read that DESIGN.md section 1 leaves open and HOMELAB-D8 doesn't
+  give worker, so it waits on HOMELAB-18 settling the scheduler's reads.
+  Each request to the key holder has 90 seconds, after which it is killed
+  and counts as failed: no config at registration, which fails the run,
+  and not removed anywhere else. A key holder that hangs can't hold a run
+  longer than that, whether its VM is booted or already deleted. A config
+  request killed that way may still have registered a runner whose ID the
+  run never learns; it is left registered the same way. The key
   holder is HOMELAB-18 and isn't built, so `mac/ci/repositories.nix`
   refuses a repository-scope entry, and the runner refuses one when no key
   holder is set.

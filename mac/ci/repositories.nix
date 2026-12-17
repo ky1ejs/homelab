@@ -126,6 +126,8 @@ let
   entriesByName = lib.listToAttrs (map (e: lib.nameValuePair e.name (removeAttrs e [ "name" ])) entries);
 
   isInt = builtins.isInt;
+  plainName = v: builtins.isString v && v != "." && v != ".."
+    && builtins.match "[A-Za-z0-9._][A-Za-z0-9._-]*" v != null;
   portOk = p: isInt p && p > 0 && p < 10000;
 in
 {
@@ -170,6 +172,12 @@ in
     }
     (each (e: lib.any (k: e.${k} == null || e.${k} == "") required)
       "each entry needs owner, repo, app, scope, label, profile and priority, none empty")
+    # They go into GitHub URLs, the key holder's requests and the App's
+    # folder, ~/.config/ci/<app>, so "." and ".." would name another path
+    # and a leading "-" an option. GitHub allows none of them as a name.
+    # ./runner refuses the same (plain_name).
+    (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" "app" ])
+      "owner, repo and app must be names of letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
     {
       assertion = shared fullName == [ ];
       message = "mac/ci: a repository is listed twice: ${lib.concatStringsSep ", " (shared fullName)}";
