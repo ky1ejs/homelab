@@ -441,8 +441,21 @@ login_at=0
 # Set while the cache folder may be half written; cleanup then deletes it, so
 # the next job starts with no cache rather than a broken one.
 drop_cache=""
+# Only the runner's own shell may clean up. A subshell it forks (a watcher,
+# a timer, the job limit, a process substitution, or a command before its
+# exec) keeps the traps below until bash resets them, a moment after the
+# fork. A TERM in that moment, as when the runner kills a watcher it has just
+# started, makes the subshell run `exit 143` and then this, which would stop
+# and delete the VMs and remove the runner from GitHub while the job still
+# uses them. $$ is the runner's PID in every subshell too, and bash 3.2 has
+# no $BASHPID, so this asks: exec makes the command substitution's child the
+# sh, whose parent is the shell running cleanup. If the question fails, it
+# cleans up, as before.
 cleanup() {
+  local me
   set +e
+  me="$(exec /bin/sh -c 'echo "$PPID"')"
+  [ -z "$me" ] || [ "$me" = "$$" ] || return 0
   [ -n "$sampler_pid" ] && kill "$sampler_pid" 2>/dev/null
   [ -n "$drain_watch_pid" ] && kill "$drain_watch_pid" 2>/dev/null
   [ -n "$idle_watch_pid" ] && kill "$idle_watch_pid" 2>/dev/null
