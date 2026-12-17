@@ -78,7 +78,8 @@ repository on an allowlist worker cannot change:
   runner's ID; the key holder reads the runner's status itself and answers
   deleted, busy or gone.
 
-Worker gets no read through it. Kyle answered D6 with A (Orca
+Worker gets no read through these two requests, not even the status read
+the busy check needs. Kyle answered D6 with A (Orca
 HOMELAB-D8), which settles the runner's busy check and its deletion at
 repository scope only: the scheduler's reads ("Open: the reads", below)
 stay open for HOMELAB-18 to propose and Kyle to accept.
@@ -720,8 +721,10 @@ Not options yet: `enabled`, and a maximum job time per entry
 profile attribute they do not know, so `enabled` or `maxJobSeconds` on an
 entry fails the apply. They do not check the top-level set: an unknown
 attribute beside `scheduler` or `slots`, such as `enabled = false`, passes
-and does nothing, and so does any value of `cpu`, `memoryMB`, `minFreeGB`,
-`maxJobSeconds` or `maxIdleSeconds`. Adding either option changes
+and does nothing. No assertion checks the values of `cpu`, `memoryMB`,
+`minFreeGB`, `maxJobSeconds` or `maxIdleSeconds`, which reach the runner's
+`CI_*` variables, so a wrong one fails only when a slot runs. Adding
+either option changes
 `repositories.nix` and this record.
 
 Assertions, all 28 of `repositories.nix`'s: `slots` 1 or 2; `scheduler`
