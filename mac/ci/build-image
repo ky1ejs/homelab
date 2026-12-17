@@ -139,11 +139,16 @@ if ! mkdir "$lock" 2>/dev/null; then
     owner="$(cat "$lock/pid" 2>/dev/null || true)"
   fi
   if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-    die "another build-image is running (pid $owner): build one profile at a time"
+    die "another build-image is running (pid $owner): build one profile at a time (if none is, rm -rf $lock)"
+  fi
+  # Two runs can find one stale lock: only the run holding $lock.takeover
+  # replaces it, and only while it still names the PID that run read.
+  mkdir "$lock.takeover" 2>/dev/null || die "another build-image is taking over the lock (if none is, rm -rf $lock.takeover)"
+  if [ "$(cat "$lock/pid" 2>/dev/null || true)" != "$owner" ] || ! { rm -rf "$lock" && mkdir "$lock" 2>/dev/null; }; then
+    rmdir "$lock.takeover"; die "another build-image took the lock just now"
   fi
   echo "build-image: taking over a lock left by a build-image that is no longer running (pid ${owner:-unknown})" >&2
-  rm -rf "$lock"
-  mkdir "$lock" 2>/dev/null || die "another build-image took the lock just now"
+  echo "$$" >"$lock/pid"; rmdir "$lock.takeover"
 fi
 echo "$$" >"$lock/pid"
 lock_held=true
@@ -180,6 +185,10 @@ if "$rollback"; then
     echo "== $image is the image that was $prev; there is no $prev now"
   fi
   exit 0
+fi
+# A build would delete the -prev that an unfinished rollback is restoring.
+if vm_exists "${image}-rollback"; then
+  die "a rollback of $image is unfinished: run build-image --rollback $profile first"
 fi
 
 # The guest's macOS must not be newer than the host's.

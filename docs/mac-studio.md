@@ -2736,7 +2736,7 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   It only renames, so it borrows no slot and takes seconds; run again, it
   swaps them back. It renames one image at a time through a third name,
   `cut-ci-rollback`; if it is cut off part way, run it again and it
-  finishes the swap. A slot that clones the image in the moment it is
+  finishes the swap; a build refuses until it has. A slot that clones the image in the moment it is
   renamed fails that run and tries again 2 minutes later.
 
   Build one profile at a time. `build-image` holds a lock,
@@ -2744,7 +2744,9 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   rollback, and a second one, of any profile, refuses while it is held:
   two builds would share slot 2 and boot a third macOS VM. A lock left by a
   `build-image` that is no longer running, killed with `kill -9` or cut off
-  by a restart, is taken over by the next.
+  by a restart, is taken over by the next. If a restart gave its PID to
+  another process, every build refuses: remove the lock by hand, with
+  `rm -rf ~worker/Library/Caches/ci/build-image.lock`, as the refusal says.
 
   The cost is disk, in figures from the Studio's diagnostics on
   2026-12-17, which give logical sizes. Tart clones copy-on-write, so the

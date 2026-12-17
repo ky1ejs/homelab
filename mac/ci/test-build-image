@@ -441,6 +441,13 @@ for vms in "cut-ci cut-ci-prev cut-ci-rollback" "cut-ci-rollback"; do
 done
 pass "--rollback refuses names that match no step of a rollback, renaming nothing"
 
+# A build after a rollback cut off at its second rename would delete the -prev being restored.
+new_case cut-ci-prev cut-ci-rollback
+run "$here/build-image"
+[ "$status" != 0 ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] && [ ! -e "$T/drain.log" ] || fail "a build during a rollback exited $status, cut-ci-prev: $(holds cut-ci-prev)"
+grep -q 'run build-image --rollback ios first' "$T/out" || fail "a build during a rollback said: $(cat "$T/out")"
+pass "a build refuses while a rollback is unfinished, and says to finish it first"
+
 # --- 5: one at a time ------------------------------------------------------------------
 
 # A live owner: this test's own PID. Every kind of run refuses before tart.
@@ -471,6 +478,18 @@ for owner in "$dead" ""; do
   [ ! -e "$CI_STATE/build-image.lock" ] || fail "build-image kept the lock it took over"
 done
 pass "a lock whose build-image is gone, or that holds no PID, is taken over"
+
+# Two builds that find one stale lock at once: slot 2 is never held twice.
+for round in 1 2 3 4 5 6 7 8 9 10; do
+  new_case cut-ci
+  mkdir -p "$CI_STATE/build-image.lock"
+  echo "$dead" >"$CI_STATE/build-image.lock/pid"
+  PATH="$fake:$PATH" "$here/build-image" >"$T/out1" 2>&1 & first=$!
+  PATH="$fake:$PATH" "$here/build-image" macos >"$T/out2" 2>&1 || true
+  wait "$first" || true
+  awk '/^wait /{if (w) bad=1; w=1} /^release /{w=0} END{exit bad}' "$T/drain.log" || fail "two takeovers of one stale lock both held slot 2 (round $round)"
+done
+pass "of two builds that take over one stale lock at once, only one holds slot 2 at a time"
 
 new_case cut-ci
 run "$here/build-image"
