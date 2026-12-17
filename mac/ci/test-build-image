@@ -162,21 +162,32 @@ chmod +x "$fake/mkdir"
 # PID waits until two reads have arrived there (for at most 2 seconds), so
 # both builds read the stale PID together. With $T/gate-stagger too, the
 # second read then answers 0.2 seconds late, after the first build has taken
-# the lock over. Two builds started together otherwise reach the lock tens of
-# milliseconds apart, and a takeover that lets both through goes unseen in
-# most rounds: two at once is what the takeover folder is for, one late is
-# what the PID check is for.
+# the lock over. With $T/gate-pair instead, the next two reads, the re-reads
+# a build makes once it holds the takeover folder, also wait for each other,
+# for at most 0.3 seconds: a sound lock lets only one build that far, so
+# there the one waits it out. Two builds started together otherwise reach the
+# lock tens of milliseconds apart, and a takeover that lets both through goes
+# unseen in most rounds: two at once is what the takeover folder is for, one
+# late is what the PID check is for.
 stub "$fake/cat" '
 real_cat='"$(printf %q "$(command -v cat)")"'
 if [ -e "$T/gate" ] && [ "$*" = "$T/state/build-image.lock/pid" ]; then
   echo "$$" >>"$T/gate"
+  n="$(grep -n "^$$\$" "$T/gate" | cut -d: -f1)"
+  want=2 tries=200
+  if [ "$n" -gt 2 ] && [ "$n" -le 4 ] && [ -e "$T/gate-pair" ]; then want=4 tries=30; fi
   i=0
-  while [ "$(wc -l <"$T/gate")" -lt 2 ] && [ "$i" -lt 200 ]; do
+  while [ "$(wc -l <"$T/gate")" -lt "$want" ] && [ "$i" -lt "$tries" ]; do
     "$REAL_SLEEP" 0.01
     i=$((i + 1))
   done
+  # The first re-read is made by a build that holds the takeover folder, and
+  # it holds it still: a second re-read arriving now means two held it.
+  if [ "$want" = 4 ] && [ "$n" = 3 ] && [ "$(wc -l <"$T/gate")" -ge 4 ]; then
+    : >"$T/two-took-over"
+  fi
   read_pid="$("$real_cat" "$@")" || exit
-  if [ -e "$T/gate-stagger" ] && [ "$(grep -n "^$$\$" "$T/gate" | cut -d: -f1)" = 2 ]; then
+  if [ -e "$T/gate-stagger" ] && [ "$n" = 2 ]; then
     "$REAL_SLEEP" 0.2
   fi
   printf "%s\n" "$read_pid"
@@ -502,10 +513,13 @@ for args in "" "macos" "--rollback ios"; do
 done
 pass "while another build-image holds the lock, a build of any profile and a rollback refuse, and leave the lock"
 
-# An owner that is gone: a PID that has exited, and a lock with no PID.
-sh -c 'exit 0' &
-dead=$!
-wait "$dead" || true
+# An owner that is gone: a PID no process can have, and a lock with no PID.
+# 99999999 is above Linux's highest pid_max (4194304) and macOS's (99998), so
+# build-image's `kill -0` finds no such process in every round. A PID that has
+# exited would not do: once PIDs wrap, another process can be given it, both
+# builds refuse, and the case below fails as "neither built" (HOMELAB-22).
+dead=99999999
+kill -0 "$dead" 2>/dev/null && fail "PID $dead is a running process"
 for owner in "$dead" ""; do
   new_case cut-ci cut-ci-prev
   mkdir -p "$CI_STATE/build-image.lock"
@@ -519,18 +533,19 @@ pass "a lock whose build-image is gone, or that holds no PID, is taken over"
 
 # Two builds that find one stale lock at once: one of them takes it over and
 # builds, and slot 2 is never held twice. The gate (the cat stand-in) has
-# both read the stale PID together, and in every other round has the second
-# act on it late.
+# both read the stale PID together. In odd rounds it also has them re-read
+# it together, in even rounds the second act on it late.
 for round in 1 2 3 4 5 6 7 8 9 10; do
   new_case cut-ci
   mkdir -p "$CI_STATE/build-image.lock"
   echo "$dead" >"$CI_STATE/build-image.lock/pid"
   : >"$T/gate"
-  [ $((round % 2)) = 1 ] || : >"$T/gate-stagger"
+  if [ $((round % 2)) = 1 ]; then : >"$T/gate-pair"; else : >"$T/gate-stagger"; fi
   PATH="$fake:$PATH" "$here/build-image" >"$T/out1" 2>&1 & first=$!
   PATH="$fake:$PATH" "$here/build-image" macos >"$T/out2" 2>&1 || true
   wait "$first" || true
   outputs="build-image said: $(cat "$T/out1") / build-image macos said: $(cat "$T/out2")"
+  [ ! -e "$T/two-took-over" ] || fail "two builds held build-image.lock.takeover at once (round $round). $outputs"
   [ -e "$T/drain.log" ] || fail "of two takeovers of one stale lock, neither built (round $round). $outputs"
   awk '/^wait /{if (w) bad=1; w=1} /^release /{w=0} END{exit bad}' "$T/drain.log" ||
     fail "two takeovers of one stale lock both held slot 2 (round $round). $outputs"
