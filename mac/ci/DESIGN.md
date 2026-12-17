@@ -117,8 +117,11 @@ are null until a runner is assigned. A run carries `event`,
 `head_repository` and `triggering_actor`, which section 6 uses.
 
 For Cut, `cut-mac-runners` needs Actions: read on `cut`, a new repository
-permission cut-watch approves. It adds nothing worker cannot already read:
-worker's `cut-watch` token reads every cut-watch repository.
+permission cut-watch approves, and its installation's repository access
+changed from *No repositories* to `cut` only: without that, the permission
+reaches no repository. It gives the org App's key read access to `cut`'s
+workflow runs, logs and artifacts, which adds nothing worker cannot already
+read: worker's `cut-watch` token reads every cut-watch repository.
 
 **Rate limits.** An installation token gets 5,000 requests an hour,
 growing by 50 per repository over 20 (and per organisation user over 20)
@@ -134,13 +137,18 @@ not count against the primary limit
 read 2026-12-17). Limits are per installation, so each App's installation
 on each account has its own.
 
-**Interval.** Each poll is 2 list calls per repository plus one per active
-run. Uncached, N repositories on one installation polled every I seconds
-cost `2 * N * 3600 / I` an hour before job calls. Keeping that under half
-of 5,000 gives `I >= 2.9 * N`. The scheduler polls every
-`max(15, 3 * N)` seconds per installation, with `If-None-Match` on every
-GET, so most polls are free. Webhooks would be cheaper but need an inbound
-endpoint, which the Studio has no way in for.
+**Interval.** Each poll is 2 list calls per repository plus one jobs call
+per active run, `2N + R` for N repositories and R active runs on one
+installation. ETags make an idle poll free, but not a busy one: a jobs list
+carries each step's status and times, and the in-progress runs list moves
+with `updated_at`, so while runs are active nearly every call is a full
+200. Polled every I seconds, that is `(2N + R) * 3600 / I` an hour; keeping
+it under half of 5,000 gives `I >= 1.44 * (2N + R)`. The scheduler
+recomputes the interval each poll as `max(15, ceil(1.5 * (2N + R)))`
+seconds, with R from the last poll, and doubles it while
+`x-ratelimit-remaining` is under a quarter of `x-ratelimit-limit`. One Cut
+push starting 15 runs gives `I = 26` seconds. Webhooks would be cheaper but
+need an inbound endpoint, which the Studio has no way in for.
 
 **Builds:** HOMELAB-7, with a fake GitHub serving ETags and 304s.
 
@@ -243,13 +251,19 @@ must be `all_external_contributors`; this needs Administration: read
 read 2026-12-17). Then, per queued matching job, its run's `event` must be
 `push`, `pull_request`, `workflow_dispatch` or `schedule` and its
 `head_repository` the repository itself. While any matching job fails that
-test, the scheduler registers **nothing** for that repository, because it
-cannot steer a runner away from the untrusted job (section 4).
+test, the repository is on hold: the scheduler registers **nothing** for
+it, because it cannot steer a runner away from the untrusted job (section
+4), and it writes `release-<slot>` at once for every slot holding an idle
+runner of that repository, without waiting for section 4's two polls. It
+also writes `hold-<owner>--<repo>` while the hold lasts; the runner checks
+for that marker and for `release-<slot>` immediately before
+`generate-jitconfig`, minutes after the poll that justified the
+assignment, and registers nothing if either is there.
 
 | Control | Enforced by | Residual risk |
 |---|---|---|
 | Approval for all external contributors | GitHub (repository setting), checked by the scheduler | A maintainer approves a bad run; anyone with write access is exempt |
-| No registration while an untrusted job is queued | Scheduler | A fork job queued between a poll and the registration takes the runner |
+| Hold: no registration, and idle runners released, while an untrusted job is queued | Scheduler and runner | Any untrusted job queued while one of the repository's runners is idle takes it, until the next poll releases it |
 | Repository-level runner, unique label | GitHub | None across repositories; within the repository, see above |
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
 | Internet only, no LAN or tailnet | VM (Softnet's default) | The VM reaches the Mac's bridge address, as today ("Accepted risks") |
@@ -274,7 +288,11 @@ signs JWTs, keeps a state machine across restarts, and must pass
 (HOMELAB-1's done-when 3). bash 3.2 can do none of that testably. No new Go
 dependency, which this repo asks about first. It lives in
 `mac/ci/scheduler/`, built by Nix, and `check-mac`'s `go` job runs its
-tests as it does `mac/diag-mcp`'s.
+tests as it does `mac/diag-mcp`'s. The engineering rules require a dead
+code check from a new module's first pull request; HOMELAB-7 adds
+`deadcode` (from `golang.org/x/tools`) to that job for this module, which
+needs `deadcode` pinned as a tool in its `go.mod`. That is a new Go
+dependency, a build tool only, so it waits on D4.
 
 **Shape.** One launchd agent in worker's session,
 `dev.kylejs.ci-scheduler`, installed only when the switch is on. The slots
@@ -294,8 +312,10 @@ written to a temporary name and renamed:
 3. The runner takes it by renaming it to `assigned-<slot>.json`, so a
    scheduler that withdraws it (renaming it away after 60 seconds untaken)
    and a runner that takes it cannot both win. Then it boots the profile's
-   image, copies the cache in, registers with that scope and labels, and
-   writes the runner's name into `assigned-<slot>.json`.
+   image and copies the cache in. It chooses the runner's name and writes
+   it into `assigned-<slot>.json` **before** calling `generate-jitconfig`,
+   so cleanup (below) never mistakes a runner mid-registration for an
+   orphan, then registers with that scope and labels.
 4. To release a runner whose demand went away, the scheduler writes
    `release-<slot>`. The runner's watcher treats it like a drain: removes
    the runner only if GitHub says it is not busy, stops the VM, exits 0.
@@ -314,11 +334,17 @@ The tests run two polls against one queued job and expect one assignment.
 
 **Fairness.** Each entry has a `priority` (integer) and `maxSlots`. Unmet
 demand is ordered by effective priority, `priority + floor(minutes waited
-/ 10)`, then by the oldest queued job's `created_at`. A lower-priority job
-therefore outranks a higher one after waiting 10 minutes per point of
-difference, so nothing starves: its wait is at most that plus one running
-job. `maxSlots` caps how many slots one entry holds while another has
-demand.
+/ 10)`, then by the oldest queued job's `created_at`. Aging alone does not
+bound a wait: higher-priority jobs queued before a job, or within its
+margin after it, age too and stay ahead, so behind a backlog the wait is
+that backlog's runtime. The bound comes from `maxSlots`, which caps how many
+slots one entry holds while another entry has demand, and defaults to
+`slots - 1`, so 1. With it, an entry with demand gets the next slot that
+frees once the other entry holds its cap: its wait is at most one running
+job of another entry, whatever the priorities. Priority and aging then only
+order jobs within that. An entry alone on the Studio still uses both slots.
+HOMELAB-7's tests check this bound, with a backlog of 20 higher-priority
+jobs.
 
 **Backoff.** A failed poll backs that repository off 30 seconds, doubling
 to 15 minutes; a 403 or 429 waits as section 3 says. A slot that fails a
@@ -327,8 +353,9 @@ minutes, doubling to 30, so one broken repository cannot hold a slot in a
 loop. Successes reset both.
 
 **Cleanup.** Every 10 minutes, per target, the scheduler lists runners and
-deletes those named `mac-studio-` that are offline, not busy, and owned by
-no live slot. The runner already deletes its slot's VMs left by an earlier
+deletes those named `mac-studio-` that are offline, not busy, named in no
+`assign-` or `assigned-` file, and whose name's timestamp is over 10
+minutes old. The runner already deletes its slot's VMs left by an earlier
 run when it starts; the scheduler deletes no VM.
 
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners
@@ -377,7 +404,7 @@ ci = {
       label = "cut-mac";       # unique across entries
       profile = "ios";
       priority = 10;
-      maxSlots = 2;
+      maxSlots = 1;            # while another entry has demand (section 7)
       public = false;
       caches = [ "swiftpm" ];
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
@@ -390,8 +417,16 @@ Assertions: `slots <= 2`; labels unique; `group` set exactly when the scope
 is `organization`; no entry for `ky1ejs/homelab` or
 `kylejs-macOS-bootstrap`; `public = true` only with
 `allowPublicRepositories` (D2); `scope = "repository"` only with
-`allowRepositoryScope` (D1); service ports under 10000; with the scheduler
-off, exactly one entry, whose values feed today's `CI_*` variables.
+`allowRepositoryScope` (D1); service ports under 10000; `services` set on
+the Cut entry alone; with the scheduler off, exactly one entry, whose values
+feed today's `CI_*` variables.
+
+Only Cut gets Docker for now. There is one services image, `cut-services`,
+built from Cut's Compose file in worker's `~/code/cut`, with Cut's images
+preloaded; a second entry booting it would get Cut's services, not its own.
+A per-entry services image (its naming, rebuild and disk cost, about 5 GB
+each by the 2026-12-17 diagnostics) is a decision for when a second
+consumer needs Docker, and changes this record.
 
 **Builds:** HOMELAB-4, with a test that the switch-off environment and
 GitHub calls match today's.
@@ -509,7 +544,8 @@ For Kyle, after the tasks merge:
 3. A repository-level JIT registration on a `ky1ejs` repository: which
    `runner_group_id` it accepts, and whether the runner also carries the
    default labels.
-4. `cut-mac-runners` with Actions: read approved on `cut`: the scheduler's
+4. `cut-mac-runners` with Actions: read approved and its installation's
+   repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
    counted.
 5. With the switch on: one queued job gives one assignment and one runner;
@@ -562,7 +598,19 @@ B (or making them private, or C of D1 plus a private group) is what lets
 them in. `allowPublicRepositories` stays false until decided.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
-Needed for the scheduler to see Cut's queue (section 3). It reads Cut's
-workflow runs, logs and artifacts, which worker's `cut-watch` token already
-can. Recommend **yes**, approved before the switch is turned on; with the
-switch off nothing uses it.
+Needed for the scheduler to see Cut's queue (section 3), together with
+setting the installation's repository access to `cut` only (it is *No
+repositories* now). It reads Cut's workflow runs, logs and artifacts, which
+worker's `cut-watch` token already can. Recommend **yes**, approved before
+the switch is turned on; with the switch off nothing uses it.
+
+**D4. `deadcode` for the scheduler's module.**
+The dead code rule needs a checker in CI from the module's first pull
+request (section 7), and `deadcode` comes from `golang.org/x/tools`, a new
+Go dependency.
+
+- A. Yes: pinned as a `tool` in the scheduler's `go.mod`, run in
+  `check-mac`'s `go` job.
+- B. No: record the departure from the rule here, with the reason.
+
+Recommend **A**: a build tool only, never linked into the scheduler.
