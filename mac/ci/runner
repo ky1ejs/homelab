@@ -222,19 +222,21 @@ if [ -z "$entry" ]; then
 else
   plain_name "$entry" || fail "not an entry name: $entry"
   [ -r "${CI_REPOSITORIES:-}" ] || fail "entry $entry: CI_REPOSITORIES names no file to read it from"
-  # One field a line; a missing one reads as an empty line.
+  # One field a line; a missing one reads as an empty line. The last line,
+  # "end", keeps the empty ones before it, which $(...) would strip.
   fields="$(jq -r --arg e "$entry" '
     .profiles as $profiles | .repositories[$e] // empty |
     (.owner // ""), (.repo // ""), (.scope // ""), (.group // ""), (.label // ""), (.app // ""),
     ($profiles[.profile // ""].image // ""),
     (if .services == null then "" else "yes" end),
     ((.services.ports // []) | map(tostring) | join(" ")),
-    (.maxJobSeconds // "" | tostring)' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
+    (.maxJobSeconds // "" | tostring), "end"' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
   [ -n "$fields" ] || fail "no entry $entry in $CI_REPOSITORIES"
   {
     read -r owner; read -r repo; read -r scope; read -r group; read -r label; read -r app
-    read -r image; read -r services; read -r svc_ports; read -r max_job
+    read -r image; read -r services; read -r svc_ports; read -r max_job; read -r end
   } <<<"$fields"
+  [ "$end" = end ] || fail "entry $entry: a value in $CI_REPOSITORIES spans lines"
   [ -n "$max_job" ] || max_job="$CI_MAX_JOB_SECONDS"
   plain_name "$app" || fail "entry $entry: not an App name: '$app'"
   [ -n "$label" ] || fail "entry $entry: no label"
