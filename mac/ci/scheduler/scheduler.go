@@ -697,17 +697,19 @@ func (s *Scheduler) assign(slot int, e Entry, now time.Time) (a Assignment, writ
 	}
 	if werr := s.d.Slots.Assign(slot, a); werr != nil {
 		writeErr = fmt.Errorf("slot %d: writing the assignment: %w", slot, werr)
-		v, err := s.d.Slots.Read(slot)
-		if err != nil {
-			return a, false, writeErr, fmt.Errorf("slot %d: reading it back after a failed write: %w", slot, err)
-		}
-		written = v.Assignment != nil
+		// A slot that cannot be read back is undone as one with no file, in
+		// memory only, then ends the pass: the next pass reads the slot.
+		v, rerr := s.d.Slots.Read(slot)
+		written = rerr == nil && v.Assignment != nil
 		if !written {
 			prev := s.st.Intents[slot].Prev
 			es.LastServed, es.ServedSeq = prev.LastServed, prev.ServedSeq
 			s.st.Entries[e.Name] = es
 		}
 		delete(s.st.Intents, slot)
+		if rerr != nil {
+			return a, false, writeErr, fmt.Errorf("slot %d: reading it back after a failed write: %w", slot, errors.Join(writeErr, rerr))
+		}
 		if err := s.d.Store.Save(s.st); err != nil {
 			return a, written, writeErr, fmt.Errorf("saving the state after a failed slot write: %w", errors.Join(writeErr, err))
 		}

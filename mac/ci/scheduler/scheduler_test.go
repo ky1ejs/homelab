@@ -1536,11 +1536,19 @@ func TestFailedSlotWriteLeavesNoMismatch(t *testing.T) {
 		e.slots.slotErr = map[int]error{0: errors.New("sync failed")}
 		e.slots.readErr = errors.New("unreadable")
 		res, err := e.s.Pass(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "unreadable") {
-			t.Fatalf("err %v, want the read's", err)
+		if err == nil || !strings.Contains(err.Error(), "unreadable") || !strings.Contains(err.Error(), "sync failed") {
+			t.Fatalf("err %v, want the read's and the write's", err)
 		}
 		if len(res.Assigned) != 0 {
 			t.Fatalf("assigned %v while slot 0's file is unknown", res.Assigned)
+		}
+		// The scheduler runs on: its next save keeps no intent and no turn.
+		e.slots.slotErr, e.slots.readErr, e.slots.readFails = nil, nil, false
+		e.gh.cancel("ky1ejs/orca", 1)
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if st := e.load(); len(st.Intents) != 0 || st.Entries["orca"].ServedSeq != 0 {
+			t.Fatalf("state %+v, want no intent and no turn charged", st)
 		}
 	})
 	t.Run("the save after the failed write failed too", func(t *testing.T) {
