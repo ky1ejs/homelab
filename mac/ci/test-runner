@@ -4,9 +4,10 @@
 # disk and the network with: one full run with Cut's settings (the GitHub
 # calls and what they carry, the tart calls in order, the SwiftPM cache copied
 # in and back, Docker's forwarders and the cleanup), then the runs that stop
-# early or go without Docker. After every run it checks that nothing the
-# runner started still runs. Later changes to the runner must keep it green:
-# it is the record of what a slot does today.
+# early or go without Docker, and last the full run again and again on busy
+# CPUs, for a subshell killed as soon as it is forked. After every run it
+# checks that nothing the runner started still runs. Later changes to the
+# runner must keep it green: it is the record of what a slot does today.
 #
 # None of it can check that Tart, Softnet, macOS or GitHub still answer as the
 # stand-ins do: "Still to test" in docs/mac-studio.md's "iOS CI" lists what
@@ -16,18 +17,15 @@
 #
 # The runner's waits go through a stand-in sleep: a wait of 600 seconds or
 # more (the job and idle limits, the copy's timeout) lasts until its caller
-# dies, and any shorter one takes 0.05 seconds, so the runner's polling loops
-# run but do not spin.
+# dies, and any shorter one, a fraction of a second included, takes 0.05
+# seconds, so the runner's polling loops run but do not spin.
 #
-# Each wait it is asked for goes in $T/sleeps, and the tart stand-in reads
-# that to hold an answer until the runner's background subshells have
-# started waiting. The runner kills those subshells as soon as the command
-# they watch returns. One killed in the moment after its fork, before bash
-# has reset the traps it inherited, runs the runner's own TERM and EXIT
-# traps: a second cleanup, with its own DELETE and VM deletions. A real job
-# or copy takes minutes, so the stand-ins wait for the subshell's first
-# sleep rather than for a set time, and the test is the same under load.
-# (The runner's own window is follow-up HOMELAB-16.)
+# Each wait it is asked for goes in $T/sleeps. The stand-ins answer at once,
+# so the runner kills its background subshells (the copy's timer, the
+# watchers, the job limit) straight after forking them, as it would after a
+# fast copy or a runner that exits at once. Only the run that checks which
+# limit each watcher used has the job wait, through $T/sleeps, until both
+# limits have begun.
 #
 # The stand-ins are scripts written in single quotes, to expand when they run.
 # shellcheck disable=SC2016
@@ -35,7 +33,9 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# The busy processes the last case starts, stopped however the test ends.
+load_pids=""
+trap 'kill $load_pids 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
@@ -84,7 +84,11 @@ case "$1" in
       "$REAL_SLEEP" 0.05
       i=$((i + 1))
     done ;;
-  stop) touch "$T/stopped-$last" ;;
+  stop)
+    # The first stop is cleanup, once every subshell is stopped: count their
+    # marks in bg-1, but for the timers the copy stand-in killed.
+    [ -e "$T/marks" ] || { n=0; for f in "$HOME/Library/Caches/ci/bg-1"/*; do [ ! -e "$f" ] || grep -qx "${f##*/}" "$T/killed" || n=$((n + 1)); done; echo "$n" >"$T/marks"; }
+    touch "$T/stopped-$last" ;;
   delete) rm -rf "${TART_HOME:?}/vms/$2" ;;
   ip)
     case "$last" in
@@ -107,24 +111,29 @@ case "$1" in
     if [ "$2" = -i ]; then
       IFS= read -r config
       printf "%s\n" "$config" >"$T/jit.seen"
-      # The idle watcher and the drain watcher, then the job limit, which
-      # starts at the "Running job:" line.
-      started "$CI_MAX_IDLE_SECONDS" 1
-      started 10 1
+      # With $T/limits-start: the idle watcher, then the job limit, which
+      # starts at the "Running job:" line, begin their waits before the job
+      # ends, so the run can be checked for which limit each one used.
+      [ ! -e "$T/limits-start" ] || started "$CI_MAX_IDLE_SECONDS" 1
       echo "Running job: build"
-      n=1
-      [ "$CI_MAX_JOB_SECONDS" != "$CI_MAX_IDLE_SECONDS" ] || n=2
-      started "$CI_MAX_JOB_SECONDS" "$n"
+      if [ -e "$T/limits-start" ]; then
+        n=1
+        [ "$CI_MAX_JOB_SECONDS" != "$CI_MAX_IDLE_SECONDS" ] || n=2
+        started "$CI_MAX_JOB_SECONDS" "$n"
+      fi
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
     case "$*" in
-      # The Softnet sampler, killed in cleanup.
-      *" /usr/bin/true") started 30 1 ;;
-      # The killer with_timeout starts, killed when the copy returns.
-      *"/usr/bin/rsync "*)
-        echo copy >>"$T/copies"
-        started 600 "$(wc -l <"$T/copies")" ;;
-      # The four forwarders on the Mac, killed in cleanup.
+      # The copy in: TERM to the timer the runner forks next, at once, as a
+      # TERM to the process group would come, without waiting for its mark.
+      *"/usr/bin/rsync -a --delete '"'"'/Volumes/"*)
+        i=0
+        until read -r _ _ _ pp _ 2>/dev/null <"/proc/$(($$ + 1))/stat" && [ "$pp" = "$PPID" ]; do
+          i=$((i + 1)); [ "$i" -lt 2000 ] || exit 0
+        done
+        kill -TERM "$(($$ + 1))" && echo "$(($$ + 1))" >>"$T/killed" ;;
+      # The four forwarders on the Mac, so $T/socat.log is whole when the
+      # full run checks it.
       *"/_ping")
         end=$(($(date +%s) + 20))
         while [ "$(cat "$T/socat.log" 2>/dev/null | wc -l)" -lt 4 ]; do
@@ -205,6 +214,7 @@ if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   echo "$n" >"$T/end-drain-after"
   [ "$n" -gt 0 ] || rm -f "$T/end-drain-after" "$HOME/Library/Caches/ci/drain-1"
 fi
+case "$1" in *[!0-9]*) exec "$REAL_SLEEP" 0.05 ;; esac
 if [ "$1" -ge 600 ]; then
   # Its caller is gone once it has a new parent, or init was its parent from
   # the start because the caller died first. kill -0 would not do: a dead
@@ -312,8 +322,8 @@ printf '%s\n' \
   "POST $api/app/installations/42/access_tokens" \
   "GET $api/orgs/cut-watch/actions/runner-groups?per_page=100" \
   "POST $api/orgs/cut-watch/actions/runners/generate-jitconfig" \
-  "DELETE $api/orgs/cut-watch/actions/runners/555" >"$T/want"
-diff "$T/want" "$T/curl.calls" >&2 || fail "the full run's calls to curl, above"
+  "DELETE $api/orgs/cut-watch/actions/runners/555" >"$tmp/full-curl"
+diff "$tmp/full-curl" "$T/curl.calls" >&2 || fail "the full run's calls to curl, above"
 jq -e '. == {"permissions": {"organization_self_hosted_runners": "write"}}' "$T/body-access_tokens" >/dev/null ||
   fail "the token request asked for: $(cat "$T/body-access_tokens")"
 jq -e '(.name | test("^mac-studio-1-[0-9]{14}$")) and .runner_group_id == 7 and .labels == ["cut-mac"] and .work_folder == "_work" and length == 4' \
@@ -350,7 +360,7 @@ pass "the App's JWT, signed with its key, gets the installation token, and both 
 grep -qxF "run --no-graphics --net-softnet cut-services-1" "$T/tart.log" || fail "the Linux VM's boot: $(grep '^run' "$T/tart.log")"
 grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-1 cut-ci-1" "$T/tart.log" ||
   fail "the CI VM's boot, with the slot's cache shared: $(grep '^run' "$T/tart.log")"
-cat >"$T/want" <<'EOF'
+cat >"$tmp/full-tart" <<'EOF'
 clone cut-services cut-services-1
 set cut-services-1 --cpu 2 --memory 2048
 clone cut-ci cut-ci-1
@@ -372,7 +382,7 @@ stop --timeout 2 cut-services-1
 delete cut-services-1
 EOF
 grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
-diff "$T/want" "$T/got" >&2 || fail "the full run's calls to tart, above"
+diff "$tmp/full-tart" "$T/got" >&2 || fail "the full run's calls to tart, above"
 pass "tart: both VMs cloned and sized, the cache copied in, Docker checked from the CI VM, the job, the cache copied back, both VMs stopped and deleted"
 
 # The job: its config on stdin only, and Docker's forwarders and DOCKER_HOST
@@ -518,6 +528,7 @@ pass "a failed runner: an error for the heartbeat, both VMs stopped and deleted,
 
 reset
 CI_GROUP=cut-mac-group CI_MAX_IDLE_SECONDS=3600
+touch "$T/limits-start"
 run_runner
 [ "$rc" -eq 0 ] || fail "the run with the settings apart exited $rc: $(cat "$T/out")"
 jq -e '.runner_group_id == 9 and .labels == ["cut-mac"]' "$T/body-generate-jitconfig" >/dev/null ||
@@ -525,5 +536,46 @@ jq -e '.runner_group_id == 9 and .labels == ["cut-mac"]' "$T/body-generate-jitco
 [ "$(grep -cx 3600 "$T/sleeps") $(grep -cx 7200 "$T/sleeps")" = "1 1" ] ||
   fail "the idle and job limits mixed up: $(grep -x -e 3600 -e 7200 "$T/sleeps" | tr '\n' ' ')"
 pass "the group's id from CI_GROUP, the label from CI_LABEL, the idle wait from CI_MAX_IDLE_SECONDS"
+CI_GROUP=cut-mac CI_MAX_IDLE_SECONDS=7200
+
+# --- kills straight after each fork -------------------------------------------------
+
+# The copy and the job return at once, so the runner kills the copy's timer,
+# the idle and drain watchers and the job limit straight after forking each.
+# Two busy processes per core, at the lowest priority, keep a new subshell
+# waiting for a CPU, and the full run is made 20 times, each with exactly the
+# full run's calls, so one cleanup. Each half of the fix has its check:
+# - every subshell the runner stopped had marked itself started (stop_bg);
+# - the copy stand-in sends TERM to the copy-in timer as soon as it exists, as
+#   a TERM from outside the runner may. One that lands before bash resets the
+#   timer's traps runs cleanup there unless cleanup's own-shell check returns.
+#   That moment is not certain: without the check, most suites failed.
+cores="$(nproc 2>/dev/null || echo 2)"
+n=0
+while [ "$n" -lt $((cores * 2)) ]; do
+  nice -n 19 timeout 120 yes >/dev/null &
+  load_pids="$load_pids $!"
+  n=$((n + 1))
+done
+i=1 kills=0
+while [ "$i" -le 20 ]; do
+  reset
+  touch "$T/killed"
+  run_runner
+  [ "$rc" -eq 0 ] || fail "kills after each fork, run $i: exited $rc: $(cat "$T/out")"
+  diff "$tmp/full-curl" "$T/curl.calls" >&2 || fail "kills after each fork, run $i: the calls to curl, above"
+  grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
+  diff "$tmp/full-tart" "$T/got" >&2 || fail "kills after each fork, run $i: the calls to tart, above"
+  # The two copies' timers, the sampler, both watchers and the job limit.
+  [ "$(cat "$T/marks")" -eq $((6 - $(wc -l <"$T/killed"))) ] ||
+    fail "kills after each fork, run $i: $(cat "$T/marks") subshells marked started, not $((6 - $(wc -l <"$T/killed")))"
+  kills=$((kills + $(wc -l <"$T/killed")))
+  i=$((i + 1))
+done
+# shellcheck disable=SC2086 # One PID per word.
+kill $load_pids 2>/dev/null || true
+load_pids=""
+[ "$kills" -gt 0 ] || fail "the copy stand-in never found the timer to send TERM to"
+pass "subshells killed straight after their fork, on busy CPUs: 20 runs, each with one cleanup, $kills timers sent TERM at once"
 
 echo "all runner checks passed"

@@ -167,6 +167,19 @@ header comments carry the rationale, not just the mechanics:
   unchanged against stand-ins and records what one slot's run does: its
   GitHub calls, its tart calls in order, the cache copies and the cleanup.
   A change to what the runner calls or when is a change to that test.
+  The images are profiles in `mac/ci/settings.nix`, each with its own
+  Xcode; `build-image <profile>` builds one and keeps the image it replaces
+  as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
+  `image-setup` for Cut's `ios` profile against stand-ins and compares its
+  commands with `mac/ci/testdata/image-setup-ios.log`, taken from main
+  before profiles: a change to what Cut's image gets, a tool version
+  included, changes that file in the same commit. A tool `image-setup` adds
+  goes in `mac/ci/repositories.nix`'s `profileTools` too. The slots' JSON
+  file (`CI_REPOSITORIES`) is named in their plists, so it holds only what a
+  slot reads; a build-only setting, such as a profile's Xcode, goes in the
+  builders' file (`CI_BUILD_CONFIG`), or every Xcode bump restarts both
+  slots. `test-config` checks both files' contents and fails when a
+  build-only edit moves the slots' file.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
   caches, the trust model and the switch. A change that departs from one of

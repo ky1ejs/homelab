@@ -9,10 +9,21 @@
 #    an entry of ci.repositories, so a change to what a slot gets shows here.
 #    Nix store hashes and versions are replaced by the package's name, so a
 #    flake update that moves Softnet does not fail it.
-# 2. The JSON file the agents name in CI_REPOSITORIES matches
-#    testdata/repositories.json and holds nothing that looks like a secret.
-# 3. Each case in ./test-config.nix fails the assertion it names, and Cut
-#    alone fails none.
+# 2. The slots' JSON file, which the agents name in CI_REPOSITORIES, matches
+#    testdata/repositories.json, byte for byte once formatted, and holds
+#    nothing that looks like a secret. That file is main's from before image
+#    profiles: the store path is named by the contents, so the same contents
+#    are the same path and the same plists, and an apply restarts no slot.
+#    agents.json can't show this, since it replaces store hashes.
+# 3. The builders' JSON file, which both build wrappers name in
+#    CI_BUILD_CONFIG, matches testdata/builds.json, which
+#    test-build-image builds from. Its profiles carry each one's Xcode
+#    version: the ios profile's is mac/xcode-version's, written there as
+#    @mac/xcode-version@, and the macos profile's differs.
+# 4. Each case in ./test-config.nix fails the assertion it names, and Cut
+#    alone fails none; and each build-only edit to a profile (an Xcode bump,
+#    a source, tools, a profile no entry uses) changes the builders' file and
+#    leaves the slots' file, so it restarts no slot.
 #
 # A deliberate change to the agents or the file updates the testdata by
 # hand, in the same commit, so the review sees the difference.
@@ -77,7 +88,34 @@ else
   fi
 fi
 
-# 3. The assertions.
+# 3. The builders' file, from the two wrappers' text.
+nix eval --no-update-lock-file --raw "$config.environment.systemPackages" \
+  --apply 'ps: builtins.concatStringsSep "\n" (map (p: p.text) (builtins.filter (p: builtins.elem (p.name or "") [ "build-image" "build-services-image" ]) ps))' \
+  > "$tmp/wrappers"
+builds="$(sed -n 's/^export CI_BUILD_CONFIG=//p' "$tmp/wrappers" | sort -u)"
+if [ "$(sed -n 's/^export CI_BUILD_CONFIG=//p' "$tmp/wrappers" | wc -l)" -ne 2 ] || [ "$(printf '%s\n' "$builds" | wc -l)" -ne 1 ]; then
+  fail "build-image and build-services-image do not both name one CI_BUILD_CONFIG: $builds"
+elif [ ! -f "$builds" ]; then
+  fail "the evaluation did not write $builds"
+else
+  # The ios profile's Xcode is mac/xcode-version, which moves monthly: it
+  # reads as @mac/xcode-version@ only while the two are equal.
+  jq -S --arg x "$(cat "$mac/xcode-version")" \
+    '.profiles.ios.xcode |= (if . == $x then "@mac/xcode-version@" else . end)' \
+    "$builds" > "$tmp/builds.json"
+  if diff -u "$here/testdata/builds.json" "$tmp/builds.json"; then
+    pass "the builders' file matches testdata/builds.json"
+  else
+    fail "the builders' file differs from testdata/builds.json (diff above)"
+  fi
+  if grep -q 'CI_REPOSITORIES' "$tmp/wrappers"; then
+    fail "a build wrapper names the slots' CI_REPOSITORIES"
+  else
+    pass "the build wrappers read only their own file"
+  fi
+fi
+
+# 4. The assertions, and which file each build-only edit moves.
 nix eval --no-update-lock-file --impure --json --expr "
   let
     lib = (builtins.getFlake \"$flake\").inputs.nixpkgs.lib;

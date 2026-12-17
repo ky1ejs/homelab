@@ -330,6 +330,12 @@ export WORKER_UID
 grep -qx 'build-image --source ghcr.io/x/y:1' "$calls" || fail "image build"
 "$tmp/hl" image services
 grep -qx 'build-services-image ' "$calls" || fail "image services"
+"$tmp/hl" image build macos
+grep -qx 'build-image macos' "$calls" || fail "image build with a profile"
+"$tmp/hl" image build --rollback ios
+grep -qx 'build-image --rollback ios' "$calls" || fail "image build --rollback"
+"$tmp/hl" image services cut --source ghcr.io/x/z:1
+grep -qx 'build-services-image cut --source ghcr.io/x/z:1' "$calls" || fail "image services with a repository"
 "$tmp/hl" drain release 2
 grep -qx 'ci-drain release dev.kylejs.ci-runner-2 hl' "$calls" || fail "worker's drain went through sudo"
 out="$("$tmp/hl" --no-color status 2>&1)" || true

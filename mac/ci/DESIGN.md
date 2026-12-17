@@ -687,12 +687,14 @@ set on the Cut entry alone; with the scheduler off, exactly one entry, whose
 values feed today's `CI_*` variables. Entries with `scope = "repository"`,
 and no others, are the key holder's allowlist; how it reads them is HOMELAB-18's.
 
-Only Cut gets Docker for now. There is one services image, `cut-services`,
-built from Cut's Compose file in worker's `~/code/cut`, with Cut's images
-preloaded; a second entry booting it would get Cut's services, not its own.
-A per-entry services image (its naming, rebuild and disk cost, about 5 GB
-each by the 2026-12-17 diagnostics) is a decision for when a second
-consumer needs Docker, and changes this record.
+Only Cut gets Docker for now. Since HOMELAB-9 the services image is per
+entry: `<entry>-services`, which `build-services-image <entry>` builds from
+that entry's Compose file on main in worker's `~/code/<repo>` (Cut's is
+`cut-services`, from `~/code/cut`, as before), and an entry with
+`services = null` has neither image nor VM. The assertion that only Cut's
+entry sets `services` stays: letting a second consumer have Docker (its
+rebuild and disk cost, about 5 GB each by the 2026-12-17 diagnostics) is
+still a decision for when one needs it, and changes this record.
 
 **Builds:** HOMELAB-4, with a test that the switch-off environment and
 GitHub calls match today's.
@@ -720,7 +722,18 @@ after, the one it replaced is `<image>-prev`.
 **Rebuild and rollback.** `build-image <profile>` builds into `-new`, then
 renames the current image to `-prev` (deleting the older `-prev`) and `-new`
 to the current name. Rollback is `build-image --rollback <profile>`, the
-renames reversed. Jobs already running keep their clones.
+renames reversed. Jobs already running keep their clones. The swap goes
+through a third name, `<image>-rollback`, so a failed rename leaves both
+images on disk; `./repositories.nix` refuses an image name ending in any
+suffix the scripts add (`-new`, `-prev`, `-rollback`, `-<slot>`). With no
+profile, `build-image` builds the switch-off entry's (Cut's `ios`). A
+rollback cut off part way is finished by the next one. One `build-image`
+runs at a time, a rollback included, under a lock, since two would share
+the slot it borrows. A failed build deletes its `-new` and the pulled
+source. A profile's `xcode`, `source` and `tools` reach only the builders,
+through a JSON file of their own: the slots' `CI_REPOSITORIES` file carries
+just the image of each profile an entry uses, so an Xcode bump changes no
+slot's plist and restarts no slot.
 
 **Disk.** The Studio's diagnostics on 2026-12-17 show `cut-ci` at 84.6 GB
 and each slot's clone at 86 GB, logical sizes; clones are copy-on-write, so

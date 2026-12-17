@@ -1,0 +1,33 @@
+sudo xcode-select -s /Applications/Xcode_@xcode@.app
+xcodebuild -version
+xcrun metal --version
+xcodebuild -downloadComponent MetalToolchain
+xcrun metal --version
+xcrun simctl list runtimes
+xcodebuild -downloadPlatform iOS
+xcrun simctl list runtimes
+curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o @T@/guest-tmp/xcodegen.zip
+unzip -q -o @T@/guest-tmp/xcodegen.zip -d @T@/guest-tmp
+sudo mkdir -p /usr/local/bin /usr/local/share
+sudo rm -rf /usr/local/share/xcodegen /usr/local/bin/xcodegen
+sudo cp -R @T@/guest-tmp/xcodegen/bin/. /usr/local/bin/
+sudo cp -R @T@/guest-tmp/xcodegen/share/. /usr/local/share/
+xcodegen --version
+curl -fsSL https://github.com/apollographql/apollo-ios/releases/download/2.5.0/apollo-ios-cli.tar.gz -o @T@/guest-tmp/apollo.tar.gz
+tar -xzf @T@/guest-tmp/apollo.tar.gz -C @T@/guest-tmp
+apollo-ios-cli --version
+curl -fsSL https://github.com/agoodkind/periphery/releases/download/3.9.12-agoodkind.1/periphery-3.9.12-agoodkind.1-macos-arm64.zip -o @T@/guest-tmp/periphery.zip
+shasum -a 256 -c -
+stdin: 5ac86b08e6535ab8b6ef7f48b161949f9ce6cd3b3101f71fa233ec0d234e5445  @T@/guest-tmp/periphery.zip
+unzip -q -o @T@/guest-tmp/periphery.zip -d @T@/guest-tmp
+periphery version
+brew install docker docker-compose socat
+brew --prefix
+docker --version
+docker compose version
+socat -V
+curl -fsSL https://api.github.com/repos/actions/runner/releases/latest
+curl -fsSL https://example.invalid/actions-runner-osx-arm64-2.330.0.tar.gz
+tar -xz -C @T@/guest-home/actions-runner
+Runner.Listener --version
+sudo ln -s /Users/admin /Users/runner
