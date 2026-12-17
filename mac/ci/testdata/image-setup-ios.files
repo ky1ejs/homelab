@@ -1,0 +1,28 @@
+Users/ 755
+Users/runner/ 755
+Users/runner/hostedtoolcache/ 755
+guest-home/ 755
+guest-home/.docker/ 755
+guest-home/.docker/config.json 644
+  | { "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"] }
+guest-home/actions-runner/ 755
+guest-home/actions-runner/.env 644
+  | LANG=en_US.UTF-8
+  | LC_ALL=en_US.UTF-8
+  | RUNNER_TOOL_CACHE=/Users/runner/hostedtoolcache
+guest-home/actions-runner/bin/ 755
+guest-home/actions-runner/bin/Runner.Listener 755
+  | #!/bin/bash
+  | printf "%s\n" "$(basename "$0") $*" >>@T@/guest.log
+  | echo 2.330.0
+guest-home/apollo-ios-cli 755
+  | #!/bin/bash
+  | printf "%s\n" "$(basename "$0") $*" >>@T@/guest.log
+  | echo apollo-ios-cli
+guest-home/periphery/ 755
+guest-home/periphery/.sha256 644
+  | 5ac86b08e6535ab8b6ef7f48b161949f9ce6cd3b3101f71fa233ec0d234e5445
+guest-home/periphery/periphery 755
+  | #!/bin/bash
+  | printf "%s\n" "$(basename "$0") $*" >>@T@/guest.log
+  | echo 3.9.12-agoodkind.1

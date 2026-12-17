@@ -2380,8 +2380,15 @@ Until the scheduler is built, `scheduler` stays false and the one entry
 feeds the runner's settings, so each slot runs as it did when Cut was
 hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
 which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; nothing
-reads it yet. It holds no secret: an entry names its App, and the App's
-client ID and key stay files in worker's home (step 4).
+reads it yet. It holds what a slot reads and no more: of the profiles, only
+the image of each one an entry uses. A change to it changes the agents'
+plists, so the apply drains and restarts both slots. The image builders
+read a second file, `CI_BUILD_CONFIG`, with every profile in full, which
+only their wrappers name: an Xcode bump, or any edit to a profile's
+`xcode`, `source` or `tools` or to a profile no entry uses, changes the
+builders and restarts no slot. Neither file holds a secret: an entry names
+its App, and the App's client ID and key stay files in worker's home
+(step 4).
 
 [`mac/ci/repositories.nix`](../mac/ci/repositories.nix) checks the entries,
 and an apply stops on any of these:
@@ -2715,8 +2722,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   its own `xcode` changes, and then `build-image <profile>`. Run it too after
   an apply that changes a tool version the image bakes in (XcodeGen, the
   Apollo CLI and Periphery, in `mac/ci/default.nix`). Monthly, with the Xcode
-  chore, run it again for each profile in use, for the image's macOS and
-  tool updates. Jobs already
+  chore, run it again for each profile in use, one after another, for the
+  image's macOS and tool updates. Jobs already
   running keep their clones; new jobs get the new image.
 
   A build keeps the image it replaced as `<image>-prev` (`cut-ci-prev`). If
@@ -2727,15 +2734,42 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   ```
 
   It only renames, so it borrows no slot and takes seconds; run again, it
-  swaps them back. A slot that clones the image in the moment it is renamed
-  fails that run and tries again 2 minutes later. The next build deletes the
-  `-prev`. The cost is disk: on 2026-12-17 the Studio's diagnostics showed
-  `cut-ci` at 84.6 GB (logical size), so a `-prev` holds up to about 85 GB
-  more until the next build, and a second profile with its own `-prev`
-  about 170 GB more again (DESIGN.md section 9). Whether that fits above the
-  50 GB the runners stop at has not been checked on the Studio. To free it,
-  delete the `-prev` with `tart delete cut-ci-prev` in `worker-shell`; the
-  next rollback then has nothing to swap. macOS runs at most
+  swaps them back. It renames one image at a time through a third name,
+  `cut-ci-rollback`; if it is cut off part way, run it again and it
+  finishes the swap. A slot that clones the image in the moment it is
+  renamed fails that run and tries again 2 minutes later.
+
+  Build one profile at a time. `build-image` holds a lock,
+  `~worker/Library/Caches/ci/build-image.lock`, for the whole build or
+  rollback, and a second one, of any profile, refuses while it is held:
+  two builds would share slot 2 and boot a third macOS VM. A lock left by a
+  `build-image` that is no longer running, killed with `kill -9` or cut off
+  by a restart, is taken over by the next.
+
+  The cost is disk, in figures from the Studio's diagnostics on
+  2026-12-17, which give logical sizes. Tart clones copy-on-write, so the
+  disk really used is lower, by an amount not measured:
+  - **Steady:** each build replaces the `-prev`, so from the first build on
+    every profile in use keeps two images for good: `cut-ci` at 84.6 GB and
+    `cut-ci-prev` at about as much, about 85 GB more than before profiles.
+    A second profile with its own `-prev` adds about 170 GB more (DESIGN.md
+    section 9).
+  - **Peak, during a build:** the current image, the old `-prev`,
+    `<image>-new` and the pulled Cirrus Labs image (about 60 GB) are all on
+    disk until the build ends, since the old `-prev` is deleted only once
+    the new image is set up: about 85 + 85 + 85 + 60, some 315 GB for Cut's.
+    That is when slot 1 still takes jobs, so it is when the disk is likeliest
+    to reach the 50 GB the runners stop at.
+
+  Whether either fits above that floor has not been checked on the Studio.
+  To free a `-prev`, `tart delete cut-ci-prev` in `worker-shell`; the next
+  rollback then has nothing to swap. A build that fails deletes its own
+  `<image>-new` and the pulled image (never `<image>` or its `-prev`, and
+  never a local VM named with `--source`). One killed with `kill -9`, or
+  cut off by a restart, can't: in `worker-shell`, `tart list` shows them,
+  and `tart delete cut-ci-new` and `tart delete <the source it named>`
+  remove them. The next build of that profile also deletes its `-new`.
+  macOS runs at most
   two macOS VMs, and each slot keeps one booted while it waits for a job, so
   `build-image` borrows slot 2's: it drains the slot (waiting up to 150
   minutes for a job to finish, and then for the slot's VM to be deleted),
@@ -2851,8 +2885,10 @@ same. On the Studio, in `worker-shell`: `build-image` ends with `cut-ci`
 and `cut-ci-prev` in `tart list`, and a Cut job then passes;
 `build-image --rollback ios` swaps the two, and a job passes on each;
 `build-image macos` pulls `ghcr.io/cirruslabs/macos-tahoe-xcode:26.6` (the
-tag may not exist) and selects Xcode 26.6; and `df -g ~worker` with both
-profiles and their `-prev`s still shows more than 50 GB free.
+tag may not exist) and selects Xcode 26.6; `df -g ~worker` with both
+profiles and their `-prev`s still shows more than 50 GB free, and so does
+it while a build is at its peak, during its setup; and the first apply
+after this change leaves both slots running (their plists are main's).
 
 ## Linux containers
 

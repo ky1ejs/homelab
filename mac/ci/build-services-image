@@ -22,12 +22,12 @@
 # slot is drained.
 #
 # The environment comes from the wrapper in mac/ci/default.nix:
-# CI_REPOSITORIES (the config's JSON file, read with jq), CI_CODE (worker's
-# ~/code), CI_SERVICES_SOURCE, CI_SERVICES_CPU, CI_SERVICES_MEMORY_MB,
+# CI_BUILD_CONFIG (the builders' JSON file from mac/ci/repositories.nix,
+# read with jq), CI_CODE (worker's ~/code), CI_SERVICES_SOURCE, CI_SERVICES_CPU, CI_SERVICES_MEMORY_MB,
 # CI_SERVICES_SETUP.
 set -euo pipefail
 
-: "${CI_REPOSITORIES:?}" "${CI_CODE:?}" "${CI_SERVICES_SOURCE:?}" "${CI_SERVICES_CPU:?}"
+: "${CI_BUILD_CONFIG:?}" "${CI_CODE:?}" "${CI_SERVICES_SOURCE:?}" "${CI_SERVICES_CPU:?}"
 : "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_SETUP:?}"
 
 die() { echo "build-services-image: $*" >&2; exit 1; }
@@ -43,18 +43,18 @@ while [ "$#" -gt 0 ]; do
     *) [ -z "$entry" ] || usage; entry="$1"; shift ;;
   esac
 done
-with_services="$(jq -r '[.repositories | to_entries[] | select(.value.services != null) | .key] | join(" ")' "$CI_REPOSITORIES")"
+with_services="$(jq -r '[.repositories | to_entries[] | select(.value.services != null) | .key] | join(" ")' "$CI_BUILD_CONFIG")"
 if [ -z "$entry" ]; then
   case "$with_services" in
     "" | *" "*) die "name the repository: entries with services: ${with_services:-none}" ;;
     *) entry="$with_services" ;;
   esac
 fi
-jq -e --arg e "$entry" '.repositories | has($e)' "$CI_REPOSITORIES" >/dev/null ||
-  die "no repository $entry in mac/ci/settings.nix (it has: $(jq -r '.repositories | keys | join(", ")' "$CI_REPOSITORIES"))"
-compose_file="$(jq -r --arg e "$entry" '.repositories[$e].services.composeFile // empty' "$CI_REPOSITORIES")"
+jq -e --arg e "$entry" '.repositories | has($e)' "$CI_BUILD_CONFIG" >/dev/null ||
+  die "no repository $entry in mac/ci/settings.nix (it has: $(jq -r '.repositories | keys | join(", ")' "$CI_BUILD_CONFIG"))"
+compose_file="$(jq -r --arg e "$entry" '.repositories[$e].services.composeFile // empty' "$CI_BUILD_CONFIG")"
 [ -n "$compose_file" ] || die "$entry has no services in mac/ci/settings.nix, so it gets no Docker VM and no image"
-repo_dir="$CI_CODE/$(jq -r --arg e "$entry" '.repositories[$e].repo' "$CI_REPOSITORIES")"
+repo_dir="$CI_CODE/$(jq -r --arg e "$entry" '.repositories[$e].repo' "$CI_BUILD_CONFIG")"
 image="${entry}-services"
 
 # The images to preload come from main's Compose file, so a job pulls none.

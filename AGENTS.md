@@ -174,7 +174,12 @@ header comments carry the rationale, not just the mechanics:
   commands with `mac/ci/testdata/image-setup-ios.log`, taken from main
   before profiles: a change to what Cut's image gets, a tool version
   included, changes that file in the same commit. A tool `image-setup` adds
-  goes in `mac/ci/repositories.nix`'s `profileTools` too.
+  goes in `mac/ci/repositories.nix`'s `profileTools` too. The slots' JSON
+  file (`CI_REPOSITORIES`) is named in their plists, so it holds only what a
+  slot reads; a build-only setting, such as a profile's Xcode, goes in the
+  builders' file (`CI_BUILD_CONFIG`), or every Xcode bump restarts both
+  slots. `test-config` checks both files' contents and fails when a
+  build-only edit moves the slots' file.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
   caches, the trust model and the switch. A change that departs from one of

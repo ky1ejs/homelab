@@ -1,8 +1,10 @@
 # mac/ci's settings: the slots and the repositories they serve, in the shape
 # mac/ci/DESIGN.md section 8 gives. Plain data, so ./test-config can evaluate
 # ./repositories.nix's checks against variants of it without nix-darwin.
-# ./default.nix reads it, and ./repositories.nix checks it and writes the
-# repositories to a JSON file in the Nix store for scripts to read.
+# ./default.nix reads it, and ./repositories.nix checks it and writes two
+# JSON files in the Nix store: the slots' (CI_REPOSITORIES), with only what
+# a slot reads, and the image builders' (CI_BUILD_CONFIG), with every
+# profile in full, so an edit to a profile restarts no slot.
 #
 # Nothing here is a secret. Each App's client ID and key stay files in
 # worker's home (docs/mac-studio.md, "iOS CI", step 4); an entry names its

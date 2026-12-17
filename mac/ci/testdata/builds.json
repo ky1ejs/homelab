@@ -1,0 +1,49 @@
+{
+  "profiles": {
+    "ios": {
+      "image": "cut-ci",
+      "source": null,
+      "tools": [
+        "metal",
+        "ios-simulator",
+        "xcodegen",
+        "apollo-ios-cli",
+        "periphery"
+      ],
+      "xcode": "@mac/xcode-version@"
+    },
+    "macos": {
+      "image": "ci-macos",
+      "source": "ghcr.io/cirruslabs/macos-tahoe-xcode:26.6",
+      "tools": [],
+      "xcode": "26.6"
+    }
+  },
+  "repositories": {
+    "cut": {
+      "allowPublicRepositories": false,
+      "app": "cut-mac-runners",
+      "caches": [
+        "swiftpm"
+      ],
+      "group": "cut-mac",
+      "label": "cut-mac",
+      "maxSlots": 1,
+      "owner": "cut-watch",
+      "priority": 10,
+      "profile": "ios",
+      "public": false,
+      "repo": "cut",
+      "scope": "organization",
+      "services": {
+        "composeFile": "backend/docker-compose.yaml",
+        "ports": [
+          2375,
+          5432,
+          6379,
+          9000
+        ]
+      }
+    }
+  }
+}

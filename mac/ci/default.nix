@@ -174,12 +174,16 @@ let
     exec ${./drain} "$@"
   '';
 
-  # jq, which both builders read the repositories file with, is on worker's
-  # PATH from the host's packages.
+  # The builders read their own file, CI_BUILD_CONFIG, not the slots'
+  # CI_REPOSITORIES: it holds every profile's Xcode, source and tools, so a
+  # change to one changes only these wrappers, never a slot's plist, and
+  # the apply restarts no slot (./repositories.nix). jq, which both read it
+  # with, is on worker's PATH from the host's packages.
   buildImage = pkgs.writeShellScriptBin "build-image" ''
-    export CI_REPOSITORIES=${lib.escapeShellArg "${checked.file}"}
+    export CI_BUILD_CONFIG=${lib.escapeShellArg "${checked.buildFile}"}
     export CI_DEFAULT_PROFILE=${lib.escapeShellArg (toString entry.profile)}
     export CI_IMAGE=${lib.escapeShellArg image}
+    export CI_STATE=${lib.escapeShellArg "${home}/Library/Caches/ci"}
     export CI_CPU=${toString ci.cpu}
     export CI_MEMORY_MB=${toString ci.memoryMB}
     export XCODEGEN_VERSION=${lib.escapeShellArg xcodegenVersion}
@@ -194,7 +198,7 @@ let
 
   buildServicesImage = pkgs.writeShellScriptBin "build-services-image" ''
     export PATH=${lib.escapeShellArg path}
-    export CI_REPOSITORIES=${lib.escapeShellArg "${checked.file}"}
+    export CI_BUILD_CONFIG=${lib.escapeShellArg "${checked.buildFile}"}
     export CI_CODE=${lib.escapeShellArg code}
     export CI_SERVICES_SOURCE=${lib.escapeShellArg services.source}
     export CI_SERVICES_CPU=${toString services.cpu}

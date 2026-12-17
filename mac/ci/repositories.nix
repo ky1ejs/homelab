@@ -9,11 +9,22 @@
 #   only        the entry whose values feed the runner's CI_* variables while
 #               the scheduler is off, when exactly one entry exists
 #   profiles    each image profile with its defaults filled in
-#   file        a JSON file in the Nix store: the switch, the slot count, the
-#               profiles and every entry. ./build-image reads a profile from
-#               it, ./build-services-image an entry's services. Scripts find it through
-#               CI_REPOSITORIES. It holds no secret: an entry names its App,
-#               never its key, whose files stay in worker's home
+#   file        the slots' JSON file in the Nix store: the switch, the slot
+#               count, the image of each profile an entry uses, and every
+#               entry. The slots' and heartbeat's agents name it in
+#               CI_REPOSITORIES, so a change to it changes their plists and
+#               the apply drains and restarts both slots. So it holds only
+#               what a slot reads: never a profile's xcode, source or tools,
+#               nor a profile no entry uses, which change with every Xcode
+#               bump and touch no slot. ./test-config checks that edits to
+#               those leave it as it is
+#   buildFile   the builders' JSON file: every profile in full and every
+#               entry. ./build-image reads a profile from it, and
+#               ./build-services-image an entry's services, through
+#               CI_BUILD_CONFIG. Only their wrappers name it
+#
+# Neither file holds a secret: an entry names its App, never its key, whose
+# files stay in worker's home.
 #
 # Every check reads an entry through `or` and null tests, so a malformed
 # entry fails with its assertion's message, not with Nix's error about a
@@ -106,6 +117,8 @@ let
       message = "mac/ci: ${message} (${lib.concatMapStringsSep ", " (e: e.name) failing})";
     };
 
+  entriesByName = lib.listToAttrs (map (e: lib.nameValuePair e.name (removeAttrs e [ "name" ])) entries);
+
   isInt = builtins.isInt;
   portOk = p: isInt p && p > 0 && p < 10000;
 in
@@ -118,10 +131,14 @@ in
 
   file = builtins.toFile "ci-repositories.json" (builtins.toJSON {
     inherit (ci) scheduler slots;
+    profiles = lib.mapAttrs (_: p: { inherit (p) image; })
+      (lib.filterAttrs (name: _: lib.elem name (map (e: e.profile) entries)) profiles);
+    repositories = entriesByName;
+  });
+
+  buildFile = builtins.toFile "ci-builds.json" (builtins.toJSON {
     profiles = lib.mapAttrs (_: p: removeAttrs p [ "name" ]) profiles;
-    repositories = lib.listToAttrs (map (e:
-      lib.nameValuePair e.name (removeAttrs e [ "name" ])
-    ) entries);
+    repositories = entriesByName;
   });
 
   assertions = [
