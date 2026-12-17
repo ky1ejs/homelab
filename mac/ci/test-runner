@@ -4,7 +4,8 @@
 # disk and the network with: one full run with Cut's settings (the GitHub
 # calls and what they carry, the tart calls in order, the SwiftPM cache copied
 # in and back, Docker's forwarders and the cleanup), then the runs that stop
-# early or go without Docker. Later changes to the runner must keep it green:
+# early or go without Docker. After every run it checks that nothing the
+# runner started still runs. Later changes to the runner must keep it green:
 # it is the record of what a slot does today.
 #
 # None of it can check that Tart, Softnet, macOS or GitHub still answer as the
@@ -17,6 +18,16 @@
 # more (the job and idle limits, the copy's timeout) lasts until its caller
 # dies, and any shorter one takes 0.05 seconds, so the runner's polling loops
 # run but do not spin.
+#
+# Each wait it is asked for goes in $T/sleeps, and the tart stand-in reads
+# that to hold an answer until the runner's background subshells have
+# started waiting. The runner kills those subshells as soon as the command
+# they watch returns. One killed in the moment after its fork, before bash
+# has reset the traps it inherited, runs the runner's own TERM and EXIT
+# traps: a second cleanup, with its own DELETE and VM deletions. A real job
+# or copy takes minutes, so the stand-ins wait for the subshell's first
+# sleep rather than for a set time, and the test is the same under load.
+# (The runner's own window is follow-up HOMELAB-16.)
 #
 # The stand-ins are scripts written in single quotes, to expand when they run.
 # shellcheck disable=SC2016
@@ -80,12 +91,43 @@ case "$1" in
       *) echo 192.168.64.10 ;;
     esac ;;
   exec)
+    # started <seconds> <n>: waits, for at most 20 seconds, until the
+    # runner has begun its nth wait of that many seconds (see the header).
+    started() {
+      local i=0 n
+      while :; do
+        n="$(grep -cx "$1" "$T/sleeps" 2>/dev/null)" || true
+        [ "${n:-0}" -lt "$2" ] && [ "$i" -lt 2000 ] || return 0
+        "$REAL_SLEEP" 0.01
+        i=$((i + 1))
+      done
+    }
     if [ "$2" = -i ]; then
       IFS= read -r config
       printf "%s\n" "$config" >"$T/jit.seen"
+      # The idle watcher and the drain watcher, then the job limit, which
+      # starts at the "Running job:" line.
+      started 7200 1
+      started 10 1
       echo "Running job: build"
+      started 7200 2
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
-    fi ;;
+    fi
+    case "$*" in
+      # The Softnet sampler, killed in cleanup.
+      *" /usr/bin/true") started 30 1 ;;
+      # The killer with_timeout starts, killed when the copy returns.
+      *"/usr/bin/rsync "*)
+        echo copy >>"$T/copies"
+        started 600 "$(wc -l <"$T/copies")" ;;
+      # The four forwarders on the Mac, killed in cleanup.
+      *"/_ping")
+        i=0
+        while [ "$(cat "$T/socat.log" 2>/dev/null | wc -l)" -lt 4 ] && [ "$i" -lt 2000 ]; do
+          "$REAL_SLEEP" 0.01
+          i=$((i + 1))
+        done ;;
+    esac ;;
   *) echo "tart stand-in: no $1" >&2; exit 1 ;;
 esac
 '
@@ -151,6 +193,7 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 # wait (the parked loop's) records the phase and whether tart has run, and
 # the last one removes the drain request.
 stub sleep '
+printf "%s\n" "$1" >>"$T/sleeps"
 if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   cat "$HOME/Library/Caches/ci/runner-1.phase" >>"$T/parked"
   [ ! -e "$T/tart.log" ] || echo "tart ran while parked" >>"$T/parked"
@@ -207,9 +250,33 @@ reset() {
 # that takes over a minute is stuck.
 run_runner() {
   rc=0
-  env HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
+  env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
     timeout 60 "$here/runner" 1 >"$T/out" 2>&1 || rc=$?
   [ "$rc" -ne 124 ] || fail "the runner was still running after a minute: $(tail -n 5 "$T/out")"
+  no_leftovers
+}
+
+# Fails if, 5 seconds after the runner exits, any process it started still
+# runs: a watcher, a forwarder, a VM or a stand-in. They carry
+# TEST_RUNNER_RUN in their environment, so other copies of this test running
+# at the same time are not counted. A wait orphaned by a killed subshell
+# ends within 0.1 seconds. Linux's /proc only; elsewhere it checks nothing.
+no_leftovers() {
+  local p left vars i=0
+  [ -d /proc/self ] || return 0
+  while :; do
+    left=""
+    for p in /proc/[0-9]*; do
+      vars="$(tr '\0' '\n' 2>/dev/null <"$p/environ")" || continue
+      case "$vars" in *"TEST_RUNNER_RUN=$tmp"*) left="$left ${p#/proc/}" ;; esac
+    done
+    [ -n "$left" ] || return 0
+    [ "$i" -lt 50 ] || break
+    "$real_sleep" 0.1
+    i=$((i + 1))
+  done
+  for p in $left; do tr '\0' ' ' 2>/dev/null <"/proc/$p/cmdline" >>"$T/left" || true; echo >>"$T/left"; done
+  fail "processes the runner started still run: $(cat "$T/left")"
 }
 
 # The VMs Tart holds.
@@ -365,8 +432,16 @@ stops_early() {
 }
 
 reset
-echo 10 >"$T/free-gb"
-stops_early "disk under the minimum: fails before a VM" "only 10 GB free, under 50 GB"
+echo 49 >"$T/free-gb"
+stops_early "disk 1 GB under the minimum: fails before a VM" "only 49 GB free, under 50 GB"
+
+reset
+echo 50 >"$T/free-gb"
+run_runner
+[ "$rc" -eq 0 ] || fail "the run with exactly the minimum free exited $rc: $(cat "$T/out")"
+grep -qx 'POST https://api.github.com/orgs/cut-watch/actions/runners/generate-jitconfig' "$T/curl.calls" ||
+  fail "the run with exactly the minimum free took no job"
+pass "disk at exactly the minimum: the run takes a job"
 
 reset
 rm -r "$T/tart/vms/cut-ci"
