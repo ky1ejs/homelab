@@ -1,0 +1,326 @@
+#!/bin/bash
+# mac/ci/key-holder - the one thing on the mac studio that holds the
+# repository-scope GitHub App's key (mac/ci/DESIGN.md sections 1 and 2,
+# decision D1 B). That App has repository Administration: write, which is
+# owner-level control of every repository it is installed on, so its key
+# is never worker's: worker's sessions run other people's code. This runs
+# as its own user, _cikeys, and answers worker exactly two requests, as
+# decision HOMELAB-D8 fixed them:
+#
+#   key-holder jitconfig <owner>/<repo> <runner name> <label>
+#     registers a just-in-time runner and prints
+#     {"runner_id":<its numeric ID>,"encoded_jit_config":"<the config>"}
+#     and nothing else;
+#   key-holder delete <owner>/<repo> <runner ID>
+#     deletes the runner unless it is busy, reading its status itself, and
+#     prints deleted, busy or gone (no such runner).
+#
+# Anything else is refused, with exit status 2: any other request, a
+# repository not on the allowlist, ky1ejs/homelab or
+# ky1ejs/kylejs-macOS-bootstrap whatever the allowlist says, a runner name
+# that is not this Studio's (mac-studio-<slot>-<14 digits>, as mac/ci/runner
+# names them, with a slot the config has), a label other than the entry's,
+# and a delete of a runner whose name GitHub gives is not this Studio's.
+# A failure exits 1. Either way it prints nothing on stdout.
+#
+# Worker reaches it through sudo, as _cikeys, with one rule for this
+# file's store path and nothing else (mac/ci/key-holder.nix). sudo resets
+# the environment, and this reads none of it anyway: every input is an
+# argument, taken as data, through a fixed grammar and a strict pattern
+# for each name, never eval'd and never a path. GitHub's paths are built
+# from the allowlist's owner and repository, not the request's spelling,
+# and a runner's ID, which must be digits.
+#
+# What it reads, all fixed in this file, never from the environment or the
+# request:
+# - the allowlist, ALLOWLIST: a JSON file in the Nix store, so root's and
+#   read-only, written by mac/ci/repositories.nix from mac/ci/settings.nix:
+#   the entries with scope = "repository", their labels and the slot count;
+# - KEY_DIR, /var/db/ci-key-holder: client-id and app.pem, the App's
+#   client ID and private key. Every file in it, and the folder itself,
+#   must be _cikeys's and nobody else's to read, write or enter, with no
+#   symlink, or it refuses to run (exposed() below). Root makes the folder
+#   and never touches what is in it.
+#
+# What it calls: api.github.com, only. Per request it mints the App's JWT,
+# finds the App's installation on the repository, and mints an
+# installation token narrowed to that one repository and Administration:
+# write. Then exactly the runner endpoints of DESIGN.md section 1:
+# POST .../actions/runners/generate-jitconfig for a config;
+# GET then DELETE .../actions/runners/<id> for a delete. curl and the tools
+# that see the key or a token are fixed paths, curl runs with an empty
+# environment and -q (no ~/.curlrc), https only, follows no redirect, reads
+# at most MAX_BYTES of an answer, and each call has MAX_TIME seconds. The
+# token goes to curl in a file, never on its command line, and is never
+# printed or logged.
+#
+# Its time, and its contract with mac/ci/runner. A config takes at most 3
+# calls, a delete 4, so at most 4 * MAX_TIME = 40 seconds of network, well
+# inside the runner's 90 (key_holder_seconds). It is one process at a time
+# with one child: each call runs in the background and is waited for, so a
+# TERM (sudo passes it on) kills the call and exits at once, 143, leaving no
+# child. The runner can't signal _cikeys's processes, so it doesn't wait on
+# them past its own limit: a request it gives up on still ends by itself
+# within those 40 seconds.
+#
+# Installed by mac/ci/key-holder.nix, which fills in the @...@
+# placeholders. It runs under macOS's /bin/bash 3.2: no bash 4 features.
+# ASCII only. mac/ci/test-key-holder runs it on Linux against stand-ins for
+# curl and openssl, by rewriting the fixed lines below.
+#
+# jq programs are in single quotes, with their own $variables.
+# shellcheck disable=SC2016
+set -euo pipefail
+umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+JQ="@jq@"
+OPENSSL="@openssl@"
+CURL=/usr/bin/curl
+API=https://api.github.com
+KEY_DIR="@keyDir@"
+ALLOWLIST="@allowlist@"
+
+# Each call's limit, and the most of an answer it reads. A config is a few
+# KB.
+MAX_TIME=10
+MAX_BYTES=65536
+# A repository-level registration takes a runner group too, though a
+# personal account has none. The Default group's ID is believed to be 1
+# (DESIGN.md section 1); unverified until the Studio's first registration
+# (section 12, item 3).
+RUNNER_GROUP_ID=1
+# The repositories the Studio and the NAS deploy as root: an App with
+# Administration is never used on them, whatever the allowlist says.
+# Lower case: GitHub's names ignore case.
+REFUSED="ky1ejs/homelab ky1ejs/kylejs-macos-bootstrap"
+
+refuse() { printf 'key-holder: refused: %s\n' "$*" >&2; exit 2; }
+die() { printf 'key-holder: %s\n' "$*" >&2; exit 1; }
+
+# A value from the request, safe to log: printable ASCII from a small set,
+# at most 80 characters.
+shown() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/-' '?' | cut -c 1-80; }
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# A GitHub owner or repository name, as mac/ci/runner's plain_name and
+# ./repositories.nix take them: letters, digits, '.', '_' and '-', not '.'
+# or '..', not starting with '-', at most 100 characters.
+plain_name() {
+  case "$1" in '' | . | .. | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ "${#1}" -le 100 ]
+}
+
+# A whole number from 1, at most 18 digits, no leading zero.
+whole_number() {
+  case "$1" in '' | 0* | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 18 ]
+}
+
+# mac-studio-<slot>-<YYYYmmddHHMMSS>, with a slot from 1 to the config's.
+studio_runner() {
+  local rest slot stamp
+  case "$1" in mac-studio-*) ;; *) return 1 ;; esac
+  case "$1" in *[!a-z0-9-]*) return 1 ;; esac
+  rest="${1#mac-studio-}"
+  slot="${rest%%-*}"
+  stamp="${rest#*-}"
+  [ "$slot" != "$rest" ] || return 1
+  whole_number "$slot" && [ "$slot" -le "$slots" ] || return 1
+  case "$stamp" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) return 0 ;;
+  esac
+  return 1
+}
+
+# --- the request ----------------------------------------------------------------
+
+[ $# -ge 1 ] || refuse "no request: jitconfig or delete"
+request="$1"
+case "$request" in
+  jitconfig) [ $# -eq 4 ] || refuse "jitconfig takes <owner>/<repo> <runner name> <label>" ;;
+  delete) [ $# -eq 3 ] || refuse "delete takes <owner>/<repo> <runner ID>" ;;
+  *) refuse "unknown request '$(shown "$request")': only jitconfig and delete" ;;
+esac
+
+asked="$2"
+case "$asked" in
+  */*/* | */ | /*) refuse "not a repository: '$(shown "$asked")'" ;;
+  */*) ;;
+  *) refuse "not a repository: '$(shown "$asked")'" ;;
+esac
+if ! plain_name "${asked%%/*}" || ! plain_name "${asked#*/}"; then
+  refuse "not a repository: '$(shown "$asked")'"
+fi
+asked="$(lower "$asked")"
+for r in $REFUSED; do
+  [ "$asked" != "$r" ] || refuse "$asked is deployed as root by the Studio and the NAS: never served"
+done
+
+# The allowlist: a regular file that only its owner can change.
+[ -f "$ALLOWLIST" ] && [ ! -L "$ALLOWLIST" ] || die "no allowlist at $ALLOWLIST"
+[ -z "$(find "$ALLOWLIST" \( -perm -020 -o -perm -002 \) -print)" ] || die "others can change $ALLOWLIST"
+slots="$("$JQ" -r '.slots | if type == "number" then tostring else "" end' "$ALLOWLIST")" || die "cannot read $ALLOWLIST"
+whole_number "$slots" || die "no slot count in $ALLOWLIST"
+# The entry: owner, repo and label, one a line, as the config spells them.
+entry="$("$JQ" -r --arg r "$asked" '
+  [.repositories[] | select(((.owner + "/" + .repo) | ascii_downcase) == $r)] |
+  if length == 1 then .[0] | .owner, .repo, .label else empty end' "$ALLOWLIST")" ||
+  die "cannot read $ALLOWLIST"
+[ -n "$entry" ] || refuse "$asked is not on the allowlist"
+{ read -r owner; read -r repo; read -r label; } <<<"$entry"
+plain_name "$owner" && plain_name "$repo" && [ -n "$label" ] || die "a malformed entry for $asked in $ALLOWLIST"
+for r in $REFUSED; do
+  [ "$(lower "$owner/$repo")" != "$r" ] || refuse "$r is deployed as root by the Studio and the NAS: never served"
+done
+
+if [ "$request" = jitconfig ]; then
+  name="$3"
+  studio_runner "$name" || refuse "not one of this Studio's runner names: '$(shown "$name")'"
+  [ "$4" = "$label" ] || refuse "label '$(shown "$4")' is not $owner/$repo's"
+else
+  runner_id="$3"
+  whole_number "$runner_id" || refuse "not a runner ID: '$(shown "$runner_id")'"
+fi
+
+# --- the key ---------------------------------------------------------------------
+
+# Anything in KEY_DIR, the folder included, that is not this user's, that
+# anyone else can read, write or enter, or that is a symlink.
+exposed() {
+  find "$KEY_DIR" \( ! -user "$(id -u)" -o -type l -o -perm -040 -o -perm -020 -o -perm -010 \
+    -o -perm -004 -o -perm -002 -o -perm -001 \) -print 2>/dev/null
+}
+
+[ -d "$KEY_DIR" ] && [ ! -L "$KEY_DIR" ] || die "no key folder $KEY_DIR (docs/mac-studio.md, \"The key holder\")"
+bad="$(exposed)"
+[ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(printf '%s' "$bad" | tr '\n' ' '))"
+key_file="$KEY_DIR/app.pem"
+[ -f "$key_file" ] && [ -s "$key_file" ] || die "no key at $key_file"
+[ -f "$KEY_DIR/client-id" ] || die "no client ID at $KEY_DIR/client-id"
+client_id="$(tr -d '[:space:]' <"$KEY_DIR/client-id")"
+case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-id" ;; esac
+
+# This request's files: the token, the answers. Folders an earlier request
+# could not remove, being killed, go after 10 minutes.
+find "$KEY_DIR" -mindepth 1 -maxdepth 1 -type d -name 'req.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
+work="$(mktemp -d "$KEY_DIR/req.XXXXXX")"
+call_pid=""
+cleanup() {
+  [ -z "$call_pid" ] || kill "$call_pid" 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+
+# --- GitHub ----------------------------------------------------------------------
+
+b64url() { "$OPENSSL" base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# The App's JWT: 9 minutes, under GitHub's 10.
+jwt() {
+  local now header payload sig
+  now="$(date +%s)"
+  header="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
+  payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$client_id" | b64url)"
+  # Its own assignment, so a failed signature stops here.
+  sig="$(printf '%s.%s' "$header" "$payload" | "$OPENSSL" dgst -sha256 -sign "$key_file" -binary | b64url)" || return 1
+  [ -n "$sig" ] || return 1
+  printf '%s.%s.%s' "$header" "$payload" "$sig"
+}
+
+# api <method> <path> [<body file>]: sets code to GitHub's status code,
+# with its answer in $work/answer. The call runs in the background of this
+# shell, never in a command substitution, so a TERM ends it at once (see
+# the header).
+code=""
+api() {
+  local method="$1" path="$2" status=0
+  code=""
+  local args=(-q --proto '=https' --tlsv1.2 -sS -g --max-redirs 0 --connect-timeout 5
+    --max-time "$MAX_TIME" --max-filesize "$MAX_BYTES" -o "$work/answer" -w '%{http_code}'
+    -X "$method" -H @"$work/auth" -H 'Accept: application/vnd.github+json'
+    -H 'X-GitHub-Api-Version: 2022-11-28')
+  [ -z "${3:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary @"$3")
+  rm -f "$work/answer"
+  /usr/bin/env -i "$CURL" "${args[@]}" "$API$path" >"$work/code" 2>"$work/curl.err" &
+  call_pid=$!
+  wait "$call_pid" || status=$?
+  call_pid=""
+  if [ "$status" -ne 0 ]; then
+    printf 'key-holder: could not reach GitHub for %s %s (curl %s)\n' "$method" "$path" "$status" >&2
+    return 1
+  fi
+  [ ! -f "$work/answer" ] || [ "$(wc -c <"$work/answer")" -le "$MAX_BYTES" ] || {
+    printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$MAX_BYTES" >&2
+    return 1
+  }
+  code="$(cat "$work/code")"
+}
+
+# GitHub's message for a failed call, for the log: never the answer itself.
+said() {
+  printf 'key-holder: GitHub said %s to %s %s: %s\n' "$1" "$2" "$3" \
+    "$("$JQ" -r '.message // "" | tostring' "$work/answer" 2>/dev/null | tr -c 'A-Za-z0-9 .,:/_-' ' ' | cut -c 1-200)" >&2
+}
+
+# An installation token for the one repository, with Administration: write
+# and nothing else, in $work/auth for the calls after it.
+login() {
+  local token installation
+  token="$(jwt)" || die "could not sign with $key_file"
+  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+  api GET "/repos/$owner/$repo/installation" || exit 1
+  [ "$code" = 200 ] || { said "$code" GET "/repos/$owner/$repo/installation"; die "the App has no installation on $owner/$repo"; }
+  installation="$("$JQ" -r '.id | if type == "number" and . >= 1 and floor == . then tostring else "" end' "$work/answer")" || installation=""
+  whole_number "$installation" || die "GitHub gave no installation ID for $owner/$repo"
+  "$JQ" -cn --arg r "$repo" '{repositories: [$r], permissions: {administration: "write"}}' >"$work/body"
+  api POST "/app/installations/$installation/access_tokens" "$work/body" || exit 1
+  [ "$code" = 201 ] || { said "$code" POST "/app/installations/$installation/access_tokens"; die "GitHub refused an installation token for $owner/$repo"; }
+  token="$("$JQ" -r '.token // ""' "$work/answer")" || token=""
+  case "$token" in '' | *[!A-Za-z0-9_]*) die "GitHub's installation token for $owner/$repo is not one" ;; esac
+  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+}
+
+runners="/repos/$owner/$repo/actions/runners"
+login
+
+if [ "$request" = jitconfig ]; then
+  "$JQ" -cn --arg name "$name" --arg label "$label" --argjson group "$RUNNER_GROUP_ID" \
+    '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' >"$work/body"
+  api POST "$runners/generate-jitconfig" "$work/body" || exit 1
+  [ "$code" = 201 ] || { said "$code" POST "$runners/generate-jitconfig"; die "GitHub refused a runner config for $owner/$repo"; }
+  # The runner's ID and config, only for the runner asked for.
+  "$JQ" -ce --arg name "$name" '
+    select(.runner.name == $name
+      and (.runner.id | type == "number" and . >= 1 and floor == .)
+      and (.encoded_jit_config | type == "string" and length > 0)) |
+    {runner_id: .runner.id, encoded_jit_config: .encoded_jit_config}' "$work/answer" ||
+    die "GitHub's runner config for $owner/$repo is not one for $name"
+  exit 0
+fi
+
+# delete: read the runner first, then delete it only if it is this Studio's
+# and not busy.
+api GET "$runners/$runner_id" || exit 1
+case "$code" in
+  404) echo gone; exit 0 ;;
+  200) ;;
+  *) said "$code" GET "$runners/$runner_id"; die "could not read runner $runner_id of $owner/$repo" ;;
+esac
+found="$("$JQ" -r '(.name // "" | tostring), (.busy | tostring)' "$work/answer")" || die "GitHub's runner $runner_id of $owner/$repo is not one"
+{ read -r found_name; read -r busy; } <<<"$found"
+studio_runner "$found_name" || refuse "runner $runner_id of $owner/$repo is not one of this Studio's: '$(shown "$found_name")'"
+case "$busy" in
+  true) echo busy; exit 0 ;;
+  false) ;;
+  *) die "GitHub did not say whether runner $runner_id of $owner/$repo is busy" ;;
+esac
+api DELETE "$runners/$runner_id" || exit 1
+case "$code" in
+  204) echo deleted ;;
+  404) echo gone ;;
+  *) said "$code" DELETE "$runners/$runner_id"; die "GitHub refused to delete runner $runner_id of $owner/$repo" ;;
+esac

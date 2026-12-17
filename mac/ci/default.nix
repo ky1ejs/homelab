@@ -40,7 +40,9 @@
 #
 # What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
 # - Make the GitHub App, its key, or the runner group. They are GitHub
-#   settings, made once by hand. The key is a file in worker's home.
+#   settings, made once by hand. The key is a file in worker's home. The
+#   repository-scope App's key is not: ./key-holder.nix gives it a user
+#   and folder of its own, and the key goes in by hand.
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
@@ -136,6 +138,10 @@ let
     # from it when its caller names one, which nothing does yet: the
     # scheduler (HOMELAB-7, HOMELAB-8) will.
     CI_REPOSITORIES = "${checked.file}";
+  } // lib.optionalAttrs (checked.keyHolder.repositories != [ ]) {
+    # worker's command for the key holder (./key-holder.nix), only once an
+    # entry registers at repository scope, so Cut's plists stay as they are.
+    CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
   };
 
   runnerAgent = slot: {
@@ -211,6 +217,9 @@ let
   '';
 in
 {
+  # The repository-scope App's key, held by its own user (D1 B).
+  imports = [ ./key-holder.nix ];
+
   homelab.worker.agents = (map runnerAgent (lib.range 1 ci.slots)) ++ [ heartbeatAgent ];
 
   homelab.worker.drain = {

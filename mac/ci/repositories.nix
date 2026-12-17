@@ -22,6 +22,13 @@
 #               entry. ./build-image reads a profile from it, and
 #               ./build-services-image an entry's services, through
 #               CI_BUILD_CONFIG. Only their wrappers name it
+#   keyHolder   the key holder's allowlist (DESIGN.md section 1): the slot
+#               count, and the owner, repo and label of each entry with
+#               scope = "repository", never ky1ejs/homelab or
+#               kylejs-macOS-bootstrap even if an assertion is bypassed.
+#               keyHolderFile is it as JSON in the Nix store, root's and
+#               read-only, whose path ./key-holder.nix writes into
+#               ./key-holder. Nothing a request says can add to it
 #
 # Neither file holds a secret: an entry names its App, never its key, whose
 # files stay in worker's home.
@@ -95,7 +102,9 @@ let
 
   # Deployed as root by the Studio and the NAS: an App that can register
   # runners on them is never installed there (DESIGN.md section 1). GitHub's
-  # names are case-insensitive, so every comparison is lower case.
+  # names are case-insensitive, so every comparison is lower case. An
+  # assertion below refuses an entry for either, keyHolder leaves both out,
+  # and ./key-holder refuses both again whatever its allowlist says.
   refused = [ "ky1ejs/homelab" "ky1ejs/kylejs-macos-bootstrap" ];
   # Each entry with services gets its own image, <entry>-services, built
   # from its own Compose file, but only Cut has one: a second entry's Docker
@@ -129,9 +138,19 @@ let
   plainName = v: builtins.isString v && v != "." && v != ".."
     && builtins.match "[A-Za-z0-9._][A-Za-z0-9._-]*" v != null;
   portOk = p: isInt p && p > 0 && p < 10000;
+
+  # Built from the entries whatever the assertions say, so the refused pair
+  # is filtered here too, not only refused by an assertion.
+  keyHolder = {
+    inherit (ci) slots;
+    repositories = map (e: { inherit (e) owner repo label; })
+      (lib.filter (e: e.scope == "repository" && !(lib.elem (fullName e) refused)) entries);
+  };
 in
 {
-  inherit entries;
+  inherit entries keyHolder;
+
+  keyHolderFile = builtins.toFile "ci-key-holder.json" (builtins.toJSON keyHolder);
 
   profiles = lib.mapAttrs (_: p: removeAttrs p [ "name" ]) profiles;
 
@@ -162,9 +181,13 @@ in
       assertion = ci.scheduler || lib.length entries == 1;
       message = "mac/ci: with the scheduler off, repositories must hold exactly one entry, whose values feed the runner's CI_* variables";
     }
+    # The key holder is built (./key-holder), but a repository-scope runner
+    # left registered, by a busy or failed delete at exit or a config
+    # request killed at its limit, is removed by nothing until the
+    # scheduler's reads are decided (DESIGN.md section 1).
     {
       assertion = ci.allowRepositoryScope == false;
-      message = "mac/ci: allowRepositoryScope must be false until HOMELAB-18 builds the key holder (DESIGN.md D1)";
+      message = "mac/ci: allowRepositoryScope must be false until the scheduler's reads are decided (DESIGN.md section 1, \"Open: the reads\"): the key holder is built, but nothing yet removes a repository-scope runner left registered";
     }
     {
       assertion = unknownKeys == [ ];
