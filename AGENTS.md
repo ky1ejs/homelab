@@ -162,7 +162,11 @@ header comments carry the rationale, not just the mechanics:
   below: Apple's licence allows two macOS VMs at once. A VM reaches only the
   internet, through Softnet's default; never add `--net-softnet-allow` for a
   private range, which would let a pull request's code reach the LAN or the
-  tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s
+  tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s.
+  CI runs `mac/ci/test-runner`, under bash 3.2 too, which runs the runner
+  unchanged against stand-ins and records what one slot's run does: its
+  GitHub calls, its tart calls in order, the cache copies and the cleanup.
+  A change to what the runner calls or when is a change to that test
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
   modules' commands. `default.nix` fills its user names, paths, CI slots and
   drain minutes from the config. It copies a few facts by hand, each marked

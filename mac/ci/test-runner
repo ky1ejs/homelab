@@ -1,0 +1,437 @@
+#!/bin/bash
+# mac/ci/test-runner - checks ./runner on Linux in CI, run unchanged against
+# stand-ins for tart, curl, openssl, socat and the macOS commands it reads the
+# disk and the network with: one full run with Cut's settings (the GitHub
+# calls and what they carry, the tart calls in order, the SwiftPM cache copied
+# in and back, Docker's forwarders and the cleanup), then the runs that stop
+# early or go without Docker. Later changes to the runner must keep it green:
+# it is the record of what a slot does today.
+#
+# None of it can check that Tart, Softnet, macOS or GitHub still answer as the
+# stand-ins do: "Still to test" in docs/mac-studio.md's "iOS CI" lists what
+# has and has not run on the mac studio.
+#
+# Usage: mac/ci/test-runner. Exits 1 on the first failed check.
+#
+# The runner's waits go through a stand-in sleep: a wait of 600 seconds or
+# more (the job and idle limits, the copy's timeout) lasts until its caller
+# dies, and any shorter one takes 0.05 seconds, so the runner's polling loops
+# run but do not spin.
+#
+# The stand-ins are scripts written in single quotes, to expand when they run.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+fake="$tmp/bin"
+mkdir -p "$fake"
+# Everything one run touches, deleted before the next.
+T="$tmp/case"
+home="$T/home"
+state="$home/Library/Caches/ci"
+real_sleep="$(command -v sleep)"
+
+# Cut's settings, copied from mac/ci/default.nix's ci and services.
+export CI_ORG=cut-watch CI_GROUP=cut-mac CI_LABEL=cut-mac CI_IMAGE=cut-ci
+export CI_CPU=6 CI_MEMORY_MB=8192 CI_MIN_FREE_GB=50
+export CI_MAX_JOB_SECONDS=7200 CI_MAX_IDLE_SECONDS=7200
+export CI_SERVICES_IMAGE=cut-services CI_SERVICES_CPU=2 CI_SERVICES_MEMORY_MB=2048
+export CI_SERVICES_PORTS="2375 5432 6379 9000"
+
+# Stand-ins know this test's folder and the real sleep from their first lines.
+stub() {
+  printf '#!/bin/bash\nT=%q\nREAL_SLEEP=%q\n%s\n' "$T" "$real_sleep" "$2" >"$fake/$1"
+  chmod +x "$fake/$1"
+}
+
+# --- stand-ins --------------------------------------------------------------------
+
+# tart: logs each call. clone makes the VM's folder, delete removes it. run
+# boots until stop names the VM, for at most a minute. ip answers each VM's
+# address. exec answers 0, except the job's (exec -i), which reads the runner
+# config from stdin, prints a job and exits with $T/runner-exit (default 0).
+stub tart '
+printf "%s\n" "$*" >>"$T/tart.log"
+for last; do :; done
+case "$1" in
+  clone)
+    rm -f "$T/stopped-$3"
+    mkdir -p "$TART_HOME/vms/$3"
+    echo "{}" >"$TART_HOME/vms/$3/config.json" ;;
+  set) ;;
+  run)
+    echo "booted $last"
+    i=0
+    while [ ! -e "$T/stopped-$last" ] && [ "$i" -lt 1200 ]; do
+      "$REAL_SLEEP" 0.05
+      i=$((i + 1))
+    done ;;
+  stop) touch "$T/stopped-$last" ;;
+  delete) rm -rf "${TART_HOME:?}/vms/$2" ;;
+  ip)
+    case "$last" in
+      *services*) echo 192.168.64.11 ;;
+      *) echo 192.168.64.10 ;;
+    esac ;;
+  exec)
+    if [ "$2" = -i ]; then
+      IFS= read -r config
+      printf "%s\n" "$config" >"$T/jit.seen"
+      echo "Running job: build"
+      exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
+    fi ;;
+  *) echo "tart stand-in: no $1" >&2; exit 1 ;;
+esac
+'
+
+# curl: logs each call's arguments, its method and URL, the header file it
+# is given with that file's mode, and any body, then answers as GitHub and
+# the Linux VM's Docker would.
+stub curl '
+printf "%s\n" "$*" >>"$T/curl.args"
+method=GET; url=""; body=""; auth=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift 2 ;;
+    -H)
+      case "$2" in
+        @*) auth="$(cat "${2#@}") $(stat -c %a "${2#@}")" ;;
+      esac
+      shift 2 ;;
+    -d) body="$2"; [ "$body" != @- ] || body="$(cat)"; shift 2 ;;
+    --max-time|--retry) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf "%s %s\n" "$method" "$url" >>"$T/curl.calls"
+printf "%s %s %s\n" "$method" "$url" "$auth" >>"$T/curl.auth"
+[ -z "$body" ] || printf "%s\n" "$body" >"$T/body-${url##*/}"
+api=https://api.github.com
+case "$method $url" in
+  "GET $api/app/installations")
+    echo "[{\"id\": 41, \"account\": {\"login\": \"someone-else\"}}, {\"id\": 42, \"account\": {\"login\": \"cut-watch\"}}]" ;;
+  "POST $api/app/installations/42/access_tokens") echo "{\"token\": \"ghs_TESTTOKEN\"}" ;;
+  "GET $api/orgs/cut-watch/actions/runner-groups?per_page=100")
+    echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 7, \"name\": \"cut-mac\"}]}" ;;
+  "POST $api/orgs/cut-watch/actions/runners/generate-jitconfig")
+    echo "{\"runner\": {\"id\": 555}, \"encoded_jit_config\": \"JITCONFIGSECRET\"}" ;;
+  "DELETE $api/orgs/cut-watch/actions/runners/555") ;;
+  "GET http://192.168.64.11:2375/_ping") echo OK ;;
+  *) echo "curl stand-in: no route for $method $url" >&2; exit 22 ;;
+esac
+'
+
+# openssl: base64 through the system base64; dgst keeps what it was given to
+# sign and signs it SIGNATURE.
+stub openssl '
+printf "%s\n" "$*" >>"$T/openssl.log"
+case "$1" in
+  base64) base64 | tr -d "\n" ;;
+  dgst) cat >"$T/signed"; printf SIGNATURE ;;
+  *) exit 1 ;;
+esac
+'
+
+# socat: logs its arguments and listens until it is killed, for at most a
+# minute.
+stub socat '
+printf "%s\n" "$*" >>"$T/socat.log"
+i=0
+while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
+'
+
+# sleep: see the header. While $T/end-drain-after holds a count, each 5-second
+# wait (the parked loop's) records the phase and whether tart has run, and
+# the last one removes the drain request.
+stub sleep '
+if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
+  cat "$HOME/Library/Caches/ci/runner-1.phase" >>"$T/parked"
+  [ ! -e "$T/tart.log" ] || echo "tart ran while parked" >>"$T/parked"
+  n=$(($(cat "$T/end-drain-after") - 1))
+  echo "$n" >"$T/end-drain-after"
+  [ "$n" -gt 0 ] || rm -f "$T/end-drain-after" "$HOME/Library/Caches/ci/drain-1"
+fi
+if [ "$1" -ge 600 ]; then
+  # Its caller is gone once it has a new parent, or init was its parent from
+  # the start because the caller died first. kill -0 would not do: a dead
+  # caller nobody has reaped still answers it.
+  parent_alive() {
+    local ppid
+    [ "$PPID" != 1 ] || return 1
+    [ -r "/proc/$$/stat" ] || { kill -0 "$PPID" 2>/dev/null; return; }
+    read -r _ _ _ ppid _ <"/proc/$$/stat"
+    [ "$ppid" = "$PPID" ]
+  }
+  i=0
+  while parent_alive && [ "$i" -lt 600 ]; do "$REAL_SLEEP" 0.1; i=$((i + 1)); done
+  exit 0
+fi
+exec "$REAL_SLEEP" 0.05
+'
+
+# macOS's df -g, with $T/free-gb GB available.
+stub df 'printf "Filesystem 1G-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1800 900 %s 50%% /System/Volumes/Data\n" "$(cat "$T/free-gb")"'
+stub du 'for last; do :; done; printf "1.2G\t%s\n" "$last"'
+stub route 'printf "   route to: %s\n  interface: bridge100\n" "$3"'
+stub ifconfig '[ "$1" = bridge100 ] && printf "bridge100: flags=8863<UP>\n\tinet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255\n"'
+# No Softnet found, so the sampler logs "softnet not running" and never
+# needs ps or sysctl; they answer anyway.
+stub pgrep 'exit 1'
+stub pkill 'printf "%s\n" "$*" >>"$T/pkill.log"'
+stub ps 'echo 1.0'
+stub sysctl 'echo "{ 1.00 1.00 1.00 }"'
+
+# --- runs -------------------------------------------------------------------------
+
+# A fresh home with the App's files, a Tart home with both images, and 500
+# GB free.
+reset() {
+  rm -rf "$T"
+  mkdir -p "$home/.config/ci" "$home/Library/Logs" "$T/tart/vms/cut-ci" "$T/tart/vms/cut-services"
+  printf 'Iv23liTESTCLIENT \n' >"$home/.config/ci/github-app-client-id"
+  echo "not a real key" >"$home/.config/ci/github-app.pem"
+  chmod 600 "$home/.config/ci/github-app.pem"
+  echo "{}" >"$T/tart/vms/cut-ci/config.json"
+  echo "{}" >"$T/tart/vms/cut-services/config.json"
+  echo 500 >"$T/free-gb"
+}
+
+# Runs slot 1's runner, its output in $T/out and its status in $rc. A run
+# that takes over a minute is stuck.
+run_runner() {
+  rc=0
+  env HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
+    timeout 60 "$here/runner" 1 >"$T/out" 2>&1 || rc=$?
+  [ "$rc" -ne 124 ] || fail "the runner was still running after a minute: $(tail -n 5 "$T/out")"
+}
+
+# The VMs Tart holds.
+vms() {
+  local d
+  for d in "$T/tart/vms"/*; do printf '%s ' "${d##*/}"; done
+}
+
+# b64url-decodes $1.
+b64d() {
+  local s
+  s="$(printf '%s' "$1" | tr -- '-_' '+/')"
+  while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done
+  printf '%s' "$s" | base64 -d
+}
+
+# --- one full run, with Cut's settings --------------------------------------------
+
+reset
+run_runner
+[ "$rc" -eq 0 ] || fail "the full run exited $rc: $(cat "$T/out")"
+
+# GitHub, and Docker's ping before it.
+api=https://api.github.com
+printf '%s\n' \
+  "GET http://192.168.64.11:2375/_ping" \
+  "GET $api/app/installations" \
+  "POST $api/app/installations/42/access_tokens" \
+  "GET $api/orgs/cut-watch/actions/runner-groups?per_page=100" \
+  "POST $api/orgs/cut-watch/actions/runners/generate-jitconfig" \
+  "DELETE $api/orgs/cut-watch/actions/runners/555" >"$T/want"
+diff "$T/want" "$T/curl.calls" >&2 || fail "the full run's calls to curl, above"
+jq -e '. == {"permissions": {"organization_self_hosted_runners": "write"}}' "$T/body-access_tokens" >/dev/null ||
+  fail "the token request asked for: $(cat "$T/body-access_tokens")"
+jq -e '(.name | test("^mac-studio-1-[0-9]{14}$")) and .runner_group_id == 7 and .labels == ["cut-mac"] and .work_folder == "_work" and length == 4' \
+  "$T/body-generate-jitconfig" >/dev/null || fail "the runner config request: $(cat "$T/body-generate-jitconfig")"
+pass "GitHub: the cut-watch installation, a token for self-hosted runners only, the cut-mac group, a one-job runner labelled cut-mac"
+
+# The App's JWT signs in, then the installation token does the rest, each
+# from a file only worker can read, never on curl's command line.
+[ "$(sed -n 1p "$T/curl.auth")" = "GET http://192.168.64.11:2375/_ping " ] ||
+  fail "Docker's ping carried a header: $(sed -n 1p "$T/curl.auth")"
+jwt="$(sed -n '2s/^GET [^ ]* Authorization: Bearer \([^ ]*\) 600$/\1/p' "$T/curl.auth")"
+[ -n "$jwt" ] || fail "the installation lookup's header was not a bearer token from a 600 file: $(sed -n 2p "$T/curl.auth")"
+[ "$(sed -n 3p "$T/curl.auth")" = "POST $api/app/installations/42/access_tokens Authorization: Bearer $jwt 600" ] ||
+  fail "the token request's header: $(sed -n 3p "$T/curl.auth")"
+for n in 4 5 6; do
+  case "$(sed -n "${n}p" "$T/curl.auth")" in
+    *" Authorization: Bearer ghs_TESTTOKEN 600") ;;
+    *) fail "call $n's header was not the installation token: $(sed -n "${n}p" "$T/curl.auth")" ;;
+  esac
+done
+grep -qF -e Bearer -e ghs_TESTTOKEN -e "$jwt" "$T/curl.args" && fail "a token was on curl's command line"
+[ ! -e "$state/auth-1" ] || fail "the header file outlived the run"
+IFS=. read -r h p s <<<"$jwt"
+[ "$(b64d "$h")" = '{"alg":"RS256","typ":"JWT"}' ] || fail "the JWT's header: $(b64d "$h")"
+b64d "$p" | jq -e '.iss == "Iv23liTESTCLIENT" and .exp - .iat == 600' >/dev/null || fail "the JWT's claims: $(b64d "$p")"
+[ "$(b64d "$s")" = SIGNATURE ] || fail "the JWT's signature is not openssl's"
+[ "$(cat "$T/signed")" = "$h.$p" ] || fail "openssl signed $(cat "$T/signed"), not the JWT's header and claims"
+grep -qxF "dgst -sha256 -sign $home/.config/ci/github-app.pem -binary" "$T/openssl.log" ||
+  fail "openssl's signing call: $(cat "$T/openssl.log")"
+pass "the App's JWT, signed with its key, gets the installation token, and both go in a 600 header file, never on the command line"
+
+# Tart. The two runs are logged when their background starts get there, so
+# they are checked apart from the rest's order.
+grep -qxF "run --no-graphics --net-softnet cut-services-1" "$T/tart.log" || fail "the Linux VM's boot: $(grep '^run' "$T/tart.log")"
+grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-1 cut-ci-1" "$T/tart.log" ||
+  fail "the CI VM's boot, with the slot's cache shared: $(grep '^run' "$T/tart.log")"
+cat >"$T/want" <<'EOF'
+clone cut-services cut-services-1
+set cut-services-1 --cpu 2 --memory 2048
+clone cut-ci cut-ci-1
+set cut-ci-1 --cpu 6 --memory 8192
+exec cut-ci-1 /usr/bin/true
+exec cut-ci-1 /bin/sh -c test -d '/Volumes/My Shared Files/swiftpm'
+exec cut-ci-1 /bin/sh -c mkdir -p "$HOME/Library/Caches" && { [ ! -d '/Volumes/My Shared Files/swiftpm/cache' ] || /usr/bin/rsync -a --delete '/Volumes/My Shared Files/swiftpm/cache/' "$HOME/Library/Caches/org.swift.swiftpm/"; }
+ip --wait 60 cut-ci-1
+ip --wait 120 cut-services-1
+exec cut-ci-1 /bin/zsh -l -c command -v socat && command -v docker
+exec cut-ci-1 curl -fsS --max-time 10 http://192.168.64.1:12375/_ping
+exec -i cut-ci-1 (the job)
+exec cut-ci-1 /bin/sh -c test -d "$HOME/Library/Caches/org.swift.swiftpm"
+exec cut-ci-1 /bin/sh -c test -d '/Volumes/My Shared Files/swiftpm'
+exec cut-ci-1 /bin/sh -c mkdir -p '/Volumes/My Shared Files/swiftpm/cache' && /usr/bin/rsync -a --delete "$HOME/Library/Caches/org.swift.swiftpm/" '/Volumes/My Shared Files/swiftpm/cache/'
+stop cut-ci-1
+delete cut-ci-1
+stop --timeout 2 cut-services-1
+delete cut-services-1
+EOF
+grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
+diff "$T/want" "$T/got" >&2 || fail "the full run's calls to tart, above"
+pass "tart: both VMs cloned and sized, the cache copied in, Docker checked from the CI VM, the job, the cache copied back, both VMs stopped and deleted"
+
+# The job: its config on stdin only, and Docker's forwarders and DOCKER_HOST
+# set up before the runner starts.
+[ "$(cat "$T/jit.seen")" = JITCONFIGSECRET ] || fail "the job read $(cat "$T/jit.seen"), not the runner config"
+grep -qF JITCONFIGSECRET "$T/tart.log" && fail "the runner config was on tart's command line"
+job="$(grep '^exec -i ' "$T/tart.log")"
+case "$job" in
+  "exec -i cut-ci-1 /bin/zsh -l -c read -r c; socat "*'cd ~/actions-runner && exec ./run.sh --jitconfig "$c"') ;;
+  *) fail "the job's command: $job" ;;
+esac
+for port in 2375 5432 6379 9000; do
+  for want in "socat -t 3600 TCP-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork TCP:192.168.64.1:1$port </dev/null >/dev/null 2>&1 & " \
+    "socat -t 3600 'TCP6-LISTEN:$port,bind=[::1],ipv6only=1,reuseaddr,fork' TCP:192.168.64.1:1$port </dev/null >/dev/null 2>&1 & "; do
+    case "$job" in *"$want"*) ;; *) fail "the job does not start: $want" ;; esac
+  done
+done
+case "$job" in
+  *"grep -v '^DOCKER_HOST=' ~/actions-runner/.env >~/actions-runner/.env.new; echo DOCKER_HOST=tcp://127.0.0.1:2375 >>~/actions-runner/.env.new; mv ~/actions-runner/.env.new ~/actions-runner/.env; "*) ;;
+  *) fail "the job does not set DOCKER_HOST in the runner's .env: $job" ;;
+esac
+pass "the runner config goes in on stdin, and the job gets forwarders on both loopbacks and DOCKER_HOST"
+
+# The Mac's forwarders: slot 1's copy of each port on the bridge, for the CI
+# VM only, through Apple's nc. Stopped, with their children, in cleanup.
+for port in 2375 5432 6379 9000; do
+  echo "-t 3600 TCP-LISTEN:1$port,bind=192.168.64.1,reuseaddr,fork,range=192.168.64.10/32 EXEC:/usr/bin/nc -G 10 192.168.64.11 $port"
+done | sort >"$T/want"
+sort "$T/socat.log" | diff "$T/want" - >&2 || fail "the Mac's forwarders, above"
+[ "$(grep -c '^-P [0-9]*$' "$T/pkill.log")" -eq 4 ] || fail "cleanup stopped the forwarders' children: $(cat "$T/pkill.log")"
+grep -q 'Docker for the job: cut-services-1 at 192.168.64.11, through 192.168.64.1 for 192.168.64.10' "$T/out" ||
+  fail "the run did not log Docker for the job: $(cat "$T/out")"
+pass "the Mac forwards slot 1's ports from the bridge to the Linux VM, for the CI VM only, and stops them after"
+
+# The end state.
+grep -q 'SwiftPM cache copied in (1.2G)' "$T/out" || fail "no copy-in line: $(cat "$T/out")"
+grep -q 'SwiftPM cache copied back (1.2G)' "$T/out" || fail "no copy-back line: $(cat "$T/out")"
+[ -d "$state/swiftpm-1" ] || fail "the slot's cache folder is gone"
+grep -q 'runner mac-studio-1-[0-9]* finished' "$T/out" || fail "no finished line: $(cat "$T/out")"
+grep -q '^ok [0-9]* finished$' "$state/runner-1.status" || fail "status: $(cat "$state/runner-1.status")"
+grep -q '^saving [0-9]*$' "$state/runner-1.phase" || fail "phase: $(cat "$state/runner-1.phase")"
+[ "$(vms)" = "cut-ci cut-services " ] || fail "VMs left: $(vms)"
+grep -q '^[0-9TZ:-]* booted cut-ci-1$' "$home/Library/Logs/ci-vm-1.log" || fail "the VM log: $(cat "$home/Library/Logs/ci-vm-1.log")"
+grep -q '^[0-9TZ:-]* booted cut-services-1$' "$home/Library/Logs/ci-services-1.log" ||
+  fail "the services log: $(cat "$home/Library/Logs/ci-services-1.log")"
+pass "after a job: status finished, the cache kept, only the images left, Tart's output timestamped in the logs"
+
+# --- runs that stop before a VM -----------------------------------------------------
+
+# stops_early <case> <message>: the run fails with the message, records it
+# for the heartbeat, and touches neither Tart nor GitHub.
+stops_early() {
+  run_runner
+  [ "$rc" -eq 1 ] || fail "$1: exited $rc"
+  grep -qF "error: $2" "$T/out" || fail "$1: $(cat "$T/out")"
+  grep -qF "$2" "$state/runner-1.status" || fail "$1: status $(cat "$state/runner-1.status")"
+  grep -q '^error [0-9]* ' "$state/runner-1.status" || fail "$1: status $(cat "$state/runner-1.status")"
+  grep -q '^failed [0-9]*$' "$state/runner-1.phase" || fail "$1: phase $(cat "$state/runner-1.phase")"
+  [ ! -e "$T/tart.log" ] || fail "$1: tart ran: $(cat "$T/tart.log")"
+  [ ! -e "$T/curl.calls" ] || fail "$1: curl ran: $(cat "$T/curl.calls")"
+  pass "$1"
+}
+
+reset
+echo 10 >"$T/free-gb"
+stops_early "disk under the minimum: fails before a VM" "only 10 GB free, under 50 GB"
+
+reset
+rm -r "$T/tart/vms/cut-ci"
+stops_early "missing image: fails before a VM" "no cut-ci image: run build-image in worker-shell"
+
+reset
+rm "$home/.config/ci/github-app-client-id"
+stops_early "missing App client ID: fails before a VM" "no $home/.config/ci/github-app-client-id"
+
+reset
+: >"$home/.config/ci/github-app.pem"
+stops_early "empty App key: fails before a VM" "no $home/.config/ci/github-app.pem"
+
+# --- a drain request at the start ---------------------------------------------------
+
+reset
+mkdir -p "$state"
+echo $(($(date +%s) + 3600)) >"$state/drain-1"
+echo 3 >"$T/end-drain-after"
+run_runner
+[ "$rc" -eq 0 ] || fail "the parked run exited $rc: $(cat "$T/out")"
+[ "$(grep -c '^parked [0-9]*$' "$T/parked")" -eq 3 ] || fail "while parked: $(cat "$T/parked")"
+grep -q 'tart ran' "$T/parked" && fail "tart ran while the slot was parked"
+grep -q 'a drain request holds this slot (an apply or build-image): taking no job until it ends' "$T/out" ||
+  fail "no parked line: $(cat "$T/out")"
+grep -q 'the drain request ended: carrying on' "$T/out" || fail "no carrying-on line: $(cat "$T/out")"
+grep -qx 'POST https://api.github.com/orgs/cut-watch/actions/runners/generate-jitconfig' "$T/curl.calls" ||
+  fail "the run did not take a job once the request ended"
+pass "a drain request at the start: the slot parks, touching nothing, until it ends, then takes a job"
+
+# --- no services image --------------------------------------------------------------
+
+reset
+rm -r "$T/tart/vms/cut-services"
+run_runner
+[ "$rc" -eq 0 ] || fail "the run with no services image exited $rc: $(cat "$T/out")"
+grep -q 'warning: no cut-services image (build-services-image in worker-shell): no Docker for this job' "$T/out" ||
+  fail "no warning: $(cat "$T/out")"
+grep -q 'cut-services' "$T/tart.log" && fail "tart was asked about the Linux VM: $(grep cut-services "$T/tart.log")"
+[ ! -e "$T/socat.log" ] || fail "forwarders started: $(cat "$T/socat.log")"
+grep -q '_ping' "$T/curl.calls" "$T/tart.log" && fail "Docker was pinged"
+[ "$(grep '^exec -i ' "$T/tart.log")" = 'exec -i cut-ci-1 /bin/zsh -l -c read -r c; cd ~/actions-runner && exec ./run.sh --jitconfig "$c"' ] ||
+  fail "the job without Docker: $(grep '^exec -i ' "$T/tart.log")"
+grep -q '^ok [0-9]* finished$' "$state/runner-1.status" || fail "status: $(cat "$state/runner-1.status")"
+[ "$(vms)" = "cut-ci " ] || fail "VMs left: $(vms)"
+pass "no services image: a warning, and the job runs without Docker"
+
+# --- a failed runner ----------------------------------------------------------------
+
+reset
+echo 1 >"$T/runner-exit"
+run_runner
+[ "$rc" -eq 1 ] || fail "the failed runner's run exited $rc: $(cat "$T/out")"
+grep -q 'error: runner mac-studio-1-[0-9]* exited with an error' "$T/out" || fail "no error line: $(cat "$T/out")"
+grep -q '^error [0-9]* runner mac-studio-1-[0-9]* exited with an error$' "$state/runner-1.status" ||
+  fail "status: $(cat "$state/runner-1.status")"
+grep -q '^failed [0-9]*$' "$state/runner-1.phase" || fail "phase: $(cat "$state/runner-1.phase")"
+printf '%s\n' "stop cut-ci-1" "delete cut-ci-1" "stop --timeout 2 cut-services-1" "delete cut-services-1" >"$T/want"
+tail -n 4 "$T/tart.log" | diff "$T/want" - >&2 || fail "the failed run's cleanup, above"
+grep -qF '/usr/bin/rsync -a --delete "$HOME/Library/Caches/org.swift.swiftpm/"' "$T/tart.log" &&
+  fail "the failed run copied the cache back"
+[ "$(vms)" = "cut-ci cut-services " ] || fail "VMs left: $(vms)"
+[ "$(tail -n 1 "$T/curl.calls")" = "DELETE https://api.github.com/orgs/cut-watch/actions/runners/555" ] ||
+  fail "the failed runner was not removed from GitHub: $(cat "$T/curl.calls")"
+[ ! -e "$state/auth-1" ] || fail "the header file outlived the run"
+pass "a failed runner: an error for the heartbeat, both VMs stopped and deleted, the runner removed from GitHub"
+
+echo "all runner checks passed"
