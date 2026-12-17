@@ -277,7 +277,10 @@ apply_case "a minutes value is not a flag" 'mac/apply --pull --wait-minutes --no
 "$tmp/hl" apply --pull --no-pull 2>/dev/null && fail "apply took --pull and --no-pull"
 "$tmp/hl" apply --no-pull --pull 2>/dev/null && fail "apply took --no-pull and --pull"
 apply_case "help" 'mac/apply --help' --help
-"$tmp/hl" apply --help | grep -q 'pulls both checkouts first; --no-pull' || fail "apply --help does not say it pulls"
+# Capture the help first: `hl ... | grep -q` under pipefail fails at random,
+# because grep -q exits at its first match and hl's next write gets SIGPIPE.
+help_out=$("$tmp/hl" apply --help) || fail "apply --help exited $?"
+printf '%s\n' "$help_out" | grep -q 'pulls both checkouts first; --no-pull' || fail "apply --help does not say it pulls"
 
 "$tmp/hl" drain wait 2
 grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 45 hl' "$calls" || fail "drain wait did not run ci-drain as worker, as holder hl, with the default minutes"
@@ -312,7 +315,8 @@ grep -q "^sudo -n -u wkr tail -n 50 $whome/Library/Logs/claude-rc-cut.log" "$cal
 "$tmp/hl" logs nope 2>/dev/null && fail "logs found an unknown name"
 
 "$tmp/hl" frobnicate 2>/dev/null && fail "an unknown command exited 0"
-"$tmp/hl" help | grep -qE '^  hl status ' || fail "help lists no status"
+help_out=$("$tmp/hl" help) || fail "help exited $?"
+printf '%s\n' "$help_out" | grep -qE '^  hl status ' || fail "help lists no status"
 
 # --- as worker ------------------------------------------------------------------
 
