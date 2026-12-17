@@ -124,14 +124,17 @@ let
     CI_CPU = toString ci.cpu;
     CI_MEMORY_MB = toString ci.memoryMB;
     CI_MIN_FREE_GB = toString ci.minFreeGB;
-    CI_MAX_JOB_SECONDS = toString ci.maxJobSeconds;
+    # The entry's own limit when it sets one, as ./runner reads for a named
+    # entry. Cut sets none.
+    CI_MAX_JOB_SECONDS = toString (entry.maxJobSeconds or ci.maxJobSeconds);
     CI_MAX_IDLE_SECONDS = toString ci.maxIdleSeconds;
     CI_SERVICES_IMAGE = services.image;
     CI_SERVICES_CPU = toString services.cpu;
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     CI_SERVICES_PORTS = lib.concatMapStringsSep " " toString services.ports;
-    # Every entry, for scripts (./repositories.nix). Nothing reads it yet:
-    # the scheduler (HOMELAB-7, HOMELAB-8) will.
+    # Every entry, for scripts (./repositories.nix). ./runner reads an entry
+    # from it when its caller names one, which nothing does yet: the
+    # scheduler (HOMELAB-7, HOMELAB-8) will.
     CI_REPOSITORIES = "${checked.file}";
   };
 

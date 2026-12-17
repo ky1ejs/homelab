@@ -28,7 +28,7 @@
   # mac/cli/homelab's status_host() copies it.
   minFreeGB = 50;
   # Longer than any of Cut's iOS workflow timeouts (40 minutes for a deploy).
-  # For every slot: DESIGN.md gives no per-entry limit.
+  # For every entry that sets no maxJobSeconds of its own.
   maxJobSeconds = 2 * 60 * 60;
   # How long a runner waits for a job before the slot checks it with GitHub
   # and, if it has none, starts again with a fresh VM. Catches a slot whose
@@ -91,9 +91,12 @@
   #   allowPublicRepositories
   #                      Kyle's per-entry permission for a public repository
   #                      (D2); default false, and must equal `public`
+  #   maxJobSeconds      optional: how long one of its jobs may run before the
+  #                      slot stops its VM; default the slots' maxJobSeconds
   #   caches             kinds of cache kept between its jobs: "swiftpm"
   #   services           { ports; composeFile; } for a Linux VM with Docker
-  #                      beside each job, or null for none. Its image is
+  #                      beside each job, or null for no VM and no Docker
+  #                      (./runner, for a named entry). Its image is
   #                      <entry>-services, which `build-services-image
   #                      <entry>` builds from the Compose file on main in
   #                      worker's ~/code/<repo>. Cut's alone for now: a

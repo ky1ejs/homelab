@@ -100,6 +100,7 @@ let
     };
     "no services ports" = { change = withCut (e: e // { services = e.services // { ports = [ ]; }; }); expect = "at least one port"; };
     "no Compose file" = { change = withCut (e: e // { services = removeAttrs e.services [ "composeFile" ]; }); expect = "and a Compose file"; };
+    "an empty Compose file" = { change = withCut (e: e // { services = e.services // { composeFile = ""; }; }); expect = "and a Compose file"; };
     "services that are not a set" = { change = withCut (e: e // { services = "yes"; }); expect = "services must be"; };
     "a required attribute missing" = {
       change = withCut (e: removeAttrs e [ "app" ]);
@@ -116,6 +117,16 @@ let
     "maxSlots over slots" = {
       change = withCut (e: e // { maxSlots = 3; });
       expect = "maxSlots must be between 1 and slots";
+    };
+    # The entry's own job limit, for ./runner (HOMELAB-5).
+    "an entry's own job limit" = { change = withCut (e: e // { maxJobSeconds = 3600; }); expect = null; };
+    "a job limit of 0" = {
+      change = withCut (e: e // { maxJobSeconds = 0; });
+      expect = "maxJobSeconds must be a whole number of seconds over 0 (cut)";
+    };
+    "a job limit that is not a number" = {
+      change = withCut (e: e // { maxJobSeconds = "2h"; });
+      expect = "maxJobSeconds must be a whole number of seconds over 0";
     };
     "an unknown cache" = {
       change = withCut (e: e // { caches = [ "swiftpm" "npm" ]; });
@@ -191,8 +202,7 @@ let
     "a new unused profile leaves the slots' file" = { change = withProfile "tvos" { image = "ci-tvos"; xcode = "26.4"; }; slots = "same"; };
     "removing an unused profile leaves the slots' file" = { change = s: s // { profiles = removeAttrs s.profiles [ "macos" ]; }; slots = "same"; };
     # What a slot reads does change it, so the cases above can tell.
-    "the image of Cut's profile changes the slots' file" = { change = withProfile "ios" (ios // { image = "cut-ci2"; }); slots = "changed"; };
-  };
+    "the image of Cut's profile changes the slots' file" = { change = withProfile "ios" (ios // { image = "cut-ci2"; }); slots = "changed"; };  };
   before = check settings;
 in
 lib.mapAttrs (name: c:
