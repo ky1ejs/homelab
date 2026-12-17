@@ -2459,15 +2459,25 @@ profile's), services and `maxJobSeconds`, if it sets one, from the slots'
   which is owner-level control of every repository it is installed on, so
   its key is never worker's (D1). The run holds no key and mints no token:
   it asks the key holder, a command run as another user that
-  `CI_KEY_HOLDER` names, for a runner config (naming the repository, the
-  runner's name and its label) and, after the job, for the runner's
-  removal. That shape is the runner's proposal. What the config answer
-  carries besides the config, what names the runner in a removal, and how a
-  drain or the idle limit learns whether the runner is busy are open under
-  DESIGN.md section 1 (decision HOMELAB-D8). Until then a drain waits for a
-  repository runner's job, or its job limit. The key holder is HOMELAB-18
-  and isn't built, so `mac/ci/repositories.nix` refuses a repository-scope
-  entry, and the runner refuses one when no key holder is set.
+  `CI_KEY_HOLDER` names, for two things only, as decision HOMELAB-D8
+  settled them. A runner config, naming the repository, the runner's name
+  and its label, answered with the runner's numeric ID and the encoded
+  config and nothing else; the run refuses an answer with anything more.
+  And a delete, naming the repository and that ID, which means "delete
+  unless busy": the key holder reads the runner's status itself and
+  answers `deleted`, `busy` or `gone`. Worker gets no read. Where a drain
+  or the idle limit checks busy at organisation scope, here it sends the
+  delete: `deleted` or `gone` is removed, `busy` leaves the runner to its
+  job, and a failure or any other answer counts as not removed. Cleanup's
+  delete at exit can be answered `busy` too, as when a limit stopped the
+  VM mid-job, where organisation scope deletes with no check: the run logs
+  it and ends as it would have, never retrying. That runner stays
+  registered, offline, until GitHub no longer shows it busy, which should
+  follow once GitHub fails the job it lost (not tested); the scheduler's
+  cleanup (DESIGN.md section 7) then removes it. The key
+  holder is HOMELAB-18 and isn't built, so `mac/ci/repositories.nix`
+  refuses a repository-scope entry, and the runner refuses one when no key
+  holder is set.
 
 An entry with `services = null` gets no Linux VM, no forwarders and no
 `DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). A named entry's

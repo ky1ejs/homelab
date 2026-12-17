@@ -117,6 +117,10 @@ type fileEntry struct {
 	AllowPublicRepositories bool            `json:"allowPublicRepositories"`
 	Caches                  []string        `json:"caches"`
 	Services                json.RawMessage `json:"services"`
+	// An entry's own job limit, which only ./runner reads, for a run
+	// that names the entry. Optional: the file carries it only when the
+	// entry sets it.
+	MaxJobSeconds int `json:"maxJobSeconds"`
 }
 
 // LoadConfig reads and validates the repositories file.

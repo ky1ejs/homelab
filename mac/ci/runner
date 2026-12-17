@@ -41,17 +41,23 @@
 # runner holds no key and mints no token for it. It asks the key holder, a
 # command run as another user that HOMELAB-18 builds and CI_KEY_HOLDER
 # names, for the two things DESIGN.md section 1 gives worker, and nothing
-# else: no GitHub path, method or request body is the runner's to choose.
+# else: no GitHub path, method or request body is the runner's to choose,
+# and it gets no read. What each request answers is decision HOMELAB-D8's:
 #   $CI_KEY_HOLDER jitconfig <owner>/<repo> <runner name> <label>
-#   $CI_KEY_HOLDER delete <owner>/<repo> <runner>
-# Each exits non-zero when the key holder refuses or fails. This shape is the
-# runner's proposal, not settled: what the jitconfig answer carries besides
-# the config, what names the runner in a delete, and how a drain or the idle
-# limit learns whether the runner is busy are open (decision HOMELAB-D8, on
-# DESIGN.md section 1's "Open: the reads"). Every part that depends on them
-# is in one place, the key holder's functions below. Until the key holder
-# exists, ./repositories.nix refuses a repository-scope entry, and the
-# runner refuses one when CI_KEY_HOLDER names no command.
+#     prints {"runner_id": <the runner's numeric ID>,
+#             "encoded_jit_config": "<the config>"} and nothing else;
+#   $CI_KEY_HOLDER delete <owner>/<repo> <runner ID>
+#     deletes the runner unless it is busy, reading its status itself, and
+#     prints deleted, busy or gone (no such runner).
+# Each exits non-zero when the key holder refuses or fails. The runner
+# treats a failure, or any other answer, as not removed, never as deleted.
+# So at repository scope a drain or the idle limit sends a delete where it
+# would check busy at organisation scope: deleted or gone is removed, busy
+# leaves the runner to its job. Cleanup's delete, at exit, may be answered
+# busy too, where organisation scope deletes with no check: see
+# remove_runner. Until the key holder exists,
+# ./repositories.nix refuses a repository-scope entry, and the runner
+# refuses one when CI_KEY_HOLDER names no command.
 #
 # Docker for the job. macOS guests can't run Docker: Apple's Virtualization
 # framework has no nested virtualization for them. So the Linux VM runs it,
@@ -518,33 +524,23 @@ org_runners_api() {
   esac
 }
 
-# Repository scope: the key holder's requests (see "Registering" in the
-# header). Everything decision HOMELAB-D8 settles is in these three, so its
-# answer changes only them and the key holder's stand-in in ./test-runner:
+# Repository scope: the key holder's two requests, as decision HOMELAB-D8
+# settled them (see "Registering" in the header).
 # - key_holder_jitconfig: asks for the runner config, with the entry's
 #   repository, the runner's name and its label, and prints the answer;
-# - key_holder_runner: reads from that answer what names the runner in a
-#   delete, runner_id. Until D8, the ID, as GitHub's answer carries it;
-# - key_holder_busy: whether the runner has a job. Until D8 nothing answers
-#   that, so it fails, and a drain or the idle limit leaves a repository
-#   runner to its job or the job limit rather than guess;
-# - key_holder_delete: removes the runner runner_id names.
+# - key_holder_delete: asks it to delete the runner runner_id names unless
+#   it is busy, and prints its answer, deleted, busy or gone, or fails.
 key_holder_jitconfig() {
   "$CI_KEY_HOLDER" jitconfig "$owner/$repo" "$name" "$label" </dev/null
-}
-key_holder_runner() {
-  jq -r .runner.id
-}
-key_holder_busy() {
-  return 1
 }
 key_holder_delete() {
   "$CI_KEY_HOLDER" delete "$owner/$repo" "$runner_id" </dev/null
 }
 
-# The runner's three requests at the entry's scope.
-# Prints the runner config answer, which carries .runner.id and
-# .encoded_jit_config.
+# The runner's requests at the entry's scope.
+# Prints the runner config answer: GitHub's, which carries .runner.id and
+# .encoded_jit_config, or the key holder's, which carries .runner_id and
+# .encoded_jit_config and nothing else.
 request_jitconfig() {
   if [ "$scope" = repository ]; then
     key_holder_jitconfig
@@ -554,20 +550,47 @@ request_jitconfig() {
       org_runners_api POST /generate-jitconfig
   fi
 }
-# Prints true or false; fails when it can't tell.
-runner_busy() {
-  if [ "$scope" = repository ]; then
-    key_holder_busy
-  else
-    org_runners_api GET "/$runner_id" | jq -r .busy
-  fi
-}
+# Cleanup's removal, once the VM is gone. At organisation scope it deletes
+# the runner with no busy check, and ignores the answer, as before. At
+# repository scope the key holder's delete still refuses a busy runner, as
+# one is when a limit stopped its VM mid-job: that is logged and cleanup
+# carries on. The runner stays registered, offline, until GitHub no longer
+# shows it busy (once it fails the job the runner lost, which is expected
+# but not tested), when the scheduler's cleanup removes it (DESIGN.md
+# section 7, "Cleanup"). It never retries or waits, and only deleted or gone
+# is removed.
 remove_runner() {
-  if [ "$scope" = repository ]; then
-    key_holder_delete
-  else
-    org_runners_api DELETE "/$runner_id"
+  local answer
+  if [ "$scope" != repository ]; then
+    org_runners_api DELETE "/$runner_id" >/dev/null 2>&1
+    return
   fi
+  answer="$(key_holder_delete 2>/dev/null)" || answer=""
+  case "$answer" in
+    deleted | gone) ;;
+    busy) log "the key holder found runner $name busy at exit: left registered for the scheduler's cleanup" ;;
+    *) log "the key holder failed, or answered other than deleted, busy or gone, to removing runner $name at exit: left registered" ;;
+  esac
+}
+# Removes the runner if it has no job: a drain's and the idle limit's.
+# Returns 0 when it is removed, 2 when it has a job, 1 when it can't tell or
+# the removal failed. At organisation scope it asks GitHub whether the
+# runner is busy, then deletes it; at repository scope the key holder's
+# delete does both, and only deleted or gone counts as removed.
+remove_if_idle() {
+  local busy answer
+  if [ "$scope" = repository ]; then
+    answer="$(key_holder_delete)" || answer=""
+    case "$answer" in
+      deleted | gone) return 0 ;;
+      busy) return 2 ;;
+    esac
+    log "the key holder failed, or answered other than deleted, busy or gone, to removing runner $name: not removed"
+    return 1
+  fi
+  busy="$(org_runners_api GET "/$runner_id" | jq -r .busy)" || return 1
+  [ "$busy" = false ] || return 2
+  org_runners_api DELETE "/$runner_id" >/dev/null 2>&1 || return 1
 }
 
 # While the runner waits, a drain request removes it from GitHub, if it has
@@ -575,11 +598,10 @@ remove_runner() {
 # assigned between that check and the DELETE would be lost, a window of about
 # a second; GitHub is said to refuse to remove a busy runner, which would
 # close it (not tested here). Logs in again before the hour-long token runs
-# out. At repository scope nothing can say whether the runner is busy until
-# HOMELAB-D8 (key_holder_busy), so a drain waits for the job, or the job
-# limit, as it does for a busy runner.
+# out. At repository scope the key holder's delete checks busy itself, and
+# refuses a busy runner, so there is no window between the two.
 watch_for_drain() {
-  local busy
+  local rc
   mark_started
   while sleep 10; do
     drain_requested || continue
@@ -587,12 +609,13 @@ watch_for_drain() {
       github_login || continue
       login_at="$(date +%s)"
     fi
-    busy="$(runner_busy)" || continue
-    if [ "$busy" != false ]; then
+    rc=0
+    remove_if_idle || rc=$?
+    if [ "$rc" -eq 2 ]; then
       sleep 20
       continue
     fi
-    if remove_runner >/dev/null 2>&1; then
+    if [ "$rc" -eq 0 ]; then
       touch "$drained_file"
       log "a drain request holds this slot: removed idle runner $name, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
@@ -637,22 +660,19 @@ watch_for_job() {
 }
 
 # A runner that has waited CI_MAX_IDLE_SECONDS for a job may be wedged: its
-# VM hung or lost its network, and the heartbeat can't tell. If GitHub says
-# it has no job, this removes it and stops the VM, as a drain does, and the
-# slot starts again. If it has a job, or GitHub can't be asked, the VM gets
+# VM hung or lost its network, and the heartbeat can't tell. If it has no
+# job (remove_if_idle), this removes it and stops the VM, as a drain does,
+# and the slot starts again. If it has a job, or that can't be told, the VM gets
 # the job limit more and is then stopped: longer than watch_for_job's
 # limit for a job that started now, so this only ends a job whose "Running
 # job:" line never arrived. The parent kills this when the runner exits.
 watch_idle() {
-  local busy
   trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
   mark_started
   nap "$CI_MAX_IDLE_SECONDS" || return 0
   # The token from registration lasts an hour.
   if github_login; then
-    busy="$(runner_busy)" || busy=""
-    if [ "$busy" = false ] &&
-      remove_runner >/dev/null 2>&1; then
+    if remove_if_idle; then
       touch "$drained_file"
       log "runner $name waited $CI_MAX_IDLE_SECONDS seconds with no job: removed it, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
@@ -702,10 +722,11 @@ cleanup() {
     log "deleting the SwiftPM cache: $drop_cache"
     rm -rf "$cache_dir"
   fi
-  # A runner that ran its job has already removed itself, and this is a 404.
+  # A runner that ran its job has already removed itself, and this is a 404,
+  # or the key holder's gone.
   if [ -n "$runner_id" ]; then
     [ $(($(date +%s) - login_at)) -lt 3000 ] || github_login
-    remove_runner >/dev/null 2>&1
+    remove_runner
   fi
   rm -f "$auth_file"
   rm -rf "$bg_dir"
@@ -795,7 +816,12 @@ fi
 name="mac-studio-$slot-$(date +%Y%m%d%H%M%S)"
 jit="$(request_jitconfig)" || fail "$registrar refused a runner config"
 if [ "$scope" = repository ]; then
-  runner_id="$(key_holder_runner <<<"$jit")"
+  # Exactly the two fields HOMELAB-D8 gives the answer, and a numeric ID:
+  # anything more is the key holder passing on what it should not.
+  jq -e 'type == "object" and (keys == ["encoded_jit_config", "runner_id"])
+    and (.runner_id | type == "number" and . >= 1 and floor == .)' \
+    <<<"$jit" >/dev/null 2>&1 || fail "the key holder's answer is not a runner ID and a runner config alone"
+  runner_id="$(jq -r .runner_id <<<"$jit")"
 else
   runner_id="$(jq -r .runner.id <<<"$jit")"
 fi

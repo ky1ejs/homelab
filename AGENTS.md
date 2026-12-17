@@ -170,11 +170,11 @@ header comments carry the rationale, not just the mechanics:
   A run serves the entry its caller names, or the CI_* one when none is.
   At repository scope it never reads a key or mints a token, and asks the
   key holder (`CI_KEY_HOLDER`) only for the two requests
-  `mac/ci/DESIGN.md` section 1 gives worker. The call shape in the
-  runner's header is its proposal for HOMELAB-18, not settled: decision
-  HOMELAB-D8 settles the open parts, which live in the runner's
-  `key_holder_*` functions alone. A named entry reads its App's key from
-  `~/.config/ci/<app>/` only, never the shared files.
+  `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
+  HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
+  delete unless busy, answered deleted, busy or gone. It gets no read, and
+  takes nothing but deleted or gone for removed. A named entry reads its
+  App's key from `~/.config/ci/<app>/` only, never the shared files.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
