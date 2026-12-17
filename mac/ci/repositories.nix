@@ -51,6 +51,12 @@ let
     services = null;
   };
   required = [ "owner" "repo" "app" "scope" "label" "profile" "priority" ];
+  # Attributes an entry may set that get no default, so an entry without one
+  # writes the same JSON as before they existed.
+  # maxJobSeconds: the entry's job limit, which ./runner reads for a named
+  # entry in place of the slots' maxJobSeconds. A run with no entry named
+  # uses the slots', so with the scheduler off an entry may not set it.
+  optional = [ "maxJobSeconds" ];
 
   scopes = [ "organization" "repository" ];
   cacheKinds = [ "swiftpm" ];
@@ -101,7 +107,7 @@ let
   fullName = e: lib.toLower "${toString e.owner}/${toString e.repo}";
 
   unknownKeys = lib.concatLists (lib.mapAttrsToList (name: e:
-    map (k: "${name}.${k}") (lib.subtractLists (lib.attrNames defaults) (lib.attrNames e))
+    map (k: "${name}.${k}") (lib.subtractLists (lib.attrNames defaults ++ optional) (lib.attrNames e))
   ) ci.repositories);
 
   # Values more than one entry has, by the key f gives.
@@ -120,6 +126,8 @@ let
   entriesByName = lib.listToAttrs (map (e: lib.nameValuePair e.name (removeAttrs e [ "name" ])) entries);
 
   isInt = builtins.isInt;
+  plainName = v: builtins.isString v && v != "." && v != ".."
+    && builtins.match "[A-Za-z0-9._][A-Za-z0-9._-]*" v != null;
   portOk = p: isInt p && p > 0 && p < 10000;
 in
 {
@@ -164,6 +172,12 @@ in
     }
     (each (e: lib.any (k: e.${k} == null || e.${k} == "") required)
       "each entry needs owner, repo, app, scope, label, profile and priority, none empty")
+    # They go into GitHub URLs, the key holder's requests and the App's
+    # folder, ~/.config/ci/<app>, so "." and ".." would name another path
+    # and a leading "-" an option. GitHub allows none of them as a name.
+    # ./runner refuses the same (plain_name).
+    (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" "app" ])
+      "owner, repo and app must be names of letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
     {
       assertion = shared fullName == [ ];
       message = "mac/ci: a repository is listed twice: ${lib.concatStringsSep ", " (shared fullName)}";
@@ -208,11 +222,15 @@ in
       "priority must be an integer")
     (each (e: !(isInt e.maxSlots && e.maxSlots >= 1 && e.maxSlots <= ci.slots))
       "maxSlots must be between 1 and slots")
+    (each (e: e ? maxJobSeconds && !(isInt e.maxJobSeconds && e.maxJobSeconds > 0))
+      "maxJobSeconds must be a whole number of seconds over 0")
+    (each (e: !ci.scheduler && e ? maxJobSeconds)
+      "maxJobSeconds applies only when the scheduler names an entry: with it off, the slots use maxJobSeconds")
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
       ''caches may hold only "swiftpm"'')
     (each (e: e.services != null && fullName e != servicesRepository)
       "only Cut's entry may set services: Docker for a second entry, its own <entry>-services image, is a decision for DESIGN.md section 8")
-    # ./runner exits on an empty CI_SERVICES_PORTS, build-services-image on
+    # ./runner fails on services with no ports, build-services-image on
     # an empty Compose file, so a typo here would stop both slots.
     (each (e: e.services != null && !(builtins.isAttrs e.services
         && lib.attrNames e.services == [ "composeFile" "ports" ]
@@ -222,6 +240,6 @@ in
     (each (e: e.services != null && !(lib.all portOk (e.services.ports or [ ])))
       "each of services.ports must be under 10000, so slot N's copy fits at N * 10000 + port")
     (each (e: !ci.scheduler && e.services == null)
-      "with the scheduler off, the entry needs services: ./runner always boots the services VM")
+      "with the scheduler off, the entry needs services: the slots run ./runner with no entry named, which reads them from CI_SERVICES_* and always boots the services VM")
   ];
 }

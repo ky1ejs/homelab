@@ -58,6 +58,12 @@ func TestParseConfigRefusesWhatTheFileDoesNotHave(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an entry with its own job limit loads", func(t *testing.T) {
+		c, err := ParseConfig(strings.NewReader(file(sprintf(`"organization"`, `"g"`) + `, "maxJobSeconds": 3600`)))
+		if err != nil || len(c.Entries) != 1 {
+			t.Fatalf("%+v %v", c, err)
+		}
+	})
 	t.Run("an organization entry without services loads", func(t *testing.T) {
 		c, err := ParseConfig(strings.NewReader(file(sprintf(`"organization"`, `"g"`))))
 		if err != nil || len(c.Entries) != 1 || c.Entries[0].Docker {

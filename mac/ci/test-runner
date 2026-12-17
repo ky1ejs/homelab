@@ -4,8 +4,11 @@
 # disk and the network with: one full run with Cut's settings (the GitHub
 # calls and what they carry, the tart calls in order, the SwiftPM cache copied
 # in and back, Docker's forwarders and the cleanup), then the runs that stop
-# early or go without Docker, and last the full run again and again on busy
-# CPUs, for a subshell killed as soon as it is forked. After every run it
+# early or go without Docker, then runs that name an entry (Cut's, one at
+# organisation scope with no services, one whose owner has no installation,
+# and one at repository scope through a stand-in key holder), and last the
+# full run again and again on busy CPUs, for a subshell killed as soon as it
+# is forked. After every run it
 # checks that nothing the runner started still runs. Later changes to the
 # runner must keep it green: it is the record of what a slot does today.
 #
@@ -16,8 +19,8 @@
 # Usage: mac/ci/test-runner. Exits 1 on the first failed check.
 #
 # The runner's waits go through a stand-in sleep: a wait of 600 seconds or
-# more (the job and idle limits, the copy's timeout) lasts until its caller
-# dies, and any shorter one, a fraction of a second included, takes 0.05
+# more (the job and idle limits, the copy's timeout), or of 90 (the key
+# holder's time limit), lasts until its caller dies, and any shorter one, a fraction of a second included, takes 0.05
 # seconds, so the runner's polling loops run but do not spin.
 #
 # Each wait it is asked for goes in $T/sleeps. The stand-ins answer at once,
@@ -55,6 +58,68 @@ export CI_CPU=6 CI_MEMORY_MB=8192 CI_MIN_FREE_GB=50
 export CI_MAX_JOB_SECONDS=7200 CI_MAX_IDLE_SECONDS=7200
 export CI_SERVICES_IMAGE=cut-services CI_SERVICES_CPU=2 CI_SERVICES_MEMORY_MB=2048
 export CI_SERVICES_PORTS="2375 5432 6379 9000"
+
+# The entries a caller can name (runner <slot> <entry>), as ./repositories.nix
+# writes the slots' file: Cut's, copied from testdata/repositories.json; an
+# organisation entry with its own App, image and job limit and no services;
+# the same with an owner the App is not installed on; a repository-scope
+# entry; and three whose owner, App or repository is a name that would read
+# as another path or an option. Until a run names one, the runner reads only
+# the CI_* above.
+export CI_REPOSITORIES="$tmp/repositories.json"
+cat >"$CI_REPOSITORIES" <<'EOF'
+{
+  "scheduler": false,
+  "slots": 2,
+  "profiles": { "ios": { "image": "cut-ci" }, "macos": { "image": "ci-macos" } },
+  "repositories": {
+    "cut": {
+      "allowPublicRepositories": false, "app": "cut-mac-runners", "caches": [ "swiftpm" ],
+      "group": "cut-mac", "label": "cut-mac", "maxSlots": 1, "owner": "cut-watch",
+      "priority": 10, "profile": "ios", "public": false, "repo": "cut", "scope": "organization",
+      "services": { "composeFile": "backend/docker-compose.yaml", "ports": [ 2375, 5432, 6379, 9000 ] }
+    },
+    "macapp": {
+      "allowPublicRepositories": false, "app": "ky1ejs-ci-runners", "caches": [ ],
+      "group": "macos-ci", "label": "macapp-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
+      "priority": 5, "profile": "macos", "public": false, "repo": "mac-app", "scope": "organization",
+      "services": null, "maxJobSeconds": 3600
+    },
+    "stranger": {
+      "allowPublicRepositories": false, "app": "stranger-runners", "caches": [ ],
+      "group": "macos-ci", "label": "stranger-mac", "maxSlots": 1, "owner": "nobody-org",
+      "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
+      "services": null
+    },
+    "prbar": {
+      "allowPublicRepositories": false, "app": "ky1ejs-repo-runners", "caches": [ ],
+      "group": null, "label": "pr-bar-mac", "maxSlots": 1, "owner": "ky1ejs",
+      "priority": 5, "profile": "macos", "public": false, "repo": "pr-bar", "scope": "repository",
+      "services": null
+    },
+    "dotowner": {
+      "allowPublicRepositories": false, "app": "ky1ejs-ci-runners", "caches": [ ],
+      "group": "macos-ci", "label": "dotowner-mac", "maxSlots": 1, "owner": "..",
+      "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
+      "services": null
+    },
+    "dotapp": {
+      "allowPublicRepositories": false, "app": "..", "caches": [ ],
+      "group": "macos-ci", "label": "dotapp-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
+      "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
+      "services": null
+    },
+    "dashrepo": {
+      "allowPublicRepositories": false, "app": "ky1ejs-repo-runners", "caches": [ ],
+      "group": null, "label": "dashrepo-mac", "maxSlots": 1, "owner": "ky1ejs",
+      "priority": 5, "profile": "macos", "public": false, "repo": "-x", "scope": "repository",
+      "services": null
+    }
+  }
+}
+EOF
+# The entry run_runner names, none by default.
+run_entry=""
 
 # Stand-ins know this test's folder and the real sleep from their first lines.
 stub() {
@@ -111,6 +176,18 @@ case "$1" in
     if [ "$2" = -i ]; then
       IFS= read -r config
       printf "%s\n" "$config" >"$T/jit.seen"
+      # With $T/job-waits: no job comes, and the runner waits until its VM
+      # is stopped, for at most 20 seconds.
+      if [ -e "$T/job-waits" ]; then
+        end=$(($(date +%s) + 20))
+        while [ ! -e "$T/stopped-$3" ]; do
+          [ "$(date +%s)" -lt "$end" ] || { echo "nothing stopped $3 while its runner waited" >>"$T/gave-up"; break; }
+          "$REAL_SLEEP" 0.05
+        done
+        exit 143
+      fi
+      # The job limit: the one in $T/job-seconds when a case names one.
+      job_s="$(cat "$T/job-seconds" 2>/dev/null || echo "$CI_MAX_JOB_SECONDS")"
       # With $T/limits-start: the idle watcher, then the job limit, which
       # starts at the "Running job:" line, begin their waits before the job
       # ends, so the run can be checked for which limit each one used.
@@ -118,8 +195,8 @@ case "$1" in
       echo "Running job: build"
       if [ -e "$T/limits-start" ]; then
         n=1
-        [ "$CI_MAX_JOB_SECONDS" != "$CI_MAX_IDLE_SECONDS" ] || n=2
-        started "$CI_MAX_JOB_SECONDS" "$n"
+        [ "$job_s" != "$CI_MAX_IDLE_SECONDS" ] || n=2
+        started "$job_s" "$n"
       fi
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
@@ -171,8 +248,15 @@ printf "%s %s %s\n" "$method" "$url" "$auth" >>"$T/curl.auth"
 api=https://api.github.com
 case "$method $url" in
   "GET $api/app/installations")
-    echo "[{\"id\": 41, \"account\": {\"login\": \"someone-else\"}}, {\"id\": 42, \"account\": {\"login\": \"cut-watch\"}}]" ;;
+    echo "[{\"id\": 41, \"account\": {\"login\": \"someone-else\"}}, {\"id\": 42, \"account\": {\"login\": \"cut-watch\"}}, {\"id\": 43, \"account\": {\"login\": \"Ky1ejs-CI\"}}]" ;;
   "POST $api/app/installations/42/access_tokens") echo "{\"token\": \"ghs_TESTTOKEN\"}" ;;
+  # A second organisation, for the named entries below.
+  "POST $api/app/installations/43/access_tokens") echo "{\"token\": \"ghs_OTHERTOKEN\"}" ;;
+  "GET $api/orgs/ky1ejs-ci/actions/runner-groups?per_page=100")
+    echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 12, \"name\": \"macos-ci\"}]}" ;;
+  "POST $api/orgs/ky1ejs-ci/actions/runners/generate-jitconfig")
+    echo "{\"runner\": {\"id\": 556}, \"encoded_jit_config\": \"OTHERJITSECRET\"}" ;;
+  "DELETE $api/orgs/ky1ejs-ci/actions/runners/556") ;;
   "GET $api/orgs/cut-watch/actions/runner-groups?per_page=100")
     echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 7, \"name\": \"cut-mac\"}, {\"id\": 9, \"name\": \"cut-mac-group\"}]}" ;;
   "POST $api/orgs/cut-watch/actions/runners/generate-jitconfig")
@@ -180,6 +264,41 @@ case "$method $url" in
   "DELETE $api/orgs/cut-watch/actions/runners/555") ;;
   "GET http://192.168.64.11:2375/_ping") echo OK ;;
   *) echo "curl stand-in: no route for $method $url" >&2; exit 22 ;;
+esac
+'
+
+# The key holder, which registers repository-scope runners in the runner's
+# place (HOMELAB-18): logs each request, with a runner name as NAME, and
+# answers for ky1ejs/pr-bar. The two requests are DESIGN.md section 1's,
+# and their answers decision HOMELAB-D8's: the config request gets the
+# runner's ID and its config, or $T/keyholder-jit's answer when a case
+# writes one; a delete for runner 777 gets deleted, or $T/keyholder-delete's
+# word, which "fail" makes a failure. With $T/keyholder-refuses it refuses
+# all. A request named in $T/keyholder-hangs never answers. A request named
+# in $T/keyholder-lingers answers, then leaves a child holding its stdout
+# for 4 seconds, which then writes to $T/linger-<request> whether the
+# runner had exited (run_runner touches $T/exited when it does).
+stub key-holder '
+printf "%s\n" "$*" | sed -E "s/mac-studio-1-[0-9]{14}/NAME/" >>"$T/keyholder.calls"
+[ ! -e "$T/keyholder-refuses" ] || exit 1
+! grep -qx "$1" "$T/keyholder-hangs" 2>/dev/null || exec "$REAL_SLEEP" 3600
+if grep -qx "$1" "$T/keyholder-lingers" 2>/dev/null; then
+  ( "$REAL_SLEEP" 4
+    if [ -e "$T/exited" ]; then echo exited; else echo running; fi >"$T/linger-$1" ) &
+fi
+case "$#:$1:$2" in
+  4:jitconfig:ky1ejs/pr-bar)
+    if [ -e "$T/keyholder-jit" ]; then
+      cat "$T/keyholder-jit"
+    else
+      echo "{\"runner_id\": 777, \"encoded_jit_config\": \"REPOJITSECRET\"}"
+    fi ;;
+  3:delete:ky1ejs/pr-bar)
+    [ "$3" = 777 ] || exit 1
+    answer="$(cat "$T/keyholder-delete" 2>/dev/null || echo deleted)"
+    [ "$answer" != fail ] || exit 1
+    echo "$answer" ;;
+  *) echo "key holder stand-in: refused $*" >&2; exit 1 ;;
 esac
 '
 
@@ -204,9 +323,19 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 
 # sleep: see the header. While $T/end-drain-after holds a count, each 5-second
 # wait (the parked loop's) records the phase and whether tart has run, and
-# the last one removes the drain request.
+# the last one removes the drain request. With $T/drain-while-waiting, the
+# drain watcher's 10-second wait makes a drain request, once. A 90-second
+# wait, the key holder's time limit, is a long one, but lasts 0.3 seconds
+# while $T/keyholder-hangs exists, so a key holder that hangs is killed.
 stub sleep '
 printf "%s\n" "$1" >>"$T/sleeps"
+if [ "$1" = 90 ] && [ -e "$T/keyholder-hangs" ]; then
+  exec "$REAL_SLEEP" 0.3
+fi
+if [ -e "$T/drain-while-waiting" ] && [ "$1" = 10 ]; then
+  rm -f "$T/drain-while-waiting"
+  echo $(($(date +%s) + 3600)) >"$HOME/Library/Caches/ci/drain-1"
+fi
 if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   cat "$HOME/Library/Caches/ci/runner-1.phase" >>"$T/parked"
   [ ! -e "$T/tart.log" ] || echo "tart ran while parked" >>"$T/parked"
@@ -215,7 +344,7 @@ if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   [ "$n" -gt 0 ] || rm -f "$T/end-drain-after" "$HOME/Library/Caches/ci/drain-1"
 fi
 case "$1" in *[!0-9]*) exec "$REAL_SLEEP" 0.05 ;; esac
-if [ "$1" -ge 600 ]; then
+if [ "$1" -ge 600 ] || [ "$1" = 90 ]; then
   # Its caller is gone once it has a new parent, or init was its parent from
   # the start because the caller died first. kill -0 would not do: a dead
   # caller nobody has reaped still answers it.
@@ -265,7 +394,8 @@ reset() {
 run_runner() {
   rc=0
   env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
-    timeout 60 "$here/runner" 1 >"$T/out" 2>&1 || rc=$?
+    timeout 60 "$here/runner" 1 ${run_entry:+"$run_entry"} >"$T/out" 2>&1 || rc=$?
+  touch "$T/exited"
   [ ! -e "$T/gave-up" ] || fail "the runner did not do what a stand-in waited for: $(cat "$T/gave-up")"
   [ "$rc" -ne 124 ] || fail "the runner was still running after a minute: $(tail -n 5 "$T/out")"
   no_leftovers
@@ -537,6 +667,366 @@ jq -e '.runner_group_id == 9 and .labels == ["cut-mac"]' "$T/body-generate-jitco
   fail "the idle and job limits mixed up: $(grep -x -e 3600 -e 7200 "$T/sleeps" | tr '\n' ' ')"
 pass "the group's id from CI_GROUP, the label from CI_LABEL, the idle wait from CI_MAX_IDLE_SECONDS"
 CI_GROUP=cut-mac CI_MAX_IDLE_SECONDS=7200
+
+# --- a named entry ------------------------------------------------------------------
+
+# The macos profile's image, which the named entries but Cut's clone.
+macos_image() {
+  mkdir -p "$T/tart/vms/ci-macos"
+  echo "{}" >"$T/tart/vms/ci-macos/config.json"
+}
+
+# The job's command, with no Docker before it.
+plain_job() {
+  printf 'exec -i %s /bin/zsh -l -c read -r c; cd ~/actions-runner && exec ./run.sh --jitconfig "$c"' "$1"
+}
+
+# Cut's entry named, as the scheduler will name it, runs exactly as the
+# slots' run with none named.
+reset
+mkdir -p "$home/.config/ci/cut-mac-runners"
+printf 'Iv23liTESTCLIENT \n' >"$home/.config/ci/cut-mac-runners/client-id"
+echo "not a real key" >"$home/.config/ci/cut-mac-runners/cut-mac-runners.pem"
+run_entry="cut"
+run_runner
+[ "$rc" -eq 0 ] || fail "the run naming cut exited $rc: $(cat "$T/out")"
+grep -qxF "dgst -sha256 -sign $home/.config/ci/cut-mac-runners/cut-mac-runners.pem -binary" "$T/openssl.log" ||
+  fail "the run naming cut did not sign with its App's own key: $(cat "$T/openssl.log")"
+diff "$tmp/full-curl" "$T/curl.calls" >&2 || fail "the run naming cut: the calls to curl, above"
+grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
+diff "$tmp/full-tart" "$T/got" >&2 || fail "the run naming cut: the calls to tart, above"
+jq -e '.runner_group_id == 7 and .labels == ["cut-mac"]' "$T/body-generate-jitconfig" >/dev/null ||
+  fail "the run naming cut: $(cat "$T/body-generate-jitconfig")"
+pass "Cut's entry named: the same GitHub and tart calls as the run that names none"
+
+# An organisation entry with no services, its own App's files, its own image
+# and its own job limit. Its owner's login differs in case from the
+# installation's account, as GitHub's names may.
+reset
+macos_image
+rm "$home/.config/ci/github-app-client-id" "$home/.config/ci/github-app.pem"
+mkdir -p "$home/.config/ci/ky1ejs-ci-runners"
+echo Iv23liOTHERAPP >"$home/.config/ci/ky1ejs-ci-runners/client-id"
+echo "another key" >"$home/.config/ci/ky1ejs-ci-runners/ky1ejs-ci-runners.pem"
+touch "$T/limits-start"
+echo 3600 >"$T/job-seconds"
+run_entry=macapp
+run_runner
+[ "$rc" -eq 0 ] || fail "the macapp run exited $rc: $(cat "$T/out")"
+printf '%s\n' \
+  "GET $api/app/installations" \
+  "POST $api/app/installations/43/access_tokens" \
+  "GET $api/orgs/ky1ejs-ci/actions/runner-groups?per_page=100" \
+  "POST $api/orgs/ky1ejs-ci/actions/runners/generate-jitconfig" \
+  "DELETE $api/orgs/ky1ejs-ci/actions/runners/556" >"$T/want"
+diff "$T/want" "$T/curl.calls" >&2 || fail "the macapp run's calls to curl, above"
+jq -e '. == {"permissions": {"organization_self_hosted_runners": "write"}}' "$T/body-access_tokens" >/dev/null ||
+  fail "the macapp token request asked for: $(cat "$T/body-access_tokens")"
+jq -e '.runner_group_id == 12 and .labels == ["macapp-mac"] and .work_folder == "_work" and length == 4' \
+  "$T/body-generate-jitconfig" >/dev/null || fail "the macapp runner config request: $(cat "$T/body-generate-jitconfig")"
+grep -qxF "dgst -sha256 -sign $home/.config/ci/ky1ejs-ci-runners/ky1ejs-ci-runners.pem -binary" "$T/openssl.log" ||
+  fail "openssl did not sign with the entry's App's key: $(cat "$T/openssl.log")"
+jwt="$(sed -n '1s/^GET [^ ]* Authorization: Bearer \([^ ]*\) 600$/\1/p' "$T/curl.auth")"
+b64d "$(printf '%s' "$jwt" | cut -d. -f2)" | jq -e '.iss == "Iv23liOTHERAPP"' >/dev/null ||
+  fail "the JWT was not the entry's App's"
+pass "an organisation entry: its owner's installation, a token for self-hosted runners only, its group and label, its App's key"
+
+[ "$(sed -n '/^clone /p' "$T/tart.log")" = "clone ci-macos ci-macos-1" ] ||
+  fail "the macapp run cloned: $(grep '^clone ' "$T/tart.log")"
+grep -q services "$T/tart.log" && fail "the macapp run touched a services VM: $(grep services "$T/tart.log")"
+[ ! -e "$T/socat.log" ] || fail "the macapp run started forwarders: $(cat "$T/socat.log")"
+[ ! -e "$T/pkill.log" ] || fail "the macapp run stopped forwarders it should not have had: $(cat "$T/pkill.log")"
+grep -q '_ping' "$T/curl.calls" "$T/tart.log" && fail "the macapp run pinged Docker"
+[ "$(grep '^exec -i ' "$T/tart.log")" = "$(plain_job ci-macos-1)" ] ||
+  fail "the macapp job: $(grep '^exec -i ' "$T/tart.log")"
+grep -q DOCKER_HOST "$T/tart.log" && fail "the macapp job got DOCKER_HOST"
+grep -q 'entry macapp has no services: no Docker for this job' "$T/out" || fail "no services line: $(cat "$T/out")"
+[ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left: $(vms)"
+pass "an entry with no services: its own image, no services VM, no forwarder, no DOCKER_HOST"
+
+[ "$(grep -cx 3600 "$T/sleeps") $(grep -cx 7200 "$T/sleeps")" = "1 1" ] ||
+  fail "the entry's job limit: $(grep -x -e 3600 -e 7200 "$T/sleeps" | tr '\n' ' ')"
+pass "an entry's maxJobSeconds is the job limit, the slots' idle limit stays"
+
+# A named entry whose App has no folder fails, though the shared files,
+# cut-watch's App's, are there: it never signs in as that App.
+reset
+macos_image
+run_entry=macapp
+stops_early "a named entry's App with no folder: fails before a VM, never using the shared key" \
+  "entry macapp: its App ky1ejs-ci-runners has no folder $home/.config/ci/ky1ejs-ci-runners for its client ID and key"
+
+# An organisation entry whose owner has no installation of the App.
+reset
+macos_image
+mkdir -p "$home/.config/ci/stranger-runners"
+echo Iv23liSTRANGER >"$home/.config/ci/stranger-runners/client-id"
+echo "a third key" >"$home/.config/ci/stranger-runners/stranger-runners.pem"
+run_entry=stranger
+run_runner
+[ "$rc" -eq 1 ] || fail "the stranger run exited $rc: $(cat "$T/out")"
+grep -qF 'error: GitHub App sign-in failed: stranger-runners has no installation on nobody-org' "$T/out" ||
+  fail "the stranger run's error: $(cat "$T/out")"
+grep -q '^error [0-9]* GitHub App sign-in failed: stranger-runners has no installation on nobody-org$' "$state/runner-1.status" ||
+  fail "status: $(cat "$state/runner-1.status")"
+[ "$(cat "$T/curl.calls")" = "GET $api/app/installations" ] || fail "the stranger run's calls: $(cat "$T/curl.calls")"
+[ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left: $(vms)"
+pass "no installation on the entry's owner: an error naming the owner, and no token asked for"
+
+# A repository entry. No App file is in worker's home, and none is read:
+# every request goes to the key holder.
+reset
+macos_image
+rm "$home/.config/ci/github-app-client-id" "$home/.config/ci/github-app.pem"
+export CI_KEY_HOLDER="$fake/key-holder"
+run_entry=prbar
+run_runner
+[ "$rc" -eq 0 ] || fail "the prbar run exited $rc: $(cat "$T/out")"
+printf '%s\n' \
+  "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" \
+  "delete ky1ejs/pr-bar 777" >"$T/want"
+diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests to the key holder, above"
+grep -q 'runner mac-studio-1-[0-9]\{14\} waiting for a job' "$T/out" || fail "the prbar runner's name: $(cat "$T/out")"
+[ ! -e "$T/curl.calls" ] || fail "the prbar run called curl itself: $(cat "$T/curl.calls")"
+[ ! -e "$T/openssl.log" ] || fail "the prbar run signed something: $(cat "$T/openssl.log")"
+[ "$(cat "$T/jit.seen")" = REPOJITSECRET ] || fail "the prbar job read $(cat "$T/jit.seen")"
+[ "$(grep '^exec -i ' "$T/tart.log")" = "$(plain_job ci-macos-1)" ] ||
+  fail "the prbar job: $(grep '^exec -i ' "$T/tart.log")"
+pass "a repository entry: a runner config for its repository, name and label, then its removal, through the key holder, with no key, token, path or body of its own"
+
+# The exit path's delete, answered busy, as when a limit stopped the VM
+# mid-job, or failed: logged, and the run ends as it would have, with one
+# delete, the runner left registered for the scheduler's cleanup.
+for answer in busy fail; do
+  reset
+  macos_image
+  echo "$answer" >"$T/keyholder-delete"
+  run_runner
+  [ "$rc" -eq 0 ] || fail "the prbar run, its exit delete answered $answer, exited $rc: $(cat "$T/out")"
+  printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
+  diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests, its exit delete answered $answer, above"
+  [ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the exit delete answered $answer: $(vms)"
+done
+grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
+  fail "no line for the failed exit delete: $(cat "$T/out")"
+reset
+macos_image
+echo busy >"$T/keyholder-delete"
+run_runner
+grep -q 'the key holder found runner mac-studio-1-[0-9]* busy at exit: left registered$' "$T/out" ||
+  fail "no line for the busy exit delete: $(cat "$T/out")"
+pass "the exit path's delete answered busy or failed: logged, one request, the VM deleted and the run ends as it would have"
+
+# The same, with no job, so the idle limit sends a delete where organisation
+# scope checks busy (decision HOMELAB-D8). $1 the key holder's answer to that
+# delete; $2 yes when the runner counts as removed. Removed: the slot ends
+# as a drain does, and asks nothing more. Not: the job limit stops the VM,
+# and cleanup asks the key holder to remove the runner once more. Nothing
+# asks it whether the runner is busy.
+idle_prbar() {
+  reset
+  macos_image
+  CI_MAX_IDLE_SECONDS=30 CI_MAX_JOB_SECONDS=30
+  touch "$T/job-waits"
+  echo "$1" >"$T/keyholder-delete"
+  run_runner
+  printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
+  [ "$2" = yes ] || echo "delete ky1ejs/pr-bar 777" >>"$T/want"
+  diff "$T/want" "$T/keyholder.calls" >&2 || fail "the idle prbar run's requests to the key holder, answered $1, above"
+  [ ! -e "$T/curl.calls" ] || fail "the idle prbar run called curl itself: $(cat "$T/curl.calls")"
+  if [ "$2" = yes ]; then
+    [ "$rc" -eq 0 ] || fail "the idle prbar run, answered $1, exited $rc: $(cat "$T/out")"
+    grep -q 'runner mac-studio-1-[0-9]* waited 30 seconds with no job: removed it, stopping ci-macos-1' "$T/out" ||
+      fail "no removal line, answered $1: $(cat "$T/out")"
+    grep -q 'still running' "$T/out" && fail "the job limit ran too, answered $1: $(cat "$T/out")"
+  else
+    [ "$rc" -eq 1 ] || fail "the idle prbar run, answered $1, exited $rc: $(cat "$T/out")"
+    grep -q 'runner mac-studio-1-[0-9]* still running 60 seconds after it registered: stopping ci-macos-1' "$T/out" ||
+      fail "no limit line, answered $1: $(cat "$T/out")"
+    grep -q 'with no job: removed it' "$T/out" && fail "the idle limit took $1 for removed: $(cat "$T/out")"
+  fi
+  CI_MAX_IDLE_SECONDS=7200 CI_MAX_JOB_SECONDS=7200
+}
+idle_prbar deleted yes
+idle_prbar gone yes
+pass "a repository entry's idle runner, deleted or gone: removed, and the slot ends as a drain does"
+idle_prbar busy no
+grep -q 'the key holder failed' "$T/out" && fail "busy logged as a failure: $(cat "$T/out")"
+pass "a repository entry's idle runner the key holder finds busy: left to its job, and the job limit stops it"
+idle_prbar maybe no
+grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner' "$T/out" ||
+  fail "no line for the key holder's other answer: $(cat "$T/out")"
+idle_prbar fail no
+grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner' "$T/out" ||
+  fail "no line for the key holder's failure: $(cat "$T/out")"
+pass "a repository entry's idle runner, the delete answered otherwise or failed: an error, never taken for removed"
+
+# A drain request while a repository runner waits: the same delete, and
+# deleted removes the runner and stops the VM.
+reset
+macos_image
+touch "$T/job-waits" "$T/drain-while-waiting"
+run_runner
+[ "$rc" -eq 0 ] || fail "the drained prbar run exited $rc: $(cat "$T/out")"
+grep -q 'a drain request holds this slot: removed idle runner mac-studio-1-[0-9]*, stopping ci-macos-1' "$T/out" ||
+  fail "no drain line: $(cat "$T/out")"
+printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
+diff "$T/want" "$T/keyholder.calls" >&2 || fail "the drained prbar run's requests to the key holder, above"
+pass "a drain while a repository runner waits: the key holder's delete removes it"
+
+# A key holder that never answers is killed after its time limit, which
+# fails the request, on every path, so nothing waits on it.
+# The exit path's delete: logged, and cleanup carries on.
+reset
+macos_image
+echo delete >"$T/keyholder-hangs"
+run_runner
+[ "$rc" -eq 0 ] || fail "the prbar run, its exit delete hanging, exited $rc: $(cat "$T/out")"
+printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
+diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests, its exit delete hanging, above"
+grep -qF 'the key holder did not answer delete within 90 seconds' "$T/out" || fail "no time-limit line: $(cat "$T/out")"
+grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
+  fail "the hung exit delete not taken as failed: $(cat "$T/out")"
+[ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the exit delete hanging: $(vms)"
+grep -q '^ok [0-9]* finished' "$state/runner-1.status" || fail "status, the exit delete hanging: $(cat "$state/runner-1.status")"
+pass "a key holder that never answers the exit delete: killed at its time limit, logged, and the run ends with its VMs deleted"
+
+# Registration: the run fails, and its VM is stopped and deleted.
+reset
+macos_image
+echo jitconfig >"$T/keyholder-hangs"
+run_runner
+[ "$rc" -eq 1 ] || fail "the prbar run, its config request hanging, exited $rc: $(cat "$T/out")"
+grep -qF 'the key holder did not answer jitconfig within 90 seconds' "$T/out" || fail "no time-limit line: $(cat "$T/out")"
+grep -qF 'error: the key holder refused a runner config, or gave none within 90 seconds' "$T/out" ||
+  fail "no error for the hung config request: $(cat "$T/out")"
+[ "$(cat "$T/keyholder.calls")" = "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" ] ||
+  fail "the prbar run's requests, its config request hanging: $(cat "$T/keyholder.calls")"
+grep -q '^exec -i ' "$T/tart.log" && fail "the job ran with no config"
+grep -q '^run ' "$T/tart.log" || fail "no VM was booted before the config request: $(cat "$T/tart.log")"
+grep -q '^stop ci-macos-1' "$T/tart.log" || fail "the VM was not stopped: $(cat "$T/tart.log")"
+[ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the config request hanging: $(vms)"
+grep -q '^error [0-9]* the key holder refused a runner config' "$state/runner-1.status" ||
+  fail "status, the config request hanging: $(cat "$state/runner-1.status")"
+pass "a key holder that never answers the config request: killed at its time limit, an error, the VM stopped and deleted"
+
+# The idle limit's delete: not removed, so its job limit still stops the
+# VM; the exit delete hangs too.
+reset
+macos_image
+CI_MAX_IDLE_SECONDS=30 CI_MAX_JOB_SECONDS=30
+touch "$T/job-waits"
+echo delete >"$T/keyholder-hangs"
+run_runner
+[ "$rc" -eq 1 ] || fail "the idle prbar run, its deletes hanging, exited $rc: $(cat "$T/out")"
+printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" "delete ky1ejs/pr-bar 777" >"$T/want"
+diff "$T/want" "$T/keyholder.calls" >&2 || fail "the idle prbar run's requests, its deletes hanging, above"
+grep -q 'runner mac-studio-1-[0-9]* still running 60 seconds after it registered: stopping ci-macos-1' "$T/out" ||
+  fail "the job limit never stopped the VM: $(cat "$T/out")"
+grep -q 'with no job: removed it' "$T/out" && fail "a hung delete taken for removed: $(cat "$T/out")"
+[ "$(grep -c 'the key holder did not answer delete within 90 seconds' "$T/out")" -eq 2 ] ||
+  fail "not two time-limit lines: $(cat "$T/out")"
+CI_MAX_IDLE_SECONDS=7200 CI_MAX_JOB_SECONDS=7200
+pass "a key holder that never answers the idle limit's delete: not removed, and the job limit still stops the VM"
+
+# A drain's delete: each try is killed and the drain tries again, never
+# taking it for removed, and the idle limit's backstop still ends the run.
+reset
+macos_image
+CI_MAX_IDLE_SECONDS=30 CI_MAX_JOB_SECONDS=30
+touch "$T/job-waits" "$T/drain-while-waiting"
+echo delete >"$T/keyholder-hangs"
+run_runner
+[ "$rc" -eq 1 ] || fail "the drained prbar run, its deletes hanging, exited $rc: $(cat "$T/out")"
+[ "$(head -n 1 "$T/keyholder.calls")" = "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" ] ||
+  fail "the drained prbar run's first request: $(cat "$T/keyholder.calls")"
+[ "$(grep -c '^delete ky1ejs/pr-bar 777$' "$T/keyholder.calls")" -ge 3 ] ||
+  fail "the drain, the idle limit and cleanup did not each send a delete: $(cat "$T/keyholder.calls")"
+grep -q 'removed idle runner' "$T/out" && fail "a hung delete taken for removed by the drain: $(cat "$T/out")"
+grep -q 'still running 60 seconds after it registered: stopping ci-macos-1' "$T/out" ||
+  fail "the job limit never stopped the VM: $(cat "$T/out")"
+CI_MAX_IDLE_SECONDS=7200 CI_MAX_JOB_SECONDS=7200
+pass "a key holder that never answers a drain's delete: each try killed, never taken for removed"
+
+# A key holder that answers, then leaves a child holding its stdout: the
+# run reads the answer and goes on, never waiting for that child.
+reset
+macos_image
+printf '%s\n' jitconfig delete >"$T/keyholder-lingers"
+run_runner
+[ "$rc" -eq 0 ] || fail "the prbar run, its key holder's children lingering, exited $rc: $(cat "$T/out")"
+printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
+diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests, its key holder's children lingering, above"
+[ "$(cat "$T/jit.seen")" = REPOJITSECRET ] || fail "the lingering prbar job read $(cat "$T/jit.seen")"
+for request in jitconfig delete; do
+  [ "$(cat "$T/linger-$request" 2>/dev/null)" = exited ] ||
+    fail "the runner waited for the $request answer's lingering child: $(cat "$T/linger-$request" 2>/dev/null || echo none)"
+done
+pass "a key holder that leaves a child holding its stdout: the run never waits for it"
+
+# Answers to the config request with more than the ID and the config, or an
+# ID that is not a number: an error before the job, and nothing to remove.
+for answer in \
+  '{"runner": {"id": 777}, "encoded_jit_config": "REPOJITSECRET"}' \
+  '{"runner_id": 777, "encoded_jit_config": "REPOJITSECRET", "token": "AAA"}' \
+  '{"runner_id": "777", "encoded_jit_config": "REPOJITSECRET"}' \
+  '{"runner_id": 0, "encoded_jit_config": "REPOJITSECRET"}'; do
+  reset
+  macos_image
+  printf '%s\n' "$answer" >"$T/keyholder-jit"
+  run_runner
+  [ "$rc" -eq 1 ] || fail "the prbar run, the key holder answering $answer, exited $rc: $(cat "$T/out")"
+  grep -qF "error: the key holder's answer is not a runner ID and a runner config alone" "$T/out" ||
+    fail "the prbar run, the key holder answering $answer: $(cat "$T/out")"
+  [ "$(cat "$T/keyholder.calls")" = "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" ] ||
+    fail "the prbar run's requests, the key holder answering $answer: $(cat "$T/keyholder.calls")"
+  grep -q '^exec -i ' "$T/tart.log" && fail "the job ran, the key holder answering $answer"
+done
+pass "a config answer with more than the runner's ID and config, or a bad ID: an error, and no job"
+
+# The key holder refuses: an error for the heartbeat, and nothing to remove.
+reset
+macos_image
+touch "$T/keyholder-refuses"
+run_runner
+[ "$rc" -eq 1 ] || fail "the refused prbar run exited $rc: $(cat "$T/out")"
+grep -qF 'error: the key holder refused a runner config' "$T/out" || fail "the refused prbar run: $(cat "$T/out")"
+[ "$(cat "$T/keyholder.calls")" = "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" ] ||
+  fail "the refused prbar run's requests: $(cat "$T/keyholder.calls")"
+pass "the key holder refuses: an error, and no removal asked for"
+
+# No key holder: the run refuses the entry before a VM.
+reset
+macos_image
+unset CI_KEY_HOLDER
+stops_early "a repository entry with no key holder: fails before a VM" \
+  "entry prbar registers at repository scope, through the key holder (DESIGN.md section 1, HOMELAB-18), and CI_KEY_HOLDER names no command"
+
+reset
+run_entry=nosuch
+stops_early "an entry the file does not have: fails before a VM" "no entry nosuch in $CI_REPOSITORIES"
+
+# Names that would read as another path or an option: refused before a VM,
+# the key holder or GitHub is asked anything.
+reset
+macos_image
+mkdir -p "$home/.config/ci/ky1ejs-ci-runners"
+run_entry=dotowner
+stops_early "an owner of '..': fails before a VM" "entry dotowner: not an owner name: '..'"
+reset
+macos_image
+run_entry=dotapp
+stops_early "an App of '..': fails before a VM, reading no file above the App folders" "entry dotapp: not an App name: '..'"
+reset
+macos_image
+export CI_KEY_HOLDER="$fake/key-holder"
+run_entry=dashrepo
+stops_early "a repository starting with '-': fails before a VM or a key holder request" "entry dashrepo: not a repository name: '-x'"
+[ ! -e "$T/keyholder.calls" ] || fail "the key holder was asked: $(cat "$T/keyholder.calls")"
+unset CI_KEY_HOLDER
+reset
+run_entry=""
+CI_ORG=. stops_early "CI_ORG of '.': fails before a VM" "entry from CI_ORG: not an owner name: '.'"
 
 # --- kills straight after each fork -------------------------------------------------
 

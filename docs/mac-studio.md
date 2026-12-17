@@ -2344,7 +2344,7 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 |---|---|
 | Runners | 2 slots, `dev.kylejs.ci-runner-1` and `-2`: Apple's licence allows two macOS VMs at once |
 | Each VM | 6 CPU cores, 8 GB, cloned from the `cut-ci` image, on Softnet |
-| Docker | A Linux VM beside each CI VM: 2 CPU cores, 2 GB, cloned from the `cut-services` image, on Softnet, deleted with it |
+| Docker | For an entry with `services`: a Linux VM beside each CI VM, 2 CPU cores, 2 GB, cloned from the entry's `<entry>-services` image (Cut's `cut-services`), on Softnet, deleted with it |
 | GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered by a GitHub App |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per slot, `~worker/Library/Caches/ci/swiftpm-<slot>`, kept between jobs |
@@ -2360,7 +2360,9 @@ the repository (`owner`, `repo`), the GitHub App that registers its runners
 (`app`), the `scope` it registers at and, at organisation scope, its runner
 `group`, the `label` its workflows name, its image `profile`, its
 `priority`, `maxSlots`, `public` and `allowPublicRepositories`, its
-`caches`, and `services`, the Docker VM's ports and Compose file, or null.
+`caches`, `services`, the Docker VM's ports and Compose file, or null, and
+optionally `maxJobSeconds`, its own job limit, which only a run the
+scheduler names the entry for reads.
 Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
 `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
 services below.
@@ -2379,8 +2381,9 @@ publishes that tag is unverified.
 Until the scheduler is built, `scheduler` stays false and the one entry
 feeds the runner's settings, so each slot runs as it did when Cut was
 hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
-which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; nothing
-reads it yet. It holds what a slot reads and no more: of the profiles, only
+which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; the
+runner reads it only for a run that names an entry, which nothing does
+yet. It holds what a slot reads and no more: of the profiles, only
 the image of each one an entry uses. A change to it changes the agents'
 plists, so the apply drains and restarts both slots. The image builders
 read a second file, `CI_BUILD_CONFIG`, with every profile in full, which
@@ -2410,7 +2413,9 @@ and an apply stops on any of these:
   needs is built (DESIGN.md D1);
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
-  `maxSlots` outside 1 to the slot count, a cache other than `swiftpm`;
+  `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
+  whole number over 0 or is set while the scheduler is off, a cache other
+  than `swiftpm`;
 - `services` other than `ports` and `composeFile`, with no port or an empty
   Compose file; `services` on any entry but Cut's (each entry's Docker
   image is its own, `<entry>-services`, but a second one is still a decision
@@ -2432,6 +2437,63 @@ runner config, which the runner in the VM uses to take one job. When the job
 ends, the runner deletes the VM and the runner. A slot that can't work (no
 image, a full disk, GitHub refusing the App) logs the error, waits 2
 minutes and tries again.
+
+Each run serves one entry of `repositories`. The slots' agents name none,
+so a run serves the entry [`mac/ci/default.nix`](../mac/ci/default.nix)
+puts in their environment, Cut's, exactly as before. The scheduler
+(HOMELAB-8) will name one, `runner <slot> <entry>`, and the run then reads
+the entry's owner, repository, scope, group, label, App, image (its
+profile's), services and `maxJobSeconds`, if it sets one, from the slots'
+`CI_REPOSITORIES` file. How it registers depends on the entry's scope
+([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) sections 1 and 2):
+
+- **Organisation scope**, Cut's: the run signs in as the entry's App, from
+  `~/.config/ci/<app>/client-id` and `<app>.pem`, finds the App's installation on
+  the entry's owner, and asks it for a token for that organisation's
+  self-hosted runners only, which registers the runner in the entry's
+  group, checks it and removes it. An owner the App is not installed on is
+  an error that names the owner. Only a run that names no entry reads step
+  4's two files; a named entry whose App has no folder fails naming it,
+  rather than signing in as whatever App those files hold.
+- **Repository scope**: the App needs repository Administration: write,
+  which is owner-level control of every repository it is installed on, so
+  its key is never worker's (D1). The run holds no key and mints no token:
+  it asks the key holder, a command run as another user that
+  `CI_KEY_HOLDER` names, for two things only, as decision HOMELAB-D8
+  settled them. A runner config, naming the repository, the runner's name
+  and its label, answered with the runner's numeric ID and the encoded
+  config and nothing else; the run refuses an answer with anything more.
+  And a delete, naming the repository and that ID, which means "delete
+  unless busy": the key holder reads the runner's status itself and
+  answers `deleted`, `busy` or `gone`. Worker gets no read. Where a drain
+  or the idle limit checks busy at organisation scope, here it sends the
+  delete: `deleted` or `gone` is removed, `busy` leaves the runner to its
+  job, and a failure or any other answer counts as not removed. Cleanup's
+  delete at exit can be answered `busy` too, as when a limit stopped the
+  VM mid-job, where organisation scope deletes with no check: the run logs
+  it and ends as it would have, never retrying. That runner stays
+  registered, offline, and nothing removes it yet: the scheduler's cleanup
+  (DESIGN.md section 7) lists a repository's runners before it deletes
+  one, a read that DESIGN.md section 1 leaves open and HOMELAB-D8 doesn't
+  give worker, so it waits on HOMELAB-18 settling the scheduler's reads.
+  Each request to the key holder has 90 seconds, after which it is killed
+  and counts as failed: no config at registration, which fails the run,
+  and not removed anywhere else. A key holder that hangs can't hold a run
+  longer than that, whether its VM is booted or already deleted. A config
+  request killed that way may still have registered a runner whose ID the
+  run never learns; it is left registered the same way. The key
+  holder is HOMELAB-18 and isn't built, so `mac/ci/repositories.nix`
+  refuses a repository-scope entry, and the runner refuses one when no key
+  holder is set.
+
+An entry with `services = null` gets no Linux VM, no forwarders and no
+`DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). A named entry's
+`maxJobSeconds` replaces the slots' 2-hour job limit for its jobs; a run
+that names none uses the slots'.
+
+The slots' plists name the runner's store path, so any change to
+`mac/ci/runner` changes both plists, and the next apply drains each slot
+and restarts it.
 
 Before the runner starts, the VM copies the slot's SwiftPM cache onto its
 own disk, and after the job it copies its cache back. Tart shares the folder
@@ -2483,7 +2545,9 @@ them through the Mac Studio, which both can reach:
 
 The ports are Docker's API (2375) and the ports Cut's Compose file
 publishes, `services.ports` in Cut's entry in
-[`mac/ci/settings.nix`](../mac/ci/settings.nix): 5432, 6379 and 9000. A port Cut adds must be added there too. Docker is
+[`mac/ci/settings.nix`](../mac/ci/settings.nix): 5432, 6379 and 9000. A port Cut adds must be added there too. An entry
+with `services = null` gets none of this: no Linux VM, no forwarder and no
+`DOCKER_HOST`. Docker is
 optional: if the Linux VM or a forwarder fails, the runner logs a warning
 and the job runs without it, and Cut's end-to-end job skips with its own
 warning.
@@ -2822,7 +2886,14 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   keys only and Screen Sharing takes a password.
 - The App's private key is a file in worker's home, readable by worker's
   Remote Control sessions. It can register and remove cut-watch's runners,
-  and nothing else.
+  and nothing else. The same holds for any organisation-scope entry's App,
+  whose key sits in `~/.config/ci/<app>/`: such an App gets the
+  organisation's self-hosted runners permission and never repository
+  Administration. A repository-scope App's key is never in worker's home
+  (DESIGN.md D1); once the key holder exists, worker can still ask it for a
+  runner config for a repository on its allowlist, so a compromised worker
+  could register a runner that takes that repository's next job, secrets
+  included (DESIGN.md section 1).
 - Docker's API in each Linux VM has no TLS and no password, and gives root
   in that VM to whoever reaches it, with its Postgres, Redis and S3 on
   their default passwords. The job's CI VM reaches it through its own
@@ -2880,6 +2951,11 @@ should still run (`pgrep -fl socat`). `tart list` fails while any VM runs.
 Not yet tested: the idle limit (added 2026-11-24). A slot that waits 2
 hours with no job should log `waited 7200 seconds with no job: removed it`
 in `ci-runner-<slot>.log` and boot a fresh VM, with no `error` line.
+
+Not yet tested: runs that name an entry (added 2026-12-17). CI runs them
+against stand-ins for Tart, GitHub and the key holder, but nothing on the
+Studio names an entry until the scheduler (HOMELAB-8), and repository scope
+waits on the key holder (HOMELAB-18). DESIGN.md section 12 lists the checks.
 
 Not yet tested: image profiles (added 2026-12-17). CI builds each profile
 against a stand-in Tart, which can't show that Tart or macOS answer the
