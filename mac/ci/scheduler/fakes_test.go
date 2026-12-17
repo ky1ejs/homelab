@@ -47,7 +47,10 @@ type fakeGitHub struct {
 	forkPolicy map[string]string // repo -> policy
 	perms      map[string]string // repo + "\x00" + user -> permission
 	members    map[string]bool   // org + "\x00" + user
-	permErr    error
+	permErr    error             // answers CollaboratorPermission and IsOrgMember
+	forkErr    error             // answers ForkApprovalPolicy
+	runnersErr error             // answers ListRunners and DeleteRunner
+	trustCalls int               // fork-approval, permission and membership reads
 
 	runners map[Target][]Runner
 	deleted []string
@@ -92,7 +95,7 @@ func (g *fakeGitHub) queue(repo string, run Run, n int, labels ...string) (runID
 	if run.HeadRepository == "" {
 		run.HeadRepository = repo
 	}
-	if run.Actor == "" {
+	if run.Actor == "" && run.TriggeringActor == "" {
 		run.Actor, run.TriggeringActor = "kyle", "kyle"
 	}
 	fr := &fakeRun{Run: run}
@@ -242,12 +245,17 @@ func (g *fakeGitHub) ListJobs(_ context.Context, _ Installation, repo Repo, runI
 func (g *fakeGitHub) ForkApprovalPolicy(_ context.Context, _ Installation, repo Repo) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.trustCalls++
+	if g.forkErr != nil {
+		return "", g.forkErr
+	}
 	return g.forkPolicy[strings.ToLower(repo.String())], nil
 }
 
 func (g *fakeGitHub) CollaboratorPermission(_ context.Context, _ Installation, repo Repo, user string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.trustCalls++
 	if g.permErr != nil {
 		return "", g.permErr
 	}
@@ -260,6 +268,7 @@ func (g *fakeGitHub) CollaboratorPermission(_ context.Context, _ Installation, r
 func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, org, user string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.trustCalls++
 	if g.permErr != nil {
 		return false, g.permErr
 	}
@@ -269,12 +278,18 @@ func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, org, user st
 func (g *fakeGitHub) ListRunners(_ context.Context, _ Installation, t Target) ([]Runner, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.runnersErr != nil {
+		return nil, g.runnersErr
+	}
 	return g.runners[t], nil
 }
 
 func (g *fakeGitHub) DeleteRunner(_ context.Context, _ Installation, t Target, id int64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.runnersErr != nil {
+		return g.runnersErr
+	}
 	for i, r := range g.runners[t] {
 		if r.ID == id {
 			g.deleted = append(g.deleted, r.Name)
@@ -296,7 +311,6 @@ type fakeSlots struct {
 	withdrawn []string
 	releases  map[int]string
 	holds     map[string]bool
-	cleared   int
 	// crashAfterAssign stops the scheduler once the file is written.
 	crashAfterAssign bool
 }
@@ -364,15 +378,6 @@ func (f *fakeSlots) SetHold(repo Repo, on bool) error {
 	} else {
 		delete(f.holds, repo.String())
 	}
-	return nil
-}
-
-func (f *fakeSlots) ClearMarkers() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.releases = map[int]string{}
-	f.holds = map[string]bool{}
-	f.cleared++
 	return nil
 }
 

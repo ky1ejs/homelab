@@ -65,9 +65,11 @@ type Scheduler struct {
 	d   Deps
 	st  State
 
-	caches  map[string]*pollCache
-	inst    map[Installation]*instState
-	held    map[string]bool
+	caches map[string]*pollCache
+	inst   map[Installation]*instState
+	// held is what each entry's hold file is known to be, "on" or "off";
+	// an entry not in it is unknown, as every entry is after a start.
+	held    map[string]string
 	surplus map[string]int
 	// released are assignments asked to release; they no longer count as
 	// supply for their entry's demand.
@@ -99,10 +101,20 @@ type Result struct {
 }
 
 // New validates the config, reads the state back, and reconciles it with
-// the slots as section 7 says a start does: every release- and hold- file
-// removed, holds rewritten from the first poll, and an assign- file the
-// runner never took withdrawn and its demand counted again. An assigned-
-// file the runner took is kept, so its job is neither lost nor doubled.
+// the slots: an assign- file the runner never took is withdrawn and its
+// demand counted again (section 7, "State"), and an assigned- file the
+// runner took is kept, so its job is neither lost nor doubled.
+//
+// Hold and release files are kept, not removed as section 7 step 5 says.
+// The record rewrites holds "from its first poll", but an entry's first
+// poll after a start can wait out a saved backoff of up to 15 minutes, and
+// a runner booting meanwhile checks for the hold just before it registers
+// (section 6). So every entry's hold starts unknown: its hold file stays
+// as it was until the entry's first successful poll writes or removes it. A release- file
+// names one assignment and is deleted by the runner when its run ends, or
+// by Assign before the slot's next assignment, so keeping it releases
+// nothing the scheduler had not already released. Both readings serve
+// fewer jobs than clearing.
 func New(cfg Config, d Deps) (*Scheduler, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -123,13 +135,10 @@ func New(cfg Config, d Deps) (*Scheduler, error) {
 		st:       st,
 		caches:   map[string]*pollCache{},
 		inst:     map[Installation]*instState{},
-		held:     map[string]bool{},
+		held:     map[string]string{},
 		surplus:  map[string]int{},
 		released: map[string]bool{},
 		failed:   map[string]bool{},
-	}
-	if err := d.Slots.ClearMarkers(); err != nil {
-		return nil, fmt.Errorf("clearing release and hold files: %w", err)
 	}
 	for slot := range cfg.Slots {
 		v, err := d.Slots.Read(slot)
@@ -199,20 +208,18 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 	calls := map[Installation]int{}
 	trust := newTrustChecks()
 	for _, e := range s.cfg.Entries {
-		if e.Disabled {
-			continue
-		}
 		in := e.installation()
 		es := s.st.Entries[e.Name]
 		if now.Before(s.instState(in).retryAt) || now.Before(es.PollRetryAt) {
 			continue
 		}
 		p, err := s.poll(ctx, e, trust)
+		// A rate limit met in the trust test stops the installation too.
+		for limited, until := range trust.limited {
+			s.limit(limited, until)
+		}
 		if err != nil {
-			var rl *RateLimitError
-			if errors.As(err, &rl) {
-				s.instState(in).retryAt = rl.Until
-			} else {
+			if !s.limitOn(in, err) {
 				es.PollFailures++
 				es.PollRetryAt = now.Add(backoff(pollBackoffBase, pollBackoffMax, es.PollFailures))
 			}
@@ -285,12 +292,12 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 			continue
 		}
 		if p.hold != "" {
-			if !s.held[e.Name] {
+			if s.held[e.Name] != "on" {
 				s.d.Log.Warn("entry on hold", "entry", e.Name, "why", p.hold)
 				if err := s.d.Slots.SetHold(e.repo(), true); err != nil {
 					res.Errors = append(res.Errors, fmt.Errorf("%s: hold: %w", e.Name, err))
 				} else {
-					s.held[e.Name] = true
+					s.held[e.Name] = "on"
 				}
 			}
 			// Release every idle runner at once, without waiting for
@@ -301,11 +308,11 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 			s.surplus[e.Name] = 0
 			continue
 		}
-		if s.held[e.Name] {
+		if s.held[e.Name] != "off" {
 			if err := s.d.Slots.SetHold(e.repo(), false); err != nil {
 				res.Errors = append(res.Errors, fmt.Errorf("%s: hold: %w", e.Name, err))
 			} else {
-				delete(s.held, e.Name)
+				s.held[e.Name] = "off"
 			}
 		}
 		waiting := supply[e.Name]
@@ -376,6 +383,14 @@ func (s *Scheduler) instState(in Installation) *instState {
 		s.inst[in] = st
 	}
 	return st
+}
+
+// limit sends nothing more to the installation until the reset (section 3).
+func (s *Scheduler) limit(in Installation, until time.Time) {
+	st := s.instState(in)
+	if until.After(st.retryAt) {
+		st.retryAt = until
+	}
 }
 
 func (s *Scheduler) noteRate(in Installation, r Rate) {
@@ -612,12 +627,13 @@ func (s *Scheduler) cleanup(ctx context.Context, views []SlotView, now time.Time
 	done := map[Target]bool{}
 	for _, e := range s.cfg.Entries {
 		t, in := e.target(), e.installation()
-		if e.Disabled || done[t] || now.Before(s.instState(in).retryAt) {
+		if done[t] || now.Before(s.instState(in).retryAt) {
 			continue
 		}
 		done[t] = true
 		runners, err := s.d.GitHub.ListRunners(ctx, in, t)
 		if err != nil {
+			s.limitOn(in, err)
 			res.Errors = append(res.Errors, fmt.Errorf("%s: listing runners: %w", e.Name, err))
 			continue
 		}
@@ -631,11 +647,24 @@ func (s *Scheduler) cleanup(ctx context.Context, views []SlotView, now time.Time
 			}
 			if err := s.d.Remover.DeleteRunner(ctx, in, t, r.ID); err != nil {
 				res.Errors = append(res.Errors, fmt.Errorf("%s: deleting runner %s: %w", e.Name, r.Name, err))
+				if s.limitOn(in, err) {
+					break
+				}
 				continue
 			}
 			s.d.Log.Info("deleted an orphaned runner", "entry", e.Name, "runner", r.Name)
 		}
 	}
+}
+
+// limitOn applies a rate limit, if err is one, and says whether it was.
+func (s *Scheduler) limitOn(in Installation, err error) bool {
+	var rl *RateLimitError
+	if errors.As(err, &rl) {
+		s.limit(in, rl.Until)
+		return true
+	}
+	return false
 }
 
 // runnerBorn reads the time from mac/ci/runner's names,
@@ -660,9 +689,7 @@ func runnerBorn(name string) (time.Time, bool) {
 func (s *Scheduler) interval(calls map[Installation]int) time.Duration {
 	n := map[Installation]int{}
 	for _, e := range s.cfg.Entries {
-		if !e.Disabled {
-			n[e.installation()]++
-		}
+		n[e.installation()]++
 	}
 	longest := minInterval
 	for in, entries := range n {

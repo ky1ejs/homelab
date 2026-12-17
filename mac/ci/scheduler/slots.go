@@ -58,8 +58,7 @@ type Slots interface {
 	// Release writes release-<slot> naming the assignment; the runner obeys
 	// only a release that matches its assigned- file (step 4).
 	Release(slot int, id string) error
-	// SetHold writes or removes hold-<owner>--<repo> (section 6).
+	// SetHold writes or removes hold-<owner>--<repo> (section 6). Removing
+	// one that is not there is not an error.
 	SetHold(repo Repo, on bool) error
-	// ClearMarkers removes every release- and hold- file, on start (step 5).
-	ClearMarkers() error
 }

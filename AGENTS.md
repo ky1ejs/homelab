@@ -181,11 +181,15 @@ header comments carry the rationale, not just the mechanics:
   interfaces with fakes in `fakes_test.go`, so no test reaches the network
   or sleeps. Each of its numbers (the backoffs, the interval, the 60-second
   untaken limit, the two-poll surplus, the cleanup ages) is the record's,
-  so a change to one is a change to the record. It never registers a runner
+  so a change to one is a change to the record. `config.go` reads the
+  repositories file `mac/ci/repositories.nix` writes, key for key, and
+  `config_test.go` loads `mac/ci/testdata/repositories.json`, so a change
+  to that file's shape is a change to `config.go`. It never registers a runner
   or holds the repository-scope App's key: deletions go through `Remover`,
   which is the key holder at repository scope (HOMELAB-18). CI runs gofmt,
-  `go vet`, `go test -race` and `deadcode -test` on it in `check-mac`'s
-  `go` job
+  `go vet`, `go test -race` (and the tests again in two time zones, since
+  runner names carry the Mac's local time) and `deadcode -test` on it in
+  `check-mac`'s `go` job
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
   modules' commands. `default.nix` fills its user names, paths, CI slots and
   drain minutes from the config. It copies a few facts by hand, each marked

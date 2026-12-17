@@ -180,7 +180,8 @@ jobs:
           '
 
       # The CI scheduler (mac/ci/DESIGN.md section 7): formatting, vet, its
-      # tests with the race detector, and the dead code check, on the same
+      # tests with the race detector and in two more time zones, and the
+      # dead code check, on the same
       # Go. deadcode is pinned as a tool in its go.mod (decision D4, Orca
       # HOMELAB-D3) and is never linked into the scheduler. It exits 0 with
       # findings, so the step fails on any output. -test makes the tests its
@@ -195,6 +196,10 @@ jobs:
             test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
             go vet ./...
             go test -race -count=1 ./...
+            # Runner names carry the Mac's local time, so the tests run in
+            # zones either side of UTC too.
+            TZ=America/Los_Angeles go test -count=1 ./...
+            TZ=Asia/Tokyo go test -count=1 ./...
             dead=$(go tool deadcode -test ./...)
             test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
           '

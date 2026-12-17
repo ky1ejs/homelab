@@ -1,13 +1,24 @@
 package scheduler
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
 	"strings"
 )
 
 // The repository entries the scheduler serves: DESIGN.md section 8's
-// `ci.repositories`, as HOMELAB-4 will hand them over from the Nix config.
+// `ci.repositories`, read from the JSON file mac/ci/repositories.nix writes
+// into the Nix store (CI_REPOSITORIES). ParseConfig reads that file's shape
+// exactly, and refuses a key it does not know, so a change on either side
+// fails here rather than being ignored. config_test.go loads
+// mac/ci/testdata/repositories.json, the copy mac/ci/test-config checks
+// against what Nix writes, so the two cannot drift apart.
+//
 // The Nix assertions are the first check; Validate repeats the ones this
 // package's behaviour rests on, so a bad config stops the scheduler rather
 // than serving a repository the record refuses.
@@ -24,30 +35,30 @@ const (
 	ScopeRepository   Scope = "repository"
 )
 
-// Entry is one repository the slots may serve.
+// Entry is one repository the slots may serve. Every entry listed in the
+// config is served: there is no per-entry switch.
 type Entry struct {
-	Name     string `json:"name"`
-	Owner    string `json:"owner"`
-	Repo     string `json:"repo"`
-	App      string `json:"app"`
-	Scope    Scope  `json:"scope"`
-	Group    string `json:"group,omitempty"`
-	Label    string `json:"label"`
-	Profile  string `json:"profile"`
-	Priority int    `json:"priority"`
+	Name     string // the entry's key in `repositories`
+	Owner    string
+	Repo     string
+	App      string
+	Scope    Scope
+	Group    string // organisation scope only
+	Label    string
+	Profile  string
+	Priority int
 	// MaxSlots caps the entry while another entry has demand (section 7).
-	// 0 means the record's default, slots - 1.
-	MaxSlots int  `json:"maxSlots,omitempty"`
-	Public   bool `json:"public"`
+	// The file always carries it; 0, from a Config built in code, means the
+	// record's default, slots - 1.
+	MaxSlots int
+	Public   bool
 	// AllowPublicRepositories is the per-entry flag only Kyle sets (section
 	// 6, decision D2). Without it a run that reports itself public is
 	// untrusted, whatever Public says.
-	AllowPublicRepositories bool `json:"allowPublicRepositories"`
-	// Disabled keeps an entry in the config but unpolled. Section 8 has no
-	// such field: the task's criteria ask for "configured, enabled"
-	// repositories, and an entry is enabled unless this is set.
-	Disabled bool `json:"disabled,omitempty"`
-	Docker   bool `json:"docker,omitempty"`
+	AllowPublicRepositories bool
+	// Docker is true when the entry has `services`: a Linux VM with Docker
+	// beside each job.
+	Docker bool
 }
 
 func (e Entry) repo() Repo { return Repo{Owner: e.Owner, Name: e.Repo} }
@@ -61,13 +72,94 @@ func (e Entry) target() Target {
 	return Target{Owner: e.Owner, Repo: e.Repo}
 }
 
-// Config is the whole of section 8's `ci` set that the scheduler reads.
+// Config is what the scheduler reads of section 8's `ci` set.
 type Config struct {
-	Slots int `json:"slots"`
-	// AllowRepositoryScope may be true only once registration at repository
-	// scope goes through the key holder (section 1, D1 B, HOMELAB-18).
-	AllowRepositoryScope bool    `json:"allowRepositoryScope"`
-	Entries              []Entry `json:"repositories"`
+	// Scheduler is section 11's switch, as the file carries it. The
+	// scheduler does not act on it: whether it runs at all is launchd's
+	// (HOMELAB-8).
+	Scheduler bool
+	Slots     int
+	// Profiles are the image profiles' names (section 9).
+	Profiles map[string]bool
+	// AllowRepositoryScope is not in the file: mac/ci/settings.nix keeps it
+	// out, and its assertion holds it false until the key holder exists
+	// (section 1, D1 B, HOMELAB-18). ParseConfig leaves it false, so a
+	// loaded config refuses every repository-scope entry until the file
+	// carries it. Only a Config built in code, as the tests build theirs,
+	// sets it.
+	AllowRepositoryScope bool
+	Entries              []Entry
+}
+
+// The file's own shape, key for key.
+type fileConfig struct {
+	Scheduler    bool                   `json:"scheduler"`
+	Slots        int                    `json:"slots"`
+	Profiles     map[string]fileProfile `json:"profiles"`
+	Repositories map[string]fileEntry   `json:"repositories"`
+}
+
+type fileProfile struct {
+	Image string `json:"image"`
+}
+
+type fileEntry struct {
+	Owner                   string          `json:"owner"`
+	Repo                    string          `json:"repo"`
+	App                     string          `json:"app"`
+	Scope                   Scope           `json:"scope"`
+	Group                   *string         `json:"group"`
+	Label                   string          `json:"label"`
+	Profile                 string          `json:"profile"`
+	Priority                int             `json:"priority"`
+	MaxSlots                int             `json:"maxSlots"`
+	Public                  bool            `json:"public"`
+	AllowPublicRepositories bool            `json:"allowPublicRepositories"`
+	Caches                  []string        `json:"caches"`
+	Services                json.RawMessage `json:"services"`
+}
+
+// LoadConfig reads and validates the repositories file.
+func LoadConfig(path string) (Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Config{}, err
+	}
+	defer f.Close()
+	c, err := ParseConfig(f)
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// ParseConfig reads the file's JSON, refusing unknown keys, then validates
+// it. Entries come out sorted by name, so nothing depends on map order.
+func ParseConfig(r io.Reader) (Config, error) {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	var fc fileConfig
+	if err := dec.Decode(&fc); err != nil {
+		return Config{}, err
+	}
+	c := Config{Scheduler: fc.Scheduler, Slots: fc.Slots, Profiles: map[string]bool{}}
+	for name := range fc.Profiles {
+		c.Profiles[name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(fc.Repositories)) {
+		fe := fc.Repositories[name]
+		e := Entry{
+			Name: name, Owner: fe.Owner, Repo: fe.Repo, App: fe.App, Scope: fe.Scope,
+			Label: fe.Label, Profile: fe.Profile, Priority: fe.Priority, MaxSlots: fe.MaxSlots,
+			Public: fe.Public, AllowPublicRepositories: fe.AllowPublicRepositories,
+			Docker: len(fe.Services) > 0 && string(fe.Services) != "null",
+		}
+		if fe.Group != nil {
+			e.Group = *fe.Group
+		}
+		c.Entries = append(c.Entries, e)
+	}
+	return c, c.Validate()
 }
 
 // deployedRepos are deployed as root by the Studio and the NAS, so no App
@@ -119,6 +211,9 @@ func (c Config) Validate() error {
 		}
 		if e.Public != e.AllowPublicRepositories {
 			errs = append(errs, fmt.Errorf("%s: public and allowPublicRepositories must agree (section 8)", where))
+		}
+		if c.Profiles != nil && !c.Profiles[e.Profile] {
+			errs = append(errs, fmt.Errorf("%s: profile %q is not in profiles (section 9)", where, e.Profile))
 		}
 		if e.MaxSlots < 0 || e.MaxSlots > SlotCap {
 			errs = append(errs, fmt.Errorf("%s: maxSlots is %d: it must be 0 (the default) to %d", where, e.MaxSlots, SlotCap))

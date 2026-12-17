@@ -83,13 +83,13 @@ func TestOneQueuedJobOneAssignment(t *testing.T) {
 }
 
 // Only jobs from configured, enabled repositories whose labels match the
-// entry's are eligible.
+// entry's are eligible. The config has no per-entry switch (mac/ci/
+// settings.nix): an entry is enabled by being listed, and removed to stop
+// it. Whether the scheduler runs at all is section 11's switch, launchd's.
 func TestOnlyConfiguredEnabledMatchingJobsEligible(t *testing.T) {
-	off := repoEntry("orca", 0)
-	off.Disabled = true
-	e := newEnv(t, config(cutEntry(), off))
+	e := newEnv(t, config(cutEntry()))
 	e.gh.queue("ky1ejs/unlisted", Run{Private: true}, 1, "unlisted")   // not configured
-	e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")           // disabled
+	e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")           // not configured either
 	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "macos-latest") // GitHub's runners
 	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "orca")         // another entry's label
 	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac", "gpu")
@@ -100,7 +100,7 @@ func TestOnlyConfiguredEnabledMatchingJobsEligible(t *testing.T) {
 		t.Fatalf("assigned %v", got)
 	}
 	if n := len(e.gh.queuedCalls("ky1ejs/orca")) + len(e.gh.queuedCalls("ky1ejs/unlisted")); n != 0 {
-		t.Fatalf("polled a disabled or unlisted repository %d times", n)
+		t.Fatalf("polled an unlisted repository %d times", n)
 	}
 
 	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "CUT-MAC")
@@ -134,8 +134,13 @@ func TestUntrustedRunNeverEligible(t *testing.T) {
 		{name: "public, outsider's run re-run by a maintainer", entry: public, run: Run{Actor: "outsider", TriggeringActor: "kyle"}},
 		{name: "public, read-only collaborator", entry: public, run: Run{Actor: "reader", TriggeringActor: "reader"},
 			setup: func(g *fakeGitHub) { g.perms["ky1ejs/pr-bar\x00reader"] = "read" }},
+		{name: "public, maintainer's run re-run by an outsider", entry: public, run: Run{Actor: "kyle", TriggeringActor: "outsider"}},
+		{name: "public, empty actor", entry: public, run: Run{Actor: "", TriggeringActor: "kyle"}},
+		{name: "public, empty triggering actor", entry: public, run: Run{Actor: "kyle", TriggeringActor: ""}},
 		{name: "public, the actor check errs", entry: public, run: Run{},
 			setup: func(g *fakeGitHub) { g.permErr = errors.New("502") }},
+		{name: "public, the fork-approval read errs", entry: public, run: Run{},
+			setup: func(g *fakeGitHub) { g.forkErr = errors.New("502") }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -364,7 +369,10 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 	t.Run("an orphaned runner in the list is deleted", func(t *testing.T) {
 		e := newEnv(t, config(cutEntry()))
 		target := cutEntry().target()
-		old := time.Date(2026, 12, 17, 11, 0, 0, 0, time.Local).Format(runnerTimeFmt)
+		// Every stamp comes from the fake clock in the machine's zone, as
+		// mac/ci/runner's `date` writes them, so the test holds in any TZ.
+		old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+		inUse := "mac-studio-1-" + e.clock.Now().In(time.Local).Add(-2*time.Hour).Format(runnerTimeFmt)
 		recent := e.clock.Now().In(time.Local).Add(-5 * time.Minute).Format(runnerTimeFmt)
 		e.gh.runners[target] = []Runner{
 			{ID: 1, Name: "mac-studio-0-" + old},               // orphan
@@ -373,11 +381,11 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 			{ID: 4, Name: "mac-studio-0-" + recent},            // mid-registration, maybe
 			{ID: 5, Name: "someone-elses-runner"},              // not the Studio's
 			{ID: 6, Name: "mac-studio-1-" + old + "x"},         // a name it cannot read
-			{ID: 7, Name: "mac-studio-1-20261217100000"},       // named in an assignment
+			{ID: 7, Name: inUse},                               // named in an assignment
 		}
 		e.slots.set(1, func(v *SlotView) {
 			v.Phase, v.Taken = "registered", true
-			v.Assignment = &Assignment{ID: "cut-0", Entry: "cut", RunnerName: "mac-studio-1-20261217100000", Written: t0}
+			v.Assignment = &Assignment{ID: "cut-0", Entry: "cut", RunnerName: inUse, Written: t0}
 		})
 		e.pass()
 		if got := strings.Join(e.gh.deleted, ","); got != "mac-studio-0-"+old {
@@ -479,19 +487,31 @@ func TestRestartNeitherLosesNorDoubles(t *testing.T) {
 		}
 	})
 
-	t.Run("backoff and fairness survive a restart; markers are cleared", func(t *testing.T) {
+	t.Run("a hold and the backoff survive a restart until the entry's first poll", func(t *testing.T) {
 		e := newEnv(t, config(cutEntry()))
-		e.gh.failNext("cut-watch/cut", errors.New("502"))
+		untrusted, _ := e.gh.queue("cut-watch/cut", Run{Private: true, Event: "pull_request_target"}, 1, "cut-mac")
 		e.pass()
-		e.slots.holds["stale/hold"] = true
-		e.restart(FileStore{Path: e.path})
-		if len(e.slots.holds) != 0 || e.slots.cleared != 2 {
-			t.Fatalf("hold files not cleared on start: %v", e.slots.holds)
+		if !e.slots.holds["cut-watch/cut"] {
+			t.Fatal("no hold before the restart")
 		}
+		e.clock.advance(15 * time.Second)
+		e.gh.failNext("cut-watch/cut", errors.New("502"))
+		e.pass() // fails: backed off 30 seconds, and saved
+
+		e.restart(FileStore{Path: e.path})
+		e.gh.cancel("cut-watch/cut", untrusted)
 		e.clock.advance(10 * time.Second)
 		e.pass()
-		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 1 {
-			t.Fatalf("polled %d times inside the backoff across a restart, want 1", n)
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+			t.Fatalf("polled %d times; the saved backoff should have held it at 2", n)
+		}
+		if !e.slots.holds["cut-watch/cut"] {
+			t.Fatal("the hold file went at the restart, before the entry's first poll: a booting runner would find none")
+		}
+		e.clock.advance(30 * time.Second)
+		e.pass()
+		if e.slots.holds["cut-watch/cut"] {
+			t.Fatal("the hold stayed after a poll that found nothing untrusted")
 		}
 	})
 }
@@ -520,9 +540,20 @@ func TestGitHubErrorsBackOffBounded(t *testing.T) {
 			t.Fatalf("retry gaps %v, want %v seconds", gaps, want)
 		}
 	}
-	// Success resets: the next failure waits 30 seconds again.
 	if after := calls[10].Sub(calls[9]); after > 20*time.Second {
 		t.Fatalf("after a success, the next poll waited %v", after)
+	}
+
+	// Success resets the count: the next failure waits 30 seconds, not 900.
+	e.gh.failNext("cut-watch/cut", errors.New("502 Bad Gateway"))
+	before := len(e.gh.queuedCalls("cut-watch/cut"))
+	for len(e.gh.queuedCalls("cut-watch/cut")) < before+2 {
+		e.pass()
+		e.clock.advance(time.Second)
+	}
+	calls = e.gh.queuedCalls("cut-watch/cut")
+	if gap := calls[before+1].Sub(calls[before]); gap != 30*time.Second {
+		t.Fatalf("the first failure after a success waited %v, want 30s", gap)
 	}
 }
 
@@ -698,6 +729,143 @@ func TestMaxSlotsCapsWhileAnotherHasDemand(t *testing.T) {
 		e.clock.advance(15 * time.Second)
 		if got := e.pass().Assigned; len(got) != 1 || got[0].Entry != "cut" {
 			t.Fatalf("assigned %v, want cut", got)
+		}
+	})
+}
+
+// A rate limit met in the actor check, or in cleanup, stops every call to
+// that installation until the reset, as one met in a poll does.
+func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
+	t.Run("the actor check", func(t *testing.T) {
+		public := repoEntry("pr-bar", 0)
+		public.Public, public.AllowPublicRepositories = true, true
+		e := newEnv(t, config(public, repoEntry("orca", 0)))
+		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+		reset := t0.Add(5 * time.Minute)
+		e.gh.permErr = &RateLimitError{Until: reset}
+		e.gh.queue("ky1ejs/pr-bar", Run{}, 1, "pr-bar")
+
+		if got := e.pass().Assigned; len(got) != 0 {
+			t.Fatalf("assigned %v while the actor check was rate limited", got)
+		}
+		if !e.slots.holds["ky1ejs/pr-bar"] {
+			t.Fatal("a rate-limited actor check did not hold the repository")
+		}
+		if e.gh.trustCalls != 2 {
+			t.Fatalf("%d trust reads, want 2: the fork policy and the permission, then nothing", e.gh.trustCalls)
+		}
+		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 {
+			t.Fatalf("orca, on the same installation, was polled %d times after the rate limit", n)
+		}
+		for e.clock.Now().Before(reset) {
+			e.clock.advance(15 * time.Second)
+			if e.clock.Now().Before(reset) {
+				e.pass()
+			}
+		}
+		if n := len(e.gh.queuedCalls("ky1ejs/pr-bar")) + len(e.gh.queuedCalls("ky1ejs/orca")); n != 1 {
+			t.Fatalf("%d polls of the installation before its reset, want only the first", n)
+		}
+		e.gh.permErr = nil
+		e.gh.perms["ky1ejs/pr-bar\x00kyle"] = "admin"
+		e.pass()
+		if len(e.gh.queuedCalls("ky1ejs/orca")) != 1 || e.slots.holds["ky1ejs/pr-bar"] {
+			t.Fatal("not polled again, or still held, after the reset")
+		}
+	})
+	t.Run("cleanup", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		reset := t0.Add(20 * time.Minute)
+		e.gh.runnersErr = &RateLimitError{Until: reset}
+		e.pass() // polls, then cleanup meets the limit
+		e.gh.runnersErr = nil
+		for e.clock.Now().Before(reset.Add(-15 * time.Second)) {
+			e.clock.advance(15 * time.Second)
+			e.pass()
+		}
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 1 {
+			t.Fatalf("polled %d times before the reset a cleanup call met, want 1", n)
+		}
+		e.clock.advance(15 * time.Second)
+		e.pass()
+		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+			t.Fatalf("not polled at the reset: %d", n)
+		}
+	})
+}
+
+// An assign- file the runner leaves untaken for 60 seconds is withdrawn
+// and its job counted again (section 7, step 3).
+func TestUntakenAssignmentWithdrawnAfterAMinute(t *testing.T) {
+	e := newEnv(t, config(cutEntry()))
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+	first := e.pass().Assigned[0]
+	e.clock.advance(59 * time.Second)
+	e.pass()
+	if len(e.slots.withdrawn) != 0 {
+		t.Fatal("withdrawn before 60 seconds")
+	}
+	e.clock.advance(time.Second)
+	got := e.pass().Assigned
+	if len(e.slots.withdrawn) != 1 || e.slots.withdrawn[0] != first.ID {
+		t.Fatalf("withdrawn %v at 60 seconds, want %s", e.slots.withdrawn, first.ID)
+	}
+	// Counted again in the same pass, and given the other slot.
+	if len(got) != 1 || got[0].ID == first.ID || e.slots.live() != 1 {
+		t.Fatalf("the job was not counted again: %v, %d live", got, e.slots.live())
+	}
+}
+
+// A runner asked to release no longer counts as supply: a trusted job
+// queued while it winds down gets a slot of its own.
+func TestReleasedRunnerIsNotSupply(t *testing.T) {
+	e := newEnv(t, config(repoEntry("orca", 0)))
+	e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+	e.pass()
+	e.slots.take(0, "mac-studio-0-a")
+	untrusted, _ := e.gh.queue("ky1ejs/orca", Run{Private: true, Event: "issue_comment"}, 1, "orca")
+	e.clock.advance(15 * time.Second)
+	e.pass()
+	if e.slots.releases[0] == "" {
+		t.Fatal("the hold did not release slot 0's runner")
+	}
+	// The untrusted run goes; slot 0's runner is still winding down.
+	e.gh.cancel("ky1ejs/orca", untrusted)
+	e.clock.advance(15 * time.Second)
+	got := e.pass().Assigned
+	if len(got) != 1 {
+		t.Fatalf("assigned %v: the released runner was counted as supply for the queued job", got)
+	}
+	if v, _ := e.slots.Read(1); v.Assignment == nil || v.Assignment.ID != got[0].ID {
+		t.Fatal("the new assignment is not on slot 1")
+	}
+}
+
+// Result.Interval is section 3's formula with R counted: each active run's
+// jobs list and each trust read.
+func TestIntervalCountsActiveRunsAndTrustReads(t *testing.T) {
+	t.Run("15 active runs on one entry", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		for range 15 {
+			e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+		}
+		if got := e.pass().Interval; got != 26*time.Second {
+			t.Fatalf("interval %v, want 26s (section 3's example)", got)
+		}
+	})
+	t.Run("a public entry's actor checks count", func(t *testing.T) {
+		public := repoEntry("pr-bar", 0)
+		public.Public, public.AllowPublicRepositories = true, true
+		e := newEnv(t, config(public))
+		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+		for i := range 10 {
+			user := fmt.Sprintf("member%d", i)
+			e.gh.perms["ky1ejs/pr-bar\x00"+user] = "write"
+			e.gh.queue("ky1ejs/pr-bar", Run{Actor: user, TriggeringActor: user}, 1, "pr-bar")
+		}
+		// R = 10 jobs lists + 1 fork-approval read + 10 permission reads.
+		if got := e.pass().Interval; got != 35*time.Second {
+			t.Fatalf("interval %v, want 35s: ceil(1.5 * (2 + 21))", got)
 		}
 	})
 }
