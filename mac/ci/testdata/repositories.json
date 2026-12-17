@@ -1,7 +1,22 @@
 {
   "profiles": {
     "ios": {
-      "image": "cut-ci"
+      "image": "cut-ci",
+      "source": null,
+      "tools": [
+        "metal",
+        "ios-simulator",
+        "xcodegen",
+        "apollo-ios-cli",
+        "periphery"
+      ],
+      "xcode": "@mac/xcode-version@"
+    },
+    "macos": {
+      "image": "ci-macos",
+      "source": "ghcr.io/cirruslabs/macos-tahoe-xcode:26.6",
+      "tools": [],
+      "xcode": "26.6"
     }
   },
   "repositories": {

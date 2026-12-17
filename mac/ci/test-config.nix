@@ -20,6 +20,7 @@ let
 
   withCut = change: s: s // { repositories = s.repositories // { cut = change s.repositories.cut; }; };
   withEntry = name: entry: s: s // { repositories = s.repositories // { ${name} = entry; }; };
+  withProfile = name: profile: s: s // { profiles = s.profiles // { ${name} = profile; }; };
 
   cases = {
     "Cut alone passes" = { change = s: s; expect = null; };
@@ -123,6 +124,52 @@ let
       change = withEntry "pr-bar" (other // { services = cut.services; });
       expect = "only Cut's entry may set services";
     };
+    # Image profiles (DESIGN.md section 9). Each names its own Xcode.
+    "a third profile on another Xcode" = {
+      change = withProfile "tvos" { image = "ci-tvos"; xcode = "26.4"; tools = [ "metal" ]; };
+      expect = null;
+    };
+    "a profile with no xcode" = {
+      change = withProfile "macos" (removeAttrs settings.profiles.macos [ "xcode" ]);
+      expect = "each profile needs its xcode version, such as \"27.1\" (macos)";
+    };
+    "an xcode that is not a version" = {
+      change = withProfile "macos" (settings.profiles.macos // { xcode = "latest"; });
+      expect = "each profile needs its xcode version";
+    };
+    "a profile with no image" = {
+      change = withProfile "macos" (removeAttrs settings.profiles.macos [ "image" ]);
+      expect = "each profile's image must be a Tart name";
+    };
+    "an image ending in -prev" = {
+      change = withProfile "macos" (settings.profiles.macos // { image = "cut-ci-prev"; });
+      expect = "not ending in -new, -prev, -rollback or -<number>";
+    };
+    "an image ending in a slot number" = {
+      change = withProfile "macos" (settings.profiles.macos // { image = "ci-macos-2"; });
+      expect = "not ending in -new, -prev, -rollback or -<number>";
+    };
+    "two profiles with one image" = {
+      change = withProfile "macos" (settings.profiles.macos // { image = "cut-ci"; });
+      expect = "each profile's image must be its own: cut-ci";
+    };
+    "an unknown tool" = {
+      change = withProfile "macos" (settings.profiles.macos // { tools = [ "fastlane" ]; });
+      expect = "a profile's tools may hold only";
+    };
+    "an empty source" = {
+      change = withProfile "macos" (settings.profiles.macos // { source = ""; });
+      expect = "a profile's source is an OCI image or null";
+    };
+    "a profile attribute the shape does not have" = {
+      change = withProfile "ios" (settings.profiles.ios // { runtime = "iOS"; });
+      expect = "unknown profile attributes: ios.runtime";
+    };
+    "a profile that is not a set" = {
+      change = withProfile "macos" "ci-macos";
+      expect = "each profile must be a set";
+    };
+
     "Cut with no services, the scheduler off" = {
       change = withCut (e: e // { services = null; });
       expect = "with the scheduler off, the entry needs services";

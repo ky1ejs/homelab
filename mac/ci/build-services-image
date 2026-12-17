@@ -1,46 +1,70 @@
 #!/bin/bash
-# mac/ci/build-services-image - build the Linux VM image each CI job's paired
-# Linux VM is cloned from. It runs Docker for the job, because a macOS guest
-# can't (docs/mac-studio.md, "iOS CI"). Run it as worker, in `worker-shell`,
-# the first time and then monthly with the Xcode chore.
+# mac/ci/build-services-image - build the Linux VM image a repository's CI
+# jobs clone their paired Linux VM from. It runs Docker for the job, because
+# a macOS guest can't (docs/mac-studio.md, "iOS CI"). Run it as worker, in
+# `worker-shell`, the first time and then monthly with the Xcode chore.
+#
+# Usage: build-services-image [<repository>] [--source <oci image>]
+#
+# The repository is an entry of `repositories` in mac/ci/settings.nix with
+# `services` set; with none named, the one entry that has them, Cut's. Each
+# entry's image is its own, <entry>-services (cut-services for Cut), built
+# from that entry's Compose file: mac/ci/default.nix names the same image
+# for the runner. An entry without services has no Docker VM and no image,
+# and this refuses it.
 #
 # It pulls Cirrus Labs' Ubuntu image, boots a copy, runs
-# ./services-image-setup in it with the images Cut's Compose file names on
-# main, restarts it and checks every service starts, and saves it as
-# $CI_SERVICES_IMAGE, replacing the old one. Jobs
-# already running keep their own clones; new jobs get the new image. Linux
-# VMs don't count towards macOS's two-VM limit, so no runner slot is drained.
+# ./services-image-setup in it with the images the entry's Compose file
+# names on main, in worker's clone at ~/code/<repo>, restarts it and checks
+# every service starts, and saves it as <entry>-services, replacing the old
+# one. Jobs already running keep their own clones; new jobs get the new
+# image. Linux VMs don't count towards macOS's two-VM limit, so no runner
+# slot is drained.
 #
-# Usage: build-services-image [--source <oci image>]
 # The environment comes from the wrapper in mac/ci/default.nix:
-# CI_SERVICES_IMAGE, CI_SERVICES_SOURCE, CI_SERVICES_CPU,
-# CI_SERVICES_MEMORY_MB, CI_SERVICES_REPO, CI_SERVICES_COMPOSE_FILE,
+# CI_REPOSITORIES (the config's JSON file, read with jq), CI_CODE (worker's
+# ~/code), CI_SERVICES_SOURCE, CI_SERVICES_CPU, CI_SERVICES_MEMORY_MB,
 # CI_SERVICES_SETUP.
 set -euo pipefail
 
-: "${CI_SERVICES_IMAGE:?}" "${CI_SERVICES_SOURCE:?}" "${CI_SERVICES_CPU:?}"
-: "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_REPO:?}" "${CI_SERVICES_COMPOSE_FILE:?}"
-: "${CI_SERVICES_SETUP:?}"
+: "${CI_REPOSITORIES:?}" "${CI_CODE:?}" "${CI_SERVICES_SOURCE:?}" "${CI_SERVICES_CPU:?}"
+: "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_SETUP:?}"
 
 die() { echo "build-services-image: $*" >&2; exit 1; }
+usage() { die "usage: build-services-image [<repository>] [--source <oci image>]"; }
 
 [ "$(id -un)" = worker ] || die "run this as worker (ssh -t ms worker-shell): the runners use worker's ~/.tart"
 
-source="$CI_SERVICES_SOURCE"
-case "${1:-}" in
-  --source) source="${2:?--source needs an image}" ;;
-  "") ;;
-  *) die "usage: build-services-image [--source <oci image>]" ;;
-esac
+entry="" source="$CI_SERVICES_SOURCE"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --source) [ "$#" -ge 2 ] || usage; source="$2"; shift 2 ;;
+    -*) usage ;;
+    *) [ -z "$entry" ] || usage; entry="$1"; shift ;;
+  esac
+done
+with_services="$(jq -r '[.repositories | to_entries[] | select(.value.services != null) | .key] | join(" ")' "$CI_REPOSITORIES")"
+if [ -z "$entry" ]; then
+  case "$with_services" in
+    "" | *" "*) die "name the repository: entries with services: ${with_services:-none}" ;;
+    *) entry="$with_services" ;;
+  esac
+fi
+jq -e --arg e "$entry" '.repositories | has($e)' "$CI_REPOSITORIES" >/dev/null ||
+  die "no repository $entry in mac/ci/settings.nix (it has: $(jq -r '.repositories | keys | join(", ")' "$CI_REPOSITORIES"))"
+compose_file="$(jq -r --arg e "$entry" '.repositories[$e].services.composeFile // empty' "$CI_REPOSITORIES")"
+[ -n "$compose_file" ] || die "$entry has no services in mac/ci/settings.nix, so it gets no Docker VM and no image"
+repo_dir="$CI_CODE/$(jq -r --arg e "$entry" '.repositories[$e].repo' "$CI_REPOSITORIES")"
+image="${entry}-services"
 
 # The images to preload come from main's Compose file, so a job pulls none.
 # A fetch that fails leaves the last fetched main, which is still a fair list.
-git -C "$CI_SERVICES_REPO" fetch -q origin main ||
-  echo "build-services-image: warning: could not fetch $CI_SERVICES_REPO, using its last fetched main" >&2
-compose="$(git -C "$CI_SERVICES_REPO" show "origin/main:$CI_SERVICES_COMPOSE_FILE")" ||
-  die "no $CI_SERVICES_COMPOSE_FILE on origin/main in $CI_SERVICES_REPO"
+git -C "$repo_dir" fetch -q origin main ||
+  echo "build-services-image: warning: could not fetch $repo_dir, using its last fetched main" >&2
+compose="$(git -C "$repo_dir" show "origin/main:$compose_file")" ||
+  die "no $compose_file on origin/main in $repo_dir"
 
-new="${CI_SERVICES_IMAGE}-new"
+new="${image}-new"
 # A local VM is a folder in Tart's home. `tart list` would also read each
 # disk's size, which fails while any VM runs, so it can't answer this.
 vm_exists() {
@@ -105,15 +129,15 @@ stop_vm
 # running VM's memory.
 boot_vm
 echo "== checking $new after a restart"
-run_setup check || die "$new's services did not start after a restart; the old $CI_SERVICES_IMAGE is kept"
+run_setup check || die "$new's services did not start after a restart; the old $image is kept"
 stop_vm
 trap - EXIT
 
-if vm_exists "$CI_SERVICES_IMAGE"; then
-  tart delete "$CI_SERVICES_IMAGE"
+if vm_exists "$image"; then
+  tart delete "$image"
 fi
-tart rename "$new" "$CI_SERVICES_IMAGE"
+tart rename "$new" "$image"
 # The pulled copy is not needed once the image is built from it.
 tart delete "$source" 2>/dev/null || true
 
-echo "== $CI_SERVICES_IMAGE is ready, from $source"
+echo "== $image is ready, from $source, with $entry's $compose_file"

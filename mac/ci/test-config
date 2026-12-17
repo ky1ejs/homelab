@@ -11,6 +11,9 @@
 #    flake update that moves Softnet does not fail it.
 # 2. The JSON file the agents name in CI_REPOSITORIES matches
 #    testdata/repositories.json and holds nothing that looks like a secret.
+#    Its profiles carry each one's Xcode version: the ios profile's is
+#    mac/xcode-version's, written there as @mac/xcode-version@, and the
+#    macos profile's differs. test-build-image builds from the same file.
 # 3. Each case in ./test-config.nix fails the assertion it names, and Cut
 #    alone fails none.
 #
@@ -63,7 +66,11 @@ else
   if [ ! -f "$paths" ]; then
     fail "the evaluation did not write $paths"
   else
-    jq -S . "$paths" > "$tmp/repositories.json"
+    # The ios profile's Xcode is mac/xcode-version, which moves monthly: it
+    # reads as @mac/xcode-version@ only while the two are equal.
+    jq -S --arg x "$(cat "$mac/xcode-version")" \
+      '.profiles.ios.xcode |= (if . == $x then "@mac/xcode-version@" else . end)' \
+      "$paths" > "$tmp/repositories.json"
     if diff -u "$here/testdata/repositories.json" "$tmp/repositories.json"; then
       pass "the repositories file matches testdata/repositories.json"
     else

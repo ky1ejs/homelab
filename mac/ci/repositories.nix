@@ -8,8 +8,10 @@
 #   entries     each repository with its defaults filled in and its `name`
 #   only        the entry whose values feed the runner's CI_* variables while
 #               the scheduler is off, when exactly one entry exists
+#   profiles    each image profile with its defaults filled in
 #   file        a JSON file in the Nix store: the switch, the slot count, the
-#               profiles and every entry. Scripts find it through
+#               profiles and every entry. ./build-image reads a profile from
+#               it, ./build-services-image an entry's services. Scripts find it through
 #               CI_REPOSITORIES. It holds no secret: an entry names its App,
 #               never its key, whose files stay in worker's home
 #
@@ -42,11 +44,45 @@ let
   scopes = [ "organization" "repository" ];
   cacheKinds = [ "swiftpm" ];
 
+  # A profile's shape (DESIGN.md section 9). image and xcode are required.
+  profileDefaults = {
+    image = null;
+    xcode = null;
+    source = null;
+    tools = [ ];
+  };
+  # The steps ./image-setup has beyond the common macOS tooling. A tool
+  # added there is added here.
+  profileTools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" ];
+  profiles = lib.mapAttrs (name: p: profileDefaults // p // { inherit name; })
+    (lib.filterAttrs (_: builtins.isAttrs) ci.profiles);
+  profileList = lib.attrValues profiles;
+  unknownProfileKeys = lib.concatLists (lib.mapAttrsToList (name: p:
+    map (k: "${name}.${k}") (lib.subtractLists (lib.attrNames profileDefaults) (lib.attrNames p))
+  ) (lib.filterAttrs (_: builtins.isAttrs) ci.profiles));
+  # Tart names: what the scripts add -new, -prev, -rollback and -<slot> to.
+  # A name that already ends in one of those would collide with another's.
+  imageOk = i: builtins.isString i && builtins.match "[a-z0-9][a-z0-9.-]*" i != null
+    && builtins.match ".*-(new|prev|rollback|[0-9]+)" i == null;
+  # Cirrus Labs' tags and /Applications/Xcode_<version>.app: digits and dots.
+  xcodeOk = x: builtins.isString x && builtins.match "[0-9]+(\\.[0-9]+)*" x != null;
+  sharedImages =
+    let images = map (p: p.image) profileList;
+    in lib.unique (lib.filter (i: lib.count (x: x == i) images > 1) images);
+  eachProfile = bad: message:
+    let failing = lib.filter bad profileList;
+    in {
+      assertion = failing == [ ];
+      message = "mac/ci: ${message} (${lib.concatMapStringsSep ", " (p: p.name) failing})";
+    };
+
   # Deployed as root by the Studio and the NAS: an App that can register
   # runners on them is never installed there (DESIGN.md section 1). GitHub's
   # names are case-insensitive, so every comparison is lower case.
   refused = [ "ky1ejs/homelab" "ky1ejs/kylejs-macos-bootstrap" ];
-  # The one services image is built from Cut's Compose file (section 8).
+  # Each entry with services gets its own image, <entry>-services, built
+  # from its own Compose file, but only Cut has one: a second entry's Docker
+  # (its disk, its rebuild) waits on a decision in section 8.
   servicesRepository = "cut-watch/cut";
 
   entries = lib.mapAttrsToList (name: e: defaults // e // { inherit name; }) ci.repositories;
@@ -76,10 +112,13 @@ in
 {
   inherit entries;
 
+  profiles = lib.mapAttrs (_: p: removeAttrs p [ "name" ]) profiles;
+
   only = if entries == [ ] then defaults // { name = ""; } else lib.head entries;
 
   file = builtins.toFile "ci-repositories.json" (builtins.toJSON {
-    inherit (ci) scheduler slots profiles;
+    inherit (ci) scheduler slots;
+    profiles = lib.mapAttrs (_: p: removeAttrs p [ "name" ]) profiles;
     repositories = lib.listToAttrs (map (e:
       lib.nameValuePair e.name (removeAttrs e [ "name" ])
     ) entries);
@@ -126,6 +165,26 @@ in
       ''scope = "repository" needs allowRepositoryScope (DESIGN.md D1)'')
     (each (e: !(builtins.isString e.profile && ci.profiles ? ${e.profile}))
       "unknown image profile: each entry's profile must be a key of profiles")
+    {
+      assertion = lib.all builtins.isAttrs (lib.attrValues ci.profiles);
+      message = "mac/ci: each profile must be a set: { image; xcode; source; tools; }";
+    }
+    {
+      assertion = unknownProfileKeys == [ ];
+      message = "mac/ci: unknown profile attributes: ${lib.concatStringsSep ", " unknownProfileKeys}";
+    }
+    (eachProfile (p: !(imageOk p.image))
+      "each profile's image must be a Tart name of lower case letters, digits, dots and hyphens, not ending in -new, -prev, -rollback or -<number>, which build-image and the slots add")
+    {
+      assertion = sharedImages == [ ];
+      message = "mac/ci: each profile's image must be its own: ${lib.concatStringsSep ", " sharedImages}";
+    }
+    (eachProfile (p: !(xcodeOk p.xcode))
+      "each profile needs its xcode version, such as \"27.1\"")
+    (eachProfile (p: !(p.source == null || (builtins.isString p.source && p.source != "")))
+      "a profile's source is an OCI image or null")
+    (eachProfile (p: !(builtins.isList p.tools) || lib.subtractLists profileTools p.tools != [ ])
+      "a profile's tools may hold only ${lib.concatMapStringsSep ", " (t: "\"${t}\"") profileTools}")
     (each (e: e.public != e.allowPublicRepositories)
       "public must equal allowPublicRepositories, which only Kyle sets (DESIGN.md D2)")
     (each (e: !(isInt e.priority))
@@ -135,7 +194,7 @@ in
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
       ''caches may hold only "swiftpm"'')
     (each (e: e.services != null && fullName e != servicesRepository)
-      "only Cut's entry may set services: the one services image is built from Cut's Compose file (DESIGN.md section 8)")
+      "only Cut's entry may set services: Docker for a second entry, its own <entry>-services image, is a decision for DESIGN.md section 8")
     # ./runner exits on an empty CI_SERVICES_PORTS, build-services-image on
     # an empty Compose file, so a typo here would stop both slots.
     (each (e: e.services != null && !(builtins.isAttrs e.services

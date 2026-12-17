@@ -27,8 +27,8 @@
 # worker logs in (docs/mac-studio.md, "Logging worker in"); until then the
 # heartbeat is silent and Cut's jobs go to GitHub.
 #
-# Beside each job's macOS VM, the slot boots a Linux VM from the
-# `cut-services` image, which serves Docker for Cut's backend services
+# Beside each job's macOS VM, the slot boots a Linux VM from the entry's
+# `<entry>-services` image, Cut's `cut-services`, which serves Docker for Cut's backend services
 # (Postgres, Redis, S3), and deletes it with the job. macOS guests can't run
 # a Linux VM themselves: Apple's Virtualization framework has no nested
 # virtualization for them. The CI VM reaches the Linux VM through forwarders
@@ -41,9 +41,9 @@
 # What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
 # - Make the GitHub App, its key, or the runner group. They are GitHub
 #   settings, made once by hand. The key is a file in worker's home.
-# - Build the VM image. `build-image`, run by hand in worker-shell, pulls about
-#   60 GB; an apply should not. The same goes for the Linux image,
-#   `build-services-image`.
+# - Build the VM images. `build-image [<profile>]`, run by hand in
+#   worker-shell, pulls about 60 GB; an apply should not. The same goes for
+#   the Linux image, `build-services-image [<repository>]`.
 # - Hold the heartbeat's ping URL. It is a secret, kept in worker's home.
 { config, lib, pkgs, nixpkgs-unstable, ... }:
 
@@ -74,26 +74,26 @@ let
   # RustFS use well under 1 GB. Apple's two-VM limit counts macOS VMs only.
   # Its ports and Compose file are the entry's `services`.
   services = {
-    image = "cut-services";
+    # The entry's own, as ./build-services-image names it: <entry>-services.
+    image = "${toString entry.name}-services";
     # Cirrus Labs' Ubuntu image, which runs Tart's guest agent.
     source = "ghcr.io/cirruslabs/ubuntu:latest";
     cpu = 2;
     memoryMB = 2 * 1024;
     ports = entry.services.ports or [ ];
-    composeFile = entry.services.composeFile or "";
-    # Worker's clone of Cut (mac/claude), whose main build-services-image
-    # reads.
-    repo = "${home}/code/cut";
   };
+  # Where build-services-image finds an entry's clone, ~/code/<repo>: for
+  # Cut, worker's clone from mac/claude.
+  code = "${home}/code";
 
   # The versions Cut's .github/actions/ios-setup and workflows use, baked into
-  # the image so jobs skip those downloads. A job still works when XcodeGen's
+  # an image whose profile lists the tool (./settings.nix, `tools`), so jobs
+  # skip those downloads. Xcode's is each profile's own `xcode`. A job still works when XcodeGen's
   # or the Apollo CLI's drift: ios-setup then downloads its own. So does
   # Periphery's once Cut's ios-build.yaml checks the .sha256 marker
   # image-setup writes (cut-watch/cut#1046); before that change a branch
   # fails on a mismatch. docs/mac-studio.md, "Keeping it current", has the
   # order for moving it.
-  xcodeVersion = lib.fileContents ../xcode-version;
   xcodegenVersion = "2.44.1";
   apolloCliVersion = "2.5.0";
   # Shared with the host's copy (mac/periphery), and copied from Cut's
@@ -174,11 +174,14 @@ let
     exec ${./drain} "$@"
   '';
 
+  # jq, which both builders read the repositories file with, is on worker's
+  # PATH from the host's packages.
   buildImage = pkgs.writeShellScriptBin "build-image" ''
+    export CI_REPOSITORIES=${lib.escapeShellArg "${checked.file}"}
+    export CI_DEFAULT_PROFILE=${lib.escapeShellArg (toString entry.profile)}
     export CI_IMAGE=${lib.escapeShellArg image}
     export CI_CPU=${toString ci.cpu}
     export CI_MEMORY_MB=${toString ci.memoryMB}
-    export XCODE_VERSION=${lib.escapeShellArg xcodeVersion}
     export XCODEGEN_VERSION=${lib.escapeShellArg xcodegenVersion}
     export APOLLO_CLI_VERSION=${lib.escapeShellArg apolloCliVersion}
     export PERIPHERY_VERSION=${lib.escapeShellArg periphery.version}
@@ -191,12 +194,11 @@ let
 
   buildServicesImage = pkgs.writeShellScriptBin "build-services-image" ''
     export PATH=${lib.escapeShellArg path}
-    export CI_SERVICES_IMAGE=${lib.escapeShellArg services.image}
+    export CI_REPOSITORIES=${lib.escapeShellArg "${checked.file}"}
+    export CI_CODE=${lib.escapeShellArg code}
     export CI_SERVICES_SOURCE=${lib.escapeShellArg services.source}
     export CI_SERVICES_CPU=${toString services.cpu}
     export CI_SERVICES_MEMORY_MB=${toString services.memoryMB}
-    export CI_SERVICES_REPO=${lib.escapeShellArg services.repo}
-    export CI_SERVICES_COMPOSE_FILE=${lib.escapeShellArg services.composeFile}
     export CI_SERVICES_SETUP=${./services-image-setup}
     exec ${./build-services-image} "$@"
   '';

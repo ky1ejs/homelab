@@ -110,9 +110,12 @@ homelab and hl are the same command.
   $PROG shell                        a shell as worker, in worker's session
   $PROG relogin                      sign worker in to claude.ai again
 
-  $PROG image build [--source <img>] rebuild the CI VM image
-  $PROG image services [--source <img>]
-                                     rebuild the Linux image that runs a job's Docker
+  $PROG image build [profile] [--source <img>]
+                                     rebuild a profile's CI VM image (default: Cut's)
+  $PROG image build --rollback <profile>
+                                     swap a profile's image with its -prev
+  $PROG image services [repository] [--source <img>]
+                                     rebuild a repository's Linux image for Docker
   $PROG drain wait <slot> [minutes]  hold a CI slot's next job until its current one
                                      ends (default $DRAIN_MINUTES minutes); see below
   $PROG drain release <slot>         drop this command's and an apply's hold on a slot
@@ -896,7 +899,7 @@ cmd_image() {
       need_worker "image services"
       exec "$SW/build-services-image" "$@"
       ;;
-    *) die "usage: $PROG image build|services [--source <oci image>]" ;;
+    *) die "usage: $PROG image build [<profile>] [--source <oci image>] | image build --rollback <profile> | image services [<repository>] [--source <oci image>]" ;;
   esac
 }
 
