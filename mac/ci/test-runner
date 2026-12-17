@@ -83,7 +83,11 @@ case "$1" in
       "$REAL_SLEEP" 0.05
       i=$((i + 1))
     done ;;
-  stop) touch "$T/stopped-$last" ;;
+  stop)
+    # The first stop is cleanup, once every subshell is stopped: count their
+    # marks in bg-1, but for the timers the copy stand-in killed.
+    [ -e "$T/marks" ] || ls "$HOME/Library/Caches/ci/bg-1" 2>/dev/null | grep -cvxF -f "$T/killed" >"$T/marks"
+    touch "$T/stopped-$last" ;;
   delete) rm -rf "${TART_HOME:?}/vms/$2" ;;
   ip)
     case "$last" in
@@ -119,6 +123,14 @@ case "$1" in
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
     case "$*" in
+      # The copy in: TERM to the timer the runner forks next, at once, as a
+      # TERM to the process group would come, without waiting for its mark.
+      *"/usr/bin/rsync -a --delete '"'"'/Volumes/"*)
+        i=0
+        until read -r _ _ _ pp _ 2>/dev/null <"/proc/$(($$ + 1))/stat" && [ "$pp" = "$PPID" ]; do
+          i=$((i + 1)); [ "$i" -lt 2000 ] || exit 0
+        done
+        kill -TERM "$(($$ + 1))" && echo "$(($$ + 1))" >>"$T/killed" ;;
       # The four forwarders on the Mac, so $T/socat.log is whole when the
       # full run checks it.
       *"/_ping")
@@ -529,13 +541,14 @@ CI_GROUP=cut-mac CI_MAX_IDLE_SECONDS=7200
 
 # The copy and the job return at once, so the runner kills the copy's timer,
 # the idle and drain watchers and the job limit straight after forking each.
-# A subshell killed before bash has reset the traps it inherited runs the
-# runner's TERM and EXIT traps: before the runner's fix, a second cleanup,
-# with its own tart stop and delete and its own DELETE of the runner. The
-# moment lasts until the subshell first gets a CPU, so two busy processes per
-# core, at the lowest priority, keep the CPUs taken, and the full run is made
-# 20 times. Each must make exactly the full run's calls. Without the fix,
-# about one run in five made a second cleanup here.
+# Two busy processes per core, at the lowest priority, keep a new subshell
+# waiting for a CPU, and the full run is made 20 times, each with exactly the
+# full run's calls, so one cleanup. Each half of the fix has its check:
+# - every subshell the runner stopped had marked itself started (stop_bg);
+# - the copy stand-in sends TERM to the copy-in timer as soon as it exists, as
+#   a TERM from outside the runner may. One that lands before bash resets the
+#   timer's traps runs cleanup there unless cleanup's own-shell check returns.
+#   That moment is not certain: without the check, most suites failed.
 cores="$(nproc 2>/dev/null || echo 2)"
 n=0
 while [ "$n" -lt $((cores * 2)) ]; do
@@ -543,19 +556,25 @@ while [ "$n" -lt $((cores * 2)) ]; do
   load_pids="$load_pids $!"
   n=$((n + 1))
 done
-i=1
+i=1 kills=0
 while [ "$i" -le 20 ]; do
   reset
+  touch "$T/killed"
   run_runner
   [ "$rc" -eq 0 ] || fail "kills after each fork, run $i: exited $rc: $(cat "$T/out")"
   diff "$tmp/full-curl" "$T/curl.calls" >&2 || fail "kills after each fork, run $i: the calls to curl, above"
   grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
   diff "$tmp/full-tart" "$T/got" >&2 || fail "kills after each fork, run $i: the calls to tart, above"
+  # The two copies' timers, the sampler, both watchers and the job limit.
+  [ "$(cat "$T/marks")" -eq $((6 - $(wc -l <"$T/killed"))) ] ||
+    fail "kills after each fork, run $i: $(cat "$T/marks") subshells marked started, not $((6 - $(wc -l <"$T/killed")))"
+  kills=$((kills + $(wc -l <"$T/killed")))
   i=$((i + 1))
 done
 # shellcheck disable=SC2086 # One PID per word.
 kill $load_pids 2>/dev/null || true
 load_pids=""
-pass "subshells killed straight after their fork, on busy CPUs: 20 runs, each with one cleanup"
+[ "$kills" -gt 0 ] || fail "the copy stand-in never found the timer to send TERM to"
+pass "subshells killed straight after their fork, on busy CPUs: 20 runs, each with one cleanup, $kills timers sent TERM at once"
 
 echo "all runner checks passed"
