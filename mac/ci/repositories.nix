@@ -106,8 +106,8 @@ in
       assertion = unknownKeys == [ ];
       message = "mac/ci: unknown repository attributes: ${lib.concatStringsSep ", " unknownKeys}";
     }
-    (each (e: lib.any (k: e.${k} == null) required)
-      "each entry needs owner, repo, app, scope, label, profile and priority")
+    (each (e: lib.any (k: e.${k} == null || e.${k} == "") required)
+      "each entry needs owner, repo, app, scope, label, profile and priority, none empty")
     {
       assertion = shared fullName == [ ];
       message = "mac/ci: a repository is listed twice: ${lib.concatStringsSep ", " (shared fullName)}";
@@ -136,6 +136,13 @@ in
       ''caches may hold only "swiftpm"'')
     (each (e: e.services != null && fullName e != servicesRepository)
       "only Cut's entry may set services: the one services image is built from Cut's Compose file (DESIGN.md section 8)")
+    # ./runner exits on an empty CI_SERVICES_PORTS, build-services-image on
+    # an empty Compose file, so a typo here would stop both slots.
+    (each (e: e.services != null && !(builtins.isAttrs e.services
+        && lib.attrNames e.services == [ "composeFile" "ports" ]
+        && e.services.ports != [ ] && builtins.isString e.services.composeFile
+        && e.services.composeFile != ""))
+      "services must be { ports; composeFile; }, with at least one port and a Compose file")
     (each (e: e.services != null && !(lib.all portOk (e.services.ports or [ ])))
       "each of services.ports must be under 10000, so slot N's copy fits at N * 10000 + port")
     (each (e: !ci.scheduler && e.services == null)

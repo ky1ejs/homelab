@@ -91,9 +91,17 @@ let
       change = withCut (e: e // { allowPublicRepositories = true; });
       expect = "public must equal allowPublicRepositories";
     };
+    "an empty label" = { change = withCut (e: e // { label = ""; }); expect = "none empty (cut)"; };
+    "a misspelt services key" = {
+      change = withCut (e: e // { services = { port = [ 2375 ]; inherit (e.services) composeFile; }; });
+      expect = "services must be { ports; composeFile; }";
+    };
+    "no services ports" = { change = withCut (e: e // { services = e.services // { ports = [ ]; }; }); expect = "at least one port"; };
+    "no Compose file" = { change = withCut (e: e // { services = removeAttrs e.services [ "composeFile" ]; }); expect = "and a Compose file"; };
+    "services that are not a set" = { change = withCut (e: e // { services = "yes"; }); expect = "services must be"; };
     "a required attribute missing" = {
       change = withCut (e: removeAttrs e [ "app" ]);
-      expect = "each entry needs owner, repo, app, scope, label, profile and priority (cut)";
+      expect = "each entry needs owner, repo, app, scope, label, profile and priority, none empty (cut)";
     };
     "an attribute the shape does not have" = {
       change = withCut (e: e // { enabled = true; });

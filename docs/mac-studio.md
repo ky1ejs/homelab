@@ -2386,9 +2386,10 @@ and an apply stops on any of these:
   `allowRepositoryScope` itself, until the key holder that registration
   needs is built (DESIGN.md D1);
 - `public` different from `allowPublicRepositories` (D2);
-- a missing or unknown attribute, a `priority` that isn't a whole number,
+- a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a cache other than `swiftpm`;
-- `services` on any entry but Cut's, none on the entry while the scheduler
+- `services` other than `ports` and `composeFile`, with no port or an empty
+  Compose file; `services` on any entry but Cut's, none on the entry while the scheduler
   is off, or a port of 10000 or more.
 
 [`mac/ci/test-config`](../mac/ci/test-config) tests each of those, and
