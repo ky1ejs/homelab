@@ -72,7 +72,10 @@ let
   ci = config.homelab.ci.settings;
   checked = import ./repositories.nix { inherit lib; } ci;
   # While the scheduler is off, the one entry, Cut, feeds the runner's CI_*
-  # variables. The `or`s and toStrings keep a malformed entry from stopping
+  # variables (entryEnv). With it on, the slots get none of them; the
+  # heartbeat's image check, ci-drain's check of a runner from before
+  # draining and build-image's default profile still read this, the first
+  # entry by name, until the scheduler's health check (HOMELAB-10). The `or`s and toStrings keep a malformed entry from stopping
   # the evaluation before its assertion can say what is wrong.
   entry = checked.only;
   image = (ci.profiles.${toString entry.profile} or { image = ""; }).image;
@@ -122,12 +125,21 @@ let
 
   logFile = name: "${home}/Library/Logs/ci-${name}.log";
 
-  ciEnv = {
-    PATH = path;
+  # The one entry's values, which ./runner serves when no entry is named
+  # and the scheduler is off. With it on, each assignment names its entry,
+  # and a slot's agent carries none of these: no one entry, such as the
+  # first by name, may decide what a slot can start with.
+  entryEnv = {
     CI_ORG = toString entry.owner;
     CI_GROUP = toString entry.group;
     CI_LABEL = toString entry.label;
     CI_IMAGE = image;
+    CI_SERVICES_IMAGE = services.image;
+    CI_SERVICES_PORTS = lib.concatMapStringsSep " " toString services.ports;
+  };
+
+  ciEnv = entryEnv // {
+    PATH = path;
     CI_SLOTS = toString ci.slots;
     CI_CPU = toString ci.cpu;
     CI_MEMORY_MB = toString ci.memoryMB;
@@ -136,10 +148,8 @@ let
     # maxJobSeconds replaces it in ./runner.
     CI_MAX_JOB_SECONDS = toString ci.maxJobSeconds;
     CI_MAX_IDLE_SECONDS = toString ci.maxIdleSeconds;
-    CI_SERVICES_IMAGE = services.image;
     CI_SERVICES_CPU = toString services.cpu;
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
-    CI_SERVICES_PORTS = lib.concatMapStringsSep " " toString services.ports;
     # Every entry, for scripts (./repositories.nix). ./runner reads an entry
     # from it when one is named: with the scheduler on, the one each
     # assignment names.
@@ -148,12 +158,13 @@ let
 
   # With the scheduler on, each slot waits in phase `idle` for the
   # scheduler's assignment and serves the entry it names (./runner,
-  # DESIGN.md section 7). Off, the variable is absent and the plists are
-  # main's from before the switch existed (./test-config).
+  # DESIGN.md section 7), with none of entryEnv. Off, CI_SCHEDULER is absent
+  # and the plists are main's from before the switch existed (./test-config).
   runnerAgent = slot: {
     Label = "dev.kylejs.ci-runner-${toString slot}";
     ProgramArguments = [ "${./runner}" (toString slot) ];
-    EnvironmentVariables = ciEnv // lib.optionalAttrs ci.scheduler { CI_SCHEDULER = "1"; };
+    EnvironmentVariables =
+      if ci.scheduler then removeAttrs ciEnv (lib.attrNames entryEnv) // { CI_SCHEDULER = "1"; } else ciEnv;
     StandardOutPath = logFile "runner-${toString slot}";
     StandardErrorPath = logFile "runner-${toString slot}";
     RunAtLoad = true;

@@ -127,7 +127,8 @@
 # slots' JSON file, CI_REPOSITORIES, and its services VM is cloned from
 # <entry>-services. With none, the entry is CI_ORG, CI_GROUP, CI_LABEL and
 # CI_IMAGE at organisation scope, with services from CI_SERVICES_IMAGE and
-# CI_SERVICES_PORTS. Either way: CI_CPU, CI_MEMORY_MB, CI_MIN_FREE_GB,
+# CI_SERVICES_PORTS, unless CI_SCHEDULER=1, when the assignment names it.
+# Either way: CI_CPU, CI_MEMORY_MB, CI_MIN_FREE_GB,
 # CI_MAX_JOB_SECONDS (a named entry's maxJobSeconds replaces it),
 # CI_MAX_IDLE_SECONDS, and, for services, CI_SERVICES_CPU and
 # CI_SERVICES_MEMORY_MB; at repository scope, CI_KEY_HOLDER; and CI_SCHEDULER.
@@ -161,7 +162,10 @@ set -euo pipefail
 slot="${1:?usage: runner <slot> [<entry>]}"
 entry="${2:-}"
 : "${CI_CPU:?}" "${CI_MEMORY_MB:?}" "${CI_MIN_FREE_GB:?}" "${CI_MAX_JOB_SECONDS:?}" "${CI_MAX_IDLE_SECONDS:?}"
-if [ -z "$entry" ]; then
+# With the scheduler on, the assignment names the entry, so these are not
+# read and the slots' agents do not set them: no one entry's values may
+# stop a slot (mac/ci/default.nix).
+if [ -z "$entry" ] && [ "${CI_SCHEDULER:-}" != 1 ]; then
   : "${CI_ORG:?}" "${CI_GROUP:?}" "${CI_LABEL:?}" "${CI_IMAGE:?}"
   : "${CI_SERVICES_IMAGE:?}" "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_PORTS:?}"
 fi

@@ -2,20 +2,14 @@
   {
     "EnvironmentVariables": {
       "CI_CPU": "6",
-      "CI_GROUP": "cut-mac",
-      "CI_IMAGE": "cut-ci",
-      "CI_LABEL": "cut-mac",
       "CI_MAX_IDLE_SECONDS": "7200",
       "CI_MAX_JOB_SECONDS": "7200",
       "CI_MEMORY_MB": "8192",
       "CI_MIN_FREE_GB": "50",
-      "CI_ORG": "cut-watch",
       "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
       "CI_SCHEDULER": "1",
       "CI_SERVICES_CPU": "2",
-      "CI_SERVICES_IMAGE": "cut-services",
       "CI_SERVICES_MEMORY_MB": "2048",
-      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
       "CI_SLOTS": "2",
       "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     },
@@ -36,20 +30,14 @@
   {
     "EnvironmentVariables": {
       "CI_CPU": "6",
-      "CI_GROUP": "cut-mac",
-      "CI_IMAGE": "cut-ci",
-      "CI_LABEL": "cut-mac",
       "CI_MAX_IDLE_SECONDS": "7200",
       "CI_MAX_JOB_SECONDS": "7200",
       "CI_MEMORY_MB": "8192",
       "CI_MIN_FREE_GB": "50",
-      "CI_ORG": "cut-watch",
       "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
       "CI_SCHEDULER": "1",
       "CI_SERVICES_CPU": "2",
-      "CI_SERVICES_IMAGE": "cut-services",
       "CI_SERVICES_MEMORY_MB": "2048",
-      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
       "CI_SLOTS": "2",
       "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     },

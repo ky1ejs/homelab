@@ -2904,9 +2904,16 @@ checks the agents equal main's.
   `~/.config/ci/<app>/client-id` and `<app>.pem`, files worker can already
   read, and asks each App's installation for Actions: read and Metadata:
   read, plus Self-hosted runners: write for an organisation-scope entry,
-  and Administration: read and Members: read for a public one (DESIGN.md
-  section 6), never Administration: write. It boots no VM and registers no runner;
-- sets `CI_SCHEDULER=1` on both slots. A slot then waits in phase `idle`,
+  and Administration: read for a public one, with Members: read too when
+  the installation's account is an organisation (DESIGN.md section 6),
+  never Administration: write. A personal account, such as `ky1ejs`, has
+  no members and cannot grant Members: read, so there the actor check is
+  the collaborator permission alone. On a 401 it asks for a new token,
+  and on a 404 for the installation again, each once. It boots no VM and
+  registers no runner;
+- sets `CI_SCHEDULER=1` on both slots and drops the one entry's settings
+  from them, so no entry, such as the first by name, decides what a slot
+  starts with. A slot then waits in phase `idle`,
   with no VM and no runner, until the scheduler writes it an assignment
   (`assign-<slot>.json` in `~worker/Library/Caches/ci`), takes it, boots
   that entry's image and registers a runner with the entry's App, group and
@@ -2931,7 +2938,9 @@ only. Repository scope stays refused until the key holder (HOMELAB-18).
 1. **HOMELAB-10 is merged.** Today's heartbeat counts an `idle` slot as
    healthy, so with the scheduler dead the *Mac CI* check stays up and
    Cut's jobs wait on the Studio until GitHub fails them after 24 hours.
-   HOMELAB-10 makes the heartbeat read the scheduler's health.
+   HOMELAB-10 makes the heartbeat read the scheduler's health. Until
+   then the heartbeat checks the image of the first entry by name, which
+   is Cut's only while no entry sorts before `cut`.
 2. **D3 is answered yes** (DESIGN.md section 3; Orca HOMELAB-D6):
    `cut-mac-runners` gets Actions: read, with its installation's repository
    access set to `cut` alone. Without it the scheduler cannot see Cut's
@@ -3069,7 +3078,11 @@ job on the Studio within a pass; `launchctl kickstart -k
 gui/$(id -u)/dev.kylejs.ci-scheduler` during a job leaves the job running;
 an apply that changes the runner drains an `idle` slot at once; and the
 rollback above returns both slots to `swiftpm-<slot>` with Cut's jobs
-passing. DESIGN.md section 12 lists the rest.
+passing. Only a real App can show that `GET /app/installations` gives each
+account's type, and that a token for a personal account's installation,
+such as `ky1ejs`'s once pillar is an entry, is granted without Members:
+read; only GitHub itself, how it answers a revoked token (401) and a
+reinstalled App (404). DESIGN.md section 12 lists the rest.
 
 Not yet tested: image profiles (added 2026-12-17). CI builds each profile
 against a stand-in Tart, which can't show that Tart or macOS answer the

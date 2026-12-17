@@ -12,7 +12,9 @@
 #    no scheduler agent and no CI_SCHEDULER exist.
 #    1b. With the switch on, set through the internal option
 #    homelab.ci.settings, they match testdata/agents-scheduler.json: the
-#    same agents, each slot with CI_SCHEDULER=1, plus the scheduler's.
+#    same agents, each slot with CI_SCHEDULER=1 and no entry's own CI_*,
+#    plus the scheduler's. An entry that sorts first by name and has no
+#    services leaves the slots' agents as they were.
 # 2. The slots' JSON file, which the agents name in CI_REPOSITORIES, matches
 #    testdata/repositories.json, byte for byte once formatted, and holds
 #    nothing that looks like a secret. That file is main's from before image
@@ -106,6 +108,29 @@ if [ "$(jq -c . "$tmp/drained-on.json")" = '["dev.kylejs.ci-runner-1","dev.kylej
   pass "with the switch on, an apply drains both slots, and only them"
 else
   fail "with the switch on, the drained agents are $(jq -c . "$tmp/drained-on.json")"
+fi
+# A slot serves the entry its assignment names, so no one entry may decide
+# what it starts with: an entry that sorts before cut and has no services,
+# which would be the first by name, leaves the slots' agents as they were
+# but for the repositories file (review 6400647445: it gave them
+# CI_SERVICES_PORTS="", and the runner stopped at once).
+nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
+  --apply 'c: builtins.filter (a: builtins.substring 0 21 a.Label == "dev.kylejs.ci-runner-")
+    ((c.extendModules { modules = [ ({ options, ... }: {
+      homelab.ci.settings = let s = options.homelab.ci.settings.default; in s // {
+        scheduler = true;
+        repositories = s.repositories // { app = {
+          owner = "ky1ejs-ci"; repo = "app"; app = "ky1ejs-ci-runners"; scope = "organization";
+          group = "app-mac"; label = "app-mac"; profile = "ios"; priority = 5; }; };
+      };
+    }) ]; }).config.homelab.worker.agents)' >"$tmp/slots-app.raw.json"
+slot_env='[.[] | select(.Label | startswith("dev.kylejs.ci-runner-")) | .EnvironmentVariables | del(.CI_REPOSITORIES)]'
+if [ "$(jq -cS "$slot_env" "$tmp/slots-app.raw.json")" = "$(jq -cS "$slot_env" "$tmp/agents-on.raw.json")" ] &&
+  [ "$(jq "$slot_env | length" "$tmp/slots-app.raw.json")" = 2 ]; then
+  pass "with the switch on, an entry first by name with no services leaves the slots' agents as they were"
+else
+  diff -u <(jq -S "$slot_env" "$tmp/agents-on.raw.json") <(jq -S "$slot_env" "$tmp/slots-app.raw.json") || true
+  fail "with the switch on, an entry first by name changes the slots' agents (diff above)"
 fi
 on_paths="$(jq -r '[.[].EnvironmentVariables.CI_REPOSITORIES] | unique | .[]' "$tmp/agents-on.raw.json")"
 if [ "$(printf '%s\n' "$on_paths" | wc -l)" -eq 1 ] && [ -f "$on_paths" ] &&
