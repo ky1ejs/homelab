@@ -174,7 +174,7 @@ printf '#!/bin/bash\necho "mac/apply $*" >>"%s"\n' "$calls" >"$checkout/mac/appl
 chmod +x "$checkout/mac/apply"
 
 expect() { # description pattern output
-  printf '%s\n' "$3" | grep -qE -- "$2" || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
+  printf '%s\n' "$3" | grep -E -- "$2" >/dev/null || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
 }
 
 # --- as the admin ---------------------------------------------------------------
@@ -196,7 +196,7 @@ expect "interval failed" '\[warn\] claude-sync +every 5m, last exit 1' "$out"
 expect "on demand" 'claude-shell +not loaded; starts on demand' "$out"
 expect "slot not running" '\[FAIL\] slot 1 +runner not running \(last phase: registered\)' "$out"
 expect "slot failed" '\[FAIL\] slot 2 +failed for 6[0-9]s: under 50 GB free\[2J$' "$out"
-if printf '%s' "$out" | grep -q $'\033'; then fail "an escape sequence from a state file reached the output"; fi
+if printf '%s' "$out" | grep $'\033' >/dev/null; then fail "an escape sequence from a state file reached the output"; fi
 expect "rc heartbeat" '\[FAIL\] remote control +2m ago: problems: - cut server' "$out"
 expect "host heartbeat" '\[FAIL\] host checks +2m ago: problems: - swap over 8 GB' "$out"
 expect "ci heartbeat ping" '\[warn\] CI +3m ago: ok, 2 of 2 slots healthy; ping failed: curl' "$out"
@@ -277,10 +277,13 @@ apply_case "a minutes value is not a flag" 'mac/apply --pull --wait-minutes --no
 "$tmp/hl" apply --pull --no-pull 2>/dev/null && fail "apply took --pull and --no-pull"
 "$tmp/hl" apply --no-pull --pull 2>/dev/null && fail "apply took --no-pull and --pull"
 apply_case "help" 'mac/apply --help' --help
-# Capture the help first: `hl ... | grep -q` under pipefail fails at random,
-# because grep -q exits at its first match and hl's next write gets SIGPIPE.
+# Under pipefail, never `... | grep -q`: grep -q exits at its first match, the
+# writer's next write gets SIGPIPE, exits 141, and the check fails at random.
+# That holds for printf of a multi-line variable too (expect(), below). So grep
+# reads to the end and its output goes to /dev/null, and a command's output is
+# captured first instead of piped.
 help_out=$("$tmp/hl" apply --help) || fail "apply --help exited $?"
-printf '%s\n' "$help_out" | grep -q 'pulls both checkouts first; --no-pull' || fail "apply --help does not say it pulls"
+printf '%s\n' "$help_out" | grep 'pulls both checkouts first; --no-pull' >/dev/null || fail "apply --help does not say it pulls"
 
 "$tmp/hl" drain wait 2
 grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 45 hl' "$calls" || fail "drain wait did not run ci-drain as worker, as holder hl, with the default minutes"
@@ -316,7 +319,7 @@ grep -q "^sudo -n -u wkr tail -n 50 $whome/Library/Logs/claude-rc-cut.log" "$cal
 
 "$tmp/hl" frobnicate 2>/dev/null && fail "an unknown command exited 0"
 help_out=$("$tmp/hl" help) || fail "help exited $?"
-printf '%s\n' "$help_out" | grep -qE '^  hl status ' || fail "help lists no status"
+printf '%s\n' "$help_out" | grep -E '^  hl status ' >/dev/null || fail "help lists no status"
 
 # --- as worker ------------------------------------------------------------------
 
