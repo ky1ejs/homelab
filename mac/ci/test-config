@@ -95,6 +95,18 @@ if [ "$(jq '[.[] | select(.Label == "dev.kylejs.ci-scheduler")] | length' "$tmp/
 else
   fail "with the switch on, the scheduler agent or a slot's CI_SCHEDULER is missing"
 fi
+# An apply drains each slot before restarting it, with the switch on too,
+# and gives the scheduler no drain: restarting it kills no job.
+nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
+  --apply 'c: builtins.attrNames
+    ((c.extendModules { modules = [ ({ options, ... }: {
+      homelab.ci.settings = options.homelab.ci.settings.default // { scheduler = true; };
+    }) ]; }).config.homelab.worker.drain.commands)' >"$tmp/drained-on.json"
+if [ "$(jq -c . "$tmp/drained-on.json")" = '["dev.kylejs.ci-runner-1","dev.kylejs.ci-runner-2"]' ]; then
+  pass "with the switch on, an apply drains both slots, and only them"
+else
+  fail "with the switch on, the drained agents are $(jq -c . "$tmp/drained-on.json")"
+fi
 on_paths="$(jq -r '[.[].EnvironmentVariables.CI_REPOSITORIES] | unique | .[]' "$tmp/agents-on.raw.json")"
 if [ "$(printf '%s\n' "$on_paths" | wc -l)" -eq 1 ] && [ -f "$on_paths" ] &&
   [ "$(jq .scheduler "$on_paths")" = true ]; then

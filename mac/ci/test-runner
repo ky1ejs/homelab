@@ -6,7 +6,10 @@
 # in and back, Docker's forwarders and the cleanup), then the runs that stop
 # early or go without Docker, then runs that name an entry (Cut's, one at
 # organisation scope with no services, one whose owner has no installation,
-# and one at repository scope through a stand-in key holder), and last the
+# and one at repository scope through a stand-in key holder), then runs with
+# the scheduler on (CI_SCHEDULER=1: waiting idle, taking an assignment, a
+# missing, empty or malformed one, one that differs from its entry, a hold,
+# a release, a drain while waiting), and last the
 # full run again and again on busy CPUs, for a subshell killed as soon as it
 # is forked. After every run it
 # checks that nothing the runner started still runs. Later changes to the
@@ -255,7 +258,11 @@ case "$method $url" in
   "GET $api/orgs/ky1ejs-ci/actions/runner-groups?per_page=100")
     echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 12, \"name\": \"macos-ci\"}]}" ;;
   "POST $api/orgs/ky1ejs-ci/actions/runners/generate-jitconfig")
+    # The assignment as the runner left it when it asked, for the cases
+    # that check it named its runner there first.
+    [ ! -e "$HOME/Library/Caches/ci/assigned-1.json" ] || cp "$HOME/Library/Caches/ci/assigned-1.json" "$T/assigned-at-jit"
     echo "{\"runner\": {\"id\": 556}, \"encoded_jit_config\": \"OTHERJITSECRET\"}" ;;
+  "GET $api/orgs/ky1ejs-ci/actions/runners/556") echo "{\"id\": 556, \"busy\": false}" ;;
   "DELETE $api/orgs/ky1ejs-ci/actions/runners/556") ;;
   "GET $api/orgs/cut-watch/actions/runner-groups?per_page=100")
     echo "{\"runner_groups\": [{\"id\": 1, \"name\": \"Default\"}, {\"id\": 7, \"name\": \"cut-mac\"}, {\"id\": 9, \"name\": \"cut-mac-group\"}]}" ;;
@@ -327,14 +334,46 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 # drain watcher's 10-second wait makes a drain request, once. A 90-second
 # wait, the key holder's time limit, is a long one, but lasts 0.3 seconds
 # while $T/keyholder-hangs exists, so a key holder that hangs is killed.
+# The scheduler's side, for a slot waiting for an assignment: while
+# $T/assign-after holds a count, each 5-second wait records the phase and
+# whether tart has run in $T/waiting, and the last one renames
+# $T/assignment to assign-1.json, as the scheduler writes it, and
+# $T/release, if there is one, to release-1; with no $T/assignment, it
+# sends the runner TERM, as launchd's stop would. With
+# $T/release-while-waiting, the drain watcher's 10-second wait writes it to
+# release-1 instead, once. fail's 120-second wait records in
+# $T/assigned-during-fail whether assigned-1.json is there.
 stub sleep '
 printf "%s\n" "$1" >>"$T/sleeps"
+ci="$HOME/Library/Caches/ci"
 if [ "$1" = 90 ] && [ -e "$T/keyholder-hangs" ]; then
   exec "$REAL_SLEEP" 0.3
 fi
 if [ -e "$T/drain-while-waiting" ] && [ "$1" = 10 ]; then
   rm -f "$T/drain-while-waiting"
-  echo $(($(date +%s) + 3600)) >"$HOME/Library/Caches/ci/drain-1"
+  echo $(($(date +%s) + 3600)) >"$ci/drain-1"
+fi
+if [ -e "$T/release-while-waiting" ] && [ "$1" = 10 ]; then
+  mv "$T/release-while-waiting" "$ci/release-1"
+fi
+if [ "$1" = 120 ]; then
+  if [ -e "$ci/assigned-1.json" ]; then echo yes; else echo no; fi >"$T/assigned-during-fail"
+fi
+if [ -e "$T/assign-after" ] && [ "$1" = 5 ]; then
+  cat "$ci/runner-1.phase" >>"$T/waiting"
+  [ ! -e "$T/tart.log" ] || echo "tart ran while waiting" >>"$T/waiting"
+  n=$(($(cat "$T/assign-after") - 1))
+  echo "$n" >"$T/assign-after"
+  if [ "$n" -le 0 ]; then
+    rm -f "$T/assign-after"
+    if [ -e "$T/assignment" ]; then
+      mv "$T/assignment" "$ci/assign-1.json"
+      [ ! -e "$T/release" ] || mv "$T/release" "$ci/release-1"
+      [ ! -e "$T/drain-at-assign" ] || echo $(($(date +%s) + 3600)) >"$ci/drain-1"
+    else
+      kill -TERM "$PPID"
+    fi
+  fi
 fi
 if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   cat "$HOME/Library/Caches/ci/runner-1.phase" >>"$T/parked"
@@ -1027,6 +1066,204 @@ unset CI_KEY_HOLDER
 reset
 run_entry=""
 CI_ORG=. stops_early "CI_ORG of '.': fails before a VM" "entry from CI_ORG: not an owner name: '.'"
+
+# --- the scheduler's assignment (CI_SCHEDULER=1) ------------------------------------
+
+# An assignment for entry $1 with ID $2, as the scheduler writes it
+# (mac/ci/scheduler/slots.go's Assignment) from the same file.
+assignment_for() {
+  jq --arg e "$1" --arg id "$2" '.repositories[$e] as $r |
+    {id: $id, entry: $e, owner: $r.owner, repo: $r.repo, scope: $r.scope, group: $r.group,
+     labels: [$r.label], profile: $r.profile, docker: ($r.services != null),
+     written: "2026-12-17T20:00:00Z"}' "$CI_REPOSITORIES"
+}
+
+# macapp's image and App, and no shared App files.
+macapp_home() {
+  macos_image
+  rm "$home/.config/ci/github-app-client-id" "$home/.config/ci/github-app.pem"
+  mkdir -p "$home/.config/ci/ky1ejs-ci-runners"
+  echo Iv23liOTHERAPP >"$home/.config/ci/ky1ejs-ci-runners/client-id"
+  echo "another key" >"$home/.config/ci/ky1ejs-ci-runners/ky1ejs-ci-runners.pem"
+}
+
+# No file of the scheduler's is left once a run ends.
+no_assignment_files() {
+  local f
+  for f in assign-1.json assigned-1.json release-1 .assigned-1.tmp; do
+    [ ! -e "$state/$f" ] || fail "$1: $f outlived the run"
+  done
+}
+
+run_entry=""
+printf '%s\n' \
+  "GET $api/app/installations" \
+  "POST $api/app/installations/43/access_tokens" \
+  "GET $api/orgs/ky1ejs-ci/actions/runner-groups?per_page=100" \
+  "POST $api/orgs/ky1ejs-ci/actions/runners/generate-jitconfig" \
+  "DELETE $api/orgs/ky1ejs-ci/actions/runners/556" >"$tmp/macapp-curl"
+
+# The slot waits in phase idle, with no VM, until an assignment comes, then
+# serves the entry it names: its App, image, group and label, with its own
+# cache, and names its runner in the assignment before asking for it.
+reset
+macapp_home
+assignment_for macapp macapp-7 >"$T/assignment"
+echo 3 >"$T/assign-after"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 0 ] || fail "the assigned macapp run exited $rc: $(cat "$T/out")"
+[ "$(cut -d' ' -f1 "$T/waiting" | tr '\n' ' ')" = "idle idle idle " ] || fail "while waiting: $(cat "$T/waiting")"
+grep -q 'took assignment macapp-7: entry macapp$' "$T/out" || fail "no take line: $(cat "$T/out")"
+diff "$tmp/macapp-curl" "$T/curl.calls" >&2 || fail "the assigned macapp run's calls to curl, above"
+jq -e '.runner_group_id == 12 and .labels == ["macapp-mac"]' "$T/body-generate-jitconfig" >/dev/null ||
+  fail "the assigned run's runner: $(cat "$T/body-generate-jitconfig")"
+jq -e --arg n "$(jq -r .name "$T/body-generate-jitconfig")" '.id == "macapp-7" and .runnerName == $n' \
+  "$T/assigned-at-jit" >/dev/null || fail "the assignment when the runner was asked for: $(cat "$T/assigned-at-jit")"
+grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-macapp-1 ci-macos-1" "$T/tart.log" ||
+  fail "the assigned run's boot, with the entry's cache: $(grep '^run' "$T/tart.log")"
+[ ! -e "$state/swiftpm-1" ] || fail "the assigned run made the switch-off path's cache"
+grep -q '^ok [0-9]* finished$' "$state/runner-1.status" || fail "status: $(cat "$state/runner-1.status")"
+no_assignment_files "the assigned macapp run"
+pass "the scheduler on: the slot waits idle with no VM, takes the assignment, serves its entry with its own cache, and names its runner there first"
+
+# Cut's entry by assignment: the same GitHub and tart calls as the slots'
+# run with the switch off, but for the cache.
+reset
+mkdir -p "$home/.config/ci/cut-mac-runners"
+printf 'Iv23liTESTCLIENT \n' >"$home/.config/ci/cut-mac-runners/client-id"
+echo "not a real key" >"$home/.config/ci/cut-mac-runners/cut-mac-runners.pem"
+assignment_for cut cut-1 >"$T/assignment"
+echo 1 >"$T/assign-after"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 0 ] || fail "the assigned cut run exited $rc: $(cat "$T/out")"
+diff "$tmp/full-curl" "$T/curl.calls" >&2 || fail "the assigned cut run: the calls to curl, above"
+grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
+diff "$tmp/full-tart" "$T/got" >&2 || fail "the assigned cut run: the calls to tart, above"
+grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-cut-1 cut-ci-1" "$T/tart.log" ||
+  fail "the assigned cut run's boot: $(grep '^run' "$T/tart.log")"
+no_assignment_files "the assigned cut run"
+pass "Cut's entry by assignment: the switch-off path's calls, with Docker, and its own cache"
+
+# A drain request while waiting parks the slot, and one that comes with an
+# assignment leaves it untaken, for the scheduler to withdraw, until the
+# request ends.
+reset
+macapp_home
+mkdir -p "$state"
+echo $(($(date +%s) + 3600)) >"$state/drain-1"
+echo 2 >"$T/end-drain-after"
+assignment_for macapp macapp-7 >"$T/assignment"
+echo 4 >"$T/assign-after"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 0 ] || fail "the parked scheduler run exited $rc: $(cat "$T/out")"
+[ "$(cut -d' ' -f1 "$T/waiting" | tr '\n' ' ')" = "parked parked idle idle " ] || fail "while waiting: $(cat "$T/waiting")"
+grep -q 'tart ran' "$T/waiting" && fail "tart ran while waiting"
+grep -q 'taking no assignment until it ends' "$T/out" || fail "no parked line: $(cat "$T/out")"
+reset
+macapp_home
+assignment_for macapp macapp-7 >"$T/assignment"
+echo 1 >"$T/assign-after"
+touch "$T/drain-at-assign"
+echo 3 >"$T/end-drain-after"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 0 ] || fail "the run with a drain at the assignment exited $rc: $(cat "$T/out")"
+[ "$(cut -d' ' -f1 "$T/parked" | tr '\n' ' ')" = "idle parked parked " ] || fail "while waiting: $(cat "$T/parked")"
+grep -q 'tart ran' "$T/parked" && fail "tart ran while the assignment waited"
+grep -q 'took assignment macapp-7' "$T/out" || fail "the assignment was not taken once the request ended: $(cat "$T/out")"
+pass "the scheduler on: a drain request parks a waiting slot, leaving an assignment untaken until it ends"
+
+# No assignment: the slot waits, touching nothing, until launchd stops it.
+reset
+echo 3 >"$T/assign-after"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 143 ] || fail "the waiting run exited $rc: $(cat "$T/out")"
+[ "$(cut -d' ' -f1 "$T/waiting" | tr '\n' ' ')" = "idle idle idle " ] || fail "while waiting: $(cat "$T/waiting")"
+[ ! -e "$T/tart.log" ] || fail "tart ran with no assignment: $(cat "$T/tart.log")"
+[ ! -e "$T/curl.calls" ] || fail "curl ran with no assignment: $(cat "$T/curl.calls")"
+pass "the scheduler on, no assignment file: the slot stays idle, touching neither Tart nor GitHub"
+
+# A taken file that is not an assignment, empty or half written included:
+# moved aside, so it is never read again, and the run fails before a VM.
+for bad in "" '{"id": "macapp-7", "entry": "maca' 'not json' '{"id": "../x", "entry": "macapp"}' \
+  '{"id": "macapp-7"}' '{"id": 7, "entry": "macapp"}'; do
+  reset
+  printf '%s' "$bad" >"$T/assignment"
+  echo 1 >"$T/assign-after"
+  CI_SCHEDULER=1 stops_early "an assignment file of '$bad': moved aside, an error before a VM" \
+    "the scheduler's assignment is not one, moved to $state/rejected-1.json"
+  [ "$(cat "$state/rejected-1.json")" = "$bad" ] || fail "rejected-1.json holds $(cat "$state/rejected-1.json")"
+  no_assignment_files "the run with an assignment of '$bad'"
+done
+
+# An assignment that says other than its entry in CI_REPOSITORIES: the run
+# fails, keeping the assignment while it waits, so the scheduler backs the
+# repository off, and drops it at exit.
+for change in '.labels = ["cut-mac"]' '.owner = "cut-watch"' '.repo = "other"' '.docker = true' \
+  '.scope = "repository"' '.group = "cut-mac"' 'del(.group)'; do
+  reset
+  macapp_home
+  assignment_for macapp macapp-7 | jq "$change" >"$T/assignment"
+  echo 1 >"$T/assign-after"
+  CI_SCHEDULER=1 stops_early "an assignment with $change: an error before a VM" \
+    "assignment macapp-7 does not match entry macapp in $CI_REPOSITORIES"
+  [ "$(cat "$T/assigned-during-fail")" = yes ] || fail "$change: the assignment was gone while the run failed"
+  no_assignment_files "the run with $change"
+done
+
+# The repository on hold, or the assignment released, before the runner
+# registers: the VM goes, nothing is registered, and the run ends.
+for why in hold release; do
+  reset
+  macapp_home
+  mkdir -p "$state"
+  assignment_for macapp macapp-7 >"$T/assignment"
+  echo 1 >"$T/assign-after"
+  if [ "$why" = hold ]; then
+    touch "$state/hold-ky1ejs-ci--mac-app"
+    line="ky1ejs-ci/mac-app is on hold: deleting ci-macos-1 instead of taking a job"
+  else
+    echo macapp-7 >"$T/release"
+    line="the scheduler released assignment macapp-7: deleting ci-macos-1 instead of taking a job"
+  fi
+  CI_SCHEDULER=1 run_runner
+  [ "$rc" -eq 0 ] || fail "the run with a $why exited $rc: $(cat "$T/out")"
+  grep -qF "$line" "$T/out" || fail "no $why line: $(cat "$T/out")"
+  [ ! -e "$T/curl.calls" ] || fail "the run with a $why asked GitHub: $(cat "$T/curl.calls")"
+  [ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left after a $why: $(vms)"
+  no_assignment_files "the run with a $why"
+  [ "$why" = release ] || [ -e "$state/hold-ky1ejs-ci--mac-app" ] || fail "the run deleted the scheduler's hold"
+done
+pass "the scheduler on: a hold or a release before registering deletes the VM and registers nothing"
+
+# A release naming another assignment is not this run's.
+reset
+macapp_home
+assignment_for macapp macapp-7 >"$T/assignment"
+echo macapp-6 >"$T/release"
+echo 1 >"$T/assign-after"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 0 ] || fail "the run with another's release exited $rc: $(cat "$T/out")"
+diff "$tmp/macapp-curl" "$T/curl.calls" >&2 || fail "the run with another's release: the calls to curl, above"
+no_assignment_files "the run with another's release"
+pass "the scheduler on: a release naming another assignment is ignored"
+
+# A release while the runner waits for a job: as a drain, an idle runner is
+# removed and the VM stopped.
+reset
+macapp_home
+assignment_for macapp macapp-7 >"$T/assignment"
+echo 1 >"$T/assign-after"
+touch "$T/job-waits"
+echo macapp-7 >"$T/release-while-waiting"
+CI_SCHEDULER=1 run_runner
+[ "$rc" -eq 0 ] || fail "the released waiting run exited $rc: $(cat "$T/out")"
+grep -q 'the scheduler released assignment macapp-7: removed idle runner mac-studio-1-[0-9]*, stopping ci-macos-1$' "$T/out" ||
+  fail "no release line: $(cat "$T/out")"
+grep -qx "GET $api/orgs/ky1ejs-ci/actions/runners/556" "$T/curl.calls" || fail "no busy check: $(cat "$T/curl.calls")"
+[ "$(grep -c "DELETE $api/orgs/ky1ejs-ci/actions/runners/556" "$T/curl.calls")" -eq 1 ] ||
+  fail "the runner was not removed once: $(cat "$T/curl.calls")"
+no_assignment_files "the released waiting run"
+pass "the scheduler on: a release while the runner waits removes it if it has no job and stops the VM"
 
 # --- kills straight after each fork -------------------------------------------------
 
