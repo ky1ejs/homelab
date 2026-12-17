@@ -7,6 +7,8 @@
 # section 8): the one its caller names, or, with none named, the entry
 # ./default.nix put in the CI_* variables. The slots' launchd agents name
 # none, so while the scheduler is off they serve that one entry as before.
+# Their plists still change whenever this file does, since they name its
+# store path, so an apply that changes it drains and restarts both slots.
 #
 # One run:
 # 1. Checks the disk has room, the entry's image exists, and the entry has a
@@ -21,9 +23,10 @@
 # 3. Once the VM's guest agent answers, copies this slot's SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
 #    cloning every package again.
-# 4. Asks GitHub for a just-in-time runner config with the entry's label:
-#    in the entry's runner group at organisation scope, for the entry's
-#    repository at repository scope. That runner takes one job and is gone.
+# 4. Gets a just-in-time runner config with the entry's label: from GitHub
+#    in the entry's runner group at organisation scope, from the key holder
+#    for the entry's repository at repository scope. That runner takes one
+#    job and is gone.
 # 5. Runs the runner in the VM until its job ends, copies the VM's SwiftPM
 #    cache back for the next job, then stops and deletes the VMs, and
 #    removes the runner from GitHub if it never took a job.
@@ -35,19 +38,20 @@
 # /orgs/<owner>/actions/runners. At repository scope the App needs
 # repository Administration: write, which is owner-level control of every
 # repository it is installed on, so its key is never worker's (D1): the
-# runner holds no key and mints no token for it, and hands each request to
-# the key holder, a command run as another user that HOMELAB-18 builds.
-# CI_KEY_HOLDER names it, and the runner calls it as
-#   $CI_KEY_HOLDER <method> <path>
-# with GitHub's path, /repos/<owner>/<repo>/actions/runners/..., and a
-# POST's body on stdin. It prints GitHub's answer, and exits non-zero when it
-# refuses or fails. The runner sends it three requests: the JIT config (POST
-# .../generate-jitconfig), whose answer must carry the runner's id as
-# GitHub's does; whether the runner is busy (GET .../<id>); and its removal
-# (DELETE .../<id>). The key holder mints its own token, with Administration:
-# write, and decides which of these it answers. Until it exists,
-# ./repositories.nix refuses a repository-scope entry, and the runner refuses
-# one when CI_KEY_HOLDER names no command.
+# runner holds no key and mints no token for it. It asks the key holder, a
+# command run as another user that HOMELAB-18 builds and CI_KEY_HOLDER
+# names, for the two things DESIGN.md section 1 gives worker, and nothing
+# else: no GitHub path, method or request body is the runner's to choose.
+#   $CI_KEY_HOLDER jitconfig <owner>/<repo> <runner name> <label>
+#   $CI_KEY_HOLDER delete <owner>/<repo> <runner>
+# Each exits non-zero when the key holder refuses or fails. This shape is the
+# runner's proposal, not settled: what the jitconfig answer carries besides
+# the config, what names the runner in a delete, and how a drain or the idle
+# limit learns whether the runner is busy are open (decision HOMELAB-D8, on
+# DESIGN.md section 1's "Open: the reads"). Every part that depends on them
+# is in one place, the key holder's functions below. Until the key holder
+# exists, ./repositories.nix refuses a repository-scope entry, and the
+# runner refuses one when CI_KEY_HOLDER names no command.
 #
 # Docker for the job. macOS guests can't run Docker: Apple's Virtualization
 # framework has no nested virtualization for them. So the Linux VM runs it,
@@ -87,17 +91,20 @@
 # <entry>-services. With none, the entry is CI_ORG, CI_GROUP, CI_LABEL and
 # CI_IMAGE at organisation scope, with services from CI_SERVICES_IMAGE and
 # CI_SERVICES_PORTS. Either way: CI_CPU, CI_MEMORY_MB, CI_MIN_FREE_GB,
-# CI_MAX_JOB_SECONDS (unless the entry sets maxJobSeconds),
+# CI_MAX_JOB_SECONDS (a named entry's maxJobSeconds replaces it),
 # CI_MAX_IDLE_SECONDS, and, for services, CI_SERVICES_CPU and
 # CI_SERVICES_MEMORY_MB; at repository scope, CI_KEY_HOLDER.
 #
 # Files in worker's home, outside this repo (docs/mac-studio.md, "iOS CI"),
 # read at organisation scope only:
-# - ~/.config/ci/<app>/client-id and ~/.config/ci/<app>/<app>.pem, mode 600:
-#   the client ID and private key of the App a named entry gives (DESIGN.md
-#   section 2), when that folder exists;
-# - otherwise ~/.config/ci/github-app-client-id and ~/.config/ci/github-app.pem,
-#   cut-watch's App's until HOMELAB-12 moves them.
+# - for a named entry, ~/.config/ci/<app>/client-id and
+#   ~/.config/ci/<app>/<app>.pem, mode 600: the client ID and private key of
+#   the App the entry names (DESIGN.md section 2). A named entry never falls
+#   back to the files below, which may be another App's: with its App's
+#   folder missing, the run fails naming it;
+# - with no entry named, ~/.config/ci/github-app-client-id and
+#   ~/.config/ci/github-app.pem, cut-watch's App's until HOMELAB-12 moves
+#   them.
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps the slot's SwiftPM cache in
@@ -254,7 +261,7 @@ case "$max_job" in '' | *[!0-9]*) fail "entry $entry: maxJobSeconds is not a num
 for port in $svc_ports; do
   case "$port" in *[!0-9]*) fail "entry ${entry:-from CI_SERVICES_PORTS}: not a port: '$port'" ;; esac
 done
-# Where GitHub keeps the entry's runners, and who answers for them.
+# Who answers for the entry's runners.
 case "$scope" in
   organization)
     [ -n "$group" ] || fail "entry $entry: organisation scope with no runner group"
@@ -263,7 +270,6 @@ case "$scope" in
     ;;
   repository)
     plain_name "$repo" || fail "entry $entry: not a repository name: '$repo'"
-    runners_path="/repos/$owner/$repo/actions/runners"
     registrar="the key holder"
     ;;
   *) fail "entry $entry: unknown scope '$scope'" ;;
@@ -271,10 +277,12 @@ esac
 vm="${image}-${slot}"
 svc_vm=""
 [ -z "$svc_image" ] || svc_vm="${svc_image}-${slot}"
-# The App's files: its own folder for a named entry, when there is one.
-client_id_file="$conf/github-app-client-id"
-key_file="$conf/github-app.pem"
-if [ -n "$app" ] && [ -d "$conf/$app" ]; then
+# The App's files: a named entry's App's own folder, and never the shared
+# files, which are cut-watch's App's whatever App the entry names.
+if [ -z "$entry" ]; then
+  client_id_file="$conf/github-app-client-id"
+  key_file="$conf/github-app.pem"
+else
   client_id_file="$conf/$app/client-id"
   key_file="$conf/$app/$app.pem"
 fi
@@ -446,6 +454,9 @@ if [ "$free_gb" -lt "$CI_MIN_FREE_GB" ]; then
 fi
 vm_exists "$image" || fail "no $image image: run build-image in worker-shell"
 if [ "$scope" = organization ]; then
+  if [ -n "$entry" ] && [ ! -d "$conf/$app" ]; then
+    fail "entry $entry: its App $app has no folder $conf/$app for its client ID and key"
+  fi
   [ -s "$client_id_file" ] || fail "no $client_id_file"
   [ -s "$key_file" ] || fail "no $key_file"
 elif [ -z "${CI_KEY_HOLDER:-}" ] || [ ! -x "$CI_KEY_HOLDER" ]; then
@@ -495,20 +506,11 @@ github_login() {
   printf 'Authorization: Bearer %s\n' "$token" >"$auth_file"
 }
 
-# One of GitHub's runner endpoints at the entry's scope: $1 the method, $2
-# the path under $runners_path, and a POST's body on stdin. Prints GitHub's
-# answer. Organisation scope sends it with the installation token from
-# github_login; repository scope hands it to the key holder (see
-# "Registering" in the header).
-runners_api() {
-  if [ "$scope" = repository ]; then
-    if [ "$1" = POST ]; then
-      "$CI_KEY_HOLDER" "$1" "$runners_path$2"
-    else
-      "$CI_KEY_HOLDER" "$1" "$runners_path$2" </dev/null
-    fi
-    return
-  fi
+# Organisation scope: one of GitHub's runner endpoints for the entry's
+# organisation, with the installation token from github_login. $1 the
+# method, $2 the path under $runners_path, and a POST's body on stdin.
+# Prints GitHub's answer.
+org_runners_api() {
   case "$1" in
     GET) api "$api_url$runners_path$2" ;;
     POST) api -X POST "$api_url$runners_path$2" -d @- ;;
@@ -516,12 +518,66 @@ runners_api() {
   esac
 }
 
+# Repository scope: the key holder's requests (see "Registering" in the
+# header). Everything decision HOMELAB-D8 settles is in these three, so its
+# answer changes only them and the key holder's stand-in in ./test-runner:
+# - key_holder_jitconfig: asks for the runner config, with the entry's
+#   repository, the runner's name and its label, and prints the answer;
+# - key_holder_runner: reads from that answer what names the runner in a
+#   delete, runner_id. Until D8, the ID, as GitHub's answer carries it;
+# - key_holder_busy: whether the runner has a job. Until D8 nothing answers
+#   that, so it fails, and a drain or the idle limit leaves a repository
+#   runner to its job or the job limit rather than guess;
+# - key_holder_delete: removes the runner runner_id names.
+key_holder_jitconfig() {
+  "$CI_KEY_HOLDER" jitconfig "$owner/$repo" "$name" "$label" </dev/null
+}
+key_holder_runner() {
+  jq -r .runner.id
+}
+key_holder_busy() {
+  return 1
+}
+key_holder_delete() {
+  "$CI_KEY_HOLDER" delete "$owner/$repo" "$runner_id" </dev/null
+}
+
+# The runner's three requests at the entry's scope.
+# Prints the runner config answer, which carries .runner.id and
+# .encoded_jit_config.
+request_jitconfig() {
+  if [ "$scope" = repository ]; then
+    key_holder_jitconfig
+  else
+    jq -n --arg name "$name" --argjson group "$group_id" --arg label "$label" \
+      '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' |
+      org_runners_api POST /generate-jitconfig
+  fi
+}
+# Prints true or false; fails when it can't tell.
+runner_busy() {
+  if [ "$scope" = repository ]; then
+    key_holder_busy
+  else
+    org_runners_api GET "/$runner_id" | jq -r .busy
+  fi
+}
+remove_runner() {
+  if [ "$scope" = repository ]; then
+    key_holder_delete
+  else
+    org_runners_api DELETE "/$runner_id"
+  fi
+}
+
 # While the runner waits, a drain request removes it from GitHub, if it has
 # no job, and stops the VM. GitHub's `busy` says whether it has one. A job
 # assigned between that check and the DELETE would be lost, a window of about
 # a second; GitHub is said to refuse to remove a busy runner, which would
 # close it (not tested here). Logs in again before the hour-long token runs
-# out.
+# out. At repository scope nothing can say whether the runner is busy until
+# HOMELAB-D8 (key_holder_busy), so a drain waits for the job, or the job
+# limit, as it does for a busy runner.
 watch_for_drain() {
   local busy
   mark_started
@@ -531,12 +587,12 @@ watch_for_drain() {
       github_login || continue
       login_at="$(date +%s)"
     fi
-    busy="$(runners_api GET "/$runner_id" | jq -r .busy)" || continue
+    busy="$(runner_busy)" || continue
     if [ "$busy" != false ]; then
       sleep 20
       continue
     fi
-    if runners_api DELETE "/$runner_id" >/dev/null 2>&1; then
+    if remove_runner >/dev/null 2>&1; then
       touch "$drained_file"
       log "a drain request holds this slot: removed idle runner $name, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
@@ -594,9 +650,9 @@ watch_idle() {
   nap "$CI_MAX_IDLE_SECONDS" || return 0
   # The token from registration lasts an hour.
   if github_login; then
-    busy="$(runners_api GET "/$runner_id" | jq -r .busy)" || busy=""
+    busy="$(runner_busy)" || busy=""
     if [ "$busy" = false ] &&
-      runners_api DELETE "/$runner_id" >/dev/null 2>&1; then
+      remove_runner >/dev/null 2>&1; then
       touch "$drained_file"
       log "runner $name waited $CI_MAX_IDLE_SECONDS seconds with no job: removed it, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
@@ -649,7 +705,7 @@ cleanup() {
   # A runner that ran its job has already removed itself, and this is a 404.
   if [ -n "$runner_id" ]; then
     [ $(($(date +%s) - login_at)) -lt 3000 ] || github_login
-    runners_api DELETE "/$runner_id" >/dev/null 2>&1
+    remove_runner >/dev/null 2>&1
   fi
   rm -f "$auth_file"
   rm -rf "$bg_dir"
@@ -734,28 +790,22 @@ if [ "$scope" = organization ]; then
   group_id="$(api "$api_url/orgs/$owner/actions/runner-groups?per_page=100" |
     jq -r --arg g "$group" '.runner_groups[] | select(.name == $g) | .id')"
   [ -n "$group_id" ] || fail "no runner group $group in $owner"
-else
-  # A personal account has no runner groups, but GitHub requires the field
-  # at repository scope too. 1 is believed to be the Default group's ID
-  # (DESIGN.md sections 1 and 12: unverified).
-  group_id=1
 fi
 
 name="mac-studio-$slot-$(date +%Y%m%d%H%M%S)"
-jit="$(jq -n --arg name "$name" --argjson group "$group_id" --arg label "$label" \
-  '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' |
-  runners_api POST /generate-jitconfig)" ||
-  fail "$registrar refused a runner config"
-runner_id="$(jq -r .runner.id <<<"$jit")"
+jit="$(request_jitconfig)" || fail "$registrar refused a runner config"
+if [ "$scope" = repository ]; then
+  runner_id="$(key_holder_runner <<<"$jit")"
+else
+  runner_id="$(jq -r .runner.id <<<"$jit")"
+fi
 config="$(jq -r .encoded_jit_config <<<"$jit")"
 unset jit
-# Cleanup removes the runner by this ID, so it must be one.
-case "$runner_id" in
-  '' | *[!0-9]*)
-    runner_id=""
-    fail "$registrar's runner config carried no runner ID"
-    ;;
-esac
+# Cleanup removes the runner by this, so it must name one.
+if ! plain_name "$runner_id"; then
+  runner_id=""
+  fail "$registrar's runner config carried nothing that names the runner"
+fi
 [ -n "$config" ] && [ "$config" != null ] || fail "$registrar's answer carried no runner config"
 
 # 5. The config goes in on stdin, not the command line. A login shell, so

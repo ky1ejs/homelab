@@ -2361,7 +2361,8 @@ the repository (`owner`, `repo`), the GitHub App that registers its runners
 `group`, the `label` its workflows name, its image `profile`, its
 `priority`, `maxSlots`, `public` and `allowPublicRepositories`, its
 `caches`, `services`, the Docker VM's ports and Compose file, or null, and
-optionally `maxJobSeconds`, its own job limit.
+optionally `maxJobSeconds`, its own job limit, which only a run the
+scheduler names the entry for reads.
 Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
 `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
 services below.
@@ -2380,8 +2381,9 @@ publishes that tag is unverified.
 Until the scheduler is built, `scheduler` stays false and the one entry
 feeds the runner's settings, so each slot runs as it did when Cut was
 hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
-which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; nothing
-reads it yet. It holds what a slot reads and no more: of the profiles, only
+which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; the
+runner reads it only for a run that names an entry, which nothing does
+yet. It holds what a slot reads and no more: of the profiles, only
 the image of each one an entry uses. A change to it changes the agents'
 plists, so the apply drains and restarts both slots. The image builders
 read a second file, `CI_BUILD_CONFIG`, with every profile in full, which
@@ -2412,7 +2414,8 @@ and an apply stops on any of these:
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
-  whole number over 0, a cache other than `swiftpm`;
+  whole number over 0 or is set while the scheduler is off, a cache other
+  than `swiftpm`;
 - `services` other than `ports` and `composeFile`, with no port or an empty
   Compose file; `services` on any entry but Cut's (each entry's Docker
   image is its own, `<entry>-services`, but a second one is still a decision
@@ -2445,24 +2448,35 @@ profile's), services and `maxJobSeconds`, if it sets one, from the slots'
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) sections 1 and 2):
 
 - **Organisation scope**, Cut's: the run signs in as the entry's App, from
-  `~/.config/ci/<app>/client-id` and `<app>.pem` when that folder exists
-  and from step 4's two files otherwise, finds the App's installation on
+  `~/.config/ci/<app>/client-id` and `<app>.pem`, finds the App's installation on
   the entry's owner, and asks it for a token for that organisation's
   self-hosted runners only, which registers the runner in the entry's
   group, checks it and removes it. An owner the App is not installed on is
-  an error that names the owner.
+  an error that names the owner. Only a run that names no entry reads step
+  4's two files; a named entry whose App has no folder fails naming it,
+  rather than signing in as whatever App those files hold.
 - **Repository scope**: the App needs repository Administration: write,
   which is owner-level control of every repository it is installed on, so
   its key is never worker's (D1). The run holds no key and mints no token:
-  it hands the runner config request, the busy check and the removal, at
-  `/repos/<owner>/<repo>/actions/runners`, to the key holder, a command run
-  as another user that `CI_KEY_HOLDER` names. The key holder is HOMELAB-18
+  it asks the key holder, a command run as another user that
+  `CI_KEY_HOLDER` names, for a runner config (naming the repository, the
+  runner's name and its label) and, after the job, for the runner's
+  removal. That shape is the runner's proposal. What the config answer
+  carries besides the config, what names the runner in a removal, and how a
+  drain or the idle limit learns whether the runner is busy are open under
+  DESIGN.md section 1 (decision HOMELAB-D8). Until then a drain waits for a
+  repository runner's job, or its job limit. The key holder is HOMELAB-18
   and isn't built, so `mac/ci/repositories.nix` refuses a repository-scope
   entry, and the runner refuses one when no key holder is set.
 
 An entry with `services = null` gets no Linux VM, no forwarders and no
-`DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). An entry's
-`maxJobSeconds` replaces the slots' 2-hour job limit for its jobs.
+`DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). A named entry's
+`maxJobSeconds` replaces the slots' 2-hour job limit for its jobs; a run
+that names none uses the slots'.
+
+The slots' plists name the runner's store path, so any change to
+`mac/ci/runner` changes both plists, and the next apply drains each slot
+and restarts it.
 
 Before the runner starts, the VM copies the slot's SwiftPM cache onto its
 own disk, and after the job it copies its cache back. Tart shares the folder

@@ -92,7 +92,9 @@
   #                      Kyle's per-entry permission for a public repository
   #                      (D2); default false, and must equal `public`
   #   maxJobSeconds      optional: how long one of its jobs may run before the
-  #                      slot stops its VM; default the slots' maxJobSeconds
+  #                      slot stops its VM; default the slots' maxJobSeconds.
+  #                      Read only when the scheduler names the entry, so
+  #                      refused while it is off
   #   caches             kinds of cache kept between its jobs: "swiftpm"
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker

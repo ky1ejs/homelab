@@ -168,9 +168,13 @@ header comments carry the rationale, not just the mechanics:
   GitHub calls, its tart calls in order, the cache copies and the cleanup.
   A change to what the runner calls or when is a change to that test.
   A run serves the entry its caller names, or the CI_* one when none is.
-  At repository scope it never reads a key or mints a token: its runner
-  requests go to the key holder (`CI_KEY_HOLDER`), in the shape the
-  runner's header gives, which the key holder (HOMELAB-18) must accept.
+  At repository scope it never reads a key or mints a token, and asks the
+  key holder (`CI_KEY_HOLDER`) only for the two requests
+  `mac/ci/DESIGN.md` section 1 gives worker. The call shape in the
+  runner's header is its proposal for HOMELAB-18, not settled: decision
+  HOMELAB-D8 settles the open parts, which live in the runner's
+  `key_holder_*` functions alone. A named entry reads its App's key from
+  `~/.config/ci/<app>/` only, never the shared files.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs

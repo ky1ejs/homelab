@@ -124,9 +124,9 @@ let
     CI_CPU = toString ci.cpu;
     CI_MEMORY_MB = toString ci.memoryMB;
     CI_MIN_FREE_GB = toString ci.minFreeGB;
-    # The entry's own limit when it sets one, as ./runner reads for a named
-    # entry. Cut sets none.
-    CI_MAX_JOB_SECONDS = toString (entry.maxJobSeconds or ci.maxJobSeconds);
+    # The slots' limit, for every run with no entry named. A named entry's
+    # maxJobSeconds replaces it in ./runner.
+    CI_MAX_JOB_SECONDS = toString ci.maxJobSeconds;
     CI_MAX_IDLE_SECONDS = toString ci.maxIdleSeconds;
     CI_SERVICES_IMAGE = services.image;
     CI_SERVICES_CPU = toString services.cpu;

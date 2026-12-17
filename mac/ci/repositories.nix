@@ -52,9 +52,10 @@ let
   };
   required = [ "owner" "repo" "app" "scope" "label" "profile" "priority" ];
   # Attributes an entry may set that get no default, so an entry without one
-  # writes the same JSON, and the same plists, as before they existed.
+  # writes the same JSON as before they existed.
   # maxJobSeconds: the entry's job limit, which ./runner reads for a named
-  # entry in place of the slots' maxJobSeconds.
+  # entry in place of the slots' maxJobSeconds. A run with no entry named
+  # uses the slots', so with the scheduler off an entry may not set it.
   optional = [ "maxJobSeconds" ];
 
   scopes = [ "organization" "repository" ];
@@ -215,6 +216,8 @@ in
       "maxSlots must be between 1 and slots")
     (each (e: e ? maxJobSeconds && !(isInt e.maxJobSeconds && e.maxJobSeconds > 0))
       "maxJobSeconds must be a whole number of seconds over 0")
+    (each (e: !ci.scheduler && e ? maxJobSeconds)
+      "maxJobSeconds applies only when the scheduler names an entry: with it off, the slots use maxJobSeconds")
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
       ''caches may hold only "swiftpm"'')
     (each (e: e.services != null && fullName e != servicesRepository)

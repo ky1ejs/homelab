@@ -119,7 +119,10 @@ let
       expect = "maxSlots must be between 1 and slots";
     };
     # The entry's own job limit, for ./runner (HOMELAB-5).
-    "an entry's own job limit" = { change = withCut (e: e // { maxJobSeconds = 3600; }); expect = null; };
+    "an entry's own job limit, the scheduler off" = {
+      change = withCut (e: e // { maxJobSeconds = 3600; });
+      expect = "maxJobSeconds applies only when the scheduler names an entry: with it off, the slots use maxJobSeconds (cut)";
+    };
     "a job limit of 0" = {
       change = withCut (e: e // { maxJobSeconds = 0; });
       expect = "maxJobSeconds must be a whole number of seconds over 0 (cut)";
