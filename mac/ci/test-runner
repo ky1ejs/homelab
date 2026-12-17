@@ -86,7 +86,7 @@ case "$1" in
   stop)
     # The first stop is cleanup, once every subshell is stopped: count their
     # marks in bg-1, but for the timers the copy stand-in killed.
-    [ -e "$T/marks" ] || ls "$HOME/Library/Caches/ci/bg-1" 2>/dev/null | grep -cvxF -f "$T/killed" >"$T/marks"
+    [ -e "$T/marks" ] || { n=0; for f in "$HOME/Library/Caches/ci/bg-1"/*; do [ ! -e "$f" ] || grep -qx "${f##*/}" "$T/killed" || n=$((n + 1)); done; echo "$n" >"$T/marks"; }
     touch "$T/stopped-$last" ;;
   delete) rm -rf "${TART_HOME:?}/vms/$2" ;;
   ip)
