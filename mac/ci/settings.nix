@@ -1,8 +1,10 @@
 # mac/ci's settings: the slots and the repositories they serve, in the shape
 # mac/ci/DESIGN.md section 8 gives. Plain data, so ./test-config can evaluate
 # ./repositories.nix's checks against variants of it without nix-darwin.
-# ./default.nix reads it, and ./repositories.nix checks it and writes the
-# repositories to a JSON file in the Nix store for scripts to read.
+# ./default.nix reads it, and ./repositories.nix checks it and writes two
+# JSON files in the Nix store: the slots' (CI_REPOSITORIES), with only what
+# a slot reads, and the image builders' (CI_BUILD_CONFIG), with every
+# profile in full, so an edit to a profile restarts no slot.
 #
 # Nothing here is a secret. Each App's client ID and key stay files in
 # worker's home (docs/mac-studio.md, "iOS CI", step 4); an entry names its
@@ -39,10 +41,38 @@
   allowRepositoryScope = false;
 
   # The images the slots clone (DESIGN.md section 9). An entry names one by
-  # its key. `ios` is `cut-ci`, today's image, in both modes, so turning the
-  # scheduler on never renames it. HOMELAB-9 adds `macos`.
+  # its key; `build-image <key>` builds it. Each takes:
+  #   image    the Tart image it builds and the slots clone. A build keeps
+  #            the one it replaces as <image>-prev for `build-image
+  #            --rollback <key>`
+  #   xcode    the Xcode version selected in it, which its source must hold
+  #            at /Applications/Xcode_<xcode>.app. Each profile has its own
+  #   source   the OCI image it starts from, or null for Cirrus Labs' Xcode
+  #            image for the host's macOS and `xcode`. A guest's macOS must
+  #            not be newer than the host's
+  #   tools    what ./image-setup bakes in beyond the common macOS tooling
+  #            (Xcode, the Docker CLI, the runner): any of "metal",
+  #            "ios-simulator", "xcodegen", "apollo-ios-cli", "periphery"
   profiles = {
-    ios = { image = "cut-ci"; };
+    # Cut's. `cut-ci`, today's image, in both modes, so turning the scheduler
+    # on never renames it. Its Xcode is the host's (mac/xcode-version), and
+    # its tools are everything Cut's jobs would otherwise download.
+    ios = {
+      image = "cut-ci";
+      xcode = builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile ../xcode-version);
+      source = null;
+      tools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" ];
+    };
+    # For a macOS app: no simulator runtime and no consumer's tools, which
+    # its workflows install. No entry uses it yet. Whether Cirrus Labs
+    # publishes this tag is unverified (DESIGN.md section 9); a Tahoe guest
+    # runs on a Golden Gate host.
+    macos = {
+      image = "ci-macos";
+      xcode = "26.6";
+      source = "ghcr.io/cirruslabs/macos-tahoe-xcode:26.6";
+      tools = [ ];
+    };
   };
 
   # One entry per repository served. Each takes:
@@ -63,8 +93,12 @@
   #                      (D2); default false, and must equal `public`
   #   caches             kinds of cache kept between its jobs: "swiftpm"
   #   services           { ports; composeFile; } for a Linux VM with Docker
-  #                      beside each job, or null for none. Cut's alone: the
-  #                      one services image is built from Cut's Compose file
+  #                      beside each job, or null for none. Its image is
+  #                      <entry>-services, which `build-services-image
+  #                      <entry>` builds from the Compose file on main in
+  #                      worker's ~/code/<repo>. Cut's alone for now: a
+  #                      second entry's Docker is a decision (DESIGN.md
+  #                      section 8)
   repositories = {
     cut = {
       owner = "cut-watch";
@@ -88,7 +122,7 @@
         # under 10000.
         ports = [ 2375 5432 6379 9000 ];
         # Where build-services-image reads the images to preload: main's
-        # copy, from worker's clone of Cut (mac/claude).
+        # copy, from worker's clone of Cut at ~/code/cut (mac/claude).
         composeFile = "backend/docker-compose.yaml";
       };
     };

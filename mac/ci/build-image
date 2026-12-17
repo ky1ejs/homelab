@@ -1,16 +1,37 @@
 #!/bin/bash
-# mac/ci/build-image - build the VM image the CI runners clone for each job.
-# Run it as worker, in `worker-shell`, the first time and then monthly with
-# the Xcode chore (docs/mac-studio.md, "iOS CI").
+# mac/ci/build-image - build the VM image the CI runners clone for each job,
+# for one image profile (mac/ci/DESIGN.md section 9). Run it as worker, in
+# `worker-shell`, the first time and then monthly with the Xcode chore
+# (docs/mac-studio.md, "iOS CI").
 #
-# It pulls Cirrus Labs' Xcode image for this Mac's macOS, boots a copy, runs
-# ./image-setup in it and saves it as $CI_IMAGE, replacing the old one. Jobs
-# already running keep their own clones; new jobs get the new image.
+# Usage: build-image [<profile>] [--source <oci image>]
+#        build-image --rollback <profile>
 #
-# Usage: build-image [--source <oci image>]
-# The environment comes from the wrapper in mac/ci/default.nix: CI_IMAGE,
-# CI_CPU, CI_MEMORY_MB, XCODE_VERSION, XCODEGEN_VERSION, APOLLO_CLI_VERSION,
-# PERIPHERY_VERSION, PERIPHERY_SHA256, CI_IMAGE_SETUP, CI_SLOTS, CI_DRAIN.
+# A profile is a key of `profiles` in mac/ci/settings.nix: the image it
+# makes, its Xcode version, its source and the tools it bakes in. With no
+# profile it builds the default one, the profile of the entry that feeds
+# the runners while the scheduler is off: Cut's `ios`, whose image is
+# cut-ci. The source is the profile's, or with none, Cirrus Labs' Xcode
+# image for this Mac's macOS and the profile's Xcode; --source names
+# another.
+#
+# It pulls the source, boots a copy as <image>-new, runs ./image-setup in it
+# with the profile's Xcode and tools, and only once that succeeds keeps the
+# image it replaces as <image>-prev (deleting the older -prev) and renames
+# -new to <image>. A build that fails changes neither, and deletes its -new
+# and the pulled source. Jobs already running keep their own clones; new
+# jobs get the new image. --rollback swaps <image> and <image>-prev, so a
+# bad build is undone without a rebuild; run again, it swaps them back. It
+# boots nothing, so it borrows no slot. One build-image runs at a time,
+# whatever the profile: a second refuses while the first holds the lock.
+#
+# The environment comes from the wrapper in mac/ci/default.nix:
+# CI_BUILD_CONFIG (the builders' JSON file from mac/ci/repositories.nix,
+# read with jq), CI_DEFAULT_PROFILE,
+# CI_IMAGE (the image the runners clone, whose slot VMs are named after it),
+# CI_CPU, CI_MEMORY_MB, XCODEGEN_VERSION, APOLLO_CLI_VERSION,
+# PERIPHERY_VERSION, PERIPHERY_SHA256, CI_IMAGE_SETUP, CI_SLOTS, CI_DRAIN,
+# CI_STATE (worker's ~/Library/Caches/ci, where its lock goes).
 #
 # macOS runs at most two macOS VMs at once, and each runner slot keeps one
 # booted while it waits for a job. So before booting, it drains the last slot
@@ -21,21 +42,154 @@
 # by itself, up to 155 minutes later (`ci-drain release <label> build-image`).
 set -euo pipefail
 
-: "${CI_IMAGE:?}" "${CI_CPU:?}" "${CI_MEMORY_MB:?}" "${XCODE_VERSION:?}"
+: "${CI_BUILD_CONFIG:?}" "${CI_DEFAULT_PROFILE:?}" "${CI_IMAGE:?}" "${CI_CPU:?}" "${CI_MEMORY_MB:?}"
 : "${XCODEGEN_VERSION:?}" "${APOLLO_CLI_VERSION:?}" "${CI_IMAGE_SETUP:?}"
 : "${PERIPHERY_VERSION:?}" "${PERIPHERY_SHA256:?}"
-: "${CI_SLOTS:?}" "${CI_DRAIN:?}"
+: "${CI_SLOTS:?}" "${CI_DRAIN:?}" "${CI_STATE:?}"
 
 die() { echo "build-image: $*" >&2; exit 1; }
+usage() { die "usage: build-image [<profile>] [--source <oci image>] | build-image --rollback <profile>"; }
 
 [ "$(id -un)" = worker ] || die "run this as worker (ssh -t ms worker-shell): the runners use worker's ~/.tart"
 
-source=""
-case "${1:-}" in
-  --source) source="${2:?--source needs an image}" ;;
-  "") ;;
-  *) die "usage: build-image [--source <oci image>]" ;;
-esac
+profile="" source="" rollback=false
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --source) [ "$#" -ge 2 ] || usage; source="$2"; shift 2 ;;
+    --rollback) rollback=true; shift ;;
+    -*) usage ;;
+    *) [ -z "$profile" ] || usage; profile="$1"; shift ;;
+  esac
+done
+if "$rollback"; then
+  [ -n "$profile" ] && [ -z "$source" ] || usage
+fi
+[ -n "$profile" ] || profile="$CI_DEFAULT_PROFILE"
+
+# The profile, from the config. Its tools are space-separated for
+# ./image-setup; mac/ci/repositories.nix checks every field.
+field() {
+  jq -r --arg p "$profile" ".profiles[\$p].$1 // empty | if type == \"array\" then join(\" \") else . end" "$CI_BUILD_CONFIG"
+}
+jq -e --arg p "$profile" '.profiles | has($p)' "$CI_BUILD_CONFIG" >/dev/null ||
+  die "no image profile $profile in mac/ci/settings.nix (it has: $(jq -r '.profiles | keys | join(", ")' "$CI_BUILD_CONFIG"))"
+image="$(field image)"
+xcode_version="$(field xcode)"
+tools="$(field tools)"
+[ -n "$image" ] && [ -n "$xcode_version" ] || die "profile $profile names no image or no Xcode"
+[ -n "$source" ] || source="$(field source)"
+
+# A local VM is a folder in Tart's home. `tart list` would also read each
+# disk's size, which fails while any VM runs, so it can't answer this.
+vm_exists() {
+  [ -f "${TART_HOME:-$HOME/.tart}/vms/$1/config.json" ]
+}
+
+new="${image}-new"
+prev="${image}-prev"
+
+# One build-image at a time, whatever the profile, a rollback included. Two
+# builds would share the one slot this borrows and its drain request, so the
+# second would boot a third macOS VM, and the first to end would release the
+# slot under the other. The lock is a folder holding the owner's PID; one
+# whose owner is gone (killed with -9, or the Mac restarted) is taken over.
+lock="$CI_STATE/build-image.lock"
+lock_held=false
+vm_pid=""
+slot_held=false
+pulled=false
+set_up=false
+# Leftovers of a build that fails: its -new and the pulled source, each
+# tens of GB against the 50 GB the runners stop at. Never <image> or
+# <image>-prev, and the source only when it is an OCI name: a local VM named
+# with --source is someone's image.
+delete_leftovers() {
+  if vm_exists "$new"; then
+    echo "build-image: deleting $new, left by this failed build" >&2
+    tart stop "$new" >/dev/null 2>&1 || true
+    tart delete "$new" || true
+  fi
+  delete_source
+}
+delete_source() {
+  case "$source" in
+    */*) tart delete "$source" 2>/dev/null || true ;;
+  esac
+}
+# Stops the build VM once it has booted (vm_pid).
+cleanup() {
+  tart stop "$new" >/dev/null 2>&1 || kill "$vm_pid" 2>/dev/null || true
+  wait "$vm_pid" 2>/dev/null || true
+  vm_pid=""
+}
+on_exit() {
+  [ -z "$vm_pid" ] || cleanup
+  if "$pulled" && ! "$set_up"; then delete_leftovers; fi
+  if "$slot_held"; then release_slot; fi
+  if "$lock_held"; then rm -rf "$lock"; fi
+}
+trap on_exit EXIT
+
+mkdir -p "$CI_STATE"
+if ! mkdir "$lock" 2>/dev/null; then
+  owner="$(cat "$lock/pid" 2>/dev/null || true)"
+  # A lock taken a moment ago may not hold its PID yet.
+  if [ -z "$owner" ]; then
+    sleep 1
+    owner="$(cat "$lock/pid" 2>/dev/null || true)"
+  fi
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    die "another build-image is running (pid $owner): build one profile at a time (if none is, rm -rf $lock)"
+  fi
+  # Two runs can find one stale lock: only the run holding $lock.takeover
+  # replaces it, and only while it still names the PID that run read.
+  mkdir "$lock.takeover" 2>/dev/null || die "another build-image is taking over the lock (if none is, rm -rf $lock.takeover)"
+  if [ "$(cat "$lock/pid" 2>/dev/null || true)" != "$owner" ] || ! { rm -rf "$lock" && mkdir "$lock" 2>/dev/null; }; then
+    rmdir "$lock.takeover"; die "another build-image took the lock just now"
+  fi
+  echo "build-image: taking over a lock left by a build-image that is no longer running (pid ${owner:-unknown})" >&2
+  echo "$$" >"$lock/pid"; rmdir "$lock.takeover"
+fi
+echo "$$" >"$lock/pid"
+lock_held=true
+
+# A rollback swaps <image> and <image>-prev through a third name,
+# <image>-rollback, one rename at a time. Cut off after any of them, the
+# next run sees which names exist and finishes the swap, so every step is
+# safe to repeat. A slot that clones <image> in the moment it is renamed
+# fails that run and tries again 2 minutes later.
+if "$rollback"; then
+  swap="${image}-rollback"
+  has() { if vm_exists "$1"; then printf y; else printf n; fi; }
+  case "$(has "$image")$(has "$prev")$(has "$swap")" in
+    yyn)
+      tart rename "$image" "$swap"
+      tart rename "$prev" "$image"
+      tart rename "$swap" "$prev" ;;
+    nyy)
+      echo "== finishing a rollback that was cut off after renaming $image to $swap"
+      tart rename "$prev" "$image"
+      tart rename "$swap" "$prev" ;;
+    yny)
+      echo "== finishing a rollback that was cut off after renaming $prev to $image"
+      tart rename "$swap" "$prev" ;;
+    nyn)
+      echo "== there is no $image: $prev becomes $image"
+      tart rename "$prev" "$image" ;;
+    ?nn) die "no $prev to roll back to" ;;
+    *) die "$image, $prev and $swap do not match any step of a rollback: rename them by hand (tart rename)" ;;
+  esac
+  if vm_exists "$prev"; then
+    echo "== $image and $prev are swapped: run this again to swap them back"
+  else
+    echo "== $image is the image that was $prev; there is no $prev now"
+  fi
+  exit 0
+fi
+# A build would delete the -prev that an unfinished rollback is restoring.
+if vm_exists "${image}-rollback"; then
+  die "a rollback of $image is unfinished: run build-image --rollback $profile first"
+fi
 
 # The guest's macOS must not be newer than the host's.
 if [ -z "$source" ]; then
@@ -45,17 +199,11 @@ if [ -z "$source" ]; then
     27) name=golden-gate ;;
     *) die "no Cirrus Labs image name known for macOS $major: pass --source" ;;
   esac
-  source="ghcr.io/cirruslabs/macos-${name}-xcode:${XCODE_VERSION}"
+  source="ghcr.io/cirruslabs/macos-${name}-xcode:${xcode_version}"
 fi
 
-new="${CI_IMAGE}-new"
-# A local VM is a folder in Tart's home. `tart list` would also read each
-# disk's size, which fails while any VM runs, so it can't answer this.
-vm_exists() {
-  [ -f "${TART_HOME:-$HOME/.tart}/vms/$1/config.json" ]
-}
-
 echo "== pulling $source"
+pulled=true
 tart pull "$source"
 
 if vm_exists "$new"; then
@@ -68,7 +216,8 @@ tart set "$new" --cpu "$CI_CPU" --memory "$CI_MEMORY_MB"
 # The slot this borrows. The wait is longer than the runner's own job limit
 # (CI_MAX_JOB_SECONDS, 2 hours), so a job is never cut short. The request is
 # build-image's own (./drain), so an apply that drains the same slot neither
-# drops it nor has its own dropped by this.
+# drops it nor has its own dropped by this. The slot's VM is named after the
+# runners' image, whichever profile this builds.
 slot_n="$CI_SLOTS"
 slot="dev.kylejs.ci-runner-$slot_n"
 slot_vm="$CI_IMAGE-$slot_n"
@@ -80,7 +229,7 @@ release_slot() {
   [ -z "$watcher_pid" ] || kill "$watcher_pid" 2>/dev/null || true
   "$CI_DRAIN" release "$slot" "$holder" || true
 }
-trap release_slot EXIT
+slot_held=true
 
 echo "== freeing runner slot $slot_n: macOS runs two macOS VMs at most"
 "$CI_DRAIN" wait "$slot" "$drain_minutes" "$holder" || die "slot $slot_n still had a job after $drain_minutes minutes"
@@ -118,11 +267,6 @@ done
 echo "== booting $new"
 tart run --no-graphics "$new" &
 vm_pid=$!
-cleanup() {
-  tart stop "$new" >/dev/null 2>&1 || kill "$vm_pid" 2>/dev/null || true
-  wait "$vm_pid" 2>/dev/null || true
-}
-trap 'cleanup; release_slot' EXIT
 
 waited=0
 until tart exec "$new" /usr/bin/true >/dev/null 2>&1; do
@@ -133,18 +277,27 @@ until tart exec "$new" /usr/bin/true >/dev/null 2>&1; do
 done
 
 echo "== setting up $new"
-remote="exec env XCODE_VERSION=$(printf %q "$XCODE_VERSION") XCODEGEN_VERSION=$(printf %q "$XCODEGEN_VERSION") APOLLO_CLI_VERSION=$(printf %q "$APOLLO_CLI_VERSION")"
+remote="exec env XCODE_VERSION=$(printf %q "$xcode_version") CI_TOOLS=$(printf %q "$tools") XCODEGEN_VERSION=$(printf %q "$XCODEGEN_VERSION") APOLLO_CLI_VERSION=$(printf %q "$APOLLO_CLI_VERSION")"
 remote+=" PERIPHERY_VERSION=$(printf %q "$PERIPHERY_VERSION") PERIPHERY_SHA256=$(printf %q "$PERIPHERY_SHA256") /bin/bash -s"
 tart exec -i "$new" /bin/zsh -l -c "$remote" <"$CI_IMAGE_SETUP"
+# From here -new is a good image: a rename that fails below leaves it, to
+# rename by hand, rather than deleting it with the leftovers.
+set_up=true
 
 cleanup
-trap release_slot EXIT
 
-if vm_exists "$CI_IMAGE"; then
-  tart delete "$CI_IMAGE"
+# Only now, with the new image set up: the one it replaces becomes -prev.
+if vm_exists "$prev"; then
+  tart delete "$prev"
 fi
-tart rename "$new" "$CI_IMAGE"
+if vm_exists "$image"; then
+  tart rename "$image" "$prev"
+fi
+tart rename "$new" "$image"
 # The pulled copy is not needed once the image is built from it.
-tart delete "$source" 2>/dev/null || true
+delete_source
 
-echo "== $CI_IMAGE is ready, from $source"
+echo "== $image is ready, from $source, with Xcode $xcode_version"
+if vm_exists "$prev"; then
+  echo "== the image it replaced is $prev: build-image --rollback $profile swaps them back"
+fi

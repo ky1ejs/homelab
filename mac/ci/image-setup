@@ -3,15 +3,40 @@
 # Cirrus Labs' `admin` user. ./build-image starts it from zsh's login shell,
 # so Homebrew's tools are on PATH. The VM's /bin/bash is 3.2.
 #
-# It installs what every Cut iOS job would otherwise download, at the paths
-# Cut's .github/actions/ios-setup looks in, so those steps find them and skip
-# the download, and the Docker CLI for the job's Linux VM. Environment, from
-# ./build-image: XCODE_VERSION, XCODEGEN_VERSION, APOLLO_CLI_VERSION,
-# PERIPHERY_VERSION, PERIPHERY_SHA256.
+# Every profile (mac/ci/DESIGN.md section 9) gets the common macOS tooling:
+# its Xcode selected, the Docker CLI for the job's Linux VM, the GitHub
+# Actions runner and its tool cache. Then each of the profile's `tools`, in
+# the order below whatever order the profile lists them:
+#   metal           the Metal toolchain, which Xcode 27 ships without
+#   ios-simulator   the iOS simulator runtime
+#   xcodegen, apollo-ios-cli, periphery
+#                   what Cut's .github/actions/ios-setup and dead code check
+#                   would otherwise download, at the paths they look in
+# mac/ci/repositories.nix refuses a tool not named here, and this refuses
+# one too. The `ios` profile, Cut's, lists all five, so its image gets what
+# it got before profiles; mac/ci/test-build-image compares the commands with
+# testdata/image-setup-ios.log.
+#
+# Environment, from ./build-image: XCODE_VERSION, CI_TOOLS (the tools,
+# space-separated, maybe none), XCODEGEN_VERSION, APOLLO_CLI_VERSION,
+# PERIPHERY_VERSION and PERIPHERY_SHA256, the last four needed only by the
+# tools that use them.
 set -euo pipefail
 
-: "${XCODE_VERSION:?}" "${XCODEGEN_VERSION:?}" "${APOLLO_CLI_VERSION:?}"
-: "${PERIPHERY_VERSION:?}" "${PERIPHERY_SHA256:?}"
+: "${XCODE_VERSION:?}" "${CI_TOOLS?}"
+for tool in $CI_TOOLS; do
+  case "$tool" in
+    metal | ios-simulator | xcodegen | apollo-ios-cli | periphery) ;;
+    *) echo "unknown tool in the profile: $tool" >&2; exit 1 ;;
+  esac
+done
+has() {
+  case " $CI_TOOLS " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+if has xcodegen; then : "${XCODEGEN_VERSION:?}"; fi
+if has apollo-ios-cli; then : "${APOLLO_CLI_VERSION:?}"; fi
+if has periphery; then : "${PERIPHERY_VERSION:?}" "${PERIPHERY_SHA256:?}"; fi
 xcode="/Applications/Xcode_${XCODE_VERSION}.app"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -24,50 +49,60 @@ sudo xcode-select -s "$xcode"
 xcodebuild -version
 
 # Xcode 27 ships without it, and Cut compiles .metal shaders.
-step "Metal toolchain"
-if ! xcrun metal --version >/dev/null 2>&1; then
-  xcodebuild -downloadComponent MetalToolchain
+if has metal; then
+  step "Metal toolchain"
+  if ! xcrun metal --version >/dev/null 2>&1; then
+    xcodebuild -downloadComponent MetalToolchain
+  fi
+  xcrun metal --version
 fi
-xcrun metal --version
 
-step "iOS simulator runtime"
-if ! xcrun simctl list runtimes | grep -q '^iOS'; then
-  xcodebuild -downloadPlatform iOS
+if has ios-simulator; then
+  step "iOS simulator runtime"
+  if ! xcrun simctl list runtimes | grep -q '^iOS'; then
+    xcodebuild -downloadPlatform iOS
+  fi
+  xcrun simctl list runtimes
 fi
-xcrun simctl list runtimes
 
 # ios-setup copies XcodeGen to /usr/local unless `xcodegen` is on PATH.
-step "XcodeGen $XCODEGEN_VERSION"
-curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$tmp/xcodegen.zip"
-unzip -q -o "$tmp/xcodegen.zip" -d "$tmp"
-sudo mkdir -p /usr/local/bin /usr/local/share
-sudo rm -rf /usr/local/share/xcodegen /usr/local/bin/xcodegen
-sudo cp -R "$tmp/xcodegen/bin/." /usr/local/bin/
-sudo cp -R "$tmp/xcodegen/share/." /usr/local/share/
-xcodegen --version
+if has xcodegen; then
+  step "XcodeGen $XCODEGEN_VERSION"
+  curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$tmp/xcodegen.zip"
+  unzip -q -o "$tmp/xcodegen.zip" -d "$tmp"
+  sudo mkdir -p /usr/local/bin /usr/local/share
+  sudo rm -rf /usr/local/share/xcodegen /usr/local/bin/xcodegen
+  sudo cp -R "$tmp/xcodegen/bin/." /usr/local/bin/
+  sudo cp -R "$tmp/xcodegen/share/." /usr/local/share/
+  xcodegen --version
+fi
 
 # ios-setup uses ~/apollo-ios-cli when it is there and runs.
-step "Apollo iOS CLI $APOLLO_CLI_VERSION"
-curl -fsSL "https://github.com/apollographql/apollo-ios/releases/download/${APOLLO_CLI_VERSION}/apollo-ios-cli.tar.gz" -o "$tmp/apollo.tar.gz"
-tar -xzf "$tmp/apollo.tar.gz" -C "$tmp"
-install -m 755 "$tmp/apollo-ios-cli" "$HOME/apollo-ios-cli"
-"$HOME/apollo-ios-cli" --version
+if has apollo-ios-cli; then
+  step "Apollo iOS CLI $APOLLO_CLI_VERSION"
+  curl -fsSL "https://github.com/apollographql/apollo-ios/releases/download/${APOLLO_CLI_VERSION}/apollo-ios-cli.tar.gz" -o "$tmp/apollo.tar.gz"
+  tar -xzf "$tmp/apollo.tar.gz" -C "$tmp"
+  install -m 755 "$tmp/apollo-ios-cli" "$HOME/apollo-ios-cli"
+  "$HOME/apollo-ios-cli" --version
+fi
 
 # Cut's ios-build.yaml skips its download when ~/periphery/periphery reports
 # the pinned version and ~/periphery/.sha256 holds the pinned hash, so the
 # marker is written only after the check below. The binary loads
 # libIndexStore.dylib from its own folder, so the release's whole folder
 # goes in, as that workflow installs it.
-step "Periphery $PERIPHERY_VERSION"
-curl -fsSL "https://github.com/agoodkind/periphery/releases/download/${PERIPHERY_VERSION}/periphery-${PERIPHERY_VERSION}-macos-arm64.zip" -o "$tmp/periphery.zip"
-echo "${PERIPHERY_SHA256}  $tmp/periphery.zip" | shasum -a 256 -c -
-unzip -q -o "$tmp/periphery.zip" -d "$tmp"
-rm -rf "$HOME/periphery"
-mv "$tmp/periphery-${PERIPHERY_VERSION}" "$HOME/periphery"
-echo "$PERIPHERY_SHA256" > "$HOME/periphery/.sha256"
-installed="$("$HOME/periphery/periphery" version)"
-[[ "$installed" == "$PERIPHERY_VERSION" ]] || { echo "periphery reports $installed, expected $PERIPHERY_VERSION" >&2; exit 1; }
-echo "periphery $installed"
+if has periphery; then
+  step "Periphery $PERIPHERY_VERSION"
+  curl -fsSL "https://github.com/agoodkind/periphery/releases/download/${PERIPHERY_VERSION}/periphery-${PERIPHERY_VERSION}-macos-arm64.zip" -o "$tmp/periphery.zip"
+  echo "${PERIPHERY_SHA256}  $tmp/periphery.zip" | shasum -a 256 -c -
+  unzip -q -o "$tmp/periphery.zip" -d "$tmp"
+  rm -rf "$HOME/periphery"
+  mv "$tmp/periphery-${PERIPHERY_VERSION}" "$HOME/periphery"
+  echo "$PERIPHERY_SHA256" > "$HOME/periphery/.sha256"
+  installed="$("$HOME/periphery/periphery" version)"
+  [[ "$installed" == "$PERIPHERY_VERSION" ]] || { echo "periphery reports $installed, expected $PERIPHERY_VERSION" >&2; exit 1; }
+  echo "periphery $installed"
+fi
 
 # The Docker CLI, without a daemon: macOS guests can't run one. The runner
 # points it at the job's Linux VM through DOCKER_HOST (see ./runner), and
