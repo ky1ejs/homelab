@@ -164,11 +164,16 @@ read 2026-12-17), whose source is `actions/scaleset` (read at `v0.5.0` and
   which its README cites, read 2026-12-17). It parses an `owner/repo` URL
   as repository scope and fetches that repository's registration token,
   but whether a scale set works on a personal account's repository is
-  **unverified**, so D1 stands either way.
+  **unverified**, so D1 stands either way. The sources lean against it:
+  that page describes only an App "owned by an organization", and a scale
+  set belongs to a runner group (`RunnerGroupID`), which section 5 says a
+  personal account lacks. The example maps the `default` group to ID 1,
+  which bears on section 1's "believed to be 1" but is no documentation.
 - **Outbound only: yes.** It long-polls GitHub's message API (held about 50
   seconds), with one session per scale set.
-- **Binding: to the scale set, not the runner.** A scale set is a label at
-  one scope; a queued job arrives as a `JobAvailable` message, and "Every
+- **Binding: to the scale set, not the runner.** A scale set is a named set
+  of runners in one runner group at one scope; its name is its label, and
+  more labels are allowed. A queued job arrives as a `JobAvailable` message, and "Every
   JobAvailable the implementation wants must be passed to
   Client.AcquireJobs, or the job stays unassigned" (`listener/listener.go`).
   An acquired job still goes to any idle runner of the set. So section 4's
@@ -201,7 +206,7 @@ under half the hourly limit, at the price of a pre-1.0 dependency in preview ove
 API, which reverses section 7's standard-library rule and needs Kyle's
 answer, and it leaves two timing questions open that decide whether it
 works with VMs that take minutes to boot. Revisit when D2 lets a public
-repository in or the client leaves preview; until then HOMELAB-7 builds
+repository in or the client leaves preview (D5); until then HOMELAB-7 builds
 on polling.
 
 **Builds:** HOMELAB-7, with a fake GitHub serving ETags and 304s.
@@ -658,3 +663,7 @@ Go dependency.
 - B. No: record the departure from the rule here, with the reason.
 
 Recommend **A**: a build tool only, never linked into the scheduler.
+
+**D5 (deferred). The Runner Scale Set Client.** Not asked now: section 3
+keeps polling. Choosing B in D2 reopens it, since its acquire gate is the
+reason to revisit, and adopting it is a new Go dependency decided here.
