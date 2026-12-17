@@ -9,8 +9,8 @@ later task of goal HOMELAB-1 builds on it; a change that departs from a
 decision here changes this record in the same commit.
 
 Written 2026-12-17 for HOMELAB-2; Kyle's answers to D1, D2 and D4 recorded
-the same day for HOMELAB-15, and to D6 for HOMELAB-17. Nothing here changes
-a script, a Nix file or a workflow.
+the same day for HOMELAB-15, and to D6 (Orca HOMELAB-D8) for HOMELAB-17.
+Nothing here changes a script, a Nix file or a workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
 and the date it was read. docs.github.com itself did not resolve from the
@@ -99,8 +99,8 @@ the rest of the list above: no deleted repository, deploy key or changed
 setting through this key.
 
 **Open: the reads.** Kyle's answer names JIT configs and runner deletions,
-and D6 puts the busy check a deletion needs inside the delete request.
-At repository scope the scheduler also reads: the runner list and a
+and D6 (Orca HOMELAB-D8) puts the busy check a deletion needs inside the
+delete request. At repository scope the scheduler also reads: the runner list and a
 runner's status (Administration: read, the table above), the queue
 (Actions: read, section 3), the fork-approval policy (Administration: read,
 section 6) and the actor check (section 6). The key holder answering those
@@ -112,9 +112,24 @@ worker on those repositories.
 
 **Builds:** HOMELAB-5 registers either way, by the repository entry's
 `scope`, with the label and group from the entry, and deletes the runner
-at the same scope: at organisation scope with the org App's key, reading
-its status first, and at repository scope through the key holder's delete
-request (D6, HOMELAB-18), which reads the status for it.
+at the same scope: at organisation scope with the org App's key, at
+repository scope through the key holder's delete request (D6, Orca
+HOMELAB-D8; HOMELAB-18).
+
+At organisation scope `./runner` deletes on three paths (`mac/ci/runner` on
+main at 016b1f6). The drain watcher (`watch_for_drain`) and the idle limit
+(`watch_idle`) read the runner's `busy` first and delete only when it is
+false. The exit path (`cleanup`, on every exit) deletes without reading
+it: a runner that ran its job has removed itself, and that delete is a
+404. At repository scope every delete is the key holder's "delete unless
+busy", so the exit path's delete can come back busy where the
+organisation path's has no check, for example for a slot whose VM a
+limit stopped mid-job, while GitHub still reports its runner busy
+(whether it does for an offline runner is **unverified**). What the
+runner does with that answer, and what the key holder does with such a
+runner, is for HOMELAB-5 and HOMELAB-18 to settle. Section 7's cleanup,
+which deletes the Studio's offline runners once GitHub reports them not
+busy, is the record's backstop for a runner left registered.
 
 ## 2. One App or two
 
@@ -701,31 +716,38 @@ today's, so with the switch off the runner's environment is unchanged.
 ```
 
 Not options yet: `enabled`, and a maximum job time per entry
-(`maxJobSeconds` holds for every slot). The assertions refuse an attribute
-they do not know, so adding either changes `repositories.nix` and this
-record.
+(`maxJobSeconds` holds for every slot). The assertions refuse an entry or
+profile attribute they do not know, so `enabled` or `maxJobSeconds` on an
+entry fails the apply. They do not check the top-level set: an unknown
+attribute beside `scheduler` or `slots`, such as `enabled = false`, passes
+and does nothing, and so does any value of `cpu`, `memoryMB`, `minFreeGB`,
+`maxJobSeconds` or `maxIdleSeconds`. Adding either option changes
+`repositories.nix` and this record.
 
-Assertions: `slots` 1 or 2; `scheduler` false until HOMELAB-8 builds the
-scheduler; no attribute the checks do not know, and none of an entry's
-required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
+Assertions, all 28 of `repositories.nix`'s: `slots` 1 or 2; `scheduler`
+false until HOMELAB-8 builds the scheduler; with the scheduler off,
+exactly one entry, whose values feed today's `CI_*` variables, and which
+sets `services`; `allowRepositoryScope` false until HOMELAB-18 has built
+the key holder. Per entry: no attribute the checks do not know; none of
+the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
 `priority`) missing or empty; no repository listed twice; labels unique;
-`group` set exactly when the scope
-is `organization`; no entry for `ky1ejs/homelab` or
-`kylejs-macOS-bootstrap`; `profile` a key of `profiles`; each profile with an `image` of its
-own, a Tart name ending in none of the suffixes section 9 lists, an
-`xcode` of digits and dots, a `source` that is an OCI image or null, and
-only `tools` that `mac/ci/image-setup` has; `public` equal to `allowPublicRepositories`
-(D2, section 6), so the two cannot disagree; the flag is a per-entry attribute,
-false by default, that only Kyle sets; `scope = "repository"` only with
-`allowRepositoryScope` (D1), which may be true only when repository-level
-registration goes through the key holder (section 1, HOMELAB-18), and an
-assertion holds it false until that task has built it; `priority` an
-integer; `maxSlots` from 1 to `slots`; `caches` only `swiftpm`; service
-ports under 10000; `services`
-set on the Cut entry alone; with the scheduler off, exactly one entry, with
-`services`, whose values feed today's `CI_*` variables. Names are compared
-in lower case, as GitHub's are. Entries with `scope = "repository"`,
-and no others, are the key holder's allowlist; how it reads them is HOMELAB-18's.
+no entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`; `scope`
+`organization` or `repository`; `group` set exactly when the scope is
+`organization`; `scope = "repository"` only with `allowRepositoryScope`
+(D1), which may be true only when repository-level registration goes
+through the key holder (section 1, HOMELAB-18); `profile` a key of
+`profiles`; `public` equal to `allowPublicRepositories` (D2, section 6), so
+the two cannot disagree, the flag being a per-entry attribute, false by
+default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
+`slots`; `caches` only `swiftpm`; `services` set on the Cut entry alone,
+as `{ ports; composeFile; }` with at least one port and a non-empty
+Compose file, each port under 10000. Per profile: a set; no attribute the
+checks do not know; an `image` of its own, a Tart name ending in none of
+the suffixes section 9 lists; an `xcode` of digits and dots; a `source`
+that is an OCI image or null; only `tools` that `mac/ci/image-setup` has.
+Repository names and labels are compared in lower case. Entries with
+`scope = "repository"`, and no others, are the key holder's allowlist; how
+it reads them is HOMELAB-18's.
 
 `repositories.nix` writes two JSON files in the Nix store: the slots'
 (`CI_REPOSITORIES`), with each entry and only the image of each profile an
@@ -917,9 +939,12 @@ For Kyle, after the tasks merge:
 
 ## Open decisions for Kyle
 
-D1, D2, D4 and D6 are answered; D3 and D5 are still open. Each answer is Kyle's
-in Orca, with the options and the record's recommendation kept as they were
-weighed.
+D1, D2, D4 and D6 are answered; D3 and D5 are still open. The record
+numbers its decisions in the order it raised them, and each answer cites
+its Orca ID, which differs: D3 is Orca HOMELAB-D6, and D6 is Orca
+HOMELAB-D8. Each answer is Kyle's in Orca, with the options and the
+recommendation kept as they were weighed: the record's for D1 to D5,
+Orca's for D6.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -1016,26 +1041,43 @@ reopened but still open: it has not been put to Kyle, and polling stands
 until it is.
 
 **D6. Deleting a repository-scope runner, and its busy check.**
-Section 1's two requests did not fit together: deleting by ID needs the
-runner's ID, which the JIT config request passed back as "nothing else",
-and the runner deletes only a runner GitHub says is not busy, which at
-repository scope is a read no answer had accepted.
+Orca HOMELAB-D8 asked: "How does the runner delete a repository-scope
+runner and check it is not busy, given the key holder's two-request
+interface?" Section 1's two requests did not fit together: deleting by ID
+needs the runner's ID, which the JIT config request passed back as
+"nothing else", and the runner's drain and idle paths delete only a runner
+GitHub says is not busy, which at repository scope is a read no answer had
+accepted. (The decision's background said the runner deletes only when not
+busy; its exit path does not, section 1.) The options, in its words:
 
-- A. The JIT config request also returns the runner's numeric ID; the
-  delete request means "delete unless busy": the key holder reads the
-  runner's status itself and answers deleted, busy or gone. Worker gets no
-  read.
-- B. The JIT config request returns the JIT config alone; the delete
-  request names the runner by name, and the key holder looks its ID up,
-  checks busy and answers deleted, busy or gone. One more GitHub call per
-  deletion.
-- C. Leave repository scope to HOMELAB-18, which designs the whole
-  interface, reads included.
+- A. ID returned, key holder checks busy: "The JIT request also returns
+  the runner's numeric ID. The delete request means "delete unless busy":
+  the key holder reads the runner's status itself and answers deleted,
+  busy or gone. Worker gets no read. HOMELAB-17 corrects section 1
+  ("nothing else" becomes "and the runner's ID"). PR 181 builds the
+  runner's side; HOMELAB-18 builds the key holder to match."
+- B. Delete by name, key holder checks busy: "The JIT request returns the
+  JIT config and nothing else, as written. The delete request names the
+  repository and the runner's name; the key holder looks the ID up, checks
+  busy, and answers deleted, busy or gone. One more GitHub call per
+  deletion. HOMELAB-17 corrects section 1 ("runner's ID" becomes
+  "runner's name")."
+- C. Leave repository scope to HOMELAB-18: "PR 181 drops the
+  repository-scope code: the runner fails with a clear message for a
+  repository entry. HOMELAB-18 designs the whole interface, reads
+  included, and brings it to you. HOMELAB-5's second criterion moves to
+  HOMELAB-18. The record stays as it is for now."
 
-The record recommended **A**: a runner's ID is not a secret, and the busy
-check inside the delete request gives worker no read at all.
+Recommended **A**: "A runner's ID is an integer GitHub shows in the
+repository's settings, not a secret, and returning it saves a list call on
+every deletion. Putting the busy check inside the delete request keeps the
+interface at two requests and gives worker no read at all, which is the
+narrowest boundary of the three. B is equally safe and costs one more API
+call per deletion. C is the most cautious, but it leaves the runner's side
+unbuilt and unreviewed until HOMELAB-18."
 
 Decided 2026-12-17: **A** (Orca HOMELAB-D8). Section 1 records the two
 requests. It settles the runner's busy check and deletion at repository
 scope only; the scheduler's reads (section 1, "Open: the reads") stay
-HOMELAB-18's to propose and Kyle's to accept.
+HOMELAB-18's to propose and Kyle's to accept. How the runner's exit path
+treats a "busy" answer is still HOMELAB-5's and HOMELAB-18's (section 1).

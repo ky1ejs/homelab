@@ -112,12 +112,12 @@ type Result struct {
 //
 // Hold and release files of configured entries are kept (section 7 step
 // 5). An entry's first poll after a start can wait out a saved backoff of
-// up to 15 minutes, and a runner
-// booting meanwhile checks for the hold just before it registers (section
-// 6). So every entry's hold starts unknown: its hold file stays as it was
-// until the entry's first successful poll writes or removes it. A hold file
-// that names no configured entry's repository is never polled again, so it
-// is removed here; no assignment can name that repository. A release- file
+// up to 15 minutes, and a runner booting meanwhile checks for the hold
+// just before it registers (section 6). So every entry's hold starts
+// unknown: its hold file stays as it was until the entry's first
+// successful poll writes or removes it. A hold file that names no
+// configured entry's repository is never polled again, so it is removed
+// here; no assignment can name that repository. A release- file
 // names one assignment and is deleted by the runner when its run ends, or
 // by Assign before the slot's next assignment, so keeping it releases
 // nothing the scheduler had not already released. Both readings serve
