@@ -1,7 +1,7 @@
 #!/bin/bash
 # mac/ci/test-build-image - checks ./build-image and ./build-services-image
 # on Linux in CI, run unchanged against stand-ins for tart, ci-drain, id,
-# sw_vers and sleep. Inside the build VM, ./image-setup runs for real, under
+# sw_vers, sleep and mkdir. Inside the build VM, ./image-setup runs for real, under
 # bash, against stand-ins for the macOS and download commands it calls
 # (sudo, xcodebuild, xcrun, curl, unzip, tar, shasum, brew, docker and the
 # tools it installs), each of which logs what it was asked.
@@ -26,7 +26,7 @@
 #    of its renames is finished by the next run.
 # 5. One build-image at a time: a second, of any profile or a rollback,
 #    refuses while the first runs, and a lock whose owner is gone is taken
-#    over.
+#    over, by one of two runs that find it at once.
 # 6. build-services-image takes the repository whose Compose file it reads,
 #    and refuses one without services.
 #
@@ -145,6 +145,19 @@ stub "$fake/id" '
 if [ "$*" = -un ]; then cat "$T/user" 2>/dev/null || echo worker; else exec /usr/bin/id "$@"; fi'
 stub "$fake/sw_vers" 'cat "$T/macos" 2>/dev/null || echo 27.1'
 stub "$fake/sleep" 'exec "$REAL_SLEEP" 0.02'
+# mkdir: build-image's lock rests on mkdir refusing a folder that exists, so
+# that of two runs making one folder at once, one fails. mkdir(2) promises
+# that, and so do macOS's /bin/mkdir and GNU's. uutils' mkdir, Ubuntu 26.04's
+# (0.10.0) and so the CI runner's, does not: two at once can both succeed,
+# which made the stale-lock case below fail about one round in 130
+# (HOMELAB-22). So the stand-in is GNU's, which Ubuntu 26.04 names gnumkdir,
+# and the test refuses to run the lock against uutils'.
+real_mkdir="$(command -v gnumkdir || command -v mkdir)"
+case "$("$real_mkdir" --version 2>/dev/null || true)" in
+  *uutils*) fail "$real_mkdir is uutils' mkdir, which can let two runs make one folder: install GNU coreutils" ;;
+esac
+printf '#!/bin/bash\nexec %q "$@"\n' "$real_mkdir" >"$fake/mkdir"
+chmod +x "$fake/mkdir"
 # build-services-image fetches and reads main's Compose file from the clone.
 stub "$fake/git" '
 printf "%s\n" "$*" >>"$T/git.log"
@@ -479,7 +492,8 @@ for owner in "$dead" ""; do
 done
 pass "a lock whose build-image is gone, or that holds no PID, is taken over"
 
-# Two builds that find one stale lock at once: slot 2 is never held twice.
+# Two builds that find one stale lock at once: one of them takes it over and
+# builds, and slot 2 is never held twice.
 for round in 1 2 3 4 5 6 7 8 9 10; do
   new_case cut-ci
   mkdir -p "$CI_STATE/build-image.lock"
@@ -487,9 +501,12 @@ for round in 1 2 3 4 5 6 7 8 9 10; do
   PATH="$fake:$PATH" "$here/build-image" >"$T/out1" 2>&1 & first=$!
   PATH="$fake:$PATH" "$here/build-image" macos >"$T/out2" 2>&1 || true
   wait "$first" || true
-  awk '/^wait /{if (w) bad=1; w=1} /^release /{w=0} END{exit bad}' "$T/drain.log" || fail "two takeovers of one stale lock both held slot 2 (round $round)"
+  outputs="build-image said: $(cat "$T/out1") / build-image macos said: $(cat "$T/out2")"
+  [ -e "$T/drain.log" ] || fail "of two takeovers of one stale lock, neither built (round $round). $outputs"
+  awk '/^wait /{if (w) bad=1; w=1} /^release /{w=0} END{exit bad}' "$T/drain.log" ||
+    fail "two takeovers of one stale lock both held slot 2 (round $round). $outputs"
 done
-pass "of two builds that take over one stale lock at once, only one holds slot 2 at a time"
+pass "of two builds that find one stale lock at once, one takes it over, and only one holds slot 2 at a time"
 
 new_case cut-ci
 run "$here/build-image"
