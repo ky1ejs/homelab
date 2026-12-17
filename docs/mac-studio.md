@@ -2348,6 +2348,51 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 | Image | Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install |
 | Package cache | One SwiftPM cache per slot, `~worker/Library/Caches/ci/swiftpm-<slot>`, kept between jobs |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat) |
+| Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
+
+### The repositories it serves
+
+The slots serve the repositories listed in `repositories` in
+[`mac/ci/settings.nix`](../mac/ci/settings.nix), in the shape
+[`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 8 gives. Each entry names
+the repository (`owner`, `repo`), the GitHub App that registers its runners
+(`app`), the `scope` it registers at and, at organisation scope, its runner
+`group`, the `label` its workflows name, its image `profile`, its
+`priority`, `maxSlots`, `public` and `allowPublicRepositories`, its
+`caches`, and `services`, the Docker VM's ports and Compose file, or null.
+Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
+`cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
+services below.
+
+Until the scheduler is built, `scheduler` stays false and the one entry
+feeds the runner's settings, so each slot runs as it did when Cut was
+hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
+which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; nothing
+reads it yet. It holds no secret: an entry names its App, and the App's
+client ID and key stay files in worker's home (step 4).
+
+[`mac/ci/repositories.nix`](../mac/ci/repositories.nix) checks the entries,
+and an apply stops on any of these:
+
+- more than 2 slots;
+- the scheduler on, or with it off, other than exactly one entry;
+- a repository or a label listed twice (GitHub's names ignore case);
+- an entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the
+  Studio and the NAS deploy as root;
+- an image profile `profiles` doesn't define;
+- a scope other than `organization` or `repository`, a `group` without
+  organisation scope or organisation scope without one;
+- `scope = "repository"` without `allowRepositoryScope`, and
+  `allowRepositoryScope` itself, until the key holder that registration
+  needs is built (DESIGN.md D1);
+- `public` different from `allowPublicRepositories` (D2);
+- a missing or unknown attribute, a `priority` that isn't a whole number,
+  `maxSlots` outside 1 to the slot count, a cache other than `swiftpm`;
+- `services` on any entry but Cut's, none on the entry while the scheduler
+  is off, or a port of 10000 or more.
+
+[`mac/ci/test-config`](../mac/ci/test-config) tests each of those, and
+checks the agents against the ones main made before `repositories` existed.
 
 ### How a job runs
 
@@ -2408,8 +2453,8 @@ them through the Mac Studio, which both can reach:
    ports answer on the job's `localhost`, as on a laptop.
 
 The ports are Docker's API (2375) and the ports Cut's Compose file
-publishes, `services.ports` in [`mac/ci/default.nix`](../mac/ci/default.nix):
-5432, 6379 and 9000. A port Cut adds must be added there too. Docker is
+publishes, `services.ports` in Cut's entry in
+[`mac/ci/settings.nix`](../mac/ci/settings.nix): 5432, 6379 and 9000. A port Cut adds must be added there too. Docker is
 optional: if the Linux VM or a forwarder fails, the runner logs a warning
 and the job runs without it, and Cut's end-to-end job skips with its own
 warning.
@@ -2447,7 +2492,7 @@ the rest in `ssh -t ms worker-shell`.
    groups: `cut-mac`, with repository access set to `cut` alone and public
    repositories left off. If GitHub won't make a group on cut-watch's plan,
    use `Default`, restricted the same way, and set `group = "Default"` in
-   `mac/ci/default.nix` and in Cut's runner choice.
+   Cut's entry in `mac/ci/settings.nix` and in Cut's runner choice.
 3. **Make the *Mac CI* check** on Healthchecks.io: a 5-minute period and
    10 minutes' grace, slug `mac-ci`. For Cut's workflows, make a read-only
    API key in the project's settings and store it as Cut's Actions secret

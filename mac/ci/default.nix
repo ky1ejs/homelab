@@ -1,5 +1,19 @@
 # iOS CI for Cut on the Mac Studio: phase 2 of the setup plan.
 #
+# The repositories the slots serve are a set, `repositories` in
+# ./settings.nix, in the shape mac/ci/DESIGN.md section 8 gives: each entry
+# names its repository, App, scope, runner group, label, image profile,
+# priority, slot cap, caches and services. ./repositories.nix checks it with
+# assertions (no more than 2 slots, no repository or label twice, known
+# profiles, service ports under 10000, never ky1ejs/homelab or
+# kylejs-macOS-bootstrap, and the rest) and writes it to a JSON file in the
+# Nix store, which the agents name in CI_REPOSITORIES. Cut is the only entry.
+# The scheduler that would serve more than one (HOMELAB-7, HOMELAB-8) is not
+# built, so `scheduler` stays false, the one entry feeds the runner's CI_*
+# variables, and each slot runs exactly as it did with Cut hardcoded.
+# ./test-config compares the agents with testdata/agents.json and tests each
+# assertion.
+#
 # Each job runs in a fresh Tart VM that is deleted afterwards. worker runs two
 # runner slots, the most macOS VMs Apple's licence allows at once, each a
 # launchd agent that loops: clone the image, boot it on Softnet, take one job
@@ -47,46 +61,28 @@ let
   };
   inherit (unstable) tart softnet;
 
-  ci = {
-    org = "cut-watch";
-    group = "cut-mac";
-    # Cut's workflows run iOS jobs on { group: cut-mac, labels: cut-mac }.
-    label = "cut-mac";
-    image = "cut-ci";
-    slots = 2;
-    # Per VM. Two of them fit the memory budget in the decision record: 16 GB
-    # for CI out of 64.
-    cpu = 6;
-    memoryMB = 8 * 1024;
-    # Below this the runners stop taking jobs and the heartbeat fails, which
-    # sends Cut's jobs to GitHub. A job writes about 20 GB to its clone.
-    # mac/cli/homelab's status_host() copies it.
-    minFreeGB = 50;
-    # Longer than any of Cut's iOS workflow timeouts (40 minutes for a deploy).
-    maxJobSeconds = 2 * 60 * 60;
-    # How long a runner waits for a job before the slot checks it with GitHub
-    # and, if it has none, starts again with a fresh VM. Catches a slot whose
-    # VM hung or lost its network while it waited.
-    maxIdleSeconds = 2 * 60 * 60;
-  };
+  ci = import ./settings.nix;
+  checked = import ./repositories.nix { inherit lib; } ci;
+  # While the scheduler is off, the one entry, Cut, feeds the runner's CI_*
+  # variables. The `or`s and toStrings keep a malformed entry from stopping
+  # the evaluation before its assertion can say what is wrong.
+  entry = checked.only;
+  image = (ci.profiles.${toString entry.profile} or { image = ""; }).image;
 
   # The Linux VM each slot boots beside its job's macOS VM, for Docker. Two of
   # them add 4 GB to the CI VMs' 16 while jobs run; Cut's Postgres, Redis and
   # RustFS use well under 1 GB. Apple's two-VM limit counts macOS VMs only.
+  # Its ports and Compose file are the entry's `services`.
   services = {
     image = "cut-services";
     # Cirrus Labs' Ubuntu image, which runs Tart's guest agent.
     source = "ghcr.io/cirruslabs/ubuntu:latest";
     cpu = 2;
     memoryMB = 2 * 1024;
-    # Docker's API, then the ports backend/docker-compose.yaml in Cut
-    # publishes: Postgres, Redis, the S3 API. The job sees each on its own
-    # localhost at the same number. On the host's bridge address, slot N's
-    # copy of port P listens on N * 10000 + P, so each must be under 10000.
-    ports = [ 2375 5432 6379 9000 ];
-    # Where build-services-image reads the images to preload: main's copy,
-    # from worker's clone of Cut (mac/claude).
-    composeFile = "backend/docker-compose.yaml";
+    ports = entry.services.ports or [ ];
+    composeFile = entry.services.composeFile or "";
+    # Worker's clone of Cut (mac/claude), whose main build-services-image
+    # reads.
     repo = "${home}/code/cut";
   };
 
@@ -120,10 +116,10 @@ let
 
   ciEnv = {
     PATH = path;
-    CI_ORG = ci.org;
-    CI_GROUP = ci.group;
-    CI_LABEL = ci.label;
-    CI_IMAGE = ci.image;
+    CI_ORG = toString entry.owner;
+    CI_GROUP = toString entry.group;
+    CI_LABEL = toString entry.label;
+    CI_IMAGE = image;
     CI_SLOTS = toString ci.slots;
     CI_CPU = toString ci.cpu;
     CI_MEMORY_MB = toString ci.memoryMB;
@@ -134,6 +130,9 @@ let
     CI_SERVICES_CPU = toString services.cpu;
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     CI_SERVICES_PORTS = lib.concatMapStringsSep " " toString services.ports;
+    # Every entry, for scripts (./repositories.nix). Nothing reads it yet:
+    # the scheduler (HOMELAB-7, HOMELAB-8) will.
+    CI_REPOSITORIES = "${checked.file}";
   };
 
   runnerAgent = slot: {
@@ -170,13 +169,13 @@ let
   drain = pkgs.writeShellScriptBin "ci-drain" ''
     export PATH=${lib.escapeShellArg path}
     export CI_STATE=${lib.escapeShellArg "${home}/Library/Caches/ci"}
-    export CI_IMAGE=${lib.escapeShellArg ci.image}
+    export CI_IMAGE=${lib.escapeShellArg image}
     export TART_HOME=${lib.escapeShellArg "${home}/.tart"}
     exec ${./drain} "$@"
   '';
 
   buildImage = pkgs.writeShellScriptBin "build-image" ''
-    export CI_IMAGE=${lib.escapeShellArg ci.image}
+    export CI_IMAGE=${lib.escapeShellArg image}
     export CI_CPU=${toString ci.cpu}
     export CI_MEMORY_MB=${toString ci.memoryMB}
     export XCODE_VERSION=${lib.escapeShellArg xcodeVersion}
@@ -215,10 +214,8 @@ in
     minutes = 45;
   };
 
-  assertions = [{
-    assertion = lib.all (p: p > 0 && p < 10000) services.ports;
-    message = "mac/ci: each of services.ports must be under 10000, so slot N's copy fits at N * 10000 + port";
-  }];
+  # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
+  inherit (checked) assertions;
 
   # socat runs the runner's forwarders between a job's two VMs.
   environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];

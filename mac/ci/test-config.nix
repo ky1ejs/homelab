@@ -1,0 +1,132 @@
+# The cases ./test-config evaluates: each changes ./settings.nix and names a
+# piece of the message the assertion in ./repositories.nix that refuses the
+# change must fail with. `expect = null` means every assertion passes.
+{ lib, settings, check }:
+
+let
+  cut = settings.repositories.cut;
+
+  # A valid second entry, at organisation scope, with no services.
+  other = {
+    owner = "ky1ejs-ci";
+    repo = "pr-bar";
+    app = "ky1ejs-ci-runners";
+    scope = "organization";
+    group = "pr-bar-mac";
+    label = "pr-bar-mac";
+    profile = "ios";
+    priority = 5;
+  };
+
+  withCut = change: s: s // { repositories = s.repositories // { cut = change s.repositories.cut; }; };
+  withEntry = name: entry: s: s // { repositories = s.repositories // { ${name} = entry; }; };
+
+  cases = {
+    "Cut alone passes" = { change = s: s; expect = null; };
+
+    # The task's five.
+    "more than 2 slots" = {
+      change = s: s // { slots = 3; };
+      expect = "slots must be 1 or 2";
+    };
+    "a repository listed twice, in another case" = {
+      change = withEntry "cut2" (other // { owner = "Cut-Watch"; repo = "CUT"; });
+      expect = "a repository is listed twice: cut-watch/cut";
+    };
+    "an unknown image profile" = {
+      change = withCut (e: e // { profile = "android"; });
+      expect = "unknown image profile";
+    };
+    "a services port of 10000" = {
+      change = withCut (e: e // { services = e.services // { ports = e.services.ports ++ [ 10000 ]; }; });
+      expect = "each of services.ports must be under 10000";
+    };
+    "an entry for ky1ejs/homelab" = {
+      change = withEntry "homelab" (other // { owner = "ky1ejs"; repo = "homelab"; label = "homelab"; });
+      expect = "no entry may serve ky1ejs/homelab or ky1ejs/kylejs-macOS-bootstrap, which the Studio and the NAS deploy as root (homelab)";
+    };
+    "an entry for kylejs-macOS-bootstrap" = {
+      change = withEntry "bootstrap" (other // { owner = "ky1ejs"; repo = "kylejs-macOS-bootstrap"; label = "bootstrap"; });
+      expect = "which the Studio and the NAS deploy as root (bootstrap)";
+    };
+
+    # The rest of DESIGN.md section 8's, and the shape's own.
+    "the scheduler on" = {
+      change = s: s // { scheduler = true; };
+      expect = "scheduler must be false until HOMELAB-8";
+    };
+    "a second entry with the scheduler off" = {
+      change = withEntry "pr-bar" other;
+      expect = "with the scheduler off, repositories must hold exactly one entry";
+    };
+    "no entry" = {
+      change = s: s // { repositories = { }; };
+      expect = "with the scheduler off, repositories must hold exactly one entry";
+    };
+    "allowRepositoryScope on" = {
+      change = s: s // { allowRepositoryScope = true; };
+      expect = "allowRepositoryScope must be false until HOMELAB-18";
+    };
+    "repository scope" = {
+      change = withCut (e: removeAttrs e [ "group" ] // { scope = "repository"; });
+      expect = ''scope = "repository" needs allowRepositoryScope'';
+    };
+    "an unknown scope" = {
+      change = withCut (e: e // { scope = "enterprise"; });
+      expect = ''scope must be "organization" or "repository" (cut)'';
+    };
+    "organisation scope with no group" = {
+      change = withCut (e: removeAttrs e [ "group" ]);
+      expect = "group is set exactly when the scope is organization";
+    };
+    "a label twice, in another case" = {
+      change = withEntry "pr-bar" (other // { label = "CUT-MAC"; });
+      expect = "each entry's label must be unique: cut-mac";
+    };
+    "public without allowPublicRepositories" = {
+      change = withCut (e: e // { public = true; });
+      expect = "public must equal allowPublicRepositories";
+    };
+    "allowPublicRepositories on a private repository" = {
+      change = withCut (e: e // { allowPublicRepositories = true; });
+      expect = "public must equal allowPublicRepositories";
+    };
+    "a required attribute missing" = {
+      change = withCut (e: removeAttrs e [ "app" ]);
+      expect = "each entry needs owner, repo, app, scope, label, profile and priority (cut)";
+    };
+    "an attribute the shape does not have" = {
+      change = withCut (e: e // { enabled = true; });
+      expect = "unknown repository attributes: cut.enabled";
+    };
+    "a priority that is not an integer" = {
+      change = withCut (e: e // { priority = "high"; });
+      expect = "priority must be an integer";
+    };
+    "maxSlots over slots" = {
+      change = withCut (e: e // { maxSlots = 3; });
+      expect = "maxSlots must be between 1 and slots";
+    };
+    "an unknown cache" = {
+      change = withCut (e: e // { caches = [ "swiftpm" "npm" ]; });
+      expect = ''caches may hold only "swiftpm"'';
+    };
+    "services on another entry" = {
+      change = withEntry "pr-bar" (other // { services = cut.services; });
+      expect = "only Cut's entry may set services";
+    };
+    "Cut with no services, the scheduler off" = {
+      change = withCut (e: e // { services = null; });
+      expect = "with the scheduler off, the entry needs services";
+    };
+  };
+in
+lib.mapAttrs (name: c:
+  let
+    failed = map (a: a.message) (lib.filter (a: !a.assertion) (check (c.change settings)).assertions);
+  in {
+    inherit failed;
+    inherit (c) expect;
+    ok = if c.expect == null then failed == [ ] else lib.any (lib.hasInfix c.expect) failed;
+  }
+) cases

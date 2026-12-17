@@ -48,7 +48,8 @@ home="$T/home"
 state="$home/Library/Caches/ci"
 real_sleep="$(command -v sleep)"
 
-# Cut's settings, copied from mac/ci/default.nix's ci and services.
+# Cut's settings, copied from mac/ci/settings.nix (Cut's entry) and
+# mac/ci/default.nix's services.
 export CI_ORG=cut-watch CI_GROUP=cut-mac CI_LABEL=cut-mac CI_IMAGE=cut-ci
 export CI_CPU=6 CI_MEMORY_MB=8192 CI_MIN_FREE_GB=50
 export CI_MAX_JOB_SECONDS=7200 CI_MAX_IDLE_SECONDS=7200
