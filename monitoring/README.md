@@ -590,7 +590,9 @@ reasons:
 
 The e2e workflow runs setup and the trust-boundary checks against whatever the
 compose file pins, so a PR that bumps the digests tests the upgrade before it
-merges. `bash monitoring/scripts/e2e.sh` runs the same thing on any Docker host.
+merges. Dependabot opens that PR when Beszel releases, with the hub and the
+agent in one; it stays red until `mac/beszel/release.nix` is moved in it too.
+`bash monitoring/scripts/e2e.sh` runs the same thing on any Docker host.
 
 ```sh
 docker buildx imagetools inspect henrygd/beszel:<version>

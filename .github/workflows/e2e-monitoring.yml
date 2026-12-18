@@ -27,6 +27,9 @@ on:
       - '.github/workflows/e2e-monitoring.yml'
   workflow_dispatch:
 
+# Nothing at the top level: the one job asks for what it needs.
+permissions: {}
+
 jobs:
   e2e:
     runs-on: ubuntu-latest
