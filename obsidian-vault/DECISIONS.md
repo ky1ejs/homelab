@@ -3642,6 +3642,65 @@ touch. Tool names still say what each one does (`read_logs`).
 - **Untested against Fly** at the time of writing: the token check is tested
   against macaroons minted in the tests, the client against a stand-in.
 
+## Agent run records, encrypted at the runner
+
+**2026-12-18.** [`agent-runs`](../agent-runs/) keeps every agent session and
+agent loop run, so their cost and shape can be charted over time. The owner's
+terms: private, not in git, not tied to one machine, the runs before it
+existed backfilled, and every later run captured without thought.
+
+### A bucket in the middle, encrypted before it leaves the runner
+
+Runners are the Mac Studio, a laptop and cloud sessions. The last have no
+way onto the tailnet, so the NAS cannot be the place they send to without
+being put on the internet. A private Cloudflare R2 bucket is the meeting
+point instead, and the NAS pulls from it. Each archive is encrypted with
+`age` to the NAS's public key before upload, because a transcript holds
+everything the agent read, secrets included: the bucket's provider, and
+anyone with a runner's token, sees only ciphertext.
+
+### Append-only by the bucket, not by the token
+
+R2 has no write-only token. Object Read & Write is the narrowest that can
+upload, and it can also list, read and delete. So the bucket carries a lock
+rule on `v1/` with indefinite retention, which refuses every delete and
+overwrite, and each export is a new object under a unique name with
+`If-None-Match: *`. A leaked runner token can add noise; it cannot read,
+rewrite or remove history. kstack's run export suggests overwriting one object
+per run with a write-only token; this stack does the opposite, for this
+reason, and the NAS picks the newest copy of each session instead.
+
+### The tables hold no text
+
+`derive` rebuilds `tables/` from nothing on every pass: counts, times, model
+and tool names, never a prompt, a tool's input or output. The tables can go
+to a laptop for charting; the encrypted archives on the NAS stay the only
+copy of the text.
+
+### Rejected
+
+- **Git**, private or not: the owner ruled it out, and history would keep a
+  leaked secret forever.
+- **Storing on the Mac Studio**, where most runs happen: it ties the record
+  to one machine, which the owner ruled out.
+- **The bucket's own encryption at rest** as the only encryption: the
+  provider holds those keys, and so does any token that can read.
+- **`minio-go`** for the S3 calls: dozens of indirect modules to make two
+  signed GET requests. SigV4 is written out in `s3.go` and tested against
+  AWS's published examples.
+
+### What it costs
+
+- **An outside service** holding the archives, and a Cloudflare account to
+  keep.
+- **A key that cannot be lost.** Without the `age` identity no archive opens
+  again; the README says to keep an offline copy.
+- **A runner token visible to cloud-session agents,** as an environment
+  variable. Bounded by the two sections above: it can add, not read or rewrite.
+- **Untested against R2** at the time of writing. The exporter and the reader
+  are tested against each other and a stand-in S3; the first upload is the
+  end-to-end test.
+
 ## Open questions
 
 - **Monitoring.** Narrower again since 2026-10-29. HBS's "job fails"

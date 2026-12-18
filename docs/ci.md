@@ -9,6 +9,7 @@ rebuild or republish another.
 | `build-vault-mcp.yml` | `vault-mcp/**` (excluding markdown) | `ghcr.io/<owner>/homelab/vault-mcp` |
 | `build-gmail-mcp.yml` | `gmail-mcp/**` (excluding markdown) | `ghcr.io/<owner>/homelab/gmail-mcp` |
 | `build-fly-mcp.yml` | `fly-mcp/**` (excluding markdown) | `ghcr.io/<owner>/homelab/fly-mcp` |
+| `build-agent-runs.yml` | `agent-runs/**` (excluding markdown) | `ghcr.io/<owner>/homelab/agent-runs` (the NAS side: pull, derive, backfill). Before the build it lints the scripts, tests `preflight.sh`, runs the Go tests with the race detector and the `deadcode` dead code check, and runs the exporter's tests on Linux and on a macOS runner under `/bin/bash` 3.2, each against the real binary |
 | `build-dashboard.yml` | `dashboard/**` (excluding markdown) | `ghcr.io/<owner>/homelab/dashboard` |
 | `build-monitoring.yml` | `monitoring/**` (excluding markdown) | `ghcr.io/<owner>/homelab/monitoring` (the weekly reporter; Beszel's images are upstream, pinned by digest) |
 | `build-mailer.yml` | `mailer/**` (excluding markdown) | `ghcr.io/<owner>/homelab/mailer` (the send-only SMTP relay every stack mails through) |
