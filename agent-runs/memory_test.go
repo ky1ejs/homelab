@@ -16,8 +16,8 @@ import (
 // session at a time and a few bytes per response and per event line, so it
 // stays a few MB.
 func TestDeriveMemoryDoesNotHoldTheHistory(t *testing.T) {
-	if testing.Short() {
-		t.Skip("slow")
+	if testing.Short() || raceEnabled {
+		t.Skip("slow under -short and -race; CI runs it in its own step")
 	}
 	const sessions, responses = 100, 500
 	data := t.TempDir()
@@ -55,7 +55,7 @@ func TestDeriveMemoryDoesNotHoldTheHistory(t *testing.T) {
 			select {
 			case <-stop:
 				return
-			case <-time.After(5 * time.Millisecond):
+			case <-time.After(25 * time.Millisecond):
 			}
 			runtime.GC()
 			runtime.ReadMemStats(&m)
