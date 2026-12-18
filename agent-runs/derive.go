@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"io/fs"
 	"log"
@@ -150,12 +151,18 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 		t.write("archives", row)
 	}
 
+	// Two passes over the sessions, so memory does not grow with the
+	// history: the first keeps only each session's row, to put them in
+	// order; the second reads each again in that order and writes it, with
+	// a set of message id hashes to count each response once. Event lines
+	// are counted once by hash the same way. TestDeriveMemoryDoesNotHoldTheHistory
+	// checks it.
 	sessionIDs := make([]string, 0, len(chosen))
 	for id := range chosen {
 		sessionIDs = append(sessionIDs, id)
 	}
 	sort.Strings(sessionIDs)
-	var sessions []*session
+	var order []queuedSession
 	for _, id := range sessionIDs {
 		a := chosen[id]
 		runID := ""
@@ -168,13 +175,23 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 			res.Unreadable++
 			continue
 		}
-		sessions = append(sessions, s)
+		order = append(order, queuedSession{a: a, runID: runID, row: s.row})
+	}
+	sortSessions(order)
+	counted := newCounted()
+	for _, q := range order {
+		s, err := readSession(q.a, ids, q.runID, labels)
+		if err != nil {
+			lg.Printf("derive: session %s from %s: %v", q.row.SessionID, q.a.Key, err)
+			res.Unreadable++
+			continue
+		}
+		writeSession(s, counted, t)
 		res.Sessions++
 	}
-	writeSessions(sessions, t)
 
 	runs := map[string]*runRow{}
-	seen := map[string]bool{}
+	seen := newCounted()
 	for i := range archives {
 		a := &archives[i]
 		if a.Err != nil || !a.Meta.Run {
@@ -666,15 +683,21 @@ func readSession(a *archiveInfo, ids []age.Identity, runID string, labels map[st
 	return s, nil
 }
 
-// writeSessions writes the sessions' rows, oldest session first, counting
-// each API response once across all of them: a response another session
-// already carried, as a resumed session's copied history does, is left out
-// of this one, with its tool calls. A resumed session starts at the same
-// time as the one it copied, so of two that start together the one that
-// ends first goes first.
-func writeSessions(sessions []*session, t *tables) {
-	sort.SliceStable(sessions, func(i, j int) bool {
-		a, b := sessions[i].row, sessions[j].row
+// queuedSession is what derive keeps of a session between its two passes.
+type queuedSession struct {
+	a     *archiveInfo
+	runID string
+	row   sessionRow
+}
+
+// sortSessions puts sessions oldest first, the order writeSession credits
+// responses in: a response another session already carried, as a resumed
+// session's copied history does, is left out of the later one, with its
+// tool calls. A resumed session starts at the same time as the one it
+// copied, so of two that start together the one that ends first goes first.
+func sortSessions(q []queuedSession) {
+	sort.SliceStable(q, func(i, j int) bool {
+		a, b := q[i].row, q[j].row
 		if (a.FirstAt == "") != (b.FirstAt == "") {
 			return a.FirstAt != "" // a session with no time goes last
 		}
@@ -686,35 +709,58 @@ func writeSessions(sessions []*session, t *tables) {
 		}
 		return a.SessionID < b.SessionID
 	})
-	counted := map[string]bool{}
-	for _, s := range sessions {
-		row := s.row
-		for _, p := range s.parts {
-			kept := map[string]bool{}
-			for _, id := range p.order {
-				if counted[id] {
-					continue
-				}
-				counted[id], kept[id] = true, true
-				m := p.messages[id]
-				m.TranscriptLines = p.lines[id]
-				t.write("messages", m)
-			}
-			if p.agent == "" {
-				row.AssistantMessages = len(kept)
-			}
-			for _, c := range p.calls {
-				if !kept[c.MessageID] {
-					continue
-				}
-				if e, ok := p.results[c.ToolUseID]; ok {
-					c.IsError = &e
-				}
-				t.write("tool_calls", c)
-			}
-		}
-		t.write("sessions", row)
+}
+
+// counted is the set of message ids, or event lines, already written, kept
+// as 64-bit hashes so it costs a few bytes each however long they are.
+type counted struct {
+	seed maphash.Seed
+	seen map[uint64]struct{}
+}
+
+func newCounted() *counted {
+	return &counted{seed: maphash.MakeSeed(), seen: map[uint64]struct{}{}}
+}
+
+// add reports whether id is new, and records it.
+func (c *counted) add(id string) bool {
+	h := maphash.String(c.seed, id)
+	if _, ok := c.seen[h]; ok {
+		return false
 	}
+	c.seen[h] = struct{}{}
+	return true
+}
+
+// writeSession writes one session's row, responses and tool calls, leaving
+// out any response counted already.
+func writeSession(s *session, c *counted, t *tables) {
+	row := s.row
+	for _, p := range s.parts {
+		kept := map[string]bool{}
+		for _, id := range p.order {
+			if !c.add(id) {
+				continue
+			}
+			kept[id] = true
+			m := p.messages[id]
+			m.TranscriptLines = p.lines[id]
+			t.write("messages", m)
+		}
+		if p.agent == "" {
+			row.AssistantMessages = len(kept)
+		}
+		for _, cl := range p.calls {
+			if !kept[cl.MessageID] {
+				continue
+			}
+			if e, ok := p.results[cl.ToolUseID]; ok {
+				cl.IsError = &e
+			}
+			t.write("tool_calls", cl)
+		}
+	}
+	t.write("sessions", row)
 }
 
 // parseTranscript reads one transcript. Claude Code writes an API response
@@ -933,7 +979,7 @@ func eventData(line []byte) json.RawMessage {
 // events.<old>.jsonl files an earlier run's log was moved aside to. A line
 // is kept once however many archives carry it, keyed by its run, its place
 // in its file and its text: a log moved aside keeps both, under a new name.
-func readEvents(a *archiveInfo, ids []age.Identity, runs map[string]*runRow, seen map[string]bool, t *tables) error {
+func readEvents(a *archiveInfo, ids []age.Identity, runs map[string]*runRow, seen *counted, t *tables) error {
 	f, err := os.Open(a.Path)
 	if err != nil {
 		return err
@@ -964,7 +1010,7 @@ func readEvents(a *archiveInfo, ids []age.Identity, runs map[string]*runRow, see
 	})
 }
 
-func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*runRow, seen map[string]bool, t *tables) {
+func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*runRow, seen *counted, t *tables) {
 	var e struct {
 		TS      string `json:"ts"`
 		RunID   string `json:"run_id"`
@@ -1001,11 +1047,9 @@ func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*
 			r.sessions[a.Meta.SessionID] = true
 		}
 	}
-	key := fmt.Sprintf("%s\x00%d\x00%s", run, n, line)
-	if seen[key] {
+	if !seen.add(fmt.Sprintf("%s\x00%d\x00%s", run, n, line)) {
 		return
 	}
-	seen[key] = true
 	at := stampText(e.TS)
 	t.write("events", eventRow{RunID: run, At: at, Event: e.Event, Script: e.Script,
 		Harness: e.Harness, File: file, Archive: a.Key, Data: eventData(line)})

@@ -229,7 +229,9 @@ leaves it out, and `archives` shows it as ignored.
 A resumed session starts with a copy of the session it resumed, so the same
 API response can sit in two transcripts. `messages` counts each response
 once, for the session that started first (or, of two that started together,
-ended first), and leaves its tool calls out of the other.
+ended first), and leaves its tool calls out of the other. To do that without
+holding every session in memory, `derive` reads each session twice: once to
+put them in order, once to write them.
 
 A loop run's event logs only grow too, so events are read from every archive
 and kept once each.
@@ -297,6 +299,10 @@ docker compose pull && docker compose up -d
   and the tests run against a fake S3, but no test reaches Cloudflare.
 - The exporter's `--hook` mode inside a real Claude Code `SessionEnd`; the
   test feeds it the hook's documented JSON.
+- A hash collision. `derive` counts responses and event lines once by a
+  64-bit hash with a new seed each pass, so two different ids that collide
+  would drop one row for that pass. At a million rows the chance is about
+  1 in 30 million per pass.
 - Whether a cloud session's background upload finishes before the session's
   machine stops. A loop run in the cloud also exports at each stop through
   kstack, in the foreground; a plain cloud session has only the `SessionEnd`

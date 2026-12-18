@@ -129,6 +129,12 @@ jobs:
           AGENT_RUNS_DUCKDB_PYTHON: ${{ runner.temp }}/duckdb/bin/python
         run: go test -race ./...
 
+      # The memory test skips itself under -race, which makes it a minute
+      # long, so it runs here on its own.
+      - name: memory
+        working-directory: agent-runs
+        run: go test -run TestDeriveMemoryDoesNotHoldTheHistory -v ./...
+
       # deadcode is pinned as a tool in go.mod and never linked in. It exits
       # 0 with findings, so the step fails on any output.
       - name: dead code
