@@ -59,8 +59,9 @@ type Meta struct {
 	Run        bool   `json:"run"`
 }
 
-// exportedAt is ExportedAt as a time, zero when it does not parse, so a
-// malformed one loses every comparison instead of failing the archive.
+// exportedAt is ExportedAt as a time, zero when it does not parse instead of
+// failing the archive. derive then goes by when the bucket received the
+// archive (archiveInfo.exportedAt).
 func (m Meta) exportedAt() time.Time {
 	t, err := time.Parse(time.RFC3339, m.ExportedAt)
 	if err != nil {

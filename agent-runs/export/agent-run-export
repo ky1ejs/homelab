@@ -266,7 +266,7 @@ size=$(wc -c <"$out" | tr -d ' ')
 # Any answer but 200 is a failure, and the response says why. The time
 # limit stays under kstack's 90-second limit on the whole command.
 resp=$work/response
-code=$(curl -sS -o "$resp" -w '%{http_code}' --max-time "${AGENT_RUNS_UPLOAD_TIMEOUT:-80}" -K - <<EOF
+code=$(curl -sS -o "$resp" -w '%{http_code}' --max-time 80 -K - <<EOF
 url = "$endpoint/$bucket/$key"
 user = "$key_id:$secret"
 aws-sigv4 = "aws:amz:auto:s3"

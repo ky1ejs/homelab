@@ -269,6 +269,11 @@ is missing or unreadable is NULL. `events.data` is the event line as JSON
 with only its numbers, booleans and short id-like strings, never a command,
 a message or a path: `data->>'pr'` works, the text of what ran does not.
 
+## Running by hand
+
+`derive` takes a lock (`derive.lock` in the data folder), so one run by hand
+during the loop's pass waits for it rather than both writing the tables.
+
 ## Disk
 
 `pull` stops, and says so in the log, when copying the next archive would
@@ -292,3 +297,8 @@ docker compose pull && docker compose up -d
   and the tests run against a fake S3, but no test reaches Cloudflare.
 - The exporter's `--hook` mode inside a real Claude Code `SessionEnd`; the
   test feeds it the hook's documented JSON.
+- Whether a cloud session's background upload finishes before the session's
+  machine stops. A loop run in the cloud also exports at each stop through
+  kstack, in the foreground; a plain cloud session has only the `SessionEnd`
+  hook, so it may be lost. Check `export.log` there, or the bucket, after the
+  first one.

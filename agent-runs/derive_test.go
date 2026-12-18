@@ -453,3 +453,36 @@ func TestDeriveKeepsNoTextFromEvents(t *testing.T) {
 		t.Errorf("events %+v", e)
 	}
 }
+
+// A derive run by hand during the loop's pass waits for it.
+func TestDeriveWaitsForAnother(t *testing.T) {
+	data := t.TempDir()
+	_, ids, _ := newKey(t)
+	unlock, err := lockDerive(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		lg, _ := newLogger()
+		_, err := derive(data, ids, lg)
+		done <- err
+	}()
+	select {
+	case <-done:
+		t.Fatal("derive did not wait for the lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("derive did not finish after the lock was released")
+	}
+	if _, err := os.Stat(filepath.Join(data, "tables", "views.sql")); err != nil {
+		t.Error(err)
+	}
+}

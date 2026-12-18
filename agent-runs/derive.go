@@ -42,6 +42,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"filippo.io/age"
@@ -71,6 +72,11 @@ type deriveResult struct {
 
 func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, error) {
 	var res deriveResult
+	unlock, err := lockDerive(dataDir)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
 	labels, err := readLabels(filepath.Join(dataDir, "labels.csv"))
 	if err != nil {
 		return res, err
@@ -202,6 +208,21 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 }
 
 var errIgnored = errors.New("named in ignore.txt")
+
+// lockDerive waits for any other derive on dataDir to finish, as when one is
+// run by hand during the loop's pass: both build in tables.new, so two at
+// once could publish a half-written tables/. The lock goes with the process.
+func lockDerive(dataDir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dataDir, "derive.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("derive: lock: %w", err)
+	}
+	return func() { f.Close() }, nil
+}
 
 // newer reports whether a was exported after b, with the key breaking ties
 // so the choice never depends on the order archives were listed.
