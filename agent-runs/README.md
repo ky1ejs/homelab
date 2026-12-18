@@ -229,7 +229,9 @@ leaves it out, and `archives` shows it as ignored.
 A resumed session starts with a copy of the session it resumed, so the same
 API response can sit in two transcripts. `messages` counts each response
 once, for the session that started first (or, of two that started together,
-ended first), and leaves its tool calls out of the other.
+ended first), and leaves its tool calls out of the other. To do that without
+holding every session in memory, `derive` reads each session twice: once to
+put them in order, once to write them.
 
 A loop run's event logs only grow too, so events are read from every archive
 and kept once each.
