@@ -62,9 +62,14 @@ func TestIdentityThatOthersCanReadIsRefused(t *testing.T) {
 	if code != exitConfig || !strings.Contains(errs, "chmod 400") {
 		t.Errorf("%d %s", code, errs)
 	}
+	// On the NAS the container's group is everyone.
 	p, _ = writeIdentity(t, 0o440)
-	if code, _, errs := runCmd(t, map[string]string{"AGENT_RUNS_DATA": t.TempDir(), "AGENT_RUNS_IDENTITY": p}, "derive"); code != 0 {
+	if code, _, errs := runCmd(t, map[string]string{"AGENT_RUNS_DATA": t.TempDir(), "AGENT_RUNS_IDENTITY": p}, "derive"); code != exitConfig {
 		t.Errorf("a group-readable identity: %d %s", code, errs)
+	}
+	p, _ = writeIdentity(t, 0o600)
+	if code, _, errs := runCmd(t, map[string]string{"AGENT_RUNS_DATA": t.TempDir(), "AGENT_RUNS_IDENTITY": p}, "derive"); code != 0 {
+		t.Errorf("an owner-only identity: %d %s", code, errs)
 	}
 }
 
@@ -136,5 +141,19 @@ func TestLoopStopsWithTheContext(t *testing.T) {
 	lg, _ := newLogger()
 	if code := loop(ctx, config{data: t.TempDir(), interval: time.Hour}, newFakeStore(), ids, lg); code != 0 {
 		t.Errorf("loop: %d", code)
+	}
+}
+
+func TestMinFreeSetting(t *testing.T) {
+	for v, want := range map[string]uint64{"": 20 << 30, "0": 0, "5": 5 << 30} {
+		c, err := loadConfig(env(map[string]string{"AGENT_RUNS_MIN_FREE_GB": v}))
+		if err != nil || c.minFree != want {
+			t.Errorf("%q: %d %v", v, c.minFree, err)
+		}
+	}
+	for _, v := range []string{"-1", "1.5", "lots"} {
+		if _, err := loadConfig(env(map[string]string{"AGENT_RUNS_MIN_FREE_GB": v})); err == nil {
+			t.Errorf("%q was accepted", v)
+		}
 	}
 }

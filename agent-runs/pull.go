@@ -3,6 +3,11 @@ package main
 // pull copies new archives from the bucket into <data>/raw/, and never
 // changes or deletes one already there: the bucket and raw/ are both
 // append-only, so the copy here is also the backup of the bucket.
+//
+// Each copy's mtime is set to the time the bucket received it, which derive
+// uses to cap the uploader's exported_at. And pull stops before the data
+// folder's disk falls below minFree bytes free, so archives that anyone with
+// the runners' token can add cannot fill the disk.
 
 import (
 	"context"
@@ -15,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 )
 
 // The prefix the exporter writes under, and the only keys pull accepts. The
@@ -34,7 +40,17 @@ type pullResult struct {
 	Copied, Present, Skipped int
 }
 
-func pull(ctx context.Context, st Store, dataDir string, lg *log.Logger) (pullResult, error) {
+// freeBytes is the space free to this process on dir's file system. A
+// variable so the tests can run out of disk.
+var freeBytes = func(dir string) (uint64, error) {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(dir, &fs); err != nil {
+		return 0, err
+	}
+	return uint64(fs.Bavail) * uint64(fs.Bsize), nil
+}
+
+func pull(ctx context.Context, st Store, dataDir string, minFree uint64, lg *log.Logger) (pullResult, error) {
 	var res pullResult
 	objs, err := st.List(ctx, pullPrefix)
 	if err != nil {
@@ -62,6 +78,13 @@ func pull(ctx context.Context, st Store, dataDir string, lg *log.Logger) (pullRe
 			}
 			res.Present++
 			continue
+		}
+		free, err := freeBytes(dataDir)
+		if err != nil {
+			return res, fmt.Errorf("pull: free space: %w", err)
+		}
+		if free < minFree+uint64(o.Size) {
+			return res, fmt.Errorf("pull: stopped with %d bytes free, under AGENT_RUNS_MIN_FREE_GB; %s and any after it wait", free, o.Key)
 		}
 		if err := fetch(ctx, st, o, dst); err != nil {
 			lg.Printf("pull: %s: %v", o.Key, err)
@@ -107,6 +130,11 @@ func fetch(ctx context.Context, st Store, o Object, dst string) error {
 	// and is not, so only the size checks it.
 	if plainMD5.MatchString(o.ETag) && hex.EncodeToString(h.Sum(nil)) != o.ETag {
 		return errors.New("MD5 does not match the ETag")
+	}
+	if !o.LastModified.IsZero() {
+		if err := os.Chtimes(tmp.Name(), o.LastModified, o.LastModified); err != nil {
+			return err
+		}
 	}
 	return os.Rename(tmp.Name(), dst)
 }

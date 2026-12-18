@@ -9,7 +9,7 @@
 CREATE OR REPLACE VIEW archives AS SELECT * FROM read_json('archives.jsonl', format = 'newline_delimited', columns = {
   key: 'VARCHAR', bytes: 'BIGINT', used: 'BOOLEAN', session_id: 'VARCHAR', run_id: 'VARCHAR',
   reason: 'VARCHAR', harness: 'VARCHAR', repo: 'VARCHAR', source: 'VARCHAR',
-  exported_at: 'TIMESTAMPTZ', exporter: 'VARCHAR', transcript: 'BOOLEAN', run: 'BOOLEAN', error: 'VARCHAR'});
+  exported_at: 'TIMESTAMPTZ', received: 'TIMESTAMPTZ', exporter: 'VARCHAR', transcript: 'BOOLEAN', run: 'BOOLEAN', error: 'VARCHAR'});
 
 CREATE OR REPLACE VIEW sessions AS SELECT * FROM read_json('sessions.jsonl', format = 'newline_delimited', columns = {
   session_id: 'VARCHAR', run_id: 'VARCHAR', label: 'VARCHAR', source: 'VARCHAR', repo: 'VARCHAR',
@@ -21,7 +21,7 @@ CREATE OR REPLACE VIEW sessions AS SELECT * FROM read_json('sessions.jsonl', for
 -- for the main session).
 CREATE OR REPLACE VIEW messages AS SELECT * FROM read_json('messages.jsonl', format = 'newline_delimited', columns = {
   session_id: 'VARCHAR', agent: 'VARCHAR', message_id: 'VARCHAR', request_id: 'VARCHAR',
-  at: 'TIMESTAMPTZ', model: 'VARCHAR', stop_reason: 'VARCHAR', service_tier: 'VARCHAR',
+  ts: 'TIMESTAMPTZ', model: 'VARCHAR', stop_reason: 'VARCHAR', service_tier: 'VARCHAR',
   input_tokens: 'BIGINT', output_tokens: 'BIGINT', cache_creation_input_tokens: 'BIGINT',
   cache_creation_5m_tokens: 'BIGINT', cache_creation_1h_tokens: 'BIGINT',
   cache_read_input_tokens: 'BIGINT', web_search_requests: 'BIGINT', web_fetch_requests: 'BIGINT',
@@ -29,10 +29,12 @@ CREATE OR REPLACE VIEW messages AS SELECT * FROM read_json('messages.jsonl', for
 
 CREATE OR REPLACE VIEW tool_calls AS SELECT * FROM read_json('tool_calls.jsonl', format = 'newline_delimited', columns = {
   session_id: 'VARCHAR', agent: 'VARCHAR', message_id: 'VARCHAR', tool_use_id: 'VARCHAR',
-  at: 'TIMESTAMPTZ', name: 'VARCHAR', subagent_type: 'VARCHAR', is_error: 'BOOLEAN'});
+  ts: 'TIMESTAMPTZ', name: 'VARCHAR', subagent_type: 'VARCHAR', is_error: 'BOOLEAN'});
 
+-- data is the event line with only its numbers, booleans and short id-like
+-- strings: never a command, a message or a path.
 CREATE OR REPLACE VIEW events AS SELECT * FROM read_json('events.jsonl', format = 'newline_delimited', columns = {
-  run_id: 'VARCHAR', at: 'TIMESTAMPTZ', event: 'VARCHAR', script: 'VARCHAR', harness: 'VARCHAR',
+  run_id: 'VARCHAR', ts: 'TIMESTAMPTZ', event: 'VARCHAR', script: 'VARCHAR', harness: 'VARCHAR',
   file: 'VARCHAR', archive: 'VARCHAR', data: 'JSON'});
 
 CREATE OR REPLACE VIEW runs AS SELECT * FROM read_json('runs.jsonl', format = 'newline_delimited', columns = {
@@ -47,7 +49,7 @@ SELECT s.session_id, s.label, s.run_id, m.model,
        sum(m.output_tokens) AS output_tokens,
        sum(m.cache_creation_input_tokens) AS cache_write_tokens,
        sum(m.cache_read_input_tokens) AS cache_read_tokens,
-       min(m.at) AS first_at, max(m.at) AS last_at
+       min(m.ts) AS first_at, max(m.ts) AS last_at
 FROM messages m JOIN sessions s USING (session_id)
 GROUP BY ALL;
 

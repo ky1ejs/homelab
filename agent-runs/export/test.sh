@@ -17,6 +17,7 @@ script=$here/agent-run-export
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-export-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+echo "testing under bash $BASH_VERSION ($BASH)"
 failures=0
 fail() { printf 'FAIL: %s\n' "$1" >&2; failures=$((failures + 1)); }
 pass() { printf 'ok: %s\n' "$1"; }
@@ -29,6 +30,10 @@ pass() { printf 'ok: %s\n' "$1"; }
 mkdir "$tmp/bin"
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = --version ]; then
+  echo "curl ${STUB_VERSION:-8.5.0} (x86_64-pc-linux-gnu) libcurl/${STUB_VERSION:-8.5.0}"
+  exit 0
+fi
 out=""
 args="$*"
 while [ $# -gt 0 ]; do
@@ -82,7 +87,7 @@ printf 'odd\n' >"$run/run-id.bad name"
 # Each run clears the settings that the tests set, so the file decides.
 export_env() {
   env -i PATH="$tmp/bin:$PATH" HOME="$tmp/home" TMPDIR="$tmp" STUB_DIR="$tmp/stub" \
-    STUB_CODE="${STUB_CODE:-200}" AGENT_RUNS_CONFIG="$cfg" "$@"
+    STUB_CODE="${STUB_CODE:-200}" STUB_VERSION="${STUB_VERSION:-8.5.0}" AGENT_RUNS_CONFIG="$cfg" "$@"
 }
 
 reset_stub() { rm -rf "$tmp/stub"; mkdir "$tmp/stub"; }
@@ -97,7 +102,7 @@ reset_stub
 out=$(export_env AGENT_LOOP_SESSION_ID=sess-1 AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" \
   AGENT_LOOP_RUN_DIR="$run" AGENT_LOOP_RUN_ID=run-1 AGENT_LOOP_REASON=goal-met \
   AGENT_LOOP_HARNESS=claude-code AGENT_LOOP_REPO_URL=https://github.com/o/r.git \
-  bash "$script" 2>&1)
+  "$BASH" "$script" 2>&1)
 rc=$?
 if [ $rc -ne 0 ] || [ ! -f "$tmp/stub/uploaded" ]; then
   fail "loop run export: exit $rc: $out"
@@ -128,7 +133,7 @@ fi
 reset_stub
 mkdir -p "$tmp/home"
 printf '{"session_id":"sess-1","transcript_path":"%s","reason":"exit","cwd":"%s"}' "$proj/sess-1.jsonl" "$tmp" \
-  | export_env bash "$script" --hook
+  | export_env "$BASH" "$script" --hook
 rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   [ -f "$tmp/stub/uploaded" ] && break
@@ -149,7 +154,7 @@ fi
 
 reset_stub
 chmod 644 "$cfg"
-export_env AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" bash "$script" >/dev/null 2>&1
+export_env AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" "$BASH" "$script" >/dev/null 2>&1
 rc=$?
 chmod 600 "$cfg"
 [ $rc -eq 78 ] && [ ! -f "$tmp/stub/uploaded" ] && pass "settings readable by others are refused" \
@@ -158,7 +163,7 @@ chmod 600 "$cfg"
 # --- 4: nothing to send ------------------------------------------------------
 
 reset_stub
-export_env AGENT_LOOP_TRANSCRIPT="$tmp/missing.jsonl" bash "$script" >/dev/null 2>&1
+export_env AGENT_LOOP_TRANSCRIPT="$tmp/missing.jsonl" "$BASH" "$script" >/dev/null 2>&1
 rc=$?
 [ $rc -eq 0 ] && [ ! -f "$tmp/stub/uploaded" ] && pass "nothing to send is not a failure" \
   || fail "nothing to send: exit $rc"
@@ -166,7 +171,7 @@ rc=$?
 # --- 5: the bucket refuses --------------------------------------------------
 
 reset_stub
-out=$(STUB_CODE=412 export_env AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" bash "$script" 2>&1)
+out=$(STUB_CODE=412 export_env AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" "$BASH" "$script" 2>&1)
 rc=$?
 [ $rc -eq 1 ] && printf '%s' "$out" | grep -q 'HTTP 412' && pass "a refused upload fails and says why" \
   || fail "refused upload: exit $rc: $out"
@@ -174,7 +179,7 @@ rc=$?
 # --- 6: an odd session id is left out ---------------------------------------
 
 reset_stub
-export_env AGENT_LOOP_SESSION_ID='../x' AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" bash "$script" >/dev/null 2>&1
+export_env AGENT_LOOP_SESSION_ID='../x' AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" "$BASH" "$script" >/dev/null 2>&1
 rc=$?
 if [ $rc -eq 0 ] && [ -f "$tmp/stub/uploaded" ]; then
   m=$(meta)
@@ -187,13 +192,24 @@ fi
 # --- 7: a bad setting is refused --------------------------------------------
 
 reset_stub
-export_env AGENT_RUNS_ENDPOINT='http://example.com' AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" bash "$script" >/dev/null 2>&1
+export_env AGENT_RUNS_ENDPOINT='http://example.com' AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" "$BASH" "$script" >/dev/null 2>&1
 rc=$?
 [ $rc -eq 78 ] && pass "a plain-http endpoint is refused" || fail "http endpoint: exit $rc"
 
+for v in 7.81.0 6.9.9; do
+  reset_stub
+  out=$(STUB_VERSION=$v export_env AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" "$BASH" "$script" 2>&1)
+  rc=$?
+  [ $rc -eq 1 ] && [ ! -f "$tmp/stub/uploaded" ] && printf '%s' "$out" | grep -q 'too old' \
+    && pass "curl $v is refused" || fail "curl $v: exit $rc: $out"
+done
+reset_stub
+STUB_VERSION=7.87.0 export_env AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" "$BASH" "$script" >/dev/null 2>&1
+[ -f "$tmp/stub/uploaded" ] && pass "curl 7.87.0 is enough" || fail "curl 7.87.0 was refused"
+
 # --- 8: usage ---------------------------------------------------------------
 
-export_env bash "$script" --nope >/dev/null 2>&1
+export_env "$BASH" "$script" --nope >/dev/null 2>&1
 rc=$?
 [ $rc -eq 64 ] && pass "an unknown flag is a usage error" || fail "unknown flag: exit $rc"
 
@@ -205,7 +221,7 @@ rc=$?
 if [ -n "${AGENT_RUNS_BIN:-}" ]; then
   reset_stub
   export_env AGENT_LOOP_SESSION_ID=sess-1 AGENT_LOOP_TRANSCRIPT="$proj/sess-1.jsonl" \
-    AGENT_LOOP_RUN_DIR="$run" AGENT_LOOP_RUN_ID=run-1 bash "$script" >/dev/null 2>&1
+    AGENT_LOOP_RUN_DIR="$run" AGENT_LOOP_RUN_ID=run-1 "$BASH" "$script" >/dev/null 2>&1
   data=$tmp/data
   mkdir -p "$data/raw/v1/2026-12-18"
   cp "$tmp/stub/uploaded" "$data/raw/v1/2026-12-18/a.tar.age"

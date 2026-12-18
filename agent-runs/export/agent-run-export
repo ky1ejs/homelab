@@ -9,7 +9,7 @@
 #                                hook's JSON on stdin, starts the export in the
 #                                background and returns at once
 #
-# It works on any machine with bash, tar, gzip, curl 7.75 or later, jq and
+# It works on any machine with bash, tar, gzip, curl 7.87 or later, jq and
 # age: the Mac Studio, the laptop, a cloud session. Nothing in it is tied to
 # one host; AGENT_RUNS_SOURCE says which one sent an archive.
 #
@@ -97,11 +97,11 @@ if [ "$MODE" = hook ]; then
   # A plain session has no loop run: these come only from kstack.
   unset AGENT_LOOP_RUN_DIR AGENT_LOOP_RUN_ID AGENT_LOOP_HARNESS
   if command -v setsid >/dev/null 2>&1; then
-    setsid nohup "$0" --detached </dev/null >>"$log" 2>&1 &
+    setsid nohup "$BASH" "$0" --detached </dev/null >>"$log" 2>&1 &
   else
     (
       trap '' HUP INT TERM
-      exec nohup "$0" --detached
+      exec nohup "$BASH" "$0" --detached
     ) </dev/null >>"$log" 2>&1 &
   fi
   exit 0
@@ -152,6 +152,18 @@ source_name=$(printf '%s' "$source_name" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-64
 for tool in tar gzip curl jq age; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
+# curl signs with the payload hash we give it only from 7.87.0; an older one
+# sends a signature R2 refuses.
+curl_version=$(curl --version 2>/dev/null | head -n 1 | cut -d' ' -f2)
+curl_major=${curl_version%%.*}
+curl_minor=${curl_version#*.}
+curl_minor=${curl_minor%%.*}
+case "$curl_major.$curl_minor" in
+  *[!0-9.]* | .* | *.) die "cannot read curl's version ($curl_version); 7.87 or later is needed" ;;
+esac
+if [ "$curl_major" -lt 7 ] || { [ "$curl_major" -eq 7 ] && [ "$curl_minor" -lt 87 ]; }; then
+  die "curl $curl_version is too old; 7.87 or later is needed"
+fi
 
 # --- what to send ------------------------------------------------------------
 

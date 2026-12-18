@@ -194,7 +194,7 @@ else
     else
         bad_fix "owned by ${uid}, want ${APP_UID}  (--fix)"
     fi
-    # The program refuses an identity that anyone may read (main.go).
+    # The program refuses an identity that anyone but its owner may read (main.go).
     mode="$(stat -c '%a' "${IDENTITY}")"
     if [ "${mode}" = "400" ] || [ "${mode}" = "600" ]; then
         ok "mode 0${mode}"

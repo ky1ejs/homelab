@@ -17,6 +17,10 @@ on:
       - '.github/workflows/build-agent-runs.yml'
   workflow_dispatch:
 
+# Read-only unless a job asks for more; only build does.
+permissions:
+  contents: read
+
 env:
   REGISTRY: ghcr.io
   # -> ghcr.io/<owner>/homelab/agent-runs
@@ -109,10 +113,19 @@ jobs:
         working-directory: agent-runs
         run: go vet ./...
 
+      # TestViewsLoadInDuckDB opens views.sql in DuckDB, the reader the
+      # tables are for. Pinned, wheel only.
+      - name: install duckdb
+        run: |
+          python3 -m venv "$RUNNER_TEMP/duckdb"
+          "$RUNNER_TEMP/duckdb/bin/pip" install --only-binary=:all: duckdb==2.0.1
+
       # -race because the tests' logger and the HTTP test servers are shared
       # across goroutines.
       - name: test
         working-directory: agent-runs
+        env:
+          AGENT_RUNS_DUCKDB_PYTHON: ${{ runner.temp }}/duckdb/bin/python
         run: go test -race ./...
 
       # deadcode is pinned as a tool in go.mod and never linked in. It exits

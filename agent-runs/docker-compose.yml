@@ -22,6 +22,7 @@ services:
       # The public half of the identity, for `agent-runs backfill` only.
       AGENT_RUNS_RECIPIENT: ${AGENT_RUNS_RECIPIENT:-}
       AGENT_RUNS_INTERVAL: ${AGENT_RUNS_INTERVAL:-1h}
+      AGENT_RUNS_MIN_FREE_GB: ${AGENT_RUNS_MIN_FREE_GB:-20}
       # Fixed: the volumes below assume them.
       AGENT_RUNS_DATA: /data
       AGENT_RUNS_IDENTITY: /run/secrets/age-identity

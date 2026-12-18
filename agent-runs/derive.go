@@ -14,6 +14,15 @@ package main
 // of a loop run, each time the session ends, from kstack's hook and from a
 // plain session-end hook). A transcript only grows, so for each session the
 // archive with the latest exported_at that has a transcript is the one read.
+// exported_at is the uploader's word, so it is capped at the time the bucket
+// received the archive (the file's mtime, which pull sets): a copy that claims
+// a later time than it arrived cannot win by lying about it. An archive named
+// in ignore.txt is left out altogether, which is how a false copy is removed,
+// since neither the bucket nor raw/ ever deletes one.
+//
+// A message is counted once across sessions, by its API message id, for the
+// session that started first: a resumed session's transcript can repeat the
+// conversation it resumed.
 // A loop run's event logs only grow too, and an old run's are moved aside
 // rather than cut, so events are read from every archive and kept once each.
 
@@ -30,8 +39,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"filippo.io/age"
 )
@@ -45,11 +56,13 @@ var viewsSQL []byte
 const maxLineBytes = 64 << 20
 
 type archiveInfo struct {
-	Key  string
-	Path string
-	Size int64
-	Meta Meta
-	Err  error
+	Key      string
+	Path     string
+	Size     int64
+	Received time.Time // the file's mtime: when the bucket got it, for pulled archives
+	Ignored  bool
+	Meta     Meta
+	Err      error
 }
 
 type deriveResult struct {
@@ -62,12 +75,21 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 	if err != nil {
 		return res, err
 	}
+	ignored, err := readIgnore(filepath.Join(dataDir, "ignore.txt"))
+	if err != nil {
+		return res, err
+	}
 	archives, err := listArchives(filepath.Join(dataDir, "raw"))
 	if err != nil {
 		return res, err
 	}
 	for i := range archives {
 		a := &archives[i]
+		if ignored[a.Key] {
+			a.Ignored = true
+			a.Err = errIgnored
+			continue
+		}
 		a.Meta, a.Err = readMeta(a.Path, ids)
 		if a.Err != nil {
 			lg.Printf("derive: %s: %v", a.Key, a.Err)
@@ -110,13 +132,13 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 		used[a.Key] = true
 	}
 	for _, a := range archives {
-		row := archiveRow{Key: a.Key, Bytes: a.Size, Used: used[a.Key]}
+		row := archiveRow{Key: a.Key, Bytes: a.Size, Used: used[a.Key], Received: stamp(a.Received)}
 		if a.Err != nil {
 			row.Error = a.Err.Error()
 		} else {
 			m := a.Meta
 			row.SessionID, row.RunID, row.Reason, row.Harness = m.SessionID, m.RunID, m.Reason, m.Harness
-			row.Repo, row.Source, row.ExportedAt, row.Exporter = m.Repo, m.Source, m.ExportedAt, m.Exporter
+			row.Repo, row.Source, row.ExportedAt, row.Exporter = m.Repo, m.Source, stamp(m.exportedAt()), m.Exporter
 			row.Transcript, row.Run = m.Transcript, m.Run
 		}
 		t.write("archives", row)
@@ -127,19 +149,23 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 		sessionIDs = append(sessionIDs, id)
 	}
 	sort.Strings(sessionIDs)
+	var sessions []*session
 	for _, id := range sessionIDs {
 		a := chosen[id]
 		runID := ""
 		if r := runFrom[id]; r != nil {
 			runID = r.Meta.RunID
 		}
-		if err := readSession(a, ids, runID, labels, t); err != nil {
+		s, err := readSession(a, ids, runID, labels)
+		if err != nil {
 			lg.Printf("derive: session %s from %s: %v", id, a.Key, err)
 			res.Unreadable++
 			continue
 		}
+		sessions = append(sessions, s)
 		res.Sessions++
 	}
+	writeSessions(sessions, t)
 
 	runs := map[string]*runRow{}
 	seen := map[string]bool{}
@@ -175,17 +201,76 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 	return res, swapIn(dataDir, out)
 }
 
+var errIgnored = errors.New("named in ignore.txt")
+
 // newer reports whether a was exported after b, with the key breaking ties
 // so the choice never depends on the order archives were listed.
 func newer(a, b *archiveInfo) bool {
 	if b == nil {
 		return true
 	}
-	ta, tb := a.Meta.exportedAt(), b.Meta.exportedAt()
+	ta, tb := a.exportedAt(), b.exportedAt()
 	if !ta.Equal(tb) {
 		return ta.After(tb)
 	}
 	return a.Key > b.Key
+}
+
+// exportedAt is the archive's exported_at, but never later than the time it
+// was received. The uploader writes exported_at; the bucket sets the time it
+// received the object, and pull copies that to the file's mtime.
+func (a *archiveInfo) exportedAt() time.Time {
+	t := a.Meta.exportedAt()
+	if !a.Received.IsZero() && (t.IsZero() || t.After(a.Received)) {
+		return a.Received
+	}
+	return t
+}
+
+// stampLayout writes every time in the tables in UTC with a fixed number of
+// digits, so that times compare correctly as text and DuckDB reads each one.
+const stampLayout = "2006-01-02T15:04:05.000000Z"
+
+// stamp is t in stampLayout, or "" for the zero time. A row leaves an empty
+// time out, which DuckDB reads as NULL.
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(stampLayout)
+}
+
+// stampText is s, a time from a transcript or an event log, in stampLayout,
+// or "" when it is not an RFC 3339 time.
+func stampText(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return ""
+	}
+	return stamp(t)
+}
+
+// readIgnore reads ignore.txt: one archive key per line (as the archives
+// table names it), # starts a comment. Like labels.csv it is the owner's
+// file, kept in the data folder.
+func readIgnore(path string) (map[string]bool, error) {
+	keys := map[string]bool{}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return keys, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		if line = strings.TrimSpace(line); line != "" {
+			keys[line] = true
+		}
+	}
+	return keys, nil
 }
 
 // swapIn replaces <data>/tables with out. A reader that opened the old files
@@ -226,7 +311,7 @@ func listArchives(raw string) ([]archiveInfo, error) {
 		if err != nil {
 			return err
 		}
-		out = append(out, archiveInfo{Key: filepath.ToSlash(rel), Path: path, Size: info.Size()})
+		out = append(out, archiveInfo{Key: filepath.ToSlash(rel), Path: path, Size: info.Size(), Received: info.ModTime()})
 		return nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
@@ -351,7 +436,8 @@ type archiveRow struct {
 	Harness    string `json:"harness"`
 	Repo       string `json:"repo"`
 	Source     string `json:"source"`
-	ExportedAt string `json:"exported_at"`
+	ExportedAt string `json:"exported_at,omitempty"`
+	Received   string `json:"received,omitempty"`
 	Exporter   string `json:"exporter"`
 	Transcript bool   `json:"transcript"`
 	Run        bool   `json:"run"`
@@ -367,8 +453,8 @@ type sessionRow struct {
 	Folder            string `json:"folder"`
 	GitBranch         string `json:"git_branch"`
 	ClaudeVersion     string `json:"claude_version"`
-	FirstAt           string `json:"first_at"`
-	LastAt            string `json:"last_at"`
+	FirstAt           string `json:"first_at,omitempty"`
+	LastAt            string `json:"last_at,omitempty"`
 	UserMessages      int    `json:"user_messages"`
 	AssistantMessages int    `json:"assistant_messages"`
 	Subagents         int    `json:"subagents"`
@@ -381,7 +467,7 @@ type messageRow struct {
 	Agent           string `json:"agent"`
 	MessageID       string `json:"message_id"`
 	RequestID       string `json:"request_id"`
-	At              string `json:"at"`
+	At              string `json:"ts,omitempty"`
 	Model           string `json:"model"`
 	StopReason      string `json:"stop_reason"`
 	ServiceTier     string `json:"service_tier"`
@@ -402,21 +488,21 @@ type toolCallRow struct {
 	Agent        string `json:"agent"`
 	MessageID    string `json:"message_id"`
 	ToolUseID    string `json:"tool_use_id"`
-	At           string `json:"at"`
+	At           string `json:"ts,omitempty"`
 	Name         string `json:"name"`
 	SubagentType string `json:"subagent_type"`
 	IsError      *bool  `json:"is_error"`
 }
 
 type eventRow struct {
-	RunID   string `json:"run_id"`
-	At      string `json:"at"`
-	Event   string `json:"event"`
-	Script  string `json:"script"`
-	Harness string `json:"harness"`
-	File    string `json:"file"`
-	Archive string `json:"archive"`
-	Data    string `json:"data"`
+	RunID   string          `json:"run_id"`
+	At      string          `json:"ts,omitempty"`
+	Event   string          `json:"event"`
+	Script  string          `json:"script"`
+	Harness string          `json:"harness"`
+	File    string          `json:"file"`
+	Archive string          `json:"archive"`
+	Data    json.RawMessage `json:"data"`
 }
 
 type runRow struct {
@@ -425,8 +511,8 @@ type runRow struct {
 	Repo     string `json:"repo"`
 	Source   string `json:"source"`
 	Harness  string `json:"harness"`
-	FirstAt  string `json:"first_at"`
-	LastAt   string `json:"last_at"`
+	FirstAt  string `json:"first_at,omitempty"`
+	LastAt   string `json:"last_at,omitempty"`
 	Events   int    `json:"events"`
 	Sessions int    `json:"sessions"`
 
@@ -498,25 +584,32 @@ type transcript struct {
 	results        map[string]bool
 }
 
-func readSession(a *archiveInfo, ids []age.Identity, runID string, labels map[string]string, t *tables) error {
+// session is one session as read from its chosen archive, before its rows
+// are written.
+type session struct {
+	row   sessionRow
+	parts []*transcript
+}
+
+func readSession(a *archiveInfo, ids []age.Identity, runID string, labels map[string]string) (*session, error) {
 	f, err := os.Open(a.Path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	_, tr, err := openArchive(f, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	row := sessionRow{
+	s := &session{row: sessionRow{
 		SessionID: a.Meta.SessionID, RunID: runID, Source: a.Meta.Source,
 		Repo: a.Meta.Repo, Archive: a.Key,
-	}
+	}}
+	row := &s.row
 	row.Label = labels[row.SessionID]
 	if row.Label == "" && row.RunID != "" {
 		row.Label = labels[row.RunID]
 	}
-	var parts []*transcript
 	err = walkArchive(tr, func(kind, name string, r io.Reader) error {
 		switch kind {
 		case kindTranscript:
@@ -524,7 +617,7 @@ func readSession(a *archiveInfo, ids []age.Identity, runID string, labels map[st
 			if err != nil {
 				return err
 			}
-			parts = append(parts, p)
+			s.parts = append(s.parts, p)
 			row.Folder, row.GitBranch, row.ClaudeVersion = p.folder, p.branch, p.version
 			row.UserMessages = p.userMessages
 		case kindSubagent:
@@ -532,15 +625,15 @@ func readSession(a *archiveInfo, ids []age.Identity, runID string, labels map[st
 			if err != nil {
 				return err
 			}
-			parts = append(parts, p)
+			s.parts = append(s.parts, p)
 			row.Subagents++
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, p := range parts {
+	for _, p := range s.parts {
 		if p.first != "" && (row.FirstAt == "" || p.first < row.FirstAt) {
 			row.FirstAt = p.first
 		}
@@ -548,23 +641,59 @@ func readSession(a *archiveInfo, ids []age.Identity, runID string, labels map[st
 			row.LastAt = p.last
 		}
 		row.SkippedLines += p.skipped
-		if p.agent == "" {
-			row.AssistantMessages = len(p.order)
-		}
-		for _, id := range p.order {
-			m := p.messages[id]
-			m.TranscriptLines = p.lines[id]
-			t.write("messages", m)
-		}
-		for _, c := range p.calls {
-			if e, ok := p.results[c.ToolUseID]; ok {
-				c.IsError = &e
-			}
-			t.write("tool_calls", c)
-		}
 	}
-	t.write("sessions", row)
-	return t.err
+	return s, nil
+}
+
+// writeSessions writes the sessions' rows, oldest session first, counting
+// each API response once across all of them: a response another session
+// already carried, as a resumed session's copied history does, is left out
+// of this one, with its tool calls. A resumed session starts at the same
+// time as the one it copied, so of two that start together the one that
+// ends first goes first.
+func writeSessions(sessions []*session, t *tables) {
+	sort.SliceStable(sessions, func(i, j int) bool {
+		a, b := sessions[i].row, sessions[j].row
+		if (a.FirstAt == "") != (b.FirstAt == "") {
+			return a.FirstAt != "" // a session with no time goes last
+		}
+		if a.FirstAt != b.FirstAt {
+			return a.FirstAt < b.FirstAt
+		}
+		if a.LastAt != b.LastAt {
+			return a.LastAt < b.LastAt
+		}
+		return a.SessionID < b.SessionID
+	})
+	counted := map[string]bool{}
+	for _, s := range sessions {
+		row := s.row
+		for _, p := range s.parts {
+			kept := map[string]bool{}
+			for _, id := range p.order {
+				if counted[id] {
+					continue
+				}
+				counted[id], kept[id] = true, true
+				m := p.messages[id]
+				m.TranscriptLines = p.lines[id]
+				t.write("messages", m)
+			}
+			if p.agent == "" {
+				row.AssistantMessages = len(kept)
+			}
+			for _, c := range p.calls {
+				if !kept[c.MessageID] {
+					continue
+				}
+				if e, ok := p.results[c.ToolUseID]; ok {
+					c.IsError = &e
+				}
+				t.write("tool_calls", c)
+			}
+		}
+		t.write("sessions", row)
+	}
 }
 
 // parseTranscript reads one transcript. Claude Code writes an API response
@@ -607,6 +736,7 @@ func (p *transcript) add(line []byte) {
 		p.skipped++
 		return
 	}
+	l.Timestamp = stampText(l.Timestamp)
 	if l.Timestamp != "" {
 		if p.first == "" || l.Timestamp < p.first {
 			p.first = l.Timestamp
@@ -746,6 +876,38 @@ func readLine(br *bufio.Reader, limit int) ([]byte, bool, error) {
 
 // ---------------------------------------------------------------- events
 
+// eventValue is the shape of a string eventData keeps: an id, a name, a
+// number or a time. A command, a message or a path has a space or a slash.
+var eventValue = regexp.MustCompile(`^[A-Za-z0-9._:+-]{0,128}$`)
+
+// eventData is an event line with only its numbers, booleans and short
+// id-like strings kept. kstack's event lines can carry the text of a command
+// the agent ran or of its output, and the tables hold no such text.
+func eventData(line []byte) json.RawMessage {
+	var m map[string]any
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.UseNumber()
+	if d.Decode(&m) != nil {
+		return json.RawMessage("{}")
+	}
+	for k, v := range m {
+		switch v := v.(type) {
+		case bool, json.Number:
+		case string:
+			if !eventValue.MatchString(v) {
+				delete(m, k)
+			}
+		default:
+			delete(m, k)
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return b
+}
+
 // readEvents reads a run archive's event logs: events.jsonl and the
 // events.<old>.jsonl files an earlier run's log was moved aside to. A line
 // is kept once however many archives carry it, keyed by its run, its place
@@ -823,14 +985,15 @@ func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*
 		return
 	}
 	seen[key] = true
-	t.write("events", eventRow{RunID: run, At: e.TS, Event: e.Event, Script: e.Script,
-		Harness: e.Harness, File: file, Archive: a.Key, Data: string(line)})
+	at := stampText(e.TS)
+	t.write("events", eventRow{RunID: run, At: at, Event: e.Event, Script: e.Script,
+		Harness: e.Harness, File: file, Archive: a.Key, Data: eventData(line)})
 	r.Events++
-	if e.TS != "" && (r.FirstAt == "" || e.TS < r.FirstAt) {
-		r.FirstAt = e.TS
+	if at != "" && (r.FirstAt == "" || at < r.FirstAt) {
+		r.FirstAt = at
 	}
-	if e.TS > r.LastAt {
-		r.LastAt = e.TS
+	if at > r.LastAt {
+		r.LastAt = at
 	}
 	if e.Harness != "" {
 		r.Harness = e.Harness

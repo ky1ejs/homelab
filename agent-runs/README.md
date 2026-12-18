@@ -25,7 +25,10 @@ What this design protects against:
   agent read, secrets included, so nothing leaves a runner unencrypted.
 - **A leaked runner token** can add archives but not read one: every archive
   is encrypted to a public key, and only the NAS holds the identity. The
-  bucket's lock rule stops it deleting or overwriting what is there.
+  bucket's lock rule stops it deleting or overwriting what is there. It can
+  add false sessions, or a false newer copy of a real one, and fill the
+  bucket; see [Which copy counts](#which-copy-counts) for how to drop one,
+  and `AGENT_RUNS_MIN_FREE_GB` for the NAS's disk.
 - **Losing the bucket** loses nothing older than the last pull: the NAS keeps
   every archive it has pulled and never deletes one.
 - **The tables** hold counts, times, model and tool names, never a prompt, a
@@ -85,7 +88,8 @@ age-keygen -o age-identity
 It prints the public key, `age1...`. That is `AGENT_RUNS_RECIPIENT` on every
 runner and on the NAS. The file holds the identity: put it at
 `IDENTITY_HOST_PATH`, owned by `APP_UID`, mode `0400`, outside
-`DATA_HOST_PATH`.
+`DATA_HOST_PATH`. The program refuses it if its group or anyone else can
+read it: on a QNAP the group is `everyone`.
 
 **Keep an offline copy of the identity** (a password manager, or paper). It is
 the only way to open the archives: lose it and every archive is noise.
@@ -117,7 +121,7 @@ bucket with the Object Read token only.
 ### Capturing runs
 
 Install the exporter on each machine that runs agents. It needs bash, tar,
-gzip, curl 7.75 or later, jq and age:
+gzip, curl 7.87 or later, jq and age:
 
 ```sh
 install -m 755 export/agent-run-export ~/.local/bin/
@@ -170,8 +174,9 @@ one copy of each session (see [Which copy counts](#which-copy-counts)).
 **Cloud sessions** have no home folder that lasts, so set the six settings as
 the environment's variables, add `age` and `jq` to its setup, and allow the
 bucket's host (`<account id>.r2.cloudflarestorage.com`) in its network
-settings. The token is then visible to the agent in that session. That is the
-same trade as above: it can add archives and read ciphertext, nothing more.
+settings. Check its curl is 7.87 or later: Ubuntu 22.04's is not. The token is
+then visible to the agent in that session. That is the same trade as above:
+it can read ciphertext and add archives, false ones included.
 
 ### Labels
 
@@ -213,6 +218,19 @@ reads the archive with the newest `exported_at` that holds a transcript. For a
 backfilled session, `exported_at` is the time of its transcript's last line,
 so a later live export of the same session wins.
 
+`exported_at` is what the archive says, and anyone with the runners' token
+can write an archive. So it counts only up to the time the bucket received
+the archive (its `LastModified`, kept as the copy's file time on the NAS): a
+copy that claims a future time cannot outrank the real ones sent after it.
+To drop an archive that is false or broken, put its key on a line of
+`ignore.txt` in the data folder (`#` starts a comment). The next derive
+leaves it out, and `archives` shows it as ignored.
+
+A resumed session starts with a copy of the session it resumed, so the same
+API response can sit in two transcripts. `messages` counts each response
+once, for the session that started first (or, of two that started together,
+ended first), and leaves its tool calls out of the other.
+
 A loop run's event logs only grow too, so events are read from every archive
 and kept once each.
 
@@ -245,6 +263,17 @@ cd tables && duckdb -init views.sql
 
 Claude Code writes one transcript line per content block and repeats the
 response's usage on each, so `messages` takes each response once.
+
+Each row's time is the `ts` column (`at` is a keyword in DuckDB). A time that
+is missing or unreadable is NULL. `events.data` is the event line as JSON
+with only its numbers, booleans and short id-like strings, never a command,
+a message or a path: `data->>'pr'` works, the text of what ran does not.
+
+## Disk
+
+`pull` stops, and says so in the log, when copying the next archive would
+leave less than `AGENT_RUNS_MIN_FREE_GB` (20 GiB) free in the data folder.
+The rest wait for the next pass.
 
 ## Updating
 

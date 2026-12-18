@@ -3665,8 +3665,10 @@ R2 has no write-only token. Object Read & Write is the narrowest that can
 upload, and it can also list, read and delete. So the bucket carries a lock
 rule on `v1/` with indefinite retention, which refuses every delete and
 overwrite, and each export is a new object under a unique name with
-`If-None-Match: *`. A leaked runner token can add noise; it cannot read,
-rewrite or remove history. kstack's run export suggests overwriting one object
+`If-None-Match: *`. A leaked runner token can add noise, false sessions
+included; it cannot read, rewrite or remove history. The NAS trusts an
+archive's own export time only up to when the bucket received it, and a false
+archive is dropped by naming it in `ignore.txt`. kstack's run export suggests overwriting one object
 per run with a write-only token; this stack does the opposite, for this
 reason, and the NAS picks the newest copy of each session instead.
 
@@ -3696,7 +3698,8 @@ copy of the text.
 - **A key that cannot be lost.** Without the `age` identity no archive opens
   again; the README says to keep an offline copy.
 - **A runner token visible to cloud-session agents,** as an environment
-  variable. Bounded by the two sections above: it can add, not read or rewrite.
+  variable. Bounded by the two sections above: it can add, false archives
+  included, but not read or rewrite.
 - **Untested against R2** at the time of writing. The exporter and the reader
   are tested against each other and a stand-in S3; the first upload is the
   end-to-end test.

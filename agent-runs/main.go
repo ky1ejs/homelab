@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,6 +51,7 @@ type config struct {
 	data     string
 	identity string
 	interval time.Duration
+	minFree  uint64
 	getenv   func(string) string
 }
 
@@ -74,6 +76,15 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, errors.New("AGENT_RUNS_INTERVAL must be a duration of a minute or more, such as 1h")
 	}
 	c.interval = d
+	gb := getenv("AGENT_RUNS_MIN_FREE_GB")
+	if gb == "" {
+		gb = "20"
+	}
+	n, err := strconv.ParseUint(gb, 10, 32)
+	if err != nil {
+		return c, errors.New("AGENT_RUNS_MIN_FREE_GB must be a whole number of GiB, such as 20")
+	}
+	c.minFree = n << 30
 	return c, nil
 }
 
@@ -95,8 +106,9 @@ func (c config) identities() ([]age.Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fi.Mode().Perm()&0o007 != 0 {
-		return nil, fmt.Errorf("AGENT_RUNS_IDENTITY: %s can be read by anyone; chmod 400 it", c.identity)
+	// Group bits too: on the NAS the container's group is 100, everyone.
+	if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("AGENT_RUNS_IDENTITY: %s can be read by others than its owner; chmod 400 it", c.identity)
 	}
 	ids, err := age.ParseIdentities(io.LimitReader(f, 64<<10))
 	if err != nil {
@@ -142,7 +154,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			lg.Print(err)
 			return exitConfig
 		}
-		r, err := pull(ctx, st, c.data, lg)
+		r, err := pull(ctx, st, c.data, c.minFree, lg)
 		fmt.Fprintf(stdout, "pull: %d copied, %d already here, %d skipped\n", r.Copied, r.Present, r.Skipped)
 		if err != nil {
 			lg.Print(err)
@@ -223,7 +235,7 @@ func loop(ctx context.Context, c config, st Store, ids []age.Identity, lg *log.L
 // failed to copy, so one bad object does not freeze the tables. Only a pass
 // where both succeed counts for the healthcheck.
 func pass(ctx context.Context, c config, st Store, ids []age.Identity, lg *log.Logger) bool {
-	pr, perr := pull(ctx, st, c.data, lg)
+	pr, perr := pull(ctx, st, c.data, c.minFree, lg)
 	if perr != nil {
 		lg.Print(perr)
 	}

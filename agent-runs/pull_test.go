@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPullCopiesNewArchivesOnce(t *testing.T) {
@@ -18,7 +19,7 @@ func TestPullCopiesNewArchivesOnce(t *testing.T) {
 	st.objects["v1/../../etc/x.tar.age"] = []byte("x")
 	lg, _ := newLogger()
 
-	r, err := pull(context.Background(), st, data, lg)
+	r, err := pull(context.Background(), st, data, 0, lg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestPullCopiesNewArchivesOnce(t *testing.T) {
 	}
 
 	st.gets = nil
-	r, err = pull(context.Background(), st, data, lg)
+	r, err = pull(context.Background(), st, data, 0, lg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestPullChecksSizeAndMD5(t *testing.T) {
 	st.getErr["v1/2026-12-18/fails.tar.age"] = errors.New("network")
 	lg, tl := newLogger()
 
-	r, err := pull(context.Background(), st, data, lg)
+	r, err := pull(context.Background(), st, data, 0, lg)
 	if err == nil || !strings.Contains(err.Error(), "3 of 4") {
 		t.Errorf("error %v", err)
 	}
@@ -82,7 +83,7 @@ func TestPullLeavesAChangedCopyAlone(t *testing.T) {
 	st.objects["v1/2026-12-18/a.tar.age"] = []byte("bucket copy")
 	putArchive(t, data, "v1/2026-12-18/a.tar.age", []byte("local"))
 	lg, tl := newLogger()
-	r, err := pull(context.Background(), st, data, lg)
+	r, err := pull(context.Background(), st, data, 0, lg)
 	if err != nil || r.Present != 1 || len(st.gets) != 0 {
 		t.Errorf("%+v %v gets %v", r, err, st.gets)
 	}
@@ -102,7 +103,7 @@ func TestPullSkipsEmptyAndHugeObjects(t *testing.T) {
 	st.objects["v1/2026-12-18/huge.tar.age"] = []byte("x")
 	st.sizes["v1/2026-12-18/huge.tar.age"] = maxArchiveBytes + 1
 	lg, _ := newLogger()
-	r, err := pull(context.Background(), st, data, lg)
+	r, err := pull(context.Background(), st, data, 0, lg)
 	if err != nil || r != (pullResult{Skipped: 2}) {
 		t.Errorf("%+v %v", r, err)
 	}
@@ -112,7 +113,45 @@ func TestPullListError(t *testing.T) {
 	st := newFakeStore()
 	st.listErr = errors.New("denied")
 	lg, _ := newLogger()
-	if _, err := pull(context.Background(), st, t.TempDir(), lg); err == nil {
+	if _, err := pull(context.Background(), st, t.TempDir(), 0, lg); err == nil {
 		t.Error("no error")
+	}
+}
+
+// The copy's mtime is when the bucket received the archive, which derive
+// uses to cap the archive's own exported_at.
+func TestPullKeepsTheBucketsTime(t *testing.T) {
+	data := t.TempDir()
+	st := newFakeStore()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	st.objects["v1/2026-12-18/a.tar.age"] = []byte("one")
+	st.added["v1/2026-12-18/a.tar.age"] = at
+	lg, _ := newLogger()
+	if _, err := pull(context.Background(), st, data, 0, lg); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(data, "raw", "v1", "2026-12-18", "a.tar.age"))
+	if err != nil || !fi.ModTime().Equal(at) {
+		t.Errorf("mtime %v %v", fi.ModTime(), err)
+	}
+}
+
+// Anyone with the runners' token can fill the bucket, so pull stops before
+// the disk does.
+func TestPullStopsAtTheDiskFloor(t *testing.T) {
+	data := t.TempDir()
+	st := newFakeStore()
+	st.objects["v1/2026-12-18/a.tar.age"] = []byte("0123456789")
+	old := freeBytes
+	t.Cleanup(func() { freeBytes = old })
+	freeBytes = func(string) (uint64, error) { return 109, nil }
+	lg, _ := newLogger()
+	r, err := pull(context.Background(), st, data, 100, lg)
+	if err == nil || !strings.Contains(err.Error(), "AGENT_RUNS_MIN_FREE_GB") || r.Copied != 0 || len(st.gets) != 0 {
+		t.Errorf("%+v %v gets %v", r, err, st.gets)
+	}
+	freeBytes = func(string) (uint64, error) { return 110, nil }
+	if r, err := pull(context.Background(), st, data, 100, lg); err != nil || r.Copied != 1 {
+		t.Errorf("%+v %v", r, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // msg is an assistant transcript line, as Claude Code writes one per
@@ -76,7 +77,7 @@ func TestDeriveReadsTranscripts(t *testing.T) {
 	}
 	s := sessions[0]
 	want := sessionRow{SessionID: "sess-1", Source: "mac", Repo: "https://github.com/o/cut", Folder: "cut", GitBranch: "main",
-		ClaudeVersion: "2.1.0", FirstAt: "2026-12-18T10:00:00Z", LastAt: "2026-12-18T10:00:06Z", UserMessages: 1,
+		ClaudeVersion: "2.1.0", FirstAt: "2026-12-18T10:00:00.000000Z", LastAt: "2026-12-18T10:00:06.000000Z", UserMessages: 1,
 		AssistantMessages: 2, Subagents: 1, SkippedLines: 1, Archive: "v1/2026-12-18/a.tar.age"}
 	if s != want {
 		t.Errorf("session\n got %+v\nwant %+v", s, want)
@@ -89,7 +90,7 @@ func TestDeriveReadsTranscripts(t *testing.T) {
 	m1 := msgs[0]
 	if m1.MessageID != "m1" || m1.OutputTokens != 40 || m1.InputTokens != 10 || m1.CacheRead != 100 ||
 		m1.CacheWrite1h != 30 || m1.ToolUses != 1 || m1.TranscriptLines != 3 || m1.RequestID != "req-m1" ||
-		m1.At != "2026-12-18T10:00:01Z" {
+		m1.At != "2026-12-18T10:00:01.000000Z" {
 		t.Errorf("m1 %+v", m1)
 	}
 	if msgs[2].Agent != "agent-1" || msgs[2].Model != "claude-y" {
@@ -191,7 +192,7 @@ func TestDeriveCountsEachEventOnce(t *testing.T) {
 	}
 	runs := readTable[runRow](t, data, "runs")
 	r1 := runs[0]
-	if r1.RunID != "run-1" || r1.Events != 2 || r1.FirstAt != "2026-12-18T10:00:00Z" || r1.LastAt != "2026-12-18T12:00:00Z" ||
+	if r1.RunID != "run-1" || r1.Events != 2 || r1.FirstAt != "2026-12-18T10:00:00.000000Z" || r1.LastAt != "2026-12-18T12:00:00.000000Z" ||
 		r1.Harness != "claude-code" || r1.Repo != "https://github.com/o/r" || r1.Source != "mac" {
 		t.Errorf("run-1 %+v", r1)
 	}
@@ -315,5 +316,140 @@ func TestViewsMatchTheRows(t *testing.T) {
 		if !strings.Contains(sql, f) {
 			t.Errorf("views.sql has no %s", f)
 		}
+	}
+}
+
+// Anyone with the runners' token can upload an archive that claims any
+// exported_at. The time the bucket received it caps that claim, and
+// ignore.txt removes an archive that still gets through.
+func TestDeriveCapsExportedAtAtReceivedAndHonoursIgnore(t *testing.T) {
+	data := t.TempDir()
+	_, ids, rs := newKey(t)
+	put := func(key, at, model string, received time.Time) {
+		putArchive(t, data, key, makeArchive(t, Meta{Format: 1, SessionID: "s", ExportedAt: at, Transcript: true},
+			[]file{{"transcript.jsonl", lines(t, msg("m-"+model, "2026-12-18T09:00:00Z", model, 1))}}, rs))
+		setReceived(t, data, key, received)
+	}
+	put("v1/2026-12-18/real.tar.age", "2026-12-18T10:00:00Z", "real", time.Date(2026, 12, 18, 10, 0, 5, 0, time.UTC))
+	put("v1/2026-12-18/forged.tar.age", "2099-01-01T00:00:00Z", "forged", time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC))
+	lg, _ := newLogger()
+	if _, err := derive(data, ids, lg); err != nil {
+		t.Fatal(err)
+	}
+	if m := readTable[messageRow](t, data, "messages"); len(m) != 1 || m[0].Model != "real" {
+		t.Errorf("a future exported_at won: %+v", m)
+	}
+
+	// A forgery received later does win, until it is named in ignore.txt.
+	setReceived(t, data, "v1/2026-12-18/forged.tar.age", time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC))
+	if _, err := derive(data, ids, lg); err != nil {
+		t.Fatal(err)
+	}
+	if m := readTable[messageRow](t, data, "messages"); len(m) != 1 || m[0].Model != "forged" {
+		t.Fatalf("messages %+v", m)
+	}
+	ignore := "# a forged copy\nv1/2026-12-18/forged.tar.age  # see the log\n"
+	if err := os.WriteFile(filepath.Join(data, "ignore.txt"), []byte(ignore), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := derive(data, ids, lg); err != nil {
+		t.Fatal(err)
+	}
+	if m := readTable[messageRow](t, data, "messages"); len(m) != 1 || m[0].Model != "real" {
+		t.Errorf("ignore.txt: %+v", m)
+	}
+	for _, a := range readTable[archiveRow](t, data, "archives") {
+		if a.Key == "v1/2026-12-18/forged.tar.age" && (a.Used || a.Error != errIgnored.Error()) {
+			t.Errorf("ignored archive %+v", a)
+		}
+		if a.Key == "v1/2026-12-18/real.tar.age" && a.Received != "2026-12-18T10:00:05.000000Z" {
+			t.Errorf("received %+v", a)
+		}
+	}
+}
+
+// A time that is missing or not RFC 3339 is left out of the row, so DuckDB
+// reads NULL rather than failing on the whole view.
+func TestDeriveLeavesBadTimesOut(t *testing.T) {
+	data := t.TempDir()
+	_, ids, rs := newKey(t)
+	summary := `{"type":"summary","summary":"x"}`
+	putArchive(t, data, "v1/2026-12-18/a.tar.age", makeArchive(t,
+		Meta{Format: 1, SessionID: "s", RunID: "run-1", ExportedAt: "yesterday", Transcript: true, Run: true},
+		[]file{
+			{"transcript.jsonl", lines(t, summary, msg("m", "not a time", "x", 1))},
+			{"run/events.jsonl", lines(t, map[string]any{"run_id": "run-1", "event": "start"})},
+		}, rs))
+	lg, _ := newLogger()
+	if _, err := derive(data, ids, lg); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range tableNames {
+		b, _ := os.ReadFile(filepath.Join(data, "tables", name+".jsonl"))
+		for _, bad := range []string{"yesterday", "not a time"} {
+			if strings.Contains(string(b), bad) {
+				t.Errorf("%s.jsonl holds %s", name, bad)
+			}
+		}
+		for _, col := range []string{`"ts":""`, `"first_at":""`, `"last_at":""`, `"exported_at":""`} {
+			if strings.Contains(string(b), col) {
+				t.Errorf("%s.jsonl holds %s", name, col)
+			}
+		}
+	}
+}
+
+// A resumed session can carry the responses of the session it resumed. Each
+// response counts once, for the session that started first.
+func TestDeriveCountsAResponseOnceAcrossSessions(t *testing.T) {
+	data := t.TempDir()
+	_, ids, rs := newKey(t)
+	bash := map[string]any{"type": "tool_use", "id": "tu-1", "name": "Bash", "input": map[string]any{}}
+	first := lines(t, msg("m1", "2026-12-18T10:00:00Z", "x", 5, bash), msg("m2", "2026-12-18T10:01:00Z", "x", 7))
+	resumed := lines(t, msg("m1", "2026-12-18T10:00:00Z", "x", 5, bash), msg("m2", "2026-12-18T10:01:00Z", "x", 7),
+		msg("m3", "2026-12-18T11:00:00Z", "x", 9))
+	put := func(key, session, body string) {
+		putArchive(t, data, key, makeArchive(t, Meta{Format: 1, SessionID: session, ExportedAt: "2026-12-18T12:00:00Z", Transcript: true},
+			[]file{{"transcript.jsonl", body}}, rs))
+	}
+	// The resumed session's id sorts first, so order by id would credit it.
+	put("v1/2026-12-18/a.tar.age", "b-original", first)
+	put("v1/2026-12-18/b.tar.age", "a-resumed", resumed)
+	lg, _ := newLogger()
+	if _, err := derive(data, ids, lg); err != nil {
+		t.Fatal(err)
+	}
+	m := readTable[messageRow](t, data, "messages")
+	if len(m) != 3 || m[0].SessionID != "b-original" || m[1].SessionID != "b-original" || m[2].SessionID != "a-resumed" {
+		t.Errorf("messages %+v", m)
+	}
+	if c := readTable[toolCallRow](t, data, "tool_calls"); len(c) != 1 || c[0].SessionID != "b-original" {
+		t.Errorf("tool calls %+v", c)
+	}
+	for _, s := range readTable[sessionRow](t, data, "sessions") {
+		if want := map[string]int{"b-original": 2, "a-resumed": 1}[s.SessionID]; s.AssistantMessages != want {
+			t.Errorf("%s: %d assistant messages", s.SessionID, s.AssistantMessages)
+		}
+	}
+}
+
+// An event line keeps its numbers, booleans and id-like strings, never a
+// command, a message or a path.
+func TestDeriveKeepsNoTextFromEvents(t *testing.T) {
+	data := t.TempDir()
+	_, ids, rs := newKey(t)
+	ev := map[string]any{"ts": "2026-12-18T10:00:00Z", "run_id": "run-1", "event": "export", "pr": 140,
+		"ok": true, "cmd": "curl -H secret-header https://x", "out": "/Users/k/.ssh/id", "nested": map[string]any{"a": 1}}
+	putArchive(t, data, "v1/2026-12-18/a.tar.age", makeArchive(t,
+		Meta{Format: 1, SessionID: "s", RunID: "run-1", ExportedAt: "2026-12-18T10:00:00Z", Run: true},
+		[]file{{"run/events.jsonl", lines(t, ev)}}, rs))
+	lg, _ := newLogger()
+	if _, err := derive(data, ids, lg); err != nil {
+		t.Fatal(err)
+	}
+	e := readTable[eventRow](t, data, "events")
+	want := `{"event":"export","ok":true,"pr":140,"run_id":"run-1","ts":"2026-12-18T10:00:00Z"}`
+	if len(e) != 1 || string(e[0].Data) != want {
+		t.Errorf("events %+v", e)
 	}
 }

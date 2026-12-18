@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 )
@@ -49,6 +50,15 @@ func makeArchive(t *testing.T, m Meta, files []file, rs []age.Recipient) []byte 
 }
 
 // putArchive writes an archive under <data>/raw/<key>.
+// setReceived sets when the bucket received an archive, as pull does.
+func setReceived(t *testing.T, data, key string, at time.Time) {
+	t.Helper()
+	p := filepath.Join(data, "raw", filepath.FromSlash(key))
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func putArchive(t *testing.T, data, key string, b []byte) {
 	t.Helper()
 	p := filepath.Join(data, "raw", filepath.FromSlash(key))
@@ -58,6 +68,9 @@ func putArchive(t *testing.T, data, key string, b []byte) {
 	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Received far in the future, so it never caps exported_at unless a
+	// test sets it with setReceived.
+	setReceived(t, data, key, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
 }
 
 // readTable decodes <data>/tables/<name>.jsonl into rows of T.
@@ -128,12 +141,13 @@ type fakeStore struct {
 	sizes   map[string]int64  // overrides the listed size
 	listErr error
 	getErr  map[string]error
+	added   map[string]time.Time // the listed LastModified
 	gets    []string
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{objects: map[string][]byte{}, etags: map[string]string{},
-		sizes: map[string]int64{}, getErr: map[string]error{}}
+		sizes: map[string]int64{}, getErr: map[string]error{}, added: map[string]time.Time{}}
 }
 
 func (f *fakeStore) List(_ context.Context, prefix string) ([]Object, error) {
@@ -146,7 +160,7 @@ func (f *fakeStore) List(_ context.Context, prefix string) ([]Object, error) {
 			continue
 		}
 		sum := md5.Sum(b)
-		o := Object{Key: k, Size: int64(len(b)), ETag: hex.EncodeToString(sum[:])}
+		o := Object{Key: k, Size: int64(len(b)), ETag: hex.EncodeToString(sum[:]), LastModified: f.added[k]}
 		if e, ok := f.etags[k]; ok {
 			o.ETag = e
 		}

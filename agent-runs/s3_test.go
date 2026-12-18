@@ -118,7 +118,7 @@ func testS3(t *testing.T) (*s3Store, *httptest.Server, *[]string) {
 				return
 			}
 			if r.URL.Query().Get("continuation-token") == "" {
-				io.WriteString(w, `<ListBucketResult><Contents><Key>v1/2026-12-18/a.tar.age</Key><Size>3</Size><ETag>"abc"</ETag></Contents>`+
+				io.WriteString(w, `<ListBucketResult><Contents><Key>v1/2026-12-18/a.tar.age</Key><Size>3</Size><ETag>"abc"</ETag><LastModified>2026-12-18T10:00:00.000Z</LastModified></Contents>`+
 					`<IsTruncated>true</IsTruncated><NextContinuationToken>t+1/=</NextContinuationToken></ListBucketResult>`)
 				return
 			}
@@ -154,8 +154,9 @@ func TestS3ListFollowsContinuationTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(objs) != 2 || objs[0] != (Object{"v1/2026-12-18/a.tar.age", 3, "abc"}) ||
-		objs[1] != (Object{"v1/2026-12-18/b.tar.age", 5, "def-2"}) {
+	got := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	if len(objs) != 2 || objs[0] != (Object{"v1/2026-12-18/a.tar.age", 3, "abc", got}) ||
+		objs[1] != (Object{"v1/2026-12-18/b.tar.age", 5, "def-2", time.Time{}}) {
 		t.Errorf("objects: %+v", objs)
 	}
 	if len(*seen) != 2 || !strings.Contains((*seen)[1], "continuation-token=t%2B1%2F%3D") {

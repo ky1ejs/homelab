@@ -32,6 +32,9 @@ type Object struct {
 	Key  string
 	Size int64
 	ETag string
+	// When the bucket received the object: the bucket's own time, not the
+	// uploader's. Zero when the listing did not give one.
+	LastModified time.Time
 }
 
 // Store is the bucket. The fake in fakes_test.go stands in for it.
@@ -110,9 +113,10 @@ func (s *s3Store) request(ctx context.Context, key string, query url.Values) (*h
 
 type listResult struct {
 	Contents []struct {
-		Key  string `xml:"Key"`
-		Size int64  `xml:"Size"`
-		ETag string `xml:"ETag"`
+		Key          string `xml:"Key"`
+		Size         int64  `xml:"Size"`
+		ETag         string `xml:"ETag"`
+		LastModified string `xml:"LastModified"`
 	} `xml:"Contents"`
 	IsTruncated           bool   `xml:"IsTruncated"`
 	NextContinuationToken string `xml:"NextContinuationToken"`
@@ -141,7 +145,11 @@ func (s *s3Store) List(ctx context.Context, prefix string) ([]Object, error) {
 			return nil, fmt.Errorf("list: %w", err)
 		}
 		for _, c := range r.Contents {
-			out = append(out, Object{Key: c.Key, Size: c.Size, ETag: strings.Trim(c.ETag, `"`)})
+			o := Object{Key: c.Key, Size: c.Size, ETag: strings.Trim(c.ETag, `"`)}
+			if t, err := time.Parse(time.RFC3339Nano, c.LastModified); err == nil {
+				o.LastModified = t
+			}
+			out = append(out, o)
 		}
 		if !r.IsTruncated {
 			return out, nil
