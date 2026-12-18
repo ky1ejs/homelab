@@ -72,7 +72,7 @@ set -euo pipefail
 SELF="$(readlink -f "$0" 2>/dev/null)" || SELF=""
 if [ -z "${SELF}" ]; then SELF="$0"; fi
 REPO_ROOT="$(cd "$(dirname "${SELF}")/.." && pwd)"
-STACKS="obsidian-vault vault-mcp gmail-mcp fly-mcp dashboard mailer monitoring daily-brief pillar"
+STACKS="obsidian-vault vault-mcp gmail-mcp fly-mcp dashboard mailer monitoring daily-brief pillar agent-runs"
 
 # --- presentation -----------------------------------------------------------
 
@@ -181,6 +181,9 @@ env_key_optional() {
         gmail-mcp:LABELLER)               return 0 ;;
         gmail-mcp:LABELLER_TRIAL_DAYS)    return 0 ;;
         fly-mcp:TS_EXTRA_ARGS)            return 0 ;;
+        # Only `agent-runs backfill` uses the public key; the loop that pulls
+        # and derives runs without it, and preflight warns while it is blank.
+        agent-runs:AGENT_RUNS_RECIPIENT)  return 0 ;;
         obsidian-vault:VAULT_STAMP)       return 0 ;;
         obsidian-vault:VAULT_AGENT_NAME)  return 0 ;;
         # Defaults to 1 (the repo's settings.json AND .mcp.json are installed
@@ -414,6 +417,7 @@ status_one() {
         monitoring)     status_monitoring_extra "${dir}" ;;
         daily-brief)    status_brief_extra "${dir}" ;;
         pillar)         status_pillar_extra "${dir}" ;;
+        agent-runs)     status_agent_runs_extra "${dir}" ;;
     esac
 }
 
@@ -698,6 +702,37 @@ status_fly_mcp_extra() {
         row ok "funnel" "published - homelab url fly-mcp"
     else
         row warn "funnel" "not reporting a hostname yet"
+    fi
+}
+
+# agent-runs: whether the bucket settings and the identity are in place, and
+# when a pass last succeeded. Never a secret: only whether each is set. The
+# identity file is checked for presence alone, never read.
+status_agent_runs_extra() {
+    local dir="$1" data identity ok
+    if [ ! -f "${dir}/.env" ]; then return 0; fi
+    if [ -n "$(env_get "${dir}/.env" AGENT_RUNS_ENDPOINT)" ] && [ -n "$(env_get "${dir}/.env" AGENT_RUNS_BUCKET)" ] \
+        && [ -n "$(env_get "${dir}/.env" AGENT_RUNS_ACCESS_KEY_ID)" ] && [ -n "$(env_get "${dir}/.env" AGENT_RUNS_SECRET_ACCESS_KEY)" ]; then
+        row ok "bucket" "set - Object Read token only (agent-runs/README.md#the-bucket)"
+    else
+        row bad "bucket" "AGENT_RUNS_ENDPOINT, _BUCKET, _ACCESS_KEY_ID and _SECRET_ACCESS_KEY are all required"
+    fi
+
+    identity="$(env_get "${dir}/.env" IDENTITY_HOST_PATH)"
+    if [ -n "${identity}" ] && [ -e "${identity}" ]; then
+        row ok "identity" "present"
+    else
+        row bad "identity" "missing - see agent-runs/README.md#the-key"
+    fi
+
+    # The data folder is the container user's, mode 0750, so this may not be
+    # readable from the host shell. The healthcheck reads the same file.
+    data="$(env_get "${dir}/.env" DATA_HOST_PATH)"
+    ok="$(cat "${data}/state/last-ok" 2>/dev/null)" || ok=""
+    if [ -n "${ok}" ]; then
+        row ok "last pass" "${ok}"
+    else
+        row warn "last pass" "none recorded, or not readable here - see the container's health"
     fi
 }
 

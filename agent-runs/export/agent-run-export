@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+#
+# agent-run-export - sends one agent session, or one export of a loop run, to
+# the private agent-runs bucket, encrypted on this machine first.
+#
+#   agent-run-export             as kstack's AGENT_LOOP_RUN_EXPORT: reads the
+#                                AGENT_LOOP_* variables its run-export.sh sets
+#   agent-run-export --hook      as a Claude Code SessionEnd hook: reads the
+#                                hook's JSON on stdin, starts the export in the
+#                                background and returns at once
+#
+# It works on any machine with bash, tar, gzip, curl 7.87 or later, jq and
+# age: the Mac Studio, the laptop, a cloud session. Nothing in it is tied to
+# one host; AGENT_RUNS_SOURCE says which one sent an archive.
+#
+# What it sends (agent-runs/archive.go has the format): meta.json, the
+# session's transcript and its subagents' transcripts, and the loop run's
+# run-id files, event logs and GOAL.md. Never the run's work/ folder, and
+# never run-id.lock (kstack's lock file, which matches run-id.*). The tar is
+# encrypted with age to AGENT_RUNS_RECIPIENT, a public key: only the NAS
+# holds the identity that opens it.
+#
+# Every export is a new object under a name no other export uses, and the
+# upload says If-None-Match: *, so it never replaces one. The NAS keeps, for
+# each session, the newest copy (README: Which copy counts). That is also why
+# it ignores kstack's advice to overwrite the previous export: the bucket's
+# lock rule refuses overwrites, so a leaked token cannot rewrite history.
+#
+# Settings come from the environment, or from AGENT_RUNS_CONFIG (default
+# ~/.config/agent-runs/export.env), KEY=VALUE lines with no quotes, for any
+# not set in the environment:
+#
+#   AGENT_RUNS_ENDPOINT          https://<account id>.r2.cloudflarestorage.com
+#   AGENT_RUNS_BUCKET            the bucket's name
+#   AGENT_RUNS_ACCESS_KEY_ID     the runners' R2 token
+#   AGENT_RUNS_SECRET_ACCESS_KEY
+#   AGENT_RUNS_RECIPIENT         age1..., the NAS identity's public key
+#   AGENT_RUNS_SOURCE            optional: a name for this machine (default
+#                                the short host name)
+#
+# The file holds the token's secret, so it must be yours and readable by no
+# one else; it is refused otherwise. The secret never goes on curl's command
+# line, where other users could see it, but to curl on stdin.
+#
+# Exit: 0 sent, or nothing to send; 1 failed; 64 usage; 78 settings.
+# Runs under macOS's /bin/bash 3.2 (CI runs its test under 3.2 too).
+
+set -u
+set -o pipefail
+
+PROG=agent-run-export
+EXPORTER_VERSION=1
+
+die() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-1}"; }
+
+# --- arguments ---------------------------------------------------------------
+
+MODE="export"
+case "${1:-}" in
+  "") ;;
+  --hook) MODE=hook ;;
+  --detached) MODE=detached ;;
+  *) die "usage: $PROG [--hook]" 64 ;;
+esac
+
+# The characters an id may have, the same as agent-runs' safeID.
+safe_id() {
+  case "$1" in
+    ''|-*|.*|:*) return 1 ;;
+    *[!A-Za-z0-9._:-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 128 ]
+}
+
+# --- hook mode ---------------------------------------------------------------
+#
+# A session-end hook gets about 1.5 seconds, so the hook reads what it needs,
+# starts a copy of this script out of the session's process group, and exits.
+
+if [ "$MODE" = hook ]; then
+  command -v jq >/dev/null 2>&1 || die "jq is needed to read the hook's input"
+  input=$(head -c 65536) || input=""
+  session=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null) || session=""
+  transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null) || transcript=""
+  cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
+  repo=""
+  if [ -n "$cwd" ] && [ -d "$cwd" ]; then
+    repo=$(git -C "$cwd" remote get-url origin 2>/dev/null | sed -E 's#^([a-z][a-z0-9+.-]*://)[^/@]*@#\1#') || repo=""
+  fi
+  state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-runs
+  mkdir -p "$state" 2>/dev/null && chmod 700 "$state" 2>/dev/null
+  log=$state/export.log
+  # Keep the log small: one old copy, then start again.
+  if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 1048576 ]; then mv -f "$log" "$log.1"; fi
+  export AGENT_LOOP_SESSION_ID="$session" AGENT_LOOP_TRANSCRIPT="$transcript"
+  export AGENT_LOOP_REASON=session-end AGENT_LOOP_REPO_URL="$repo"
+  # A plain session has no loop run: these come only from kstack.
+  unset AGENT_LOOP_RUN_DIR AGENT_LOOP_RUN_ID AGENT_LOOP_HARNESS
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$BASH" "$0" --detached </dev/null >>"$log" 2>&1 &
+  else
+    (
+      trap '' HUP INT TERM
+      exec nohup "$BASH" "$0" --detached
+    ) </dev/null >>"$log" 2>&1 &
+  fi
+  exit 0
+fi
+
+# --- settings ----------------------------------------------------------------
+
+cfg=${AGENT_RUNS_CONFIG:-$HOME/.config/agent-runs/export.env}
+if [ -e "$cfg" ]; then
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || die "$cfg is not a plain file" 78
+  [ -O "$cfg" ] || die "$cfg is not yours" 78
+  if [ -n "$(find "$cfg" -prune \( -perm -040 -o -perm -004 -o -perm -020 -o -perm -002 \) 2>/dev/null)" ]; then
+    die "$cfg can be read or written by others: chmod 600 it" 78
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key=${line%%=*}
+    val=${line#*=}
+    case "$key" in
+      AGENT_RUNS_ENDPOINT|AGENT_RUNS_BUCKET|AGENT_RUNS_ACCESS_KEY_ID|AGENT_RUNS_SECRET_ACCESS_KEY|AGENT_RUNS_RECIPIENT|AGENT_RUNS_SOURCE)
+        # The environment wins over the file.
+        if [ -z "${!key:-}" ]; then printf -v "$key" '%s' "$val"; fi ;;
+      *) die "$cfg: unknown setting '$key'" 78 ;;
+    esac
+  done <"$cfg"
+fi
+
+endpoint=${AGENT_RUNS_ENDPOINT:-}
+bucket=${AGENT_RUNS_BUCKET:-}
+key_id=${AGENT_RUNS_ACCESS_KEY_ID:-}
+secret=${AGENT_RUNS_SECRET_ACCESS_KEY:-}
+recipient=${AGENT_RUNS_RECIPIENT:-}
+source_name=${AGENT_RUNS_SOURCE:-$(hostname -s 2>/dev/null || hostname)}
+
+# Each value goes into curl's config, so each is held to characters that
+# cannot end a quoted string there or start another option.
+case "$endpoint" in
+  https://*) case "${endpoint#https://}" in ''|*[!A-Za-z0-9.-]*) die "AGENT_RUNS_ENDPOINT must be https://<host>" 78 ;; esac ;;
+  *) die "AGENT_RUNS_ENDPOINT must be https://<host>" 78 ;;
+esac
+case "$bucket" in ''|*[!a-z0-9.-]*) die "AGENT_RUNS_BUCKET must be a bucket name" 78 ;; esac
+case "$key_id" in ''|*[!A-Za-z0-9]*) die "AGENT_RUNS_ACCESS_KEY_ID is missing or not a key id" 78 ;; esac
+case "$secret" in ''|*[!A-Za-z0-9/+=]*) die "AGENT_RUNS_SECRET_ACCESS_KEY is missing or not a secret" 78 ;; esac
+case "$recipient" in age1*) case "$recipient" in *[!a-z0-9]*) die "AGENT_RUNS_RECIPIENT must be an age1... public key" 78 ;; esac ;;
+  *) die "AGENT_RUNS_RECIPIENT must be an age1... public key" 78 ;; esac
+source_name=$(printf '%s' "$source_name" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-64)
+
+for tool in tar gzip curl jq age; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
+done
+# curl signs with the payload hash we give it only from 7.87.0; an older one
+# sends a signature R2 refuses.
+curl_version=$(curl --version 2>/dev/null | head -n 1 | cut -d' ' -f2)
+curl_major=${curl_version%%.*}
+curl_minor=${curl_version#*.}
+curl_minor=${curl_minor%%.*}
+case "$curl_major.$curl_minor" in
+  *[!0-9.]* | .* | *.) die "cannot read curl's version ($curl_version); 7.87 or later is needed" ;;
+esac
+if [ "$curl_major" -lt 7 ] || { [ "$curl_major" -eq 7 ] && [ "$curl_minor" -lt 87 ]; }; then
+  die "curl $curl_version is too old; 7.87 or later is needed"
+fi
+
+# --- what to send ------------------------------------------------------------
+
+session=${AGENT_LOOP_SESSION_ID:-}
+transcript=${AGENT_LOOP_TRANSCRIPT:-}
+run_dir=${AGENT_LOOP_RUN_DIR:-}
+run_id=${AGENT_LOOP_RUN_ID:-}
+safe_id "$session" || session=""
+safe_id "$run_id" || run_id=""
+
+[ "$MODE" = detached ] && printf '%s export of session %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${session:-unknown}"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-export.XXXXXX") || die "mktemp failed"
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+stage=$work/stage
+mkdir "$stage"
+
+# safe_name: a file name the archive format takes, so an odd name in a run
+# folder is left out rather than sent under a name the NAS skips anyway.
+safe_name() {
+  case "$1" in
+    ''|.*|-*) return 1 ;;
+    *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+}
+
+has_transcript=false
+if [ -n "$transcript" ] && [ -f "$transcript" ]; then
+  cp "$transcript" "$stage/transcript.jsonl" || die "could not copy the transcript"
+  has_transcript=true
+  sub=${transcript%.jsonl}/subagents
+  if [ -d "$sub" ]; then
+    mkdir "$stage/subagents"
+    for f in "$sub"/*.jsonl; do
+      [ -f "$f" ] || continue
+      n=$(basename "$f")
+      safe_name "$n" || continue
+      cp "$f" "$stage/subagents/$n" || die "could not copy $n"
+    done
+  fi
+fi
+
+has_run=false
+if [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
+  mkdir "$stage/run"
+  for f in "$run_dir"/run-id "$run_dir"/run-id.* "$run_dir"/events*.jsonl "$run_dir"/GOAL.md; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    n=$(basename "$f")
+    case "$n" in run-id.lock|run-id.lock.*) continue ;; esac
+    safe_name "$n" || continue
+    cp "$f" "$stage/run/$n" || die "could not copy $n"
+    has_run=true
+  done
+  [ "$has_run" = true ] || rmdir "$stage/run"
+fi
+
+if [ "$has_transcript" = false ] && [ "$has_run" = false ]; then
+  echo "$PROG: no transcript and no run folder, so nothing to send"
+  exit 0
+fi
+
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+jq -n \
+  --argjson format 1 \
+  --arg session "$session" --arg run "$run_id" \
+  --arg reason "${AGENT_LOOP_REASON:-}" --arg harness "${AGENT_LOOP_HARNESS:-}" \
+  --arg repo "${AGENT_LOOP_REPO_URL:-}" --arg source "$source_name" \
+  --arg at "$now" --arg exporter "$PROG $EXPORTER_VERSION" \
+  --argjson transcript "$has_transcript" --argjson run_files "$has_run" \
+  '{format: $format, exported_at: $at, exporter: $exporter, source: $source,
+    transcript: $transcript, run: $run_files}
+   + (if $session != "" then {session_id: $session} else {} end)
+   + (if $run != "" then {run_id: $run} else {} end)
+   + (if $reason != "" then {reason: $reason} else {} end)
+   + (if $harness != "" then {harness: $harness} else {} end)
+   + (if $repo != "" then {repo: $repo} else {} end)' >"$stage/meta.json" \
+  || die "could not write meta.json"
+
+# meta.json first: the NAS reads it alone to choose which copy counts.
+entries="meta.json"
+[ "$has_transcript" = true ] && entries="$entries transcript.jsonl"
+[ -d "$stage/subagents" ] && entries="$entries subagents"
+[ "$has_run" = true ] && entries="$entries run"
+
+out=$work/archive.tar.age
+# COPYFILE_DISABLE keeps macOS's tar from adding ._ resource files.
+# shellcheck disable=SC2086 # entries is a list of fixed names
+COPYFILE_DISABLE=1 tar -czf - -C "$stage" $entries | age -r "$recipient" -o "$out" \
+  || die "could not pack and encrypt the archive"
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+day=$(date -u +%Y-%m-%d)
+rand=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+name=${session:-${run_id:-nosession}}
+name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-128)
+key="v1/$day/$stamp-$name-$rand.tar.age"
+size=$(wc -c <"$out" | tr -d ' ')
+
+# Any answer but 200 is a failure, and the response says why. The time
+# limit stays under kstack's 90-second limit on the whole command.
+resp=$work/response
+code=$(curl -sS -o "$resp" -w '%{http_code}' --max-time 80 -K - <<EOF
+url = "$endpoint/$bucket/$key"
+user = "$key_id:$secret"
+aws-sigv4 = "aws:amz:auto:s3"
+upload-file = "$out"
+header = "If-None-Match: *"
+header = "x-amz-content-sha256: UNSIGNED-PAYLOAD"
+header = "Content-Type: application/octet-stream"
+EOF
+) || code=${code:-000}
+if [ "$code" != 200 ]; then
+  detail=$(head -c 300 "$resp" 2>/dev/null | tr -s '\n\r\t' '   ')
+  die "upload of $key failed: HTTP $code ${detail}"
+fi
+echo "$PROG: sent $key ($size bytes)"

@@ -1,0 +1,51 @@
+# The agent runs dataset: copies new archives from the private bucket every
+# AGENT_RUNS_INTERVAL, decrypts them in memory and rewrites the tables in
+# <DATA_HOST_PATH>/tables. See README.md.
+#
+# Nothing listens: no ports, no Funnel. The one connection is out, to the
+# bucket, with a token that can only read it.
+
+services:
+  agent-runs:
+    image: ${IMAGE:?set IMAGE in .env}
+    container_name: agent-runs
+    hostname: nas-agent-runs
+    user: "${APP_UID:-1002}:${APP_GID:-100}"
+    command: ["loop"]
+    # Named one by one, not env_file, like the other stacks. Blank values pass
+    # through as blank, and the container refuses to start on them.
+    environment:
+      AGENT_RUNS_ENDPOINT: ${AGENT_RUNS_ENDPOINT:-}
+      AGENT_RUNS_BUCKET: ${AGENT_RUNS_BUCKET:-}
+      AGENT_RUNS_ACCESS_KEY_ID: ${AGENT_RUNS_ACCESS_KEY_ID:-}
+      AGENT_RUNS_SECRET_ACCESS_KEY: ${AGENT_RUNS_SECRET_ACCESS_KEY:-}
+      # The public half of the identity, for `agent-runs backfill` only.
+      AGENT_RUNS_RECIPIENT: ${AGENT_RUNS_RECIPIENT:-}
+      AGENT_RUNS_INTERVAL: ${AGENT_RUNS_INTERVAL:-1h}
+      AGENT_RUNS_MIN_FREE_GB: ${AGENT_RUNS_MIN_FREE_GB:-20}
+      # Fixed: the volumes below assume them.
+      AGENT_RUNS_DATA: /data
+      AGENT_RUNS_IDENTITY: /run/secrets/age-identity
+      # A soft heap limit under mem_limit. Transcripts are streamed a line at
+      # a time; the largest single line allowed is 64 MiB.
+      GOMEMLIMIT: ${GOMEMLIMIT:-300MiB}
+    volumes:
+      - ${DATA_HOST_PATH:?set DATA_HOST_PATH in .env}:/data
+      # The identity that opens every archive. Read-only, and refused by the
+      # program if others can read it.
+      - ${IDENTITY_HOST_PATH:?set IDENTITY_HOST_PATH in .env}:/run/secrets/age-identity:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/agent-runs", "healthcheck"]
+      interval: 5m
+      timeout: 10s
+      retries: 2
+      start_period: 10m
+    mem_limit: ${MEM_LIMIT:-384m}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
