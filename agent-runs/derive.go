@@ -154,7 +154,9 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 	// Two passes over the sessions, so memory does not grow with the
 	// history: the first keeps only each session's row, to put them in
 	// order; the second reads each again in that order and writes it, with
-	// a set of message id hashes to count each response once.
+	// a set of message id hashes to count each response once. Event lines
+	// are counted once by hash the same way. TestDeriveMemoryDoesNotHoldTheHistory
+	// checks it.
 	sessionIDs := make([]string, 0, len(chosen))
 	for id := range chosen {
 		sessionIDs = append(sessionIDs, id)
@@ -189,7 +191,7 @@ func derive(dataDir string, ids []age.Identity, lg *log.Logger) (deriveResult, e
 	}
 
 	runs := map[string]*runRow{}
-	seen := map[string]bool{}
+	seen := newCounted()
 	for i := range archives {
 		a := &archives[i]
 		if a.Err != nil || !a.Meta.Run {
@@ -709,8 +711,8 @@ func sortSessions(q []queuedSession) {
 	})
 }
 
-// counted is the set of message ids already written, kept as 64-bit hashes
-// so it costs a few bytes a response however long the ids are.
+// counted is the set of message ids, or event lines, already written, kept
+// as 64-bit hashes so it costs a few bytes each however long they are.
 type counted struct {
 	seed maphash.Seed
 	seen map[uint64]struct{}
@@ -977,7 +979,7 @@ func eventData(line []byte) json.RawMessage {
 // events.<old>.jsonl files an earlier run's log was moved aside to. A line
 // is kept once however many archives carry it, keyed by its run, its place
 // in its file and its text: a log moved aside keeps both, under a new name.
-func readEvents(a *archiveInfo, ids []age.Identity, runs map[string]*runRow, seen map[string]bool, t *tables) error {
+func readEvents(a *archiveInfo, ids []age.Identity, runs map[string]*runRow, seen *counted, t *tables) error {
 	f, err := os.Open(a.Path)
 	if err != nil {
 		return err
@@ -1008,7 +1010,7 @@ func readEvents(a *archiveInfo, ids []age.Identity, runs map[string]*runRow, see
 	})
 }
 
-func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*runRow, seen map[string]bool, t *tables) {
+func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*runRow, seen *counted, t *tables) {
 	var e struct {
 		TS      string `json:"ts"`
 		RunID   string `json:"run_id"`
@@ -1045,11 +1047,9 @@ func addEvent(a *archiveInfo, file string, n int, line []byte, runs map[string]*
 			r.sessions[a.Meta.SessionID] = true
 		}
 	}
-	key := fmt.Sprintf("%s\x00%d\x00%s", run, n, line)
-	if seen[key] {
+	if !seen.add(fmt.Sprintf("%s\x00%d\x00%s", run, n, line)) {
 		return
 	}
-	seen[key] = true
 	at := stampText(e.TS)
 	t.write("events", eventRow{RunID: run, At: at, Event: e.Event, Script: e.Script,
 		Harness: e.Harness, File: file, Archive: a.Key, Data: eventData(line)})

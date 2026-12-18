@@ -27,8 +27,9 @@ services:
       AGENT_RUNS_DATA: /data
       AGENT_RUNS_IDENTITY: /run/secrets/age-identity
       # A soft heap limit under mem_limit. derive holds one session at a
-      # time, plus about 20 bytes per response in the whole history (600k
-      # responses peaked at 54 MB); the largest single line allowed is 64 MiB.
+      # time, plus about 20 bytes per response and per loop event in the
+      # whole history (600k responses peaked at 54 MB); the largest single
+      # line allowed is 64 MiB.
       GOMEMLIMIT: ${GOMEMLIMIT:-300MiB}
     volumes:
       - ${DATA_HOST_PATH:?set DATA_HOST_PATH in .env}:/data

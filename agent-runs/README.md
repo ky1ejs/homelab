@@ -299,6 +299,10 @@ docker compose pull && docker compose up -d
   and the tests run against a fake S3, but no test reaches Cloudflare.
 - The exporter's `--hook` mode inside a real Claude Code `SessionEnd`; the
   test feeds it the hook's documented JSON.
+- A hash collision. `derive` counts responses and event lines once by a
+  64-bit hash with a new seed each pass, so two different ids that collide
+  would drop one row for that pass. At a million rows the chance is about
+  1 in 30 million per pass.
 - Whether a cloud session's background upload finishes before the session's
   machine stops. A loop run in the cloud also exports at each stop through
   kstack, in the foreground; a plain cloud session has only the `SessionEnd`
