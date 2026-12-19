@@ -4,7 +4,8 @@
 # curl for Healthchecks.io, and checks its answer for each rule its header
 # gives: the events the Studio may take (mac/ci/DESIGN.md section 6), bots,
 # the override variable, the per-repository fallback, a missing read key,
-# and the checks' statuses. check-mac runs actionlint on the file too; this
+# and the checks' statuses. Run it, and actionlint on the template, by
+# hand: check-mac does not run either yet (HOMELAB-68 adds both). This
 # checks what the script decides, which actionlint can't.
 #
 # Usage: mac/ci/test-workflow-template. Exits 1 on the first failed check.

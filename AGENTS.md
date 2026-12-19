@@ -298,8 +298,9 @@ header comments carry the rationale, not just the mechanics:
   the override says. It needs no secret but Healthchecks.io's read-only
   key and no write token; keep both so. `mac/ci/test-workflow-template`
   runs its script as written against a stand-in Healthchecks.io, so a
-  change to a rule is a change to that test and to those sections, and
-  `check-mac` runs actionlint on it. `test-config.nix`'s cases start from
+  change to a rule is a change to that test and to those sections. Run
+  that test and actionlint on the template by hand: `check-mac` runs
+  neither yet (HOMELAB-68 adds both). `test-config.nix`'s cases start from
   Cut alone, so onboarding a repository changes only the testdata files
   and `config_test.go`'s `want`; its `example` entry is the one
   "Onboarding a repository" step 5 shows, and the two change together,

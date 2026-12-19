@@ -3076,11 +3076,16 @@ left over is under [Accepted risks](#accepted-risks).
 - **A runner takes one job, in a fresh VM deleted after it**, on Softnet,
   which reaches the internet and the Mac and nothing else of the house. No
   App key, token or ping URL is in the VM: only the one-use runner config.
-- **The scheduler registers a runner only against a job it trusts**: the
-  run's event is `push`, `pull_request`, `workflow_dispatch` or
-  `schedule`, its head repository is the repository itself, and its
-  `actor` and `triggering_actor` have write access (or, for an
-  organisation's repository, are members). A queued job it can't trust,
+- **The scheduler registers a runner only against a job it trusts.**
+  Every run, private included, must pass two tests: its event is `push`,
+  `pull_request`, `workflow_dispatch` or `schedule`, and its head
+  repository is the repository itself. A run that reports itself public
+  must also pass three more: the entry allows public repositories, the
+  fork-approval policy is the one below, and its `actor` and
+  `triggering_actor` have write access (or, for an organisation's
+  repository, are members). A private repository's run has no actor
+  check: whoever or whatever starts one of those events in it, a bot
+  included, passes. A queued job it can't trust,
   on the entry's label, on `self-hosted`, `macOS` or `ARM64` alone, or on
   no label, holds the whole repository: no runner is registered for it,
   and an idle one is released, until that job is cancelled, taken by
@@ -3103,9 +3108,9 @@ left over is under [Accepted risks](#accepted-risks).
 | Who | Can run code on the Studio |
 |---|---|
 | Kyle, and anyone with write access to an entry's repository | Yes, in that repository's jobs, with its secrets |
-| An organisation member of an organisation entry, even with read only | Yes, as above (the actor check passes members) |
+| An organisation member of an organisation entry, even with read only | Yes, as above (on a public entry the actor check passes members; a private entry has no actor check) |
 | A fork's author, on a public entry | Not without a maintainer's approval, and then the run holds the repository rather than running |
-| Dependabot and other bots | No: the template routes them to GitHub's runner, and the scheduler's actor check may refuse them |
+| Dependabot and other bots | Not through the template, which routes them to GitHub's runner. On a private entry nothing in the scheduler refuses a bot's run of a trusted event, so a workflow that sends one to the Studio's label has it served. On a public entry the actor check refuses a bot without write access |
 | Anyone, through `pull_request_target`, `issue_comment` and the other events that run the default branch's workflow | No: the template routes them to GitHub's runner, and the trust test refuses them |
 | A repository with no entry | No: no runner is ever registered for it |
 
@@ -3155,9 +3160,9 @@ standard input, not its command line.
 **What choosing before the job can't do.** The answer is given once, when
 the run starts. A job already queued for the Studio stays queued for it
 if the Studio then goes down, until GitHub fails it after 24 hours: it
-never moves to GitHub's runner. And a check stays `up` through its grace
-period, up to 15 minutes after the Studio stops, so runs started in that
-window queue for it too. When jobs sit queued for the Studio:
+never moves to GitHub's runner. And a check stays `up` until its 5-minute
+period passes with no ping (in its grace period it reports `grace`, which
+goes to GitHub's runner), so runs started in that window queue for it too. When jobs sit queued for the Studio:
 
 1. Set `MAC_CI_RUNNER` to `github` (`gh variable set MAC_CI_RUNNER --repo
    <owner>/<repo> --body github`), so new runs go to GitHub's runner.
@@ -3169,8 +3174,9 @@ window queue for it too. When jobs sit queued for the Studio:
 
 [`mac/ci/test-workflow-template`](../mac/ci/test-workflow-template) runs
 the template's script as written against a stand-in for Healthchecks.io
-and checks each rule above, and `check-mac` runs actionlint on the
-template.
+and checks each rule above. Run it, and actionlint on the template, by
+hand after changing either: `check-mac` runs neither yet (HOMELAB-68 adds
+both).
 
 ### Onboarding a repository
 
@@ -3203,10 +3209,15 @@ installs `ci-der` and writes `allowRepositoryScope` and
    `macOS` or `ARM64` alone:
 
    ```sh
-   grep -rnE 'pull_request_target|issue_comment|workflow_run|runs-on:.*(self-hosted|macOS|ARM64)' .github/workflows
+   grep -rniE -A3 'pull_request_target|issue_comment|workflow_run|runs-on' .github/workflows
    ```
 
-   Any hit is a job to route to GitHub's runner first. A public
+   The grep finds the lines to read; it doesn't judge them. In each
+   workflow it names with one of those events, read every `runs-on`, with
+   the list lines after it when it is a YAML list. A job whose labels are
+   all the entry's label, `self-hosted`, `macOS` or `ARM64`, compared
+   without case as the scheduler compares them, or whose `runs-on` is an
+   expression, is a job to route to GitHub's runner first. A public
    repository on an organisation also needs `ci-der` to hold
    *Organization: Members: read* for the actor check, which it does not
    hold ([The key holder](#the-key-holder), step 1): ask Kyle before such
@@ -4001,8 +4012,10 @@ it while a build is at its peak, during its setup; and the first apply
 after this change leaves both slots running (their plists are main's).
 
 Not yet tested: the workflow template and the onboarding runbook (added
-2026-12-19, HOMELAB-12). CI runs the template's script against a stand-in
-for Healthchecks.io and actionlint on it, and `test-config` evaluates
+2026-12-19, HOMELAB-12). `mac/ci/test-workflow-template` runs the
+template's script against a stand-in for Healthchecks.io, and actionlint
+passes on the template, both run by hand (`check-mac` runs neither yet;
+HOMELAB-68 adds both). `test-config`, which CI runs, evaluates
 step 5's entry and what it writes. Not tried anywhere: that a read-only
 key's `GET /api/v3/checks/?slug=<slug>` answers one check with its
 `status`, as the script reads it (Cut's workflows read the *Mac CI* check
