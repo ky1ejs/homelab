@@ -60,6 +60,10 @@ these before trusting an arrow's absence:
   drawn yet, for the same reason: a card with the Funnel chip on the NAS
   (there is room under `dashboard`, where no arrow runs), Fly.io as an
   outside service, and `fly-mcp` added to WorkOS AuthKit's users.
+- [`agent-runs/README.md`](../agent-runs/README.md) — not drawn yet, for
+  the same reason: a card on the NAS with no way in (it only reaches out),
+  Cloudflare R2 as an outside service used by agent-runs and every runner,
+  the Mac Studio's sessions among those runners.
 
 It also does not say what is deployed: like the root README, it shows what the
 repo contains. `bin/homelab status`, `hl status` and the dashboard are the

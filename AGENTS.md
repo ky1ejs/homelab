@@ -37,6 +37,8 @@ a document still describes the old behaviour.
 | `gmail-mcp/README.md` | Gmail connector: tools, the send-as rule, auth, the `-login` flow |
 | `fly-mcp/README.md` | Fly connector: tools, bounds, the read-only token check, setup, what is not tested |
 | `fly-mcp/.env.example` | The Fly token, the app allowlist and the OAuth pins |
+| `agent-runs/README.md` | Agent run records: the bucket and its two tokens, the key, hooking the exporter in on each runner, backfill, which copy of a session counts, the tables, what is not tested |
+| `agent-runs/.env.example` | The data and identity paths, the bucket and its read-only token, the pull interval |
 | `mailer/README.md` | Mailer: the reply contract callers depend on (an unknown outcome is a closed connection, never a guess), its trust boundary, the one Google client, adding a sender |
 | `mailer/.env.example` | The mailer's account, recipient list, Google client and send limits. A new sender's From must be `MAILER_ACCOUNT` and its recipients on `MAILER_ALLOW_TO` |
 | `daily-brief/README.md` | Daily brief: the five containers and their trust boundary table, the setup steps, what is not tested |
@@ -65,6 +67,13 @@ header comments carry the rationale, not just the mechanics:
   fix to both, as for gmail-mcp's. In `dashboard/` the
   tests are part of the documentation too: `agent_test.go` states, in executable
   form, exactly what the socket-holding process will refuse
+- `agent-runs/*.go` and `agent-runs/export/agent-run-export` — same convention.
+  The exporter and `archive.go` share one archive format, and
+  `export/test.sh` checks them against each other when `AGENT_RUNS_BIN` is
+  set, so a change to either is a change to both. Derive must never write
+  transcript text, a prompt or a tool's input or output into `tables/`: the
+  raw archives stay the only copy, encrypted. `views.sql`'s column lists are
+  `derive.go`'s row types
 - `daily-brief/agent-settings.json` — its `_comment` is the documentation for
   the writing agent's tool policy, as the vault agents' are. `scripts/write.sh`
   passes it with `--restricted` and deletes planted instruction files around
