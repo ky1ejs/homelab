@@ -53,17 +53,40 @@ let
     };
 
     # The rest of DESIGN.md section 8's, and the shape's own.
-    "the scheduler on" = {
-      change = s: s // { scheduler = true; };
-      expect = "scheduler must be false until HOMELAB-8";
-    };
-    "a second entry with the scheduler off" = {
+    # The scheduler serves several entries (HOMELAB-8); repository scope is
+    # still refused, since nothing may hold Administration write yet. Cut's
+    # entry must be there: the heartbeat reports its health.
+    "a second entry passes" = {
       change = withEntry "pr-bar" other;
-      expect = "with the scheduler off, repositories must hold exactly one entry";
+      expect = null;
+    };
+    "an entry's own job limit passes" = {
+      change = withCut (e: e // { maxJobSeconds = 3600; });
+      expect = null;
+    };
+    "Cut with no services passes" = {
+      change = withCut (e: e // { services = null; });
+      expect = null;
+    };
+    "a second entry at repository scope" = {
+      change = withEntry "pr-bar" (removeAttrs other [ "group" ] // { scope = "repository"; });
+      expect = ''scope = "repository" needs allowRepositoryScope'';
     };
     "no entry" = {
       change = s: s // { repositories = { }; };
-      expect = "with the scheduler off, repositories must hold exactly one entry";
+      expect = "repositories must hold cut, the entry for cut-watch/cut";
+    };
+    "no cut entry, another in its place" = {
+      change = s: s // { repositories = { pr-bar = other; }; };
+      expect = "repositories must hold cut, the entry for cut-watch/cut";
+    };
+    "a cut entry for another repository" = {
+      change = withCut (e: e // { repo = "cut-two"; services = null; });
+      expect = "repositories must hold cut, the entry for cut-watch/cut";
+    };
+    "a scheduler setting, which no longer exists" = {
+      change = s: s // { scheduler = false; };
+      expect = "unknown settings: scheduler";
     };
     "allowRepositoryScope on" = {
       change = s: s // { allowRepositoryScope = true; };
@@ -138,10 +161,6 @@ let
       expect = "maxSlots must be between 1 and slots";
     };
     # The entry's own job limit, for ./runner (HOMELAB-5).
-    "an entry's own job limit, the scheduler off" = {
-      change = withCut (e: e // { maxJobSeconds = 3600; });
-      expect = "maxJobSeconds applies only when the scheduler names an entry: with it off, the slots use maxJobSeconds (cut)";
-    };
     "a job limit of 0" = {
       change = withCut (e: e // { maxJobSeconds = 0; });
       expect = "maxJobSeconds must be a whole number of seconds over 0 (cut)";
@@ -202,11 +221,6 @@ let
     "a profile that is not a set" = {
       change = withProfile "macos" "ci-macos";
       expect = "each profile must be a set";
-    };
-
-    "Cut with no services, the scheduler off" = {
-      change = withCut (e: e // { services = null; });
-      expect = "with the scheduler off, the entry needs services";
     };
   };
 

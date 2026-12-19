@@ -109,7 +109,8 @@ func (t *trustChecks) forkApprovalOK(ctx context.Context, gh GitHub, e Entry) bo
 
 // actorOK passes a user with admin or write on the repository, or a member
 // of the owning organisation. Anything else fails, an error or a rate limit
-// included. For a personal account the membership call answers no; which
+// included. For a personal account the membership check answers no, with
+// no call (Client.IsOrgMember), so only the permission counts there; which
 // accounts are organisations is GitHub's to say, not the config's.
 //
 // trusted never calls it once the installation is rate limited, and a

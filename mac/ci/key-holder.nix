@@ -46,7 +46,9 @@
 
 let
   q = lib.escapeShellArg;
-  checked = import ./repositories.nix { inherit lib; } (import ./settings.nix);
+  # ./settings.nix, through ./default.nix's internal option, as the slots
+  # read it, so ./test-config's other entries reach the allowlist too.
+  checked = import ./repositories.nix { inherit lib; } config.homelab.ci.settings;
 
   worker = "worker";
   user = "_cikeys";

@@ -74,13 +74,13 @@ func (e Entry) target() Target {
 
 // Config is what the scheduler reads of section 8's `ci` set.
 type Config struct {
-	// Scheduler is section 11's switch, as the file carries it. The
-	// scheduler does not act on it: whether it runs at all is launchd's
-	// (HOMELAB-8).
-	Scheduler bool
-	Slots     int
+	Slots int
 	// Profiles are the image profiles' names (section 9).
 	Profiles map[string]bool
+	// Images are the Tart image of each profile the file carries, by the
+	// profile's name: the start's cleanup (vms.go) knows a slot's VMs by
+	// them, <image>-<slot>.
+	Images map[string]string
 	// AllowRepositoryScope is not in the file: mac/ci/settings.nix keeps it
 	// out, and its assertion holds it false until the scheduler's reads are
 	// decided (section 1, D1 B; the key holder is built). ParseConfig leaves it false, so a
@@ -93,7 +93,6 @@ type Config struct {
 
 // The file's own shape, key for key.
 type fileConfig struct {
-	Scheduler    bool                   `json:"scheduler"`
 	Slots        int                    `json:"slots"`
 	Profiles     map[string]fileProfile `json:"profiles"`
 	Repositories map[string]fileEntry   `json:"repositories"`
@@ -146,9 +145,10 @@ func ParseConfig(r io.Reader) (Config, error) {
 	if err := dec.Decode(&fc); err != nil {
 		return Config{}, err
 	}
-	c := Config{Scheduler: fc.Scheduler, Slots: fc.Slots, Profiles: map[string]bool{}}
-	for name := range fc.Profiles {
+	c := Config{Slots: fc.Slots, Profiles: map[string]bool{}, Images: map[string]string{}}
+	for name, p := range fc.Profiles {
 		c.Profiles[name] = true
+		c.Images[name] = p.Image
 	}
 	for _, name := range slices.Sorted(maps.Keys(fc.Repositories)) {
 		fe := fc.Repositories[name]

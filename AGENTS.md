@@ -176,7 +176,12 @@ header comments carry the rationale, not just the mechanics:
   unchanged against stand-ins and records what one slot's run does: its
   GitHub calls, its tart calls in order, the cache copies and the cleanup.
   A change to what the runner calls or when is a change to that test.
-  A run serves the entry its caller names, or the CI_* one when none is.
+  A run serves only the entry its scheduler assignment names, after
+  waiting in phase `idle`, which `mac/ci/drain` counts safe to restart
+  (`mac/ci/test-drain`); no slot's environment carries one entry's values,
+  and `test-config` checks an entry sorting before `cut` leaves the slots'
+  agents alone. A taken assignment file that is not one is moved aside,
+  never read twice.
   At repository scope it never reads a key or mints a token, and asks the
   key holder (`CI_KEY_HOLDER`) only for the two requests
   `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
@@ -190,9 +195,8 @@ header comments carry the rationale, not just the mechanics:
   repository scope, cleanup's waits must add up to under launchd's
   60-second `ExitTimeOut`; `remove_runner` tallies them (organisation
   scope's retried GitHub calls aren't counted) and
-  `test-runner` checks the exit path, so a new wait there changes both. A
-  named entry reads its App's key from `~/.config/ci/<app>/` only, never
-  the shared files.
+  `test-runner` checks the exit path, so a new wait there changes both. An
+  entry reads its App's key from `~/.config/ci/<app>/` only.
   The key holder (`mac/ci/key-holder`, installed by `key-holder.nix`) runs
   as its own hidden user, `_cikeys`, through one sudo rule, and holds the
   repository-scope App's key in a folder worker can't enter. It is
@@ -210,6 +214,14 @@ header comments carry the rationale, not just the mechanics:
   each fixed line, rewrites exactly the ones that are paths and fails if
   one changes, tests each refusal, and runs every case with a hostile
   HOME (a `.jq`, a `.curlrc`), PATH, proxies and openssl config.
+  `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
+  Studio can't serve them: it fails the *Mac CI* check on the scheduler's
+  `scheduler.health` (missing, an old pass, Cut not polled for 10
+  minutes, or Cut wanting a runner for 10 minutes while a slot idles) and
+  on Cut's image and App files, by the rules in DESIGN.md
+  section 7. A change to that file's lines (`mac/ci/scheduler/health.go`)
+  is a change to the heartbeat and to `mac/ci/test-heartbeat`, which runs
+  under bash 3.2 too. Its log line is what `hl status` reads.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
@@ -225,13 +237,27 @@ header comments carry the rationale, not just the mechanics:
   build-only edit moves the slots' file.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
-  caches, the trust model and the switch. A change that departs from one of
+  caches, the trust model, and section 11's removal of the switch, which
+  makes rolling back a revert. A change that departs from one of
   its decisions changes the record in the same commit, and every GitHub
   claim in it keeps its docs link and read date
 - `mac/ci/scheduler/` — the scheduler `mac/ci/DESIGN.md` section 7
   describes, as a Go package: polling, the demand count, the trust test and
-  hold, fairness, backoff and its state file. Not yet a program or wired to
-  launchd (HOMELAB-8). Go 1.27 from `mac/flake.lock`, standard library
+  hold, fairness, backoff and its state file, with `files.go`, `vms.go`
+  and `client.go` its real slot files, VMs and GitHub, and
+  `cmd/ci-scheduler` the program. `mac/ci/default.nix` builds it from
+  `package.nix` and installs it as worker's agent
+  `dev.kylejs.ci-scheduler`, the only way a slot gets a job: there is no
+  switch (DESIGN.md section 11). It writes `scheduler.health` after every
+  pass, which `mac/ci/heartbeat` reads. It has no drain: a restart must keep every
+  taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
+  The slot files it writes are `mac/ci/runner`'s, so a change to their
+  names or fields is a change to both and to `mac/ci/test-runner`'s
+  scheduler cases. It reads Apps' files only from `~/.config/ci/<app>/`,
+  as worker, and asks a token for no more than `Permissions` lists, never
+  Administration: write. `package.nix`'s `vendorHash` covers `go.sum`, so
+  a `go.mod` change moves it; `check-mac`'s `nix-build` job builds it on
+  Linux. Go 1.27 from `mac/flake.lock`, standard library
   only; `deadcode` is its one dependency, a pinned `tool` in `go.mod`,
   never linked in (D4). GitHub, the slots' files and the clock are
   interfaces with fakes in `fakes_test.go`, so no test reaches the network
@@ -245,9 +271,9 @@ header comments carry the rationale, not just the mechanics:
   to that file's shape is a change to `config.go`. It never registers a runner
   or holds the repository-scope App's key: deletions go through `Remover`,
   which is the key holder at repository scope. CI runs gofmt,
-  `go vet`, `go test -race` (and the tests again in two time zones, since
-  runner names carry the Mac's local time) and `deadcode -test` on it in
-  `check-mac`'s `go` job
+  `go vet`, `go test -race` (and the tests again in three time zones,
+  since runner names carry the Mac's local time), `deadcode -test` and a
+  darwin/arm64 build on it in `check-mac`'s `go` job
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
   modules' commands. `default.nix` fills its user names, paths, CI slots and
   drain minutes from the config. It copies a few facts by hand, each marked

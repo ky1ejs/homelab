@@ -3,12 +3,34 @@
 # the VM. launchd runs one copy per slot, in worker's session, and starts it
 # again when it exits, so each slot takes one job after another.
 #
-# Each run serves one repository entry of mac/ci/settings.nix (DESIGN.md
-# section 8): the one its caller names, or, with none named, the entry
-# ./default.nix put in the CI_* variables. The slots' launchd agents name
-# none, so while the scheduler is off they serve that one entry as before.
-# Their plists still change whenever this file does, since they name its
-# store path, so an apply that changes it drains and restarts both slots.
+# Each run serves the repository entry of mac/ci/settings.nix (DESIGN.md
+# section 8) that the scheduler assigns it, and only that: there is no
+# other way to start a job. The slots' plists change whenever this file
+# does, since they name its store path, so an apply that changes it drains
+# and restarts both slots.
+#
+# The scheduler's assignment (DESIGN.md section 7). A run starts in phase
+# `idle`, with no VM and no runner, and every 5 seconds parks for a drain
+# request or looks for assign-<slot>.json. It takes the file by renaming it
+# to assigned-<slot>.json, so the scheduler's withdrawal, also a rename,
+# and the take cannot both win. A taken file with no plain ID and entry
+# name, an empty or half-written one included, goes to
+# rejected-<slot>.json and fails the run; so does one whose owner,
+# repository, scope, group, labels or Docker differ from the entry's in
+# CI_REPOSITORIES. Then it serves that entry:
+# - it writes the runner's name into assigned-<slot>.json before asking for
+#   the runner config, so the scheduler's cleanup knows the runner is a
+#   slot's;
+# - just before registering, it deletes the VM and ends instead if
+#   hold-<owner>--<repo> exists or release-<slot> names its assignment;
+# - once registered, a matching release-<slot> works as a drain request
+#   does: an idle runner is removed and the VM stopped, a busy one left to
+#   its job;
+# - its SwiftPM cache is swiftpm-<entry>-<slot>, and a public repository's
+#   is not copied back;
+# - at exit it deletes assigned-<slot>.json and release-<slot>. A run that
+#   fails keeps them through fail's 2-minute wait, so the scheduler sees
+#   phase `failed` with an assignment and backs the repository off.
 #
 # One run:
 # 1. Checks the disk has room, the entry's image exists, and the entry has a
@@ -20,7 +42,7 @@
 #    beside it a Linux VM cloned from the entry's services image, also on
 #    Softnet, which serves Docker for the job (see "Docker for the job"
 #    below). An entry with no services gets neither that VM nor Docker.
-# 3. Once the VM's guest agent answers, copies this slot's SwiftPM cache into
+# 3. Once the VM's guest agent answers, copies the entry's SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
 #    cloning every package again.
 # 4. Gets a just-in-time runner config with the entry's label: from GitHub
@@ -85,40 +107,38 @@
 # slot takes no new job, a job already running finishes, and only then does
 # the apply restart it. build-image drains the last slot the same way to
 # borrow its VM. While draining:
-# - at the start of a run, it parks, taking no job, until the request ends;
+# - waiting for an assignment, it parks rather than take one, until the
+#   request ends; a run that took one as the request came gives it back by
+#   ending;
 # - with a VM booted but no runner registered yet, it deletes the VM and
 #   exits, so its next run parks;
 # - with a runner registered, it asks GitHub whether the runner has a job. An
 #   idle runner it removes from GitHub, then stops the VM. A busy one it
 #   leaves to finish its job, and its next run parks.
 # It writes where it is to ~/Library/Caches/ci/runner-<slot>.phase, which
-# ./drain reads: `parked` and `failed` are safe to restart.
+# ./drain and the scheduler read: `parked`, `failed` and `idle` are safe to
+# restart.
 #
-# Usage: runner <slot> [<entry>]. The rest comes from the environment, set by
-# mac/ci/default.nix. With <entry>, the entry's owner, repo, scope, group,
-# label, App, image (its profile's), services and job limit come from the
-# slots' JSON file, CI_REPOSITORIES, and its services VM is cloned from
-# <entry>-services. With none, the entry is CI_ORG, CI_GROUP, CI_LABEL and
-# CI_IMAGE at organisation scope, with services from CI_SERVICES_IMAGE and
-# CI_SERVICES_PORTS. Either way: CI_CPU, CI_MEMORY_MB, CI_MIN_FREE_GB,
-# CI_MAX_JOB_SECONDS (a named entry's maxJobSeconds replaces it),
-# CI_MAX_IDLE_SECONDS, and, for services, CI_SERVICES_CPU and
+# Usage: runner <slot>. The rest comes from the environment, set by
+# mac/ci/default.nix. The assigned entry's owner, repo, scope, group, label,
+# App, image (its profile's), services and job limit come from the slots'
+# JSON file, CI_REPOSITORIES, and its services VM is cloned from
+# <entry>-services. Every entry shares CI_CPU, CI_MEMORY_MB,
+# CI_MIN_FREE_GB, CI_MAX_JOB_SECONDS (an entry's maxJobSeconds replaces
+# it), CI_MAX_IDLE_SECONDS, and, for services, CI_SERVICES_CPU and
 # CI_SERVICES_MEMORY_MB; at repository scope, CI_KEY_HOLDER.
 #
-# Files in worker's home, outside this repo (docs/mac-studio.md, "iOS CI"),
-# read at organisation scope only:
-# - for a named entry, ~/.config/ci/<app>/client-id and
-#   ~/.config/ci/<app>/<app>.pem, mode 600: the client ID and private key of
-#   the App the entry names (DESIGN.md section 2). A named entry never falls
-#   back to the files below, which may be another App's: with its App's
-#   folder missing, the run fails naming it;
-# - with no entry named, ~/.config/ci/github-app-client-id and
-#   ~/.config/ci/github-app.pem, cut-watch's App's until HOMELAB-12 moves
-#   them.
+# Files in worker's home, outside this repo (docs/mac-studio.md, "Before the
+# first apply"), read at organisation scope only:
+# ~/.config/ci/<app>/client-id and ~/.config/ci/<app>/<app>.pem, mode 600:
+# the client ID and private key of the App the entry names (DESIGN.md
+# section 2). With its App's folder missing, the run fails naming it.
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
-# for ./heartbeat, and keeps the slot's SwiftPM cache in
-# ~/Library/Caches/ci/swiftpm-<slot>. Deleting that folder resets the cache.
+# for ./heartbeat, and keeps each entry's SwiftPM cache in
+# ~/Library/Caches/ci/swiftpm-<entry>-<slot>. Deleting that folder resets
+# the cache. Cut's first job on a slot starts from a copy of the slot's
+# cache from before the scheduler, swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
 #
 # Logs, in ~/Library/Logs:
@@ -130,13 +150,11 @@
 #   forwarders' errors, each line timestamped.
 set -euo pipefail
 
-slot="${1:?usage: runner <slot> [<entry>]}"
-entry="${2:-}"
+[ "$#" -eq 1 ] || { echo "usage: runner <slot>" >&2; exit 2; }
+slot="$1"
+# No entry's own values: those come with the assignment, so no one entry
+# can stop a slot (mac/ci/default.nix).
 : "${CI_CPU:?}" "${CI_MEMORY_MB:?}" "${CI_MIN_FREE_GB:?}" "${CI_MAX_JOB_SECONDS:?}" "${CI_MAX_IDLE_SECONDS:?}"
-if [ -z "$entry" ]; then
-  : "${CI_ORG:?}" "${CI_GROUP:?}" "${CI_LABEL:?}" "${CI_IMAGE:?}"
-  : "${CI_SERVICES_IMAGE:?}" "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_PORTS:?}"
-fi
 
 conf="$HOME/.config/ci"
 state="$HOME/Library/Caches/ci"
@@ -150,10 +168,10 @@ phase_file="$state/runner-$slot.phase"
 drained_file="$state/drained-$slot"
 # A file for each background subshell this run has started (see stop_bg).
 bg_dir="$state/bg-$slot"
-# The slot's SwiftPM cache. Tart shares it with the VM, which sees it at
-# $guest_share. The VM copies it to and from its own disk rather than using it
-# in place, so git never works over the share.
-cache_dir="$state/swiftpm-$slot"
+# The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
+# known. Tart shares it with the VM, which sees it at $guest_share. The VM
+# copies it to and from its own disk rather than using it in place, so git
+# never works over the share.
 # The copy goes in a folder inside the share: the VM may not set the share's
 # own times, and rsync fails when it can't.
 guest_share="/Volumes/My Shared Files/swiftpm"
@@ -162,7 +180,18 @@ guest_store="$guest_share/cache"
 guest_cache='$HOME/Library/Caches/org.swift.swiftpm'
 api_url="https://api.github.com"
 
-mkdir -p "$state" "$cache_dir"
+# The scheduler's files for this slot (DESIGN.md section 7, and "The
+# scheduler's assignment" in the header).
+assign_file="$state/assign-$slot.json"
+assigned_file="$state/assigned-$slot.json"
+release_file="$state/release-$slot"
+rejected_file="$state/rejected-$slot.json"
+# The ID of the assignment this run took, and its entry; empty until the
+# take.
+assignment_id=""
+entry=""
+
+mkdir -p "$state"
 chmod 700 "$state"
 
 log() { printf '%s slot %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$slot" "$*"; }
@@ -175,7 +204,8 @@ stamp() {
   done
 }
 
-# Where this run is, for ./drain: parked, starting, registered, saving, failed.
+# Where this run is, for ./drain and the scheduler: idle, parked, starting,
+# registered, saving, failed.
 set_phase() { printf '%s %s\n' "$1" "$(date +%s)" >"$phase_file"; }
 
 drain_requested() {
@@ -233,46 +263,95 @@ plain_name() {
   case "$1" in '' | null | . | .. | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
-# The entry this run serves: owner, repo, scope, group, label, app, image,
-# svc_image (empty for no services), svc_ports and max_job.
-if [ -z "$entry" ]; then
-  scope=organization owner="$CI_ORG" repo="" group="$CI_GROUP" label="$CI_LABEL" app=""
-  image="$CI_IMAGE" svc_image="$CI_SERVICES_IMAGE" svc_ports="$CI_SERVICES_PORTS"
-  max_job="$CI_MAX_JOB_SECONDS"
-else
-  plain_name "$entry" || fail "not an entry name: $entry"
-  [ -r "${CI_REPOSITORIES:-}" ] || fail "entry $entry: CI_REPOSITORIES names no file to read it from"
-  # One field a line; a missing one reads as an empty line. The last line,
-  # "end", keeps the empty ones before it, which $(...) would strip.
-  fields="$(jq -r --arg e "$entry" '
-    .profiles as $profiles | .repositories[$e] // empty |
-    (.owner // ""), (.repo // ""), (.scope // ""), (.group // ""), (.label // ""), (.app // ""),
-    ($profiles[.profile // ""].image // ""),
-    (if .services == null then "" else "yes" end),
-    ((.services.ports // []) | map(tostring) | join(" ")),
-    (.maxJobSeconds // "" | tostring), "end"' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
-  [ -n "$fields" ] || fail "no entry $entry in $CI_REPOSITORIES"
-  {
-    read -r owner; read -r repo; read -r scope; read -r group; read -r label; read -r app
-    read -r image; read -r services; read -r svc_ports; read -r max_job; read -r end
-  } <<<"$fields"
-  [ "$end" = end ] || fail "entry $entry: a value in $CI_REPOSITORIES spans lines"
-  [ -n "$max_job" ] || max_job="$CI_MAX_JOB_SECONDS"
-  plain_name "$app" || fail "entry $entry: not an App name: '$app'"
-  [ -n "$label" ] || fail "entry $entry: no label"
-  # The entry's own services image, as build-services-image names it.
-  svc_image=""
-  if [ -n "$services" ]; then
-    svc_image="$entry-services"
-    : "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}"
-    [ -n "$svc_ports" ] || fail "entry $entry: services with no ports"
+# Whether the scheduler has released this run's assignment: release-<slot>
+# names it. A release naming another assignment is not this run's.
+released() {
+  [ -n "$assignment_id" ] && [ "$(cat "$release_file" 2>/dev/null)" = "$assignment_id" ]
+}
+
+# At the end of a run that took an assignment, its files go, so the
+# scheduler sees the slot free. Only the runner's own shell does this (see
+# cleanup), and never a run that took none, whose files may be the next
+# run's.
+drop_assignment() {
+  [ -z "$assignment_id" ] || rm -f "$assigned_file" "$release_file"
+}
+
+# The run waits in phase `idle`, with no VM and no runner, for the
+# scheduler's assignment, and parks while a drain request holds the slot. It takes the assignment by
+# renaming assign-<slot>.json to assigned-<slot>.json: the scheduler
+# withdraws an untaken one by renaming it too, so only one of them wins. A
+# taken file that is not an assignment is moved to rejected-<slot>.json, so
+# it is never read again, and fails the run. Sets assignment_id and entry.
+# Left by a run that did not get to its cleanup: that run is over.
+rm -f "$assigned_file" "$release_file"
+phase_now=""
+while :; do
+  if drain_requested; then
+    [ "$phase_now" = parked ] ||
+      log "a drain request holds this slot (an apply or build-image): taking no assignment until it ends"
+    set_phase parked
+    phase_now=parked
+  elif [ -e "$assign_file" ]; then
+    set_phase starting
+    phase_now=starting
+    mv "$assign_file" "$assigned_file" 2>/dev/null && break
+    # Withdrawn between the test and the rename.
+    set_phase idle
+    phase_now=idle
+  elif [ "$phase_now" != idle ]; then
+    [ "$phase_now" != parked ] || log "the drain request ended: waiting for an assignment"
+    set_phase idle
+    phase_now=idle
   fi
+  sleep 5
+done
+trap drop_assignment EXIT
+trap 'exit 143' TERM INT
+if ! assignment_id="$(jq -er '.id | strings' "$assigned_file" 2>/dev/null)" ||
+  ! plain_name "$assignment_id" ||
+  ! entry="$(jq -er '.entry | strings' "$assigned_file" 2>/dev/null)" ||
+  ! plain_name "$entry"; then
+  mv -f "$assigned_file" "$rejected_file"
+  assignment_id="" entry=""
+  fail "the scheduler's assignment is not one, moved to $rejected_file"
 fi
-plain_name "$owner" || fail "entry ${entry:-from CI_ORG}: not an owner name: '$owner'"
-plain_name "$image" || fail "entry ${entry:-from CI_IMAGE}: not an image name: '$image'"
+log "took assignment $assignment_id: entry $entry"
+
+# The entry this run serves: owner, repo, scope, group, label, app, image,
+# svc_image (empty for no services), svc_ports, max_job and public.
+[ -r "${CI_REPOSITORIES:-}" ] || fail "entry $entry: CI_REPOSITORIES names no file to read it from"
+# One field a line; a missing one reads as an empty line. The last line,
+# "end", keeps the empty ones before it, which $(...) would strip.
+fields="$(jq -r --arg e "$entry" '
+  .profiles as $profiles | .repositories[$e] // empty |
+  (.owner // ""), (.repo // ""), (.scope // ""), (.group // ""), (.label // ""), (.app // ""),
+  ($profiles[.profile // ""].image // ""),
+  (if .services == null then "" else "yes" end),
+  ((.services.ports // []) | map(tostring) | join(" ")),
+  (.maxJobSeconds // "" | tostring), (.public == true | tostring), "end"' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
+[ -n "$fields" ] || fail "no entry $entry in $CI_REPOSITORIES"
+{
+  read -r owner; read -r repo; read -r scope; read -r group; read -r label; read -r app
+  read -r image; read -r services; read -r svc_ports; read -r max_job; read -r public; read -r end
+} <<<"$fields"
+[ "$end" = end ] || fail "entry $entry: a value in $CI_REPOSITORIES spans lines"
+[ -n "$max_job" ] || max_job="$CI_MAX_JOB_SECONDS"
+plain_name "$app" || fail "entry $entry: not an App name: '$app'"
+[ -n "$label" ] || fail "entry $entry: no label"
+# The entry's own services image, as build-services-image names it.
+svc_image=""
+if [ -n "$services" ]; then
+  svc_image="$entry-services"
+  : "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}"
+  [ -n "$svc_ports" ] || fail "entry $entry: services with no ports"
+fi
+plain_name "$owner" || fail "entry $entry: not an owner name: '$owner'"
+plain_name "$repo" || fail "entry $entry: not a repository name: '$repo'"
+plain_name "$image" || fail "entry $entry: not an image name: '$image'"
 case "$max_job" in '' | *[!0-9]*) fail "entry $entry: maxJobSeconds is not a number: '$max_job'" ;; esac
 for port in $svc_ports; do
-  case "$port" in *[!0-9]*) fail "entry ${entry:-from CI_SERVICES_PORTS}: not a port: '$port'" ;; esac
+  case "$port" in *[!0-9]*) fail "entry $entry: not a port: '$port'" ;; esac
 done
 # Who answers for the entry's runners.
 case "$scope" in
@@ -282,7 +361,6 @@ case "$scope" in
     registrar=GitHub
     ;;
   repository)
-    plain_name "$repo" || fail "entry $entry: not a repository name: '$repo'"
     registrar="the key holder"
     ;;
   *) fail "entry $entry: unknown scope '$scope'" ;;
@@ -290,15 +368,36 @@ esac
 vm="${image}-${slot}"
 svc_vm=""
 [ -z "$svc_image" ] || svc_vm="${svc_image}-${slot}"
-# The App's files: a named entry's App's own folder, and never the shared
-# files, which are cut-watch's App's whatever App the entry names.
-if [ -z "$entry" ]; then
-  client_id_file="$conf/github-app-client-id"
-  key_file="$conf/github-app.pem"
-else
-  client_id_file="$conf/$app/client-id"
-  key_file="$conf/$app/$app.pem"
+# The App's files: its own folder, whatever other App's files are there.
+client_id_file="$conf/$app/client-id"
+key_file="$conf/$app/$app.pem"
+# An assignment must say what the entry in CI_REPOSITORIES says. They
+# differ only when the scheduler read another file than this run, as
+# during an apply: then the run fails, with the assignment kept until it
+# exits, which backs the repository off (DESIGN.md section 7, "Backoff").
+jq -e --arg o "$owner" --arg r "$repo" --arg s "$scope" --arg g "$group" --arg l "$label" \
+  --argjson d "$([ -n "$svc_image" ] && echo true || echo false)" \
+  '.owner == $o and .repo == $r and .scope == $s and (.group // "") == $g
+    and .labels == [$l] and .docker == $d' "$assigned_file" >/dev/null 2>&1 ||
+  fail "assignment $assignment_id does not match entry $entry in $CI_REPOSITORIES"
+# Each entry's own SwiftPM cache, so one repository's job never reads
+# another's. HOMELAB-6 replaces it with DESIGN.md section 10's namespace.
+cache_dir="$state/swiftpm-$entry-$slot"
+# Cut's cache from before the scheduler, swiftpm-<slot>, seeds Cut's first
+# job on this slot, so the cutover costs no cold resolve. Copied, never
+# moved: a revert of the scheduler goes back to swiftpm-<slot> and finds
+# it as it was (DESIGN.md sections 10 and 11). A copy that fails leaves no
+# half folder, and the job starts with an empty cache.
+if [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$state/swiftpm-$slot" ]; then
+  rm -rf "$cache_dir.seed"
+  if cp -Rp "$state/swiftpm-$slot" "$cache_dir.seed" && mv "$cache_dir.seed" "$cache_dir"; then
+    log "seeded $cache_dir from $state/swiftpm-$slot"
+  else
+    rm -rf "$cache_dir.seed"
+    log "could not copy $state/swiftpm-$slot: Cut's cache on this slot starts empty"
+  fi
 fi
+mkdir -p "$cache_dir"
 
 # Background subshells this run kills. A forked subshell keeps the runner's
 # traps (below) until bash resets them, a moment after the fork. A TERM in
@@ -449,13 +548,12 @@ stop_services() {
 # 0. An apply is waiting to restart this slot, or build-image is borrowing its
 # VM: take no job until the request ends. A request ends by itself at its
 # deadline, so a holder cut off mid-wait leaves the slot taking jobs again.
+# The run parked while it waited for its assignment, so a request now came
+# after the take: it gives the assignment back by ending, for the scheduler
+# to hand out again, and its next run parks.
 if drain_requested; then
-  log "a drain request holds this slot (an apply or build-image): taking no job until it ends"
-  while drain_requested; do
-    set_phase parked
-    sleep 5
-  done
-  log "the drain request ended: carrying on"
+  log "a drain request holds this slot: giving assignment $assignment_id back"
+  exit 0
 fi
 set_phase starting
 rm -f "$drained_file"
@@ -467,7 +565,7 @@ if [ "$free_gb" -lt "$CI_MIN_FREE_GB" ]; then
 fi
 vm_exists "$image" || fail "no $image image: run build-image in worker-shell"
 if [ "$scope" = organization ]; then
-  if [ -n "$entry" ] && [ ! -d "$conf/$app" ]; then
+  if [ ! -d "$conf/$app" ]; then
     fail "entry $entry: its App $app has no folder $conf/$app for its client ID and key"
   fi
   [ -s "$client_id_file" ] || fail "no $client_id_file"
@@ -732,8 +830,15 @@ remove_if_idle() {
 watch_for_drain() {
   local rc
   mark_started
+  local why
   while sleep 10; do
-    drain_requested || continue
+    if drain_requested; then
+      why="a drain request holds this slot"
+    elif released; then
+      why="the scheduler released assignment $assignment_id"
+    else
+      continue
+    fi
     if [ $(($(date +%s) - login_at)) -gt 3000 ]; then
       github_login || continue
       login_at="$(date +%s)"
@@ -746,7 +851,7 @@ watch_for_drain() {
     fi
     if [ "$rc" -eq 0 ]; then
       touch "$drained_file"
-      log "a drain request holds this slot: removed idle runner $name, stopping $vm"
+      log "$why: removed idle runner $name, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
       return 0
     fi
@@ -859,6 +964,7 @@ cleanup() {
   fi
   rm -f "$auth_file"
   rm -rf "$bg_dir"
+  drop_assignment
 }
 rm -rf "$bg_dir"
 mkdir "$bg_dir"
@@ -934,6 +1040,17 @@ if drain_requested; then
   log "a drain request holds this slot: deleting $vm instead of taking a job"
   exit 0
 fi
+# The scheduler's last word before a runner exists: the repository on hold
+# (section 6), which its poll may write while this VM boots, or the
+# assignment released.
+if [ -e "$state/hold-$owner--$repo" ]; then
+  log "$owner/$repo is on hold: deleting $vm instead of taking a job"
+  exit 0
+fi
+if released; then
+  log "the scheduler released assignment $assignment_id: deleting $vm instead of taking a job"
+  exit 0
+fi
 github_login || fail "GitHub App sign-in failed: ${login_error:-check the App is installed on $owner}"
 login_at="$(date +%s)"
 if [ "$scope" = organization ]; then
@@ -943,6 +1060,13 @@ if [ "$scope" = organization ]; then
 fi
 
 name="mac-studio-$slot-$(date +%Y%m%d%H%M%S)"
+# The runner's name goes into the assignment before GitHub hears of it, so
+# the scheduler's cleanup never takes a runner mid-registration for an
+# orphan. Through a temporary name and a rename, as every file here.
+if ! { jq --arg n "$name" '.runnerName = $n' "$assigned_file" >"$state/.assigned-$slot.tmp" &&
+  mv -f "$state/.assigned-$slot.tmp" "$assigned_file"; }; then
+  fail "could not write the runner's name into $assigned_file"
+fi
 if [ "$scope" = repository ]; then
   jit="$(request_jitconfig)" ||
     fail "the key holder refused a runner config, or gave none within $key_holder_seconds seconds"
@@ -1015,9 +1139,14 @@ if printf '%s\n' "$config" |
   stop_bg "$drain_watch_pid"
   drain_watch_pid=""
   set_phase saving
-  # Whatever the job resolved goes back for the next job on this slot. A VM
+  # Whatever the job resolved goes back for this entry's next job on this
+  # slot. A VM
   # with no cache folder left the share untouched, so it stays as it was.
-  if in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
+  # A public repository's job may be anyone's, and nothing yet records which
+  # job ran (DESIGN.md section 10, HOMELAB-6), so its cache never goes back.
+  if [ "$public" = true ]; then
+    log "a public repository's job: the SwiftPM cache is not copied back"
+  elif in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
     started="$(date +%s)"
     drop_cache="copying it back did not finish"
     if rsync_in_vm "mkdir -p '$guest_store' && /usr/bin/rsync -a --delete \"$guest_cache/\" '$guest_store/'"; then

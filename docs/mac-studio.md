@@ -2345,10 +2345,11 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 | Runners | 2 slots, `dev.kylejs.ci-runner-1` and `-2`: Apple's licence allows two macOS VMs at once |
 | Each VM | 6 CPU cores, 8 GB, cloned from the `cut-ci` image, on Softnet |
 | Docker | For an entry with `services`: a Linux VM beside each CI VM, 2 CPU cores, 2 GB, cloned from the entry's `<entry>-services` image (Cut's `cut-services`), on Softnet, deleted with it |
-| GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered by a GitHub App |
+| GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered by a GitHub App once the scheduler assigns a slot a queued job |
+| Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
-| Package cache | One SwiftPM cache per slot, `~worker/Library/Caches/ci/swiftpm-<slot>`, kept between jobs |
-| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat) |
+| Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs |
+| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
 
 ### The repositories it serves
@@ -2361,8 +2362,7 @@ the repository (`owner`, `repo`), the GitHub App that registers its runners
 `group`, the `label` its workflows name, its image `profile`, its
 `priority`, `maxSlots`, `public` and `allowPublicRepositories`, its
 `caches`, `services`, the Docker VM's ports and Compose file, or null, and
-optionally `maxJobSeconds`, its own job limit, which only a run the
-scheduler names the entry for reads.
+optionally `maxJobSeconds`, its own job limit.
 Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
 `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
 services below.
@@ -2378,26 +2378,31 @@ simulator runtime and no consumer's tools. No entry uses it yet, and it is
 not built until someone runs `build-image macos`; whether Cirrus Labs
 publishes that tag is unverified.
 
-Until the scheduler is built, `scheduler` stays false and the one entry
-feeds the runner's settings, so each slot runs as it did when Cut was
-hardcoded. Every entry also reaches scripts as a JSON file in the Nix store,
-which the slots' and heartbeat's agents name in `CI_REPOSITORIES`; the
-runner reads it only for a run that names an entry, which nothing does
-yet. It holds what a slot reads and no more: of the profiles, only
-the image of each one an entry uses. A change to it changes the agents'
-plists, so the apply drains and restarts both slots. The image builders
-read a second file, `CI_BUILD_CONFIG`, with every profile in full, which
-only their wrappers name: an Xcode bump, or any edit to a profile's
-`xcode`, `source` or `tools` or to a profile no entry uses, changes the
-builders and restarts no slot. Neither file holds a secret: an entry names
-its App, and the App's client ID and key stay files in worker's home
-(step 4).
+No entry's values reach the slots' environment: every entry reaches
+scripts as a JSON file in the Nix store, which the slots', the heartbeat's
+and the scheduler's agents name in `CI_REPOSITORIES`, and a run reads the
+entry the scheduler assigned it from that file. It holds what a slot reads
+and no more: of the profiles, only the image of each one an entry uses. A
+change to it changes the agents' plists, so the apply drains and restarts
+both slots. The image builders read a second file, `CI_BUILD_CONFIG`, with
+every profile in full, which only their wrappers name: an Xcode bump, or
+any edit to a profile's `xcode`, `source` or `tools` or to a profile no
+entry uses, changes the builders and restarts no slot. Neither file holds a
+secret: an entry names its App, and the App's client ID and key stay files
+in worker's home (step 4).
+
+There is no switch back to the slots serving Cut alone: that was removed
+on 2026-12-17, before it was ever turned on
+([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 11). The scheduler is the
+only path, and going back is [reverting the change](#rolling-back).
 
 [`mac/ci/repositories.nix`](../mac/ci/repositories.nix) checks the entries,
 and an apply stops on any of these:
 
 - more than 2 slots;
-- the scheduler on, or with it off, other than exactly one entry;
+- no `cut` entry for `cut-watch/cut`, whose health the heartbeat reports;
+- a setting `mac/ci/settings.nix` doesn't know, such as the removed
+  `scheduler`;
 - a repository or a label listed twice (GitHub's names ignore case);
 - an entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the
   Studio and the NAS deploy as root;
@@ -2415,16 +2420,16 @@ and an apply stops on any of these:
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
-  whole number over 0 or is set while the scheduler is off, a cache other
-  than `swiftpm`;
+  whole number over 0, a cache other than `swiftpm`;
 - `services` other than `ports` and `composeFile`, with no port or an empty
   Compose file; `services` on any entry but Cut's (each entry's Docker
   image is its own, `<entry>-services`, but a second one is still a decision
-  in DESIGN.md section 8), none on the entry while the scheduler
-  is off, or a port of 10000 or more.
+  in DESIGN.md section 8), or a port of 10000 or more.
 
-[`mac/ci/test-config`](../mac/ci/test-config) tests each of those, and
-checks the agents against the ones main made before `repositories` existed.
+[`mac/ci/test-config`](../mac/ci/test-config) tests each of those, checks
+the agents, the scheduler's included, against checked-in records, and checks
+that a second entry changes nothing in the slots' environment but the
+`CI_REPOSITORIES` file.
 [`mac/ci/test-build-image`](../mac/ci/test-build-image) builds each profile
 against a stand-in Tart, and checks that Cut's image gets the commands and
 versions it got before profiles.
@@ -2432,20 +2437,22 @@ versions it got before profiles.
 ### How a job runs
 
 Each slot is a launchd agent in worker's login session that runs
-[`mac/ci/runner`](../mac/ci/runner) again each time it exits. One run clones
-the image, boots the clone headless, and asks GitHub for a just-in-time
-runner config, which the runner in the VM uses to take one job. When the job
-ends, the runner deletes the VM and the runner. A slot that can't work (no
-image, a full disk, GitHub refusing the App) logs the error, waits 2
-minutes and tries again.
+[`mac/ci/runner`](../mac/ci/runner) again each time it exits. One run waits
+in phase `idle`, with no VM and no runner, until
+[the scheduler](#the-scheduler) writes it an assignment
+(`assign-<slot>.json` in `~worker/Library/Caches/ci`) for a queued job. It
+takes the assignment, clones the entry's image, boots the clone headless,
+and asks GitHub for a just-in-time runner config, which the runner in the VM
+uses to take one job. When the job ends, the runner deletes the VM and the
+runner. A slot that can't work (no image, a full disk, GitHub refusing the
+App) logs the error, waits 2 minutes and tries again.
 
-Each run serves one entry of `repositories`. The slots' agents name none,
-so a run serves the entry [`mac/ci/default.nix`](../mac/ci/default.nix)
-puts in their environment, Cut's, exactly as before. The scheduler
-(HOMELAB-8) will name one, `runner <slot> <entry>`, and the run then reads
-the entry's owner, repository, scope, group, label, App, image (its
-profile's), services and `maxJobSeconds`, if it sets one, from the slots'
-`CI_REPOSITORIES` file. How it registers depends on the entry's scope
+The run reads the assigned entry's owner, repository, scope, group, label,
+App, image (its profile's), services and `maxJobSeconds`, if it sets one,
+from the slots' `CI_REPOSITORIES` file. Before it registers it checks the
+assignment again: a repository on hold, an assignment the scheduler
+released, or a drain request that arrived as it took it ends the run with
+no runner registered. How it registers depends on the entry's scope
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) sections 1 and 2):
 
 - **Organisation scope**, Cut's: the run signs in as the entry's App, from
@@ -2453,9 +2460,8 @@ profile's), services and `maxJobSeconds`, if it sets one, from the slots'
   the entry's owner, and asks it for a token for that organisation's
   self-hosted runners only, which registers the runner in the entry's
   group, checks it and removes it. An owner the App is not installed on is
-  an error that names the owner. Only a run that names no entry reads step
-  4's two files; a named entry whose App has no folder fails naming it,
-  rather than signing in as whatever App those files hold.
+  an error that names the owner. An entry whose App has no folder fails
+  naming it.
 - **Repository scope**: the App needs repository Administration: write,
   which is owner-level control of every repository it is installed on, so
   its key is never worker's (D1). The run holds no key and mints no token:
@@ -2497,9 +2503,9 @@ profile's), services and `maxJobSeconds`, if it sets one, from the slots'
   and the runner refuses one when no key holder is set.
 
 An entry with `services = null` gets no Linux VM, no forwarders and no
-`DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). A named entry's
-`maxJobSeconds` replaces the slots' 2-hour job limit for its jobs; a run
-that names none uses the slots'.
+`DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). An entry's
+`maxJobSeconds` replaces the slots' 2-hour job limit for its jobs; an entry
+without one uses the slots'.
 
 The slots' plists name the runner's store path, so any change to
 `mac/ci/runner` changes both plists, and the next apply drains each slot
@@ -2572,10 +2578,30 @@ checks run on every push that touches `ios/` or the schema, and each merge
 to main deploys to TestFlight. While it is down, the 2-hourly scheduled
 deploy covers TestFlight. Cut's `ios/AGENTS.md` has the workflow side.
 
-The heartbeat pings `/fail`, which marks the check down at once, when no
-slot can take a job. One bad slot of two still pings success, with the
-problem in the ping's body. Silence marks it down after the grace period:
-the Mac Studio off, still locked, or worker not logged in.
+The heartbeat pings `/fail`, which marks the check down at once, when the
+Studio can't serve Cut:
+
+- the scheduler has written no `scheduler.health` in
+  `~worker/Library/Caches/ci`, or its last pass is older than three of its
+  intervals and at least 5 minutes: it is not running, or is stuck;
+- the scheduler hasn't polled Cut's queue in 10 minutes, or since it
+  started: it can't reach GitHub, or can't get a token from Cut's App;
+- Cut has had more queued jobs than runners waiting, or has been on hold,
+  for 10 minutes while a slot sat `idle` for as long: the scheduler polls
+  but isn't assigning, Cut's runners keep failing to register and it backs
+  Cut off, or a queued run it doesn't trust (DESIGN.md section 6) holds
+  every Cut job;
+- Cut's image, or Cut's App files in `~/.config/ci/cut-mac-runners/`, are
+  missing;
+- the disk is under 50 GB free;
+- no slot can take a job.
+
+The scheduler's last error goes in the ping's body. Another entry's missing image or App files, and one bad slot of two, still
+ping success, with the problem in the ping's body. Silence marks it down
+after the grace period: the Mac Studio off, still locked, or worker not
+logged in. The heartbeat takes the scheduler's word for how many of Cut's
+jobs are queued: a scheduler that counts a queue as empty when it isn't
+is the scheduler's tests' to catch.
 
 ### Setting it up
 
@@ -2584,13 +2610,13 @@ the rest in `ssh -t ms worker-shell`.
 
 1. **Make the GitHub App.** In cut-watch's settings, Developer settings,
    GitHub Apps, New GitHub App: name `cut-mac-runners`, any homepage URL,
-   webhook off, and one permission, *Organization: Self-hosted runners:
-   Read and write*. Nothing else: the App registers runners and can't read
-   code. Only on this account. Create it, note its client ID, and generate
-   a private key, which downloads a `.pem`. Install the App on cut-watch.
-   GitHub offers only *No repositories*, because the App has no repository
-   permission. That is right: the runner group in step 2 picks which
-   repositories use the runners.
+   webhook off, and two permissions, *Organization: Self-hosted runners:
+   Read and write*, which registers runners, and *Repository: Actions:
+   Read-only*, which lets the scheduler see Cut's queued jobs (GitHub adds
+   *Metadata: Read-only* with it). Nothing else: the App can't read code.
+   Only on this account. Create it, note its client ID, and generate a
+   private key, which downloads a `.pem`. Install the App on cut-watch with
+   repository access set to `cut` alone.
 2. **Make the runner group.** In cut-watch's settings, Actions, Runner
    groups: `cut-mac`, with repository access set to `cut` alone and public
    repositories left off. If GitHub won't make a group on cut-watch's plan,
@@ -2607,11 +2633,11 @@ the rest in `ssh -t ms worker-shell`.
    and save it when you press Return:
 
    ```sh
-   mkdir -p ~/.config/ci
+   mkdir -p ~/.config/ci/cut-mac-runners
    ```
 
    ```sh
-   (umask 077; printf 'client ID: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/github-app-client-id)
+   (umask 077; printf 'client ID: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/cut-mac-runners/client-id)
    ```
 
    ```sh
@@ -2622,14 +2648,17 @@ the rest in `ssh -t ms worker-shell`.
    on the laptop, paste all of it, then press Return and Ctrl-D:
 
    ```sh
-   (umask 077; cat > ~/.config/ci/github-app.pem)
+   (umask 077; cat > ~/.config/ci/cut-mac-runners/cut-mac-runners.pem)
    ```
 
    This should print `-----BEGIN RSA PRIVATE KEY-----`:
 
    ```sh
-   head -n 1 ~/.config/ci/github-app.pem
+   head -n 1 ~/.config/ci/cut-mac-runners/cut-mac-runners.pem
    ```
+
+   The folder is named after the App, as Cut's entry names it in
+   `mac/ci/settings.nix`; another entry's App gets a folder of its own.
 
    Delete the downloaded `.pem` from the laptop once the first job has run.
    A new key is a click in the App's settings, where the old one can be
@@ -2766,8 +2795,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
      beside it, `drain-<slot>.build-image`, so neither drops the other's.
   2. An idle runner is removed from GitHub and its VM stopped. A runner with a
      job finishes it.
-  3. Once the slot is parked, the apply restarts it on the new config and
-     removes the file.
+  3. Once the slot is parked, or `idle` waiting for an assignment with no
+     VM, the apply restarts it on the new config and removes the file.
 
   The apply prints a line when it starts waiting and one a minute after.
   After 45 minutes, longer than a deploy's 40, it gives up: the slot keeps
@@ -2846,7 +2875,7 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   and `tart delete cut-ci-new` and `tart delete <the source it named>`
   remove them. The next build of that profile also deletes its `-new`.
   macOS runs at most
-  two macOS VMs, and each slot keeps one booted while it waits for a job, so
+  two macOS VMs, and each slot can have one booted for its job, so
   `build-image` borrows slot 2's: it drains the slot (waiting up to 150
   minutes for a job to finish, and then for the slot's VM to be deleted),
   builds in its place, and lets it take jobs again when it ends. Slot 1
@@ -2867,25 +2896,166 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   saved, and the old one stays. Until then a
   job pulls the new image itself, which costs it the download. Linux VMs
   don't count towards the two-VM limit, so it drains no slot.
-- **To reset a slot's package cache**, delete its folder. The next job on
-  that slot resolves from scratch and fills it again. The runner deletes it
+- **To reset a slot's package cache**, delete its folder, and the slot's
+  cache from before the scheduler, `swiftpm-<slot>`, if it is still there:
+  Cut's next job on a slot with no `swiftpm-cut-<slot>` starts from a copy
+  of it. The next job on that slot then resolves from scratch and fills it
+  again. The runner deletes it
   itself when a copy back is cut short.
 
   ```sh
-  sudo rm -rf ~worker/Library/Caches/ci/swiftpm-1
+  sudo rm -rf ~worker/Library/Caches/ci/swiftpm-cut-1
   ```
+
+  Another entry's is `swiftpm-<entry>-<slot>`. A public repository's job
+  starts from its slot's cache but never copies it back.
 
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
   iOS timeouts, so a VM that hangs in a job can't hold a slot. The clock
   starts at the runner's "Running job:" line, so time spent waiting for a
   job doesn't count.
-- **A slot that waits 2 hours with no job starts again** with a fresh VM,
-  once GitHub confirms its runner has no job. This catches a VM that hung
+- **A runner that waits 2 hours with no job is removed** and its VM
+  stopped, once GitHub confirms it has no job, and the slot waits for its
+  next assignment. This catches a VM that hung
   or lost its network while it waited, which the heartbeat can't see. If
   GitHub says the runner has a job, or can't be asked, the VM gets 2 more
   hours and is then stopped.
 - **The runners stop at 50 GB free** and the heartbeat fails, which sends
   Cut's jobs to GitHub until the disk is cleared.
+
+### The scheduler
+
+A third agent in worker's session, `dev.kylejs.ci-scheduler`, runs
+[`mac/ci/scheduler`](../mac/ci/scheduler/) built with Nix, logging to
+`~worker/Library/Logs/ci-scheduler.log`, and launchd restarts it if it
+exits. Every 15 seconds or more it polls each entry's repository for queued
+jobs with that entry's App, from `~/.config/ci/<app>/client-id` and
+`<app>.pem`, and writes an idle slot an assignment for one. It asks each
+App's installation for Actions: read and Metadata: read, plus Self-hosted
+runners: write for an organisation-scope entry, and Administration: read for
+a public one, with Members: read too when the installation's account is an
+organisation (DESIGN.md section 6), never Administration: write. A personal
+account, such as `ky1ejs`, has no members and can't grant Members: read, so
+there the actor check is the collaborator permission alone. On a 401 it
+asks for a new token, and on a 404 for the installation again, each once.
+It boots no VM and registers no runner: the slot does both. An entry's
+`maxSlots` caps it only while another entry has jobs waiting, so Cut alone
+still gets both slots.
+
+After every pass it writes `scheduler.health` in
+`~worker/Library/Caches/ci`, which the heartbeat reads: a `pass` line with
+the time and its interval, a `poll` line per entry with the time of its
+last successful poll, a `want` line per entry that has had more queued jobs
+than runners waiting, or a hold, since that time, and the last error.
+
+A slot drains as before: waiting `idle` it parks on a request, and
+`ci-drain` counts `idle` safe to restart, since it holds no VM and no
+runner; one that took an assignment just as a drain arrived gives it back.
+The scheduler has no drain: restarting it, as an apply that changes its
+plist does, kills no job. On start it keeps every assignment a slot has
+taken, withdraws any it wrote that no slot took, then deletes what no live
+slot owns: a slot's VMs (`<image>-<n>` and `<entry>-services-<n>`) while
+that slot is `idle` with no assignment or past the slot count, and, at its
+first cleanup, runners named `mac-studio-<n>-...` that are offline, not
+busy, named in no assignment and over 10 minutes old, at organisation scope
+only. Repository scope stays refused until the scheduler's reads are
+decided, though the key holder is built ([The key holder](#the-key-holder)).
+
+What changes for a Cut job from before the scheduler (2026-12-17):
+
+| | Before | With the scheduler |
+|---|---|---|
+| VM | Booted at once; its runner registered and waited for any job | Booted only once the scheduler sees a queued Cut job: about one poll, some 15 seconds, plus the boot, before the job starts |
+| Who registers | The slot, with `~/.config/ci/github-app-client-id` and `github-app.pem` | The slot still, with the same App, group and label, from `~/.config/ci/cut-mac-runners/` |
+| Package cache | `swiftpm-<slot>` | `swiftpm-cut-<slot>`, which each slot's first Cut job copies from its `swiftpm-<slot>`; `swiftpm-<slot>` is left as it was, for a rollback |
+| Idle limit | 2 hours | 2 hours, now counted from registration after an assignment |
+| Health | Slots, disk, image and the App files | The same, with the App files in their new folder, plus the scheduler |
+| Unchanged | | The `cut-ci` image, `cut-services-<slot>` with ports 2375, 5432, 6379 and 9000, the 2-hour job limit, Softnet |
+
+### Before the first apply
+
+The first `hl apply` after this change merged is the cutover: from then on
+Cut's jobs reach the Studio only through the scheduler. Before it, all of:
+
+1. **Give `cut-mac-runners` Actions: read.** In cut-watch's settings,
+   Developer settings, GitHub Apps, `cut-mac-runners`, Permissions: add
+   *Repository: Actions: Read-only*, save, then accept the new permission
+   on the installation (cut-watch's settings, GitHub Apps, Configure) and
+   set its repository access to `cut` alone. Without it the scheduler sees
+   no queue, the heartbeat fails within 10 minutes, and Cut's jobs go to
+   GitHub's runners.
+2. **Copy Cut's App files into the App's folder**, in `worker-shell`. The
+   runner now reads only `~/.config/ci/cut-mac-runners/`:
+
+   ```sh
+   mkdir -p ~/.config/ci/cut-mac-runners
+   ```
+
+   ```sh
+   (umask 077; cp ~/.config/ci/github-app-client-id ~/.config/ci/cut-mac-runners/client-id)
+   ```
+
+   ```sh
+   (umask 077; cp ~/.config/ci/github-app.pem ~/.config/ci/cut-mac-runners/cut-mac-runners.pem)
+   ```
+
+   ```sh
+   ls -l ~/.config/ci/cut-mac-runners
+   ```
+
+   Both should show `-rw-------` and worker. Copied, not moved: a
+   [rollback](#rolling-back) reads the old files again.
+
+Then `hl apply`. Both slots' plists change, so the apply drains each before
+restarting it, and no job is killed.
+
+**To tell the scheduler is polling**, as `kylejs`, a minute after the apply:
+
+```sh
+sudo tail -n 20 ~worker/Library/Logs/ci-scheduler.log    # "ci-scheduler starting", then no error
+sudo cat ~worker/Library/Caches/ci/scheduler.health       # a pass line, and "poll cut <time>" within the last minute
+sudo cat ~worker/Library/Caches/ci/runner-1.phase         # "idle ..." while no job waits
+hl status                                                 # the CI heartbeat line says "ok"
+```
+
+No `poll cut` line, with an `error` line about Cut's poll, most likely
+means the App lacks Actions: read, or its installation can't see `cut`.
+
+**On the first Cut pull request**, a push that touches `ios/`:
+
+- Cut's iOS job should land on `mac-studio-<slot>-...` within a minute,
+  and `ci-runner-<slot>.log` show `took assignment cut-...: entry cut`, then
+  `booting cut-ci-<slot>`;
+- each slot's first job should log `seeded .../swiftpm-cut-<slot> from
+  .../swiftpm-<slot>`, then `SwiftPM cache copied in`, and its *Resolve SPM
+  dependencies* step take seconds, as before;
+- the end-to-end job should log `Docker for the job`;
+- once the job ends, the slot goes back to `idle` and `tart list` shows no
+  `cut-ci-<slot>`.
+
+If a job sits queued and the *Mac CI* check is still up, the heartbeat has
+missed what it can't see: set Cut's `IOS_RUNNER` to `github` and
+[roll back](#rolling-back).
+
+### Rolling back
+
+1. For each entry but Cut's, set its repository's runner override (the
+   workflow template's equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to
+   `github` first, or its jobs queue until GitHub fails them after 24
+   hours. For Cut, set `IOS_RUNNER` to `github` too while the revert is in
+   flight.
+2. Revert the merge commit that added the scheduler, merge the revert, and
+   `hl apply`. The plists change, so the apply drains each slot before
+   restarting it; no running job is killed. It removes the scheduler's
+   agent, and the slots serve Cut as before, from `swiftpm-<slot>` and
+   `~/.config/ci/github-app-client-id` and `github-app.pem`, which the
+   scheduler never touched. Then set `IOS_RUNNER` back.
+3. Nothing needs cleaning by hand, and what is left does nothing. When done
+   with them, delete from `~worker/Library/Caches/ci` the scheduler's files
+   (`scheduler.json`, `scheduler.health`, `assign-*`, `assigned-*`,
+   `release-*`, `hold-*`, `rejected-*`) and the `swiftpm-<entry>-<slot>`
+   caches, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
+   read.
 
 ### The key holder
 
@@ -3045,10 +3215,23 @@ Not yet tested: the idle limit (added 2026-11-24). A slot that waits 2
 hours with no job should log `waited 7200 seconds with no job: removed it`
 in `ci-runner-<slot>.log` and boot a fresh VM, with no `error` line.
 
-Not yet tested: runs that name an entry (added 2026-12-17). CI runs them
-against stand-ins for Tart, GitHub and the key holder, but nothing on the
-Studio names an entry until the scheduler (HOMELAB-8), and repository scope
-waits on the scheduler's reads. DESIGN.md section 12 lists the checks.
+Not yet tested: the scheduler (added 2026-12-17). Nothing of it has run on
+the Studio. CI checks the agents, the scheduler built with Nix and for the
+Mac's CPU, its tests against fakes for GitHub, the slots and Tart, the
+runner's, `ci-drain`'s and the heartbeat's side against stand-ins, and
+repository scope against a stand-in key holder. On the Studio, after [the first apply](#before-the-first-apply):
+`ci-scheduler.log` shows passes and no error; both slots sit in `idle` with
+no VM in `tart list` while nothing is queued; a Cut push gets a job on the
+Studio within a pass; `launchctl kickstart -k
+gui/$(id -u)/dev.kylejs.ci-scheduler` during a job leaves the job running;
+`launchctl bootout gui/$(id -u)/dev.kylejs.ci-scheduler` makes the
+heartbeat fail within 10 minutes; an apply that changes the runner drains
+an `idle` slot at once. Only a real App can show that
+`GET /app/installations` gives each account's type, and that a token for a
+personal account's installation, such as `ky1ejs`'s once pillar is an
+entry, is granted without Members: read; only GitHub itself, how it answers
+a revoked token (401) and a reinstalled App (404). DESIGN.md section 12
+lists the rest.
 
 Not yet tested: the key holder (added 2026-12-17). CI runs it on Linux
 against stand-ins for curl, openssl and GitHub. Not checked on the Studio:

@@ -115,10 +115,12 @@ type Target struct {
 // GitHub is every read the scheduler makes.
 //
 // ForkApprovalPolicy and CollaboratorPermission need Administration: read
-// and Metadata: read; IsOrgMember needs Members: read (sections 2 and 6).
+// and Metadata: read; IsOrgMember needs Members: read on an organisation,
+// and answers no for a personal account, which has no members (sections 2
+// and 6).
 // At repository scope who answers those reads, the key holder or a token
 // narrowed to reads, is still open (section 1, "Open: the reads") and
-// HOMELAB-18's to propose: whichever it is sits behind this interface.
+// Kyle's to decide: whichever it is sits behind this interface.
 type GitHub interface {
 	ListRuns(ctx context.Context, in Installation, repo Repo, status, etag string) (Page[Run], error)
 	ListJobs(ctx context.Context, in Installation, repo Repo, runID int64, etag string) (Page[Job], error)

@@ -8,19 +8,27 @@
 # profiles, service ports under 10000, never ky1ejs/homelab or
 # kylejs-macOS-bootstrap, and the rest) and writes it to a JSON file in the
 # Nix store, which the agents name in CI_REPOSITORIES. Cut is the only entry.
-# The scheduler that would serve more than one (HOMELAB-7, HOMELAB-8) is not
-# built, so `scheduler` stays false, the one entry feeds the runner's CI_*
-# variables, and each slot runs exactly as it did with Cut hardcoded.
-# ./test-config compares the agents with testdata/agents.json and tests each
-# assertion.
+#
+# A third agent runs the scheduler (./scheduler, DESIGN.md section 7), which
+# polls each entry's queue and hands each slot the entry it serves next;
+# each slot waits in phase `idle`, with no VM, for that (./runner). It is
+# the only way a slot gets a job: there is no switch (DESIGN.md section 11
+# records why, and that rolling back is reverting the change). The
+# scheduler writes scheduler.health after each pass, and the heartbeat
+# takes the Mac CI check down when it is missing, old, says Cut's queue has
+# not been read for 10 minutes, or says Cut has wanted a runner for 10
+# minutes while a slot sat idle, so Cut's jobs go to GitHub's runners
+# whenever the Studio cannot serve them. ./test-config compares the agents
+# with testdata/agents.json and tests each assertion. docs/mac-studio.md,
+# "Before the first apply" and "Rolling back", has the steps around it.
 #
 # Each job runs in a fresh Tart VM that is deleted afterwards. worker runs two
 # runner slots, the most macOS VMs Apple's licence allows at once, each a
 # launchd agent that loops: clone the image, boot it on Softnet, take one job
-# as a just-in-time runner in cut-watch's `cut-mac` runner group, delete the
-# VM (./runner). A heartbeat pings Healthchecks.io's "Mac CI" check, which
-# Cut's workflows read to send iOS jobs here or to GitHub's runners
-# (./heartbeat).
+# as a just-in-time runner for the entry assigned, Cut's in cut-watch's
+# `cut-mac` runner group, delete the VM (./runner). A heartbeat pings
+# Healthchecks.io's "Mac CI" check, which Cut's workflows read to send iOS
+# jobs here or to GitHub's runners (./heartbeat).
 #
 # The VMs run as worker, in worker's login session: Apple's Virtualization
 # framework does not run in a launchd daemon. After a restart they start once
@@ -63,26 +71,27 @@ let
   };
   inherit (unstable) tart softnet;
 
-  ci = import ./settings.nix;
+  # ./settings.nix, through an internal option only so ./test-config can
+  # evaluate the agents with another entry. The settings live in that file.
+  ci = config.homelab.ci.settings;
   checked = import ./repositories.nix { inherit lib; } ci;
-  # While the scheduler is off, the one entry, Cut, feeds the runner's CI_*
-  # variables. The `or`s and toStrings keep a malformed entry from stopping
-  # the evaluation before its assertion can say what is wrong.
-  entry = checked.only;
-  image = (ci.profiles.${toString entry.profile} or { image = ""; }).image;
+  # Cut's entry, by name, never another's: ci-drain's check of a runner
+  # from before draining and build-image's default profile read its image.
+  # A slot reads its entry from its assignment, and the heartbeat Cut's from
+  # CI_REPOSITORIES. The `or`s and toStrings keep a malformed entry from
+  # stopping the evaluation before its assertion can say what is wrong.
+  cut = checked.cut;
+  image = (ci.profiles.${toString cut.profile} or { image = ""; }).image;
 
   # The Linux VM each slot boots beside its job's macOS VM, for Docker. Two of
   # them add 4 GB to the CI VMs' 16 while jobs run; Cut's Postgres, Redis and
   # RustFS use well under 1 GB. Apple's two-VM limit counts macOS VMs only.
-  # Its ports and Compose file are the entry's `services`.
+  # Its image, <entry>-services, ports and Compose file are the entry's.
   services = {
-    # The entry's own, as ./build-services-image names it: <entry>-services.
-    image = "${toString entry.name}-services";
     # Cirrus Labs' Ubuntu image, which runs Tart's guest agent.
     source = "ghcr.io/cirruslabs/ubuntu:latest";
     cpu = 2;
     memoryMB = 2 * 1024;
-    ports = entry.services.ports or [ ];
   };
   # Where build-services-image finds an entry's clone, ~/code/<repo>: for
   # Cut, worker's clone from mac/claude.
@@ -116,27 +125,21 @@ let
 
   logFile = name: "${home}/Library/Logs/ci-${name}.log";
 
-  ciEnv = {
+  # What every slot shares. No entry's own values: each slot waits in
+  # phase `idle` for the scheduler's assignment and reads the entry it names
+  # from CI_REPOSITORIES (./runner, DESIGN.md section 7), so no one entry
+  # decides what a slot can start with.
+  slotEnv = {
     PATH = path;
-    CI_ORG = toString entry.owner;
-    CI_GROUP = toString entry.group;
-    CI_LABEL = toString entry.label;
-    CI_IMAGE = image;
-    CI_SLOTS = toString ci.slots;
     CI_CPU = toString ci.cpu;
     CI_MEMORY_MB = toString ci.memoryMB;
     CI_MIN_FREE_GB = toString ci.minFreeGB;
-    # The slots' limit, for every run with no entry named. A named entry's
-    # maxJobSeconds replaces it in ./runner.
+    # For every entry that sets no maxJobSeconds of its own.
     CI_MAX_JOB_SECONDS = toString ci.maxJobSeconds;
     CI_MAX_IDLE_SECONDS = toString ci.maxIdleSeconds;
-    CI_SERVICES_IMAGE = services.image;
     CI_SERVICES_CPU = toString services.cpu;
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
-    CI_SERVICES_PORTS = lib.concatMapStringsSep " " toString services.ports;
-    # Every entry, for scripts (./repositories.nix). ./runner reads an entry
-    # from it when its caller names one, which nothing does yet: the
-    # scheduler (HOMELAB-7, HOMELAB-8) will.
+    # Every entry (./repositories.nix).
     CI_REPOSITORIES = "${checked.file}";
   } // lib.optionalAttrs config.homelab.ci.keyHolder.enable {
     # worker's command for the key holder (./key-holder.nix), installed only
@@ -148,7 +151,7 @@ let
   runnerAgent = slot: {
     Label = "dev.kylejs.ci-runner-${toString slot}";
     ProgramArguments = [ "${./runner}" (toString slot) ];
-    EnvironmentVariables = ciEnv;
+    EnvironmentVariables = slotEnv;
     StandardOutPath = logFile "runner-${toString slot}";
     StandardErrorPath = logFile "runner-${toString slot}";
     RunAtLoad = true;
@@ -166,12 +169,50 @@ let
   heartbeatAgent = {
     Label = "dev.kylejs.ci-heartbeat";
     ProgramArguments = [ "${./heartbeat}" ];
-    EnvironmentVariables = ciEnv;
+    # Cut's image and App, and every other entry's, come from
+    # CI_REPOSITORIES; the scheduler's health from its file in CI_STATE.
+    EnvironmentVariables = {
+      PATH = path;
+      CI_SLOTS = toString ci.slots;
+      CI_MIN_FREE_GB = toString ci.minFreeGB;
+      CI_REPOSITORIES = "${checked.file}";
+      CI_STATE = "${home}/Library/Caches/ci";
+      TART_HOME = "${home}/.tart";
+    };
     StandardOutPath = logFile "heartbeat";
     StandardErrorPath = logFile "heartbeat";
     RunAtLoad = true;
     # mac/cli/homelab counts a heartbeat older than 3 of these as stopped.
     StartInterval = 300;
+    LimitLoadToSessionType = "Aqua";
+  };
+
+  # The scheduler (./scheduler, DESIGN.md section 7), built from the same
+  # package.nix CI builds on Linux.
+  scheduler = pkgs.callPackage ./scheduler/package.nix { };
+
+  # One agent in worker's session. It reads the slots' JSON file, the one
+  # ./repositories.nix writes from ./settings.nix, and each entry's App
+  # files under ~/.config/ci/<app>, which worker can already read; it boots no VM and registers no runner. It has no drain
+  # command: an apply that restarts it kills no job, since a start keeps
+  # every assignment a runner has taken and withdraws only untaken ones.
+  # Kept alive whatever its exit: while it is down no slot gets a job, and
+  # its health file ages until the heartbeat takes the check down.
+  schedulerAgent = {
+    Label = "dev.kylejs.ci-scheduler";
+    ProgramArguments = [ "${scheduler}/bin/ci-scheduler" ];
+    EnvironmentVariables = {
+      PATH = path;
+      CI_REPOSITORIES = "${checked.file}";
+      CI_STATE = "${home}/Library/Caches/ci";
+      CI_CONFIG_DIR = "${home}/.config/ci";
+      TART_HOME = "${home}/.tart";
+    };
+    StandardOutPath = logFile "scheduler";
+    StandardErrorPath = logFile "scheduler";
+    RunAtLoad = true;
+    KeepAlive = true;
+    ThrottleInterval = 30;
     LimitLoadToSessionType = "Aqua";
   };
 
@@ -192,7 +233,7 @@ let
   # with, is on worker's PATH from the host's packages.
   buildImage = pkgs.writeShellScriptBin "build-image" ''
     export CI_BUILD_CONFIG=${lib.escapeShellArg "${checked.buildFile}"}
-    export CI_DEFAULT_PROFILE=${lib.escapeShellArg (toString entry.profile)}
+    export CI_DEFAULT_PROFILE=${lib.escapeShellArg (toString cut.profile)}
     export CI_IMAGE=${lib.escapeShellArg image}
     export CI_STATE=${lib.escapeShellArg "${home}/Library/Caches/ci"}
     export CI_CPU=${toString ci.cpu}
@@ -222,32 +263,41 @@ in
   # The repository-scope App's key, held by its own user (D1 B).
   imports = [ ./key-holder.nix ];
 
-  homelab.worker.agents = (map runnerAgent (lib.range 1 ci.slots)) ++ [ heartbeatAgent ];
-
-  homelab.worker.drain = {
-    commands = lib.listToAttrs (map (slot:
-      lib.nameValuePair (runnerAgent slot).Label "${drain}/bin/ci-drain"
-    ) (lib.range 1 ci.slots));
-    # How long an apply waits for a slot's job before leaving the slot on its
-    # old config: a 40-minute deploy that started just before the apply, plus
-    # its VM's boot and cache copies.
-    minutes = 45;
+  options.homelab.ci.settings = lib.mkOption {
+    type = lib.types.attrsOf lib.types.anything;
+    default = import ./settings.nix;
+    internal = true;
+    description = "mac/ci/settings.nix. Edit that file; ./test-config alone sets this, to evaluate the agents with another entry.";
   };
 
-  # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
-  inherit (checked) assertions;
+  config = {
+    homelab.worker.agents = (map runnerAgent (lib.range 1 ci.slots)) ++ [ heartbeatAgent schedulerAgent ];
 
-  # socat runs the runner's forwarders between a job's two VMs.
-  environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];
+    homelab.worker.drain = {
+      commands = lib.listToAttrs (map (slot:
+        lib.nameValuePair (runnerAgent slot).Label "${drain}/bin/ci-drain"
+      ) (lib.range 1 ci.slots));
+      # How long an apply waits for a slot's job before leaving the slot on its
+      # old config: a 40-minute deploy that started just before the apply, plus
+      # its VM's boot and cache copies.
+      minutes = 45;
+    };
 
-  # Softnet needs root to make its vmnet interface, then drops to worker. Tart
-  # checks for it with `sudo --non-interactive softnet --help`, and Softnet
-  # re-runs itself under sudo. The Nix store cannot hold the setuid bit Tart
-  # would otherwise set, so worker may run this one binary as root, with no
-  # password and no other environment than the two variables it passes on.
-  # The rule names the store path, which the runner's PATH puts first.
-  security.sudo.extraConfig = ''
-    Defaults!${softnet}/bin/softnet env_keep += "SENTRY_DSN CIRRUS_SENTRY_TAGS"
-    ${user} ALL = (root) NOPASSWD: ${softnet}/bin/softnet
-  '';
+    # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
+    inherit (checked) assertions;
+
+    # socat runs the runner's forwarders between a job's two VMs.
+    environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];
+
+    # Softnet needs root to make its vmnet interface, then drops to worker. Tart
+    # checks for it with `sudo --non-interactive softnet --help`, and Softnet
+    # re-runs itself under sudo. The Nix store cannot hold the setuid bit Tart
+    # would otherwise set, so worker may run this one binary as root, with no
+    # password and no other environment than the two variables it passes on.
+    # The rule names the store path, which the runner's PATH puts first.
+    security.sudo.extraConfig = ''
+      Defaults!${softnet}/bin/softnet env_keep += "SENTRY_DSN CIRRUS_SENTRY_TAGS"
+      ${user} ALL = (root) NOPASSWD: ${softnet}/bin/softnet
+    '';
+  };
 }
