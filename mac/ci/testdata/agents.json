@@ -2,6 +2,7 @@
   {
     "EnvironmentVariables": {
       "CI_CPU": "6",
+      "CI_KEY_HOLDER": "/run/current-system/sw/bin/ci-key-holder",
       "CI_MAX_IDLE_SECONDS": "7200",
       "CI_MAX_JOB_SECONDS": "7200",
       "CI_MEMORY_MB": "8192",
@@ -28,6 +29,7 @@
   {
     "EnvironmentVariables": {
       "CI_CPU": "6",
+      "CI_KEY_HOLDER": "/run/current-system/sw/bin/ci-key-holder",
       "CI_MAX_IDLE_SECONDS": "7200",
       "CI_MAX_JOB_SECONDS": "7200",
       "CI_MEMORY_MB": "8192",

@@ -26,7 +26,8 @@
 # runner slots, the most macOS VMs Apple's licence allows at once, each a
 # launchd agent that loops: clone the image, boot it on Softnet, take one job
 # as a just-in-time runner for the entry assigned, Cut's in cut-watch's
-# `cut-mac` runner group, delete the VM (./runner). A heartbeat pings
+# `cut-mac` runner group, which the key holder registers and removes
+# (./key-holder.nix), delete the VM (./runner). A heartbeat pings
 # Healthchecks.io's "Mac CI" check, which Cut's workflows read to send iOS
 # jobs here or to GitHub's runners (./heartbeat).
 #
@@ -47,10 +48,10 @@
 # so the restart kills no job (./drain). `mac/apply --no-wait` skips that.
 #
 # What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
-# - Make the GitHub App, its key, or the runner group. They are GitHub
-#   settings, made once by hand. The key is a file in worker's home. The
-#   repository-scope App's key is not: ./key-holder.nix gives it a user
-#   and folder of its own, and the key goes in by hand.
+# - Make the GitHub App, ci-der, its key, or the runner group. They are
+#   GitHub settings, made once by hand. The key is never in worker's home:
+#   ./key-holder.nix gives it a user and folder of its own, and the key
+#   goes in by hand (docs/mac-studio.md, "The key holder").
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
@@ -142,11 +143,9 @@ let
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     # Every entry (./repositories.nix).
     CI_REPOSITORIES = "${checked.file}";
-  } // lib.optionalAttrs (lib.any (e: e.scope == "repository") checked.entries) {
-    # worker's command for the key holder (./key-holder.nix). The key
-    # holder is installed whenever the config has an entry, but a slot asks
-    # it for nothing until an entry registers at repository scope, so only
-    # then is it named, and Cut's plists stay as they are.
+    # worker's command for the key holder (./key-holder.nix), which
+    # registers and removes every entry's runners at the entry's scope: the
+    # slots hold no App key and read nothing in ~/.config/ci.
     CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
   };
 
@@ -162,7 +161,7 @@ let
     ThrottleInterval = 10;
     # Stopping a slot stops its VM; give it time to delete the VM and the
     # runner registration. ./runner's remove_runner adds up the cleanup it
-    # must fit, the key holder's exit-path limit included.
+    # must fit, at either scope, the key holder's exit-path limit included.
     ExitTimeOut = 60;
     ProcessType = "Interactive";
     LimitLoadToSessionType = "Aqua";
@@ -195,7 +194,10 @@ let
 
   # One agent in worker's session. It reads the slots' JSON file, the one
   # ./repositories.nix writes from ./settings.nix, and each entry's App
-  # files under ~/.config/ci/<app>, which worker can already read; it boots no VM and registers no runner. It has no drain
+  # files under ~/.config/ci/<app> (cut-mac-runners' for Cut) until
+  # HOMELAB-30 moves its reads to the key holder: the one path under
+  # ~/.config/ci an agent still names. It boots no VM and registers no
+  # runner. It has no drain
   # command: an apply that restarts it kills no job, since a start keeps
   # every assignment a runner has taken and withdraws only untaken ones.
   # Kept alive whatever its exit: while it is down no slot gets a job, and

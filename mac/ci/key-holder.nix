@@ -44,12 +44,10 @@
 # apply stops at activation as mac/diag-mcp's did. It must come from a
 # desktop session (docs/mac-studio.md, "The key holder"). Setting
 # homelab.ci.keyHolder.enable = false leaves it all out; an assertion
-# refuses that while an entry has repository scope, which registers
-# through it. CI_KEY_HOLDER in the slots' environment (./default.nix) is
-# set only while an entry has repository scope: Cut's slots register
-# with their own App until HOMELAB-31, so they don't name it, and their
-# plists are as they were. ./test-config evaluates the mac studio's config
-# and finds all of it.
+# refuses that while the config has an entry, since every entry's runner
+# registers through it (HOMELAB-31). CI_KEY_HOLDER is in every slot's
+# environment (./default.nix). ./test-config evaluates the mac studio's
+# config and finds all of it.
 { config, lib, pkgs, ... }:
 
 let
@@ -89,13 +87,13 @@ in
   options.homelab.ci.keyHolder.enable = lib.mkOption {
     type = lib.types.bool;
     default = checked.keyHolder.repositories != [ ];
-    description = "Whether to install the CI key holder, its user, folder, sudo rule and command. On by default whenever the config has an entry, which the mac studio's always has (Cut's); false leaves them out, and is refused while an entry has repository scope.";
+    description = "Whether to install the CI key holder, its user, folder, sudo rule and command. On by default whenever the config has an entry, which the mac studio's always has (Cut's); false leaves them out, and is refused while the config has an entry, since every slot registers through it.";
   };
 
   config = lib.mkMerge [ {
     assertions = [ {
-      assertion = config.homelab.ci.keyHolder.enable || !(lib.any (e: e.scope == "repository") checked.entries);
-      message = "mac/ci: homelab.ci.keyHolder.enable = false, but an entry has repository scope, which registers through the key holder (DESIGN.md section 1)";
+      assertion = config.homelab.ci.keyHolder.enable || checked.entries == [ ];
+      message = "mac/ci: homelab.ci.keyHolder.enable = false, but the config has an entry, and every entry's runner registers through the key holder (DESIGN.md section 1, Orca HOMELAB-D9)";
     } ];
   } (lib.mkIf config.homelab.ci.keyHolder.enable {
     environment.systemPackages = [ request ];

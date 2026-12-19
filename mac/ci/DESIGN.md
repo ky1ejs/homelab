@@ -22,6 +22,8 @@ two Apps and the token worker minted under D3 (Orca HOMELAB-D7). Sections
 1, 2, 3, 7, 8 and 12 say what the later tasks (HOMELAB-27 to HOMELAB-32)
 build, each marked **not yet built** where main does not do it yet.
 Nothing here changes a script, a Nix file or a workflow.
+Updated 2026-12-19 for HOMELAB-31, which moved Cut's runner onto the key
+holder: sections 1, 2, 3, 7, 8 and 12 now mark it built.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
 and the date it was read. docs.github.com itself did not resolve from the
@@ -125,13 +127,15 @@ default), Cut's included, since every entry will need the key holder; so
 the first apply after it creates `_cikeys`, and must come from a desktop
 session (docs/mac-studio.md, "The key holder"). Setting
 `homelab.ci.keyHolder.enable = false` leaves them out, and an assertion
-refuses that while an entry has repository scope. `CI_KEY_HOLDER` goes
-into the slots' environment only while an entry has repository scope:
-Cut's slots register with their own App, and ask the key holder nothing,
-until HOMELAB-31 moves them, so their plists stay as they were. (Changed
-2026-12-19: this record had HOMELAB-27 install `CI_KEY_HOLDER` with the
-rest; HOMELAB-27 left it with repository scope, so the key holder's arrival changes
-nothing Cut's slots run.) With no key in its folder, every request that
+refuses that while the config has an entry, since every entry's runner
+registers through it. `CI_KEY_HOLDER` is in every slot's environment, at
+either scope. (Changed 2026-12-19: this record had HOMELAB-27 install
+`CI_KEY_HOLDER` with the rest; HOMELAB-27 left it with repository scope,
+so the key holder's arrival changed nothing Cut's slots ran, and the
+assertion refused turning it off only while an entry had repository
+scope. HOMELAB-31 moved Cut's runner onto the key holder, put
+`CI_KEY_HOLDER` in every slot's environment and widened the assertion to
+any entry.) With no key in its folder, every request that
 is not refused fails, "no key", and changes nothing. A launchd daemon
 behind a socket was the alternative: a second program to write, bound and
 test for two short requests, where sudo passes the runner's TERM on, its
@@ -207,8 +211,9 @@ end holds a run at most its limit, the grace and that second, and the
 runner waits on nothing it can't kill. At repository scope, cleanup's 12
 seconds keep the whole cleanup inside the slot agents' 60-second
 `ExitTimeOut`; `mac/ci/runner`'s `remove_runner` adds the waits up (54
-seconds). Its organisation-scope cleanup, Cut's, is not counted there: its
-GitHub sign-in and delete go through `api()`'s retried 30-second calls.
+seconds). Since HOMELAB-31 that holds at organisation scope too. Before
+it, Cut's organisation-scope cleanup was not counted there: its GitHub
+sign-in and delete went through `api()`'s retried 30-second calls.
 
 The bound the runner can't give: the real key holder's processes are
 `_cikeys`'s, which worker cannot signal. sudo passes the TERM on
@@ -223,7 +228,8 @@ logged the runner as not removed, which leaves it removed.
 What it does not remove: worker can still ask for a JIT config for an
 allowlisted repository, so a compromised worker can register a runner that
 takes that repository's next job, secrets included. That is what worker can
-do in cut-watch today with the org App's key in its home. What it removes is
+do in cut-watch with `cut-mac-runners`' key while that key stays in its home
+(until Orca HOMELAB-D13 retires the App). What it removes is
 the rest of the list above: no deleted repository, deploy key or changed
 setting through this key.
 
@@ -254,8 +260,9 @@ main `jitconfig` and `delete` at repository scope (HOMELAB-18), the
 token cache, the allowlist of every entry and `runs` and `jobs`
 (HOMELAB-27), `fork-approval`, `permission`, `member` and `runners`
 (HOMELAB-28), and `jitconfig` and `delete` at organisation scope
-(HOMELAB-29) exist. HOMELAB-30 moves the scheduler onto them and
-HOMELAB-31 moves Cut's runner.
+(HOMELAB-29) exist, and HOMELAB-31 moved Cut's runner onto `jitconfig`
+and `delete`. HOMELAB-30 moves the scheduler onto them (**not yet
+built**).
 
 Every request is arguments only, `ci-key-holder <request> <owner>/<repo>
 ...`, through the fixed grammar and patterns HOMELAB-18 set. The
@@ -404,21 +411,25 @@ Orca HOMELAB-D9's option C, which Kyle did not choose.
 at the same scope: at organisation scope with the org App's key, at
 repository scope through the key holder's delete request (D6, Orca
 HOMELAB-D8; HOMELAB-18), sending no read there. HOMELAB-27 to HOMELAB-29
-build the rest of the interface above, HOMELAB-30 moves the scheduler's
-reads and deletions onto it, and HOMELAB-31 Cut's runner, after which no
-process of worker's reads a key or mints a token at either scope.
+build the rest of the interface above, and HOMELAB-31 moved Cut's runner
+onto it: since HOMELAB-31 `./runner` registers and deletes through the key
+holder at either scope, and reads no key, mints no token and calls no
+GitHub API. HOMELAB-30 moves the scheduler's reads and deletions onto it,
+after which no process of worker's reads a key or mints a token
+(**not yet built**).
 
-At organisation scope `./runner` deletes on three paths (`mac/ci/runner` on
-main at 66efb5a). The drain watcher (`watch_for_drain`) and the idle limit
-(`watch_idle`), through `remove_if_idle`, read the runner's `busy` first
-and delete only when it is false. The exit path (`cleanup`'s
-`remove_runner`, on every exit) deletes without reading it: a runner that
-ran its job has removed itself, and that delete is a 404. At repository
-scope all three send the key holder's "delete unless busy" and nothing
-else, and only `deleted` or `gone` counts as removed; a failure or any
+Before HOMELAB-31, at organisation scope `./runner` deleted on three paths
+with the org App's key (`mac/ci/runner` on main at 66efb5a). The drain
+watcher (`watch_for_drain`) and the idle limit (`watch_idle`), through
+`remove_if_idle`, read the runner's `busy` first and deleted only when it
+was false. The exit path (`cleanup`'s `remove_runner`, on every exit)
+deleted without reading it: a runner that ran its job has removed itself,
+and that delete is a 404. At repository scope, and since HOMELAB-31 at
+organisation scope too, all three send the key holder's "delete unless
+busy" and nothing else, and only `deleted` or `gone` counts as removed; a failure or any
 other answer counts as not removed. On the drain and idle paths `busy`
 leaves the runner to its job. The exit path's delete can come back busy
-where the organisation path's has no check, for example for a slot whose
+where the organisation path's had no check before HOMELAB-31, for example for a slot whose
 VM a limit stopped mid-job, while GitHub still reports its runner busy
 (whether it does for an offline runner is **unverified**). The runner
 logs that answer, or a failure, and ends as it would have, never retrying
@@ -429,7 +440,8 @@ runner yet. Section 7's cleanup, the record's backstop for a runner left
 registered, lists a repository's runners before it deletes one: the key
 holder's `runners` request, which Orca HOMELAB-D9 settled and HOMELAB-28
 built, followed by its `delete`, which HOMELAB-29 extended to organisation
-scope, and which nothing calls yet (HOMELAB-30). That is why
+scope, and which the scheduler's cleanup does not call yet (HOMELAB-30;
+the runner has called `delete` at both scopes since HOMELAB-31). That is why
 `allowRepositoryScope` stays refused now the key holder is built.
 
 ## 2. One App or two
@@ -462,8 +474,9 @@ same day, in his words: "Made an app called "ci-der" and installed on
 both Pillar and Cut. I have the pem on my laptop." So the App is
 `ci-der`, installed on Pillar and on Cut; its owner, visibility and
 permissions are what D10 asked for, which his words do not confirm
-(section 12, item 15). Cut moves off
-`cut-mac-runners` to it (HOMELAB-31). Putting its key on the Studio (Orca
+(section 12, item 15). Cut's runner moved off
+`cut-mac-runners` to it with HOMELAB-31; Cut's scheduler polls with
+`cut-mac-runners` until HOMELAB-30. Putting its key on the Studio (Orca
 HOMELAB-D11) and retiring `cut-mac-runners` (Orca HOMELAB-D13) stay open:
 Kyle takes both at deploy time, since moving Cut breaks its CI until the
 new App is set up on the Studio. This record decides neither.
@@ -639,8 +652,11 @@ App's files from its own folder only. The shared `github-app-client-id` and
 for a revert of HOMELAB-8 (docs/mac-studio.md, "Rolling back"). The second
 App's key is never in worker's home: it is the key holder's, in
 `/var/db/ci-key-holder`, which only `_cikeys` can enter (section 1).
-With one App, `ci-der`'s key is that key. Once HOMELAB-30 and HOMELAB-31
-merge, nothing reads `~/.config/ci/` (**not yet built**); deleting
+With one App, `ci-der`'s key is that key. Since HOMELAB-31 the runner
+reads nothing under `~/.config/ci/`; the scheduler reads `cut-mac-runners`'
+files there, and the heartbeat checks them, until HOMELAB-30 moves the
+scheduler to the key holder, after which nothing reads `~/.config/ci/`
+(**not yet built**); deleting
 `cut-mac-runners`' files from worker's home is part of retiring that App,
 Orca HOMELAB-D13, which Kyle takes at deploy time.
 
@@ -648,7 +664,8 @@ Orca HOMELAB-D13, which Kyle takes at deploy time.
 HOMELAB-5 picks the key by it, or the key holder for the second App.
 Since the one App: HOMELAB-27 to HOMELAB-29 (the key holder's requests),
 HOMELAB-30 (the scheduler through them), HOMELAB-31 (Cut's runner through
-them, and the docs for setting up `ci-der`), HOMELAB-32 (`app` dropped).
+them, built, and the docs for setting up `ci-der` and retiring
+`cut-mac-runners`, in docs/mac-studio.md), HOMELAB-32 (`app` dropped).
 
 ## 3. Finding queued jobs by polling
 
@@ -685,8 +702,10 @@ reaches no repository. It gives the org App's key read access to `cut`'s
 workflow runs, logs and artifacts, which adds nothing worker cannot already
 read: worker's `cut-watch` token reads every cut-watch repository.
 Changed 2026-12-19 with section 2: `ci-der` holds Actions: read on `cut`,
-and on every repository it serves, once Cut moves to it (HOMELAB-31);
-until then `cut-mac-runners` holds it, as above.
+and on every repository it serves. The scheduler polls with it once its
+reads go through the key holder (HOMELAB-30); until then it polls with
+`cut-mac-runners`' Actions: read, as above, though Cut's runner has
+registered through `ci-der` since HOMELAB-31.
 
 **Rate limits.** An installation token gets 5,000 requests an hour,
 growing by 50 per repository over 20 (and per organisation user over 20)
@@ -1173,8 +1192,8 @@ removes a repository-scope runner the runner's exit path left registered
 (section 1), but only once GitHub stops reporting it busy: whether GitHub
 still reports an offline runner busy, for example one whose VM a limit
 stopped mid-job, is **unverified** (section 1). If it does, cleanup leaves
-that runner registered. After HOMELAB-31 Cut's exit path also sends
-"delete unless busy", so it gains the busy check at organisation scope,
+that runner registered. Since HOMELAB-31 Cut's exit path also sends
+"delete unless busy", so it gained the busy check at organisation scope,
 and the same holds for Cut's runners.
 
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
@@ -1301,7 +1320,8 @@ changes `repositories.nix` and this record.
 **`app` and `allowRepositoryScope` after the one App** (section 2;
 **not yet built**). On main each entry names its App in `app`, which picks
 a key folder in worker's home. With one App whose key only the key holder
-holds, nothing will read it once HOMELAB-30 and HOMELAB-31 merge, and
+holds, the runner has not read it since HOMELAB-31, nothing will once
+HOMELAB-30 merges, and
 HOMELAB-32 drops it from every entry, from the files `repositories.nix`
 writes and from `mac/ci/scheduler/config.go`; an entry that still sets it
 fails evaluation with a message naming Orca HOMELAB-D9.
@@ -1591,8 +1611,8 @@ For Kyle, after the tasks merge:
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
-   counted. Once Cut moves to `ci-der` (HOMELAB-31), the same through the
-   key holder's `runs` and `jobs`.
+   counted. Once the scheduler reads through the key holder (HOMELAB-30),
+   the same through its `runs` and `jobs`, with `ci-der`.
 5. One queued job gives one assignment and one runner;
    cancelling the run releases the runner within two polls; two repositories'
    jobs take turns at the slots.
@@ -1648,7 +1668,8 @@ the task named:
     for `cut` (HOMELAB-27, HOMELAB-31).
 16. An organisation-scope registration through the key holder: a Cut job
     runs on a runner the key holder registered in `cut-mac`, with the
-    name, group, labels and work folder `./runner` sends on main; its
+    name, group, labels and work folder `./runner` sent before HOMELAB-31
+    (`mac/ci/test-runner` checks the runner's side); its
     `delete` answers `deleted`, `busy` or `gone`; both answer within the
     runner's 90 seconds, and a delete within cleanup's 12 (HOMELAB-29,
     HOMELAB-31).
@@ -1787,8 +1808,8 @@ and the scheduler reads runs and jobs through the key holder's `runs` and
 `jobs` (section 1), holding no token: under Orca HOMELAB-D7 it minted one
 from `cut-mac-runners`' key in worker's home, which is reversed. That
 consequence of HOMELAB-D7's option A, Actions: read on `cut-mac-runners`
-with its installation set to `cut`, holds until Cut moves to `ci-der`
-(HOMELAB-31). Retiring `cut-mac-runners` is Orca HOMELAB-D13, open, and
+with its installation set to `cut`, holds until the scheduler moves to
+`ci-der` (HOMELAB-30); Cut's runner moved with HOMELAB-31. Retiring `cut-mac-runners` is Orca HOMELAB-D13, open, and
 Kyle's at deploy time.
 
 **D4. `deadcode` for the scheduler's module.**

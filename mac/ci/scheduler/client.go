@@ -139,7 +139,8 @@ type response struct {
 }
 
 // jwt is the App's JSON Web Token: RS256, issued a minute back for clock
-// drift, valid 9 minutes, as mac/ci/runner's github_login makes it.
+// drift, valid 9 minutes, as mac/ci/key-holder makes it (and mac/ci/runner did
+// before HOMELAB-31 moved its registration to the key holder).
 func (c *Client) jwt(app string) (string, error) {
 	dir := filepath.Join(c.ConfigDir, app)
 	id, err := os.ReadFile(filepath.Join(dir, "client-id"))
