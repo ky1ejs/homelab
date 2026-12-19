@@ -621,13 +621,17 @@ exists, and its key is held by the key holder (section 1, HOMELAB-18), not
 by worker.
 
 *Written for two Apps. Since 2026-12-19 one App, `ci-der`, would serve
-every entry, and it holds Administration: write on every installation.
-Whether a public entry is served is still Kyle's to accept (section 6,
-D2). Kyle answered Orca
+every entry, and it holds Administration: write on every installation,
+so serving a public entry grants it nothing new. Kyle accepted serving
+Pillar through `ci-der` on 2026-12-19 by installing `ci-der` on
+`ky1ejs/pillar` and choosing Orca HOMELAB-D18 option B (section 6, D2).
+Members: read for an organisation's entry stays open; Pillar, on a
+personal account, does not need it. Kyle answered Orca
 HOMELAB-D10 "Done"; before asking, D10's text set out what Administration:
 write on `cut` means (whoever holds the key could delete `cut`, change
 its settings or add a deploy key). Whether that write serves the read
-endpoints is still the open question below (section 12, item 17):*
+endpoints is still the open question below (section 12, item 17);
+until it is answered, the trust test holds Pillar's runs:*
 
 **Public entries need Administration: read, for each App.** The fork-approval
 check of section 6 (`GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval`)
@@ -1874,8 +1878,9 @@ follows from a fork run on default labels alone, or on none (section 6).
 Noted 2026-12-19 (HOMELAB-26): since Orca HOMELAB-D9 one App, `ci-der`,
 holds Administration: write on every installation (section 2). Kyle's
 "Done" to Orca HOMELAB-D10 made that App; it does not accept serving
-public entries. Whether a public entry is served is still his to accept,
-and the loop will ask when a public entry is first wanted.
+public entries. Whether a public entry is served was still his to accept,
+and the loop would ask when a public entry was first wanted (settled for
+`ci-der` on Pillar 2026-12-19, below).
 
 Changed 2026-12-19 by Orca HOMELAB-D18 (Kyle chose B). The record had
 items 13 and 14 of section 12 checked on a public test repository before
