@@ -185,7 +185,8 @@ header comments carry the rationale, not just the mechanics:
   "Usage and cost".
   CI runs `mac/ci/test-runner`, under bash 3.2 too, which runs the runner
   unchanged against stand-ins and records what one slot's run does: its
-  GitHub calls, its tart calls in order, the cache copies and the cleanup.
+  key holder requests (it makes no GitHub call), its tart calls in order,
+  the cache copies and the cleanup.
   A change to what the runner calls or when is a change to that test.
   A run serves only the entry its scheduler assignment names, after
   waiting in phase `idle`, which `mac/ci/drain` counts safe to restart
@@ -193,8 +194,9 @@ header comments carry the rationale, not just the mechanics:
   and `test-config` checks an entry sorting before `cut` leaves the slots'
   agents alone. A taken assignment file that is not one is moved aside,
   never read twice.
-  At repository scope it never reads a key or mints a token, and asks the
-  key holder (`CI_KEY_HOLDER`) only for the two runner requests of
+  At either scope it never reads a key, mints a token or calls GitHub's
+  API, and asks the key holder (`CI_KEY_HOLDER`, in every slot's
+  environment) only for the two runner requests of
   `mac/ci/DESIGN.md` section 1, `jitconfig` and `delete`, answered as decision
   HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
   delete unless busy, answered deleted, busy or gone. It gets no read,
@@ -203,18 +205,20 @@ header comments carry the rationale, not just the mechanics:
   sends the group TERM, then KILL, kills what it left once it ends, reads
   at most 64 KB of its answer, and gives up on an answer still held open a
   second later, so it never waits on a process it can't signal. At
-  repository scope, cleanup's waits must add up to under launchd's
-  60-second `ExitTimeOut`; `remove_runner` tallies them (organisation
-  scope's retried GitHub calls aren't counted) and
-  `test-runner` checks the exit path, so a new wait there changes both. An
-  entry reads its App's key from `~/.config/ci/<app>/` only.
+  either scope, cleanup's waits must add up to under launchd's
+  60-second `ExitTimeOut`; `remove_runner` tallies them and
+  `test-runner` checks the exit path at both scopes, so a new wait there
+  changes both. The runner reads nothing under `~/.config/ci/`, no
+  entry's `app` included; `test-runner`'s record of a Cut run shows the
+  key holder's requests and no GitHub call, and `test-config` that no
+  slot or heartbeat names a path there.
   The key holder (`mac/ci/key-holder`, installed by `key-holder.nix`) runs
   as its own hidden user, `_cikeys`, through one sudo rule, and holds the
   CI App's key in a folder worker can't enter. It is installed whenever
   the config has an entry, so always on the Studio, and the apply that
   first installs it creates a user, so it must come from a desktop
-  session; `CI_KEY_HOLDER` is set in the slots only while an entry has
-  repository scope. It answers the requests of `mac/ci/DESIGN.md`
+  session; turning it off is refused while the config has an entry. It
+  answers the requests of `mac/ci/DESIGN.md`
   section 1's interface that are built, for its allowlist (every entry,
   with its scope and group, never this repo or kylejs-macOS-bootstrap),
   and refuses everything else: `jitconfig` and `delete` at either scope,
@@ -245,7 +249,8 @@ header comments carry the rationale, not just the mechanics:
   Studio can't serve them: it fails the *Mac CI* check on the scheduler's
   `scheduler.health` (missing, an old pass, Cut not polled for 10
   minutes, or Cut wanting a runner for 10 minutes while a slot idles) and
-  on Cut's image and App files, by the rules in DESIGN.md
+  on Cut's image and its App's files, which the scheduler reads until
+  HOMELAB-30, by the rules in DESIGN.md
   section 7. The same rules, for every entry, fail the scheduler's own
   check, *Mac CI scheduler*, pinged only while the scheduler's agent is
   installed, from `~/.config/ci/scheduler-ping-url`; a missing URL file
@@ -294,7 +299,7 @@ header comments carry the rationale, not just the mechanics:
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s
   scheduler cases. It reads Apps' files only from `~/.config/ci/<app>/`,
-  as worker, and asks a token for no more than `Permissions` lists, never
+  as worker, the one CI process that still does until HOMELAB-30, and asks a token for no more than `Permissions` lists, never
   Administration: write. `package.nix`'s `vendorHash` covers `go.sum`, so
   a `go.mod` change moves it; `check-mac`'s `nix-build` job builds it on
   Linux. Go 1.27 from `mac/flake.lock`, standard library

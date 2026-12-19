@@ -9,8 +9,8 @@
 # the refusal of key files anyone else can read, write or enter, or that
 # are a symlink or someone else's; exactly which GitHub calls each request
 # makes and what each carries, at repository and at organisation scope,
-# the organisation's registration body against mac/ci/runner's and its
-# runner group looked up by name; the deleted, busy and gone answers; the
+# the organisation's registration body against the one mac/ci/runner sent
+# before HOMELAB-31 and its runner group looked up by name; the deleted, busy and gone answers; the
 # reads' answers (ok, a 304, a rate limit, no installation), that they
 # print only the named fields, and their failures; the token cache:
 # mints counted across requests, an expired token, a 401, a cache file
@@ -644,17 +644,18 @@ sed -n 1p "$T/curl.auth" | grep -q '^GET /orgs/cut-watch/installation Authorizat
 jq -e '. == {permissions: {organization_self_hosted_runners: "write"}}' >/dev/null \
   <<<"$(sed -n 's|^POST /app/installations/8/access_tokens ||p' "$T/curl.bodies")" ||
   fail "the organisation token request's body: $(cat "$T/curl.bodies")"
-# The body is the one mac/ci/runner sends on main for Cut's entry: its own
-# jq program, run with the runner's name, the group's ID and the label.
-runner_body="$(awk '/^request_jitconfig\(\) \{/,/^}/' "$here/runner" | grep -o "'{name: [^']*}'" | tr -d "'")"
-[ -n "$runner_body" ] || fail "mac/ci/runner's request_jitconfig no longer builds the organisation body this test compares"
-want_body="$(jq -cn --arg name "$org_name" --argjson group 42 --arg label cut-mac "$runner_body")"
+# The body is the one mac/ci/runner sent itself for Cut's entry before
+# HOMELAB-31 moved its registration here (request_jitconfig's jq program
+# on main at 1986421), with the runner's name, the group's ID and the
+# label, so a Cut runner is registered as it was.
+want_body="$(jq -cn --arg name "$org_name" --argjson group 42 --arg label cut-mac \
+  '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}')"
 jq -e --argjson want "$want_body" '. == $want' >/dev/null \
   <<<"$(sed -n 's|^POST /orgs/cut-watch/actions/runners/generate-jitconfig ||p' "$T/curl.bodies")" ||
-  fail "the organisation registration's body: $(cat "$T/curl.bodies"), not mac/ci/runner's $want_body"
+  fail "the organisation registration's body: $(cat "$T/curl.bodies"), not the runner's from before HOMELAB-31, $want_body"
 [ ! -e "$keydir/tokens" ] || [ -z "$(ls -A "$keydir/tokens")" ] || fail "an organisation write token was cached: $(ls -A "$keydir/tokens")"
 [ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the request's folder was left: $(ls "$keydir")"
-pass "an organisation config: the organisation's installation, a Self-hosted runners: write token, the group's ID by name, mac/ci/runner's body"
+pass "an organisation config: the organisation's installation, a Self-hosted runners: write token, the group's ID by name, the runner's body from before HOMELAB-31"
 
 # No group of the entry's name: refused, exit 2, nothing registered.
 reset

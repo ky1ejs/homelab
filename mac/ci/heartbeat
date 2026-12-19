@@ -20,7 +20,8 @@
 #   as when the scheduler polls but stops assigning, Cut's registrations
 #   keep failing and back it off, or an untrusted run holds Cut. The
 #   file's last error goes in the body;
-# - Cut's image (its profile's) is missing, or Cut's App's files are;
+# - Cut's image (its profile's) is missing, or Cut's App's files are,
+#   which the scheduler polls Cut's queue with until HOMELAB-30;
 # - the disk has under CI_MIN_FREE_GB free;
 # - no slot is healthy. A slot is healthy when its launchd job is running, it
 #   has logged no error in the last 15 minutes, and it is not parked by a
@@ -109,7 +110,9 @@ while read -r name image app scope; do
   if [ ! -f "$tart_home/vms/$image/config.json" ]; then
     "$report" "no $image image for $name: run build-image in worker-shell"
   fi
-  # Only an organisation-scope entry's runner reads its App's files.
+  # The scheduler signs in with an organisation-scope entry's App's files
+  # until HOMELAB-30 moves its reads to the key holder; the runner reads
+  # none since HOMELAB-31.
   if [ "$scope" = organization ]; then
     for f in "$app/client-id" "$app/$app.pem"; do
       [ -s "$conf/$f" ] || "$report" "no $conf/$f for $name"
