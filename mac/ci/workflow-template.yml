@@ -15,23 +15,24 @@
 #   queued on its label, on `self-hosted`, `macOS` or `ARM64` alone, or on
 #   no label, so a job of an untrusted event must never name any of them.
 #   This job's answer for those is GitHub's runner whatever else is set.
-# - The repository variable MAC_CI_RUNNER overrides the health check:
+# - The repository variable MAC_CI_RUNNER moves a repository by hand:
 #   `github` sends every job to GitHub's runner, `mac` every trusted one to
-#   the Studio. Unset, the checks decide. Any other value is GitHub's.
-# - With no HEALTHCHECKS_READ_KEY secret the answer is GitHub's runner: a
-#   fork's and Dependabot's runs get no secret, and a repository that has
-#   not stored it is not set up for the Studio.
-# - Otherwise every Healthchecks.io check in HEALTH_CHECKS must be up. Late
-#   (grace), down, paused, new, missing or unreadable is GitHub's runner.
+#   the Studio. Any other value is GitHub's, with a warning.
+# - Otherwise the answer is the Studio. This job reads no health check:
+#   only Cut's workflow reads one (mac/ci/DESIGN.md, D10), because
+#   Healthchecks.io's free plan has no room for a check per repository.
 #
-# What it can't do: the choice is made once, before the job queues. A job
-# already queued for the Studio stays queued for it when the Studio goes
-# down, until GitHub fails it 24 hours later; it never moves to GitHub's
-# runner. Cancel the run and use "Re-run all jobs", which asks again; "Re-run
-# failed jobs" keeps this job's old answer.
+# What that costs: when the Studio or its scheduler is down, every job this
+# job sends there waits queued until it recovers, or until GitHub fails it
+# 24 hours later; it never moves to GitHub's runner on its own. Kyle gets
+# an email from one of the Studio's checks: Mac CI scheduler when the
+# scheduler stops serving an entry, Mac CI when the Studio can't serve Cut,
+# as for a full disk or no usable slot. To move a repository sooner, set its
+# MAC_CI_RUNNER to github, cancel the queued runs and use "Re-run all
+# jobs", which asks again; "Re-run failed jobs" keeps this job's old
+# answer. Set MAC_CI_RUNNER back to unset when the Studio is up.
 #
-# It needs no token with write access and no secret but the Healthchecks.io
-# read-only key, which can read check statuses and nothing else.
+# It needs no token with write access and no secret.
 name: macos
 
 on:
@@ -66,11 +67,6 @@ jobs:
           # runner's (ky1ejs/pillar's is xcode-27), or macos-latest.
           HOSTED_RUNNER: macos-latest
           OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
-          # The Studio's checks. Mac CI is down when no slot can take a
-          # job; Mac CI scheduler when the scheduler can't serve any entry.
-          HEALTH_CHECKS: mac-ci mac-ci-scheduler
-          HEALTHCHECKS_API: https://healthchecks.io/api/v3
-          HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
           EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -121,20 +117,9 @@ jobs:
               ;;
           esac
 
-          # 3. The key, then 4. the checks. The key goes to curl on standard
-          # input, not on its command line.
-          if [ -z "$HEALTHCHECKS_READ_KEY" ]; then
-            hosted 'no HEALTHCHECKS_READ_KEY secret in this run'
-          fi
-          for slug in $HEALTH_CHECKS; do
-            status="$(printf 'header = "X-Api-Key: %s"\n' "$HEALTHCHECKS_READ_KEY" |
-              curl -fsS --max-time 10 --retry 2 -K - "$HEALTHCHECKS_API/checks/?slug=$slug" |
-              jq -r '[.checks[].status] | if length == 1 then .[0] else "missing" end')" || status=unreadable
-            if [ "$status" != up ]; then
-              hosted "the $slug check is $status"
-            fi
-          done
-          studio "$HEALTH_CHECKS up"
+          # 3. The Studio. No health check: while it is down, the jobs
+          # wait queued for it (see the header).
+          studio 'a trusted run, and MAC_CI_RUNNER is unset'
 
   # An example job. EDIT: one like it per job that needs macOS. Its
   # runs-on is the answer above and nothing else: the Studio's label is

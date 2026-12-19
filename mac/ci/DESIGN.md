@@ -1362,7 +1362,13 @@ or no healthy slot takes it down as much as the scheduler does. The
 scheduler check applies the pass, poll and want rules above to every
 entry, not only Cut, and nothing else, from its own ping URL in worker's
 home. It is pinged while the scheduler's agent is installed; with no URL
-file the heartbeat logs that it did not ping, and nothing fails. `hl ci
+file the heartbeat logs that it did not ping, and nothing fails. No
+workflow reads it (D10): it is an email alert, so Kyle hears when the
+scheduler stops serving an entry. Only Cut's workflow reads a check, *Mac
+CI*. The workflow template's repositories read none and assume the Studio
+is up, so in an outage their jobs wait queued for it until it recovers or
+GitHub fails them after 24 hours, unless Kyle sets that repository's
+`MAC_CI_RUNNER` to `github`. `hl ci
 status` and `hl ci queue` read the same file, and the slots' `assign-`,
 `assigned-` and `hold-` files.
 
@@ -1838,13 +1844,13 @@ the task named:
 
 ## Open decisions for Kyle
 
-D1, D2, D3, D4, D6, D8 and D9 are answered; D5 and D7 are still open. The record
+D1, D2, D3, D4, D6, D8, D9 and D10 are answered; D5 and D7 are still open. The record
 numbers its decisions in the order it raised them, and each answer cites
 its Orca ID, which differs: D3 is Orca HOMELAB-D6, answered through
-HOMELAB-D7, D6 is Orca HOMELAB-D8, D8 is Orca HOMELAB-D9, and D9 is Orca
-HOMELAB-D14. Each answer is Kyle's in Orca, with the options and the
+HOMELAB-D7, D6 is Orca HOMELAB-D8, D8 is Orca HOMELAB-D9, D9 is Orca
+HOMELAB-D14, and D10 is Orca HOMELAB-D19. Each answer is Kyle's in Orca, with the options and the
 recommendation kept as they were weighed: the record's for D1 to D5,
-Orca's for D6, D8 and D9. D3's answer also quotes Orca's option.
+Orca's for D6, D8, D9 and D10. D3's answer also quotes Orca's option.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -2165,3 +2171,57 @@ Decided 2026-12-19: **A** (Orca HOMELAB-D14). Kyle gave no words of his
 own. Section 10 states what main does; the Xcode key and `job-<slot>.json`
 are marked there as not built. Revisit when a public repository needs its
 cache saved.
+
+**D10. Which repositories read a Healthchecks.io check.**
+Orca HOMELAB-D19 asked whether the Studio's checks should stop being
+Cut's. Two checks were pinged by `mac/ci/heartbeat`: *Mac CI* (`mac-ci`),
+shared for the slots and the disk but Cut's alone for the image, poll and
+want rules, which Cut's `ios-runner.yaml` reads; and *Mac CI scheduler*
+(`mac-ci-scheduler`), the poll and want rules for every entry (section 7).
+The workflow template and Pillar read both, so a Cut-only fault such as a
+missing Cut image sent Pillar to GitHub, and any entry's fault sent every
+template user there. Kyle, on 2026-12-19: "I thought we were making CI
+generic? Why would we keep a check just for cut?", "I don't want to have
+to make a healtcheck check every time I want to register a new repo", and
+"we're limited to 20 jobs on healtcheck and I don't want to start paying
+for it". So a check per repository, by hand or provisioned, was out. The
+options, in Orca's words:
+
+- A. One check, `mac-ci`, for the machine and every entry: "The heartbeat
+  folds the scheduler check's rules into mac-ci, applying its Cut-only
+  rules (poll, want, hold, image) to every entry. mac-ci-scheduler is
+  retired. Cut needs no change. The template's HEALTH_CHECKS becomes
+  `mac-ci`. Any entry's trouble sends every repository to GitHub."
+- B. Two shared checks, machine and every entry: "mac-ci covers only the
+  machine and mac-ci-scheduler covers every entry. Cut reads both. Falls
+  back like A, using one more check."
+- C. Keep today's split: "No change. Pillar needs mac-ci-scheduler created
+  before it can use the Studio."
+- D. Only Cut reads a check; other repositories assume the Studio is up:
+  "Cut's ios-runner.yaml and mac-ci are unchanged. The template drops
+  rules 3 and 4 (the key and the checks): after the event rules and the
+  MAC_CI_RUNNER override, it always picks the Studio. Other repositories
+  no longer need the HEALTHCHECKS_READ_KEY secret, and Pillar's
+  mac-runner.yml is recopied. Fork, Dependabot and untrusted-event runs
+  still go to GitHub's runner. When the Studio or the scheduler is down,
+  those repositories' jobs wait queued until it recovers, or until GitHub
+  fails them after 24 hours. Moving them sooner means setting
+  MAC_CI_RUNNER=github on each repository by hand. mac-ci-scheduler stays
+  as an email alert that no workflow reads, so Kyle hears when the
+  scheduler stops serving an entry. No new checks, and no per-repository
+  Healthchecks.io step."
+
+Recommended **D**: "It is Kyle's proposal and meets all three
+constraints: generic, no per-repository check, and no growth in checks.
+Cut keeps its automatic fallback, and the rest give it up for simplicity.
+The cost is jobs that wait during an outage instead of moving to GitHub.
+Keeping mac-ci-scheduler as an alert-only check means Kyle gets an email
+when that happens and can set MAC_CI_RUNNER=github."
+
+Decided 2026-12-19: **D** (Orca HOMELAB-D19). In Kyle's words, proposing
+it: "How about this, Cut will be the only repo that checks healthcheck.
+All other repos just assume that the Mac Studio is up." The template
+(HOMELAB-76) keeps the event and bot rules and the `MAC_CI_RUNNER`
+override, then picks the Studio, with no key and no curl call. `mac-ci`,
+`mac/ci/heartbeat` and Cut's workflow are unchanged; `mac-ci-scheduler`
+is still pinged, and section 7 records it as the alert no workflow reads.

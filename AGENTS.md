@@ -264,7 +264,8 @@ header comments carry the rationale, not just the mechanics:
   files: nothing reads them since HOMELAB-30. The same rules, for every entry, fail the scheduler's own
   check, *Mac CI scheduler*, pinged only while the scheduler's agent is
   installed, from `~/.config/ci/scheduler-ping-url`; a missing URL file
-  is a logged note. Neither ping URL goes on curl's command line: `ping()`
+  is a logged note. It is an email alert: no workflow reads it, and only
+  Cut's reads *Mac CI* (DESIGN.md, D10). Neither ping URL goes on curl's command line: `ping()`
   hands it to curl on standard input. A change to that file's lines
   (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
   `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
@@ -296,15 +297,16 @@ header comments carry the rationale, not just the mechanics:
   use the Studio, and `docs/mac-studio.md`'s "Workflow template" and
   "Trust model" describe its runner choice: only the four events DESIGN.md
   section 6 trusts, no fork and no bot reach the Studio's label, whatever
-  the override says. It needs no secret but Healthchecks.io's read-only
-  key and no write token; keep both so. `mac/ci/test-workflow-template`
-  runs its script as written against a stand-in Healthchecks.io, so a
-  change to a rule is a change to that test and to those sections. Run
+  the override says. It reads no health check, only Cut's workflow does
+  (DESIGN.md, D10), and needs no secret and no write token; keep all
+  three so. `mac/ci/test-workflow-template` runs its script as written
+  with stand-ins that record any network call, so a change to a rule is a
+  change to that test and to those sections. Run
   that test and actionlint on the template by hand: `check-mac` runs
   neither yet (HOMELAB-68 adds both). `test-config.nix`'s cases start from
   Cut alone, so onboarding a repository changes only the testdata files
   and `config_test.go`'s `want`; its `example` entry is the one
-  "Onboarding a repository" step 5 shows, and the two change together,
+  "Onboarding a repository" step 4 shows, and the two change together,
   as the template's `example-mac` label does with both.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
