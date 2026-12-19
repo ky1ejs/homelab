@@ -3062,25 +3062,55 @@ What changes for a Cut job from before the scheduler (2026-12-17):
 
 ### Before the first apply
 
-**Before the apply that moves Cut's runner to the key holder**
-(HOMELAB-31): `ci-der` is set up and its key is in the key holder's
-folder, [The key holder](#the-key-holder)'s steps 1 to 5, and steps 1 and
-2 below are done, since the scheduler still polls Cut's queue with
-`cut-mac-runners` until HOMELAB-30. From that apply on, each slot asks the
-key holder for Cut's runner. If `ci-der` is not installed on cut-watch, or
-its key is not in the key holder's folder, every registration fails: each
-slot logs `the key holder refused a runner config`, records the error and
-waits 2 minutes, and the scheduler backs Cut off. The heartbeat then
-counts no slot healthy, and Cut wanting a runner while a slot idles, so it
-takes the *Mac CI* check down within 15 minutes and Cut's jobs go to
-GitHub's runners until the key is in. Nothing else breaks, and no job is
-lost: a job that found no runner goes to GitHub's on its next push, or
-set Cut's `IOS_RUNNER` to `github` to send them there at once.
+**The apply that moves Cut's runner to the key holder** (HOMELAB-31) is
+the first `hl apply` after it merged, since `hl apply` pulls main. From
+that apply on, each slot asks the key holder for Cut's runner; before it,
+the slots register with `cut-mac-runners` as they always have. Steps 1
+and 2 below must be done by then too, since the scheduler still polls
+Cut's queue with `cut-mac-runners` until HOMELAB-30.
 
-The order at deploy time: [The key holder](#the-key-holder)'s steps (the
-desktop-session apply among them), one Cut job through `ci-der`, then
-[Retiring cut-mac-runners](#retiring-cut-mac-runners) once HOMELAB-30 is
-applied too.
+If `ci-der` is not installed on cut-watch, or its key is not in the key
+holder's folder, every registration fails: each slot logs `the key holder
+refused a runner config`, records the error and waits 2 minutes, and the
+scheduler backs Cut off. The heartbeat then counts no slot healthy, and
+Cut wanting a runner while a slot idles, so it takes the *Mac CI* check
+down within 15 minutes and Cut's jobs go to GitHub's runners until the key
+is in. Nothing else breaks, and no job is lost: a job that found no runner
+goes to GitHub's on its next push, or set Cut's `IOS_RUNNER` to `github`
+to send them there at once.
+
+The order at deploy time depends on whether the Studio already has the
+key holder, from an apply of HOMELAB-27 or later. Over `ssh ms`, run `id
+_cikeys`: it prints `uid=472(_cikeys)` when it does, and `no such user`
+when it doesn't.
+
+- **`_cikeys` exists.** Do [The key holder](#the-key-holder)'s step 1 if
+  it isn't done, skip step 2, whose apply is behind you, and do steps 3
+  to 5: the client ID and key go in, then both checks of step 5 pass.
+  Then apply. Cut's jobs stay on the Studio throughout, on
+  `cut-mac-runners` until that apply and on `ci-der` from it.
+- **`_cikeys` does not exist.** The apply carrying HOMELAB-31 is then
+  also the key holder's step 2: it creates `_cikeys` and moves Cut's
+  runner at once, so run it from a desktop session as step 2 says. Cut has
+  no runner on the Studio from that apply until the key is in, so its jobs
+  go to GitHub's runners through the heartbeat, as above; set
+  `IOS_RUNNER` to `github` before the apply to send them there from the
+  start, and set it back once Cut is back. Then do steps 3 to 5 straight
+  away.
+
+  Cut is back on the Studio when the *Mac CI* check is up on
+  Healthchecks.io and the next Cut job runs there: its
+  `ci-runner-<slot>.log` shows `runner mac-studio-<slot>-... waiting for
+  a job` and then `finished`, with no `the key holder refused` line. The
+  scheduler's backoff for Cut's failed registrations doubles up to 30
+  minutes, so that first job can wait up to 30 minutes after the key goes
+  in; while it waits, the heartbeat may take the check down again, and
+  that job goes to GitHub's runners on its next push.
+
+Either way, after that: one Cut job through `ci-der` (DESIGN.md section
+12, Done-when check 6), then [Retiring
+cut-mac-runners](#retiring-cut-mac-runners) once HOMELAB-30 is applied
+too.
 
 The first `hl apply` after the scheduler merged (HOMELAB-8) is the
 cutover: from then on Cut's jobs reach the Studio only through the
@@ -3277,7 +3307,10 @@ a token narrowed to read while `ci-der` holds write.
 
 Setting it up, in this order. Kyle did step 1 on 2026-12-19 (Orca
 HOMELAB-D10), so check it against this list rather than redo it. Steps 3
-to 5 need step 2's apply first.
+to 5 need step 2's apply first. Which apply that is, and whether Cut's
+jobs leave the Studio meanwhile, depends on whether `_cikeys` exists yet:
+[Before the first apply](#before-the-first-apply) gives the order for
+both.
 
 1. **Make the App, `ci-der`**, on GitHub as Kyle
    ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 2).
@@ -3306,8 +3339,9 @@ to 5 need step 2's apply first.
    account's settings, GitHub Apps, `ci-der`, Configure, shows its
    repository access as above, cut-watch's with no permission waiting for
    approval.
-2. **Apply, once from a desktop session.** The first apply that installs
-   the key holder, which is the first after it was merged, creates
+2. **Apply, once from a desktop session.** Skip this step if `id
+   _cikeys` already shows uid 472. The first apply that installs the key
+   holder, which is the first after it was merged (HOMELAB-27), creates
    `_cikeys`, which over SSH stops at activation, as `_macdiag`'s did:
    apply from Terminal with Full Disk Access, as step 1 of the
    [Diagnostics connector](#diagnostics-connector)'s "Setting it up" says.
@@ -3350,6 +3384,24 @@ to 5 need step 2's apply first.
    It worked when it prints one line starting `{"answer":"ok","runs":[`.
    `{"answer":"not_installed"}` means `ci-der` isn't installed on
    cut-watch with `cut` selected (step 1); `no key installed`, step 3.
+
+   That read needs only the repository permissions. Cut's runner needs
+   the organisation one too, so check it with a read that needs it and
+   registers nothing:
+
+   ```sh
+   ci-key-holder runners cut-watch/cut
+   ```
+
+   It asks for a token for the organisation with *Self-hosted runners:
+   Read* alone and lists this Studio's runners there. It worked when it
+   prints one line starting `{"answer":"ok","runners":[`; the list may
+   already hold runners `cut-mac-runners` registered. If cut-watch hasn't
+   approved the organisation permission, GitHub refuses the token: it
+   prints `key-holder: GitHub said ... to POST
+   /app/installations/.../access_tokens: ...` and then `key-holder: GitHub
+   refused an installation token for cut-watch/cut`, so approve it in
+   cut-watch's settings (step 1) and run it again.
 
 Decision HOMELAB-D11 lists steps 2 to 4 as they stood on 2026-12-19;
 where the two differ, these are the steps to follow.
