@@ -208,8 +208,10 @@ header comments carry the rationale, not just the mechanics:
   either scope, cleanup's waits must add up to under launchd's
   60-second `ExitTimeOut`; `remove_runner` tallies them and
   `test-runner` checks the exit path at both scopes, so a new wait there
-  changes both. The runner reads nothing under `~/.config/ci/`, no
-  entry's `app` included; `test-runner`'s record of a Cut run shows the
+  changes both. The runner reads nothing under `~/.config/ci/`, and no
+  entry names an App: there is one, `ci-der`, and `repositories.nix`
+  refuses an entry's `app` with a message naming Orca HOMELAB-D9;
+  `test-runner`'s record of a Cut run shows the
   key holder's requests and no GitHub call, and `test-config` that no
   slot or heartbeat names a path there.
   The key holder (`mac/ci/key-holder`, installed by `key-holder.nix`) runs
@@ -282,7 +284,12 @@ header comments carry the rationale, not just the mechanics:
   slot reads; a build-only setting, such as a profile's Xcode, goes in the
   builders' file (`CI_BUILD_CONFIG`), or every Xcode bump restarts both
   slots. `test-config` checks both files' contents and fails when a
-  build-only edit moves the slots' file.
+  build-only edit moves the slots' file. The slots' file carries
+  `allowRepositoryScope`, false on main, which the scheduler checks a
+  repository-scope entry against as the assertions do; setting it true
+  onboards nothing, and `ky1ejs/homelab` and kylejs-macOS-bootstrap stay
+  refused whatever it says, by the assertions, the allowlist, the key
+  holder and the scheduler each.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
   caches, the trust model, and section 11's removal of the switch, which
@@ -324,12 +331,15 @@ header comments carry the rationale, not just the mechanics:
   interfaces with fakes in `fakes_test.go`, so no test reaches the network
   or sleeps. Each of its numbers (the backoffs, the interval, the 60-second
   untaken limit, the two-poll surplus, the cleanup ages) is the record's,
-  so a change to one is a change to the record. Each installation's
-  rate-limit wait is saved in its state file with the backoffs, so a
+  so a change to one is a change to the record. An installation is the
+  one App, always `ci-der` (`appName` in `config.go`), and an owner. Each
+  installation's rate-limit wait is saved in its state file with the backoffs, so a
   restart sends nothing before the reset. `config.go` reads the
   repositories file `mac/ci/repositories.nix` writes, key for key, and
   `config_test.go` loads `mac/ci/testdata/repositories.json`, so a change
-  to that file's shape is a change to `config.go`. It never registers a runner
+  to that file's shape is a change to `config.go`. It refuses a
+  repository-scope entry unless that file's `allowRepositoryScope` is
+  true. It never registers a runner
   or holds the App's key: deletions go through `Remover`, the key holder at
   either scope. CI runs gofmt,
   `go vet`, `go test -race` (and the tests again in three time zones,

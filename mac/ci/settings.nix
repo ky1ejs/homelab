@@ -6,9 +6,9 @@
 # a slot reads, and the image builders' (CI_BUILD_CONFIG), with every
 # profile in full, so an edit to a profile restarts no slot.
 #
-# Nothing here is a secret. Each App's client ID and key stay files in
-# worker's home (docs/mac-studio.md, "iOS CI", step 4); an entry names its
-# App, never a path to its key.
+# Nothing here is a secret, and no entry names an App: there is one,
+# ci-der, whose client ID and key only the key holder holds (Orca
+# HOMELAB-D9, docs/mac-studio.md, "The key holder").
 {
   # Apple's licence allows two macOS VMs at once. ./repositories.nix refuses
   # more.
@@ -31,10 +31,13 @@
   maxIdleSeconds = 2 * 60 * 60;
 
   # D1 (DESIGN.md): repository-level registration only through the key
-  # holder (./key-holder). It is built, but nothing removes a
-  # repository-scope runner left registered until the scheduler's reads
-  # are decided (DESIGN.md section 1), so ./repositories.nix refuses true
-  # until then, and refuses `scope = "repository"` without it.
+  # holder (./key-holder), which registers, reads for the scheduler and
+  # deletes at either scope, so the scheduler's cleanup removes a
+  # repository-scope runner left registered (DESIGN.md section 1, Orca
+  # HOMELAB-D9). ./repositories.nix refuses `scope = "repository"` without
+  # it, and an entry for ky1ejs/homelab or kylejs-macOS-bootstrap whatever
+  # it says. True onboards nothing: a repository-scope entry is Kyle's to
+  # add. The slots' file carries it, so flipping it restarts both slots.
   allowRepositoryScope = false;
 
   # The images the slots clone (DESIGN.md section 9). An entry names one by
@@ -73,9 +76,9 @@
   };
 
   # One entry per repository served. Each takes:
-  #   owner, repo        the GitHub repository
-  #   app                the GitHub App that registers its runners (DESIGN.md
-  #                      section 2), whose key the runner picks by this name
+  #   owner, repo        the GitHub repository, on which ci-der is
+  #                      installed (DESIGN.md section 2). An entry names no
+  #                      App: ./repositories.nix refuses `app`
   #   scope              "organization" or "repository"
   #   group              the runner group; organisation scope only, and
   #                      required there
@@ -106,7 +109,6 @@
     cut = {
       owner = "cut-watch";
       repo = "cut";
-      app = "cut-mac-runners";
       scope = "organization";
       group = "cut-mac";
       # Cut's workflows run iOS jobs on { group: cut-mac, labels: cut-mac }.

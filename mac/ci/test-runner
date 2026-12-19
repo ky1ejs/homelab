@@ -68,11 +68,11 @@ export CI_SERVICES_CPU=2 CI_SERVICES_MEMORY_MB=2048
 
 # The entries an assignment can name, as ./repositories.nix
 # writes the slots' file: Cut's, copied from testdata/repositories.json; an
-# organisation entry with its own App, image and job limit and no services;
+# organisation entry with its own image and job limit and no services;
 # a public one like it; the same with an owner the App is not installed on;
 # a repository-scope entry; and two whose owner or repository is a name that
-# would read as another path or an option. Each still names an `app`, as the
-# file does until HOMELAB-32, which the runner no longer reads.
+# would read as another path or an option. None names an `app`: the file
+# carries none since HOMELAB-32.
 export CI_REPOSITORIES="$tmp/repositories.json"
 cat >"$CI_REPOSITORIES" <<'EOF'
 {
@@ -81,43 +81,43 @@ cat >"$CI_REPOSITORIES" <<'EOF'
   "profiles": { "ios": { "image": "cut-ci" }, "macos": { "image": "ci-macos" } },
   "repositories": {
     "cut": {
-      "allowPublicRepositories": false, "app": "cut-mac-runners", "caches": [ "swiftpm" ],
+      "allowPublicRepositories": false, "caches": [ "swiftpm" ],
       "group": "cut-mac", "label": "cut-mac", "maxSlots": 1, "owner": "cut-watch",
       "priority": 10, "profile": "ios", "public": false, "repo": "cut", "scope": "organization",
       "services": { "composeFile": "backend/docker-compose.yaml", "ports": [ 2375, 5432, 6379, 9000 ] }
     },
     "macapp": {
-      "allowPublicRepositories": false, "app": "ky1ejs-ci-runners", "caches": [ ],
+      "allowPublicRepositories": false, "caches": [ ],
       "group": "macos-ci", "label": "macapp-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
       "priority": 5, "profile": "macos", "public": false, "repo": "mac-app", "scope": "organization",
       "services": null, "maxJobSeconds": 3600
     },
     "pubapp": {
-      "allowPublicRepositories": true, "app": "ky1ejs-ci-runners", "caches": [ "swiftpm" ],
+      "allowPublicRepositories": true, "caches": [ "swiftpm" ],
       "group": "macos-ci", "label": "pubapp-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
       "priority": 5, "profile": "macos", "public": true, "repo": "pub-app", "scope": "organization",
       "services": null
     },
     "stranger": {
-      "allowPublicRepositories": false, "app": "stranger-runners", "caches": [ ],
+      "allowPublicRepositories": false, "caches": [ ],
       "group": "macos-ci", "label": "stranger-mac", "maxSlots": 1, "owner": "nobody-org",
       "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
       "services": null
     },
     "prbar": {
-      "allowPublicRepositories": false, "app": "ky1ejs-repo-runners", "caches": [ ],
+      "allowPublicRepositories": false, "caches": [ ],
       "group": null, "label": "pr-bar-mac", "maxSlots": 1, "owner": "ky1ejs",
       "priority": 5, "profile": "macos", "public": false, "repo": "pr-bar", "scope": "repository",
       "services": null
     },
     "dotowner": {
-      "allowPublicRepositories": false, "app": "ky1ejs-ci-runners", "caches": [ ],
+      "allowPublicRepositories": false, "caches": [ ],
       "group": "macos-ci", "label": "dotowner-mac", "maxSlots": 1, "owner": "..",
       "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
       "services": null
     },
     "dashrepo": {
-      "allowPublicRepositories": false, "app": "ky1ejs-repo-runners", "caches": [ ],
+      "allowPublicRepositories": false, "caches": [ ],
       "group": null, "label": "dashrepo-mac", "maxSlots": 1, "owner": "ky1ejs",
       "priority": 5, "profile": "macos", "public": false, "repo": "-x", "scope": "repository",
       "services": null

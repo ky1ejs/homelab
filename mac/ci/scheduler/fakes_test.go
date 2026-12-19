@@ -774,7 +774,7 @@ func crashes(fn func()) (crashed bool) {
 
 func cutEntry() Entry {
 	return Entry{
-		Name: "cut", Owner: "cut-watch", Repo: "cut", App: "cut-mac-runners",
+		Name: "cut", Owner: "cut-watch", Repo: "cut",
 		Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac",
 		Profile: "ios", Priority: 10, MaxSlots: 1, Docker: true,
 	}
@@ -782,7 +782,7 @@ func cutEntry() Entry {
 
 func repoEntry(name string, priority int) Entry {
 	return Entry{
-		Name: name, Owner: "ky1ejs", Repo: name, App: "ky1ejs-mac-runners",
+		Name: name, Owner: "ky1ejs", Repo: name,
 		Scope: ScopeRepository, Label: name, Profile: "macos", Priority: priority,
 	}
 }

@@ -365,7 +365,7 @@ func TestKeyHolderNamesOnlyEntries(t *testing.T) {
 // answer, and only the first's fail.
 func TestKeyHolderMemberNamesTheCheckedEntry(t *testing.T) {
 	ctx := context.Background()
-	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "ci-der", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
+	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
 	second := cutEntry()
 	cfg := config(first, second)
 	gh := newFakeGitHub(&fakeClock{t: t0})

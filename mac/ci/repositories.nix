@@ -10,8 +10,9 @@
 #               build wrappers' defaults read (DESIGN.md section 7, "Health,
 #               and Cut's fallback")
 #   profiles    each image profile with its defaults filled in
-#   file        the slots' JSON file in the Nix store: the slot count, the
-#               image of each profile an entry uses, and every entry. The
+#   file        the slots' JSON file in the Nix store: the slot count,
+#               allowRepositoryScope, the image of each profile an entry
+#               uses, and every entry. The
 #               slots', heartbeat's and scheduler's agents name it in
 #               CI_REPOSITORIES, so a change to it changes their plists and
 #               the apply drains and restarts both slots. So it holds only
@@ -32,8 +33,8 @@
 #               read-only, whose path ./key-holder.nix writes into
 #               ./key-holder. Nothing a request says can add to it
 #
-# Neither file holds a secret: an entry names its App, never its key, whose
-# files stay in worker's home.
+# No file holds a secret, nor names an App: there is one, ci-der, whose key
+# only the key holder holds (Orca HOMELAB-D9, DESIGN.md section 2).
 #
 # Every check reads an entry through `or` and null tests, so a malformed
 # entry fails with its assertion's message, not with Nix's error about a
@@ -47,7 +48,6 @@ let
   defaults = {
     owner = null;
     repo = null;
-    app = null;
     scope = null;
     label = null;
     profile = null;
@@ -59,7 +59,12 @@ let
     caches = [ ];
     services = null;
   };
-  required = [ "owner" "repo" "app" "scope" "label" "profile" "priority" ];
+  required = [ "owner" "repo" "scope" "label" "profile" "priority" ];
+  # Attributes an entry once had, each refused with its own message rather
+  # than as an unknown one. `app` named the GitHub App that registered its
+  # runners, whose key the runner picked by it, until HOMELAB-30 and
+  # HOMELAB-31 moved every read and registration to the key holder.
+  removed = [ "app" ];
   # Attributes an entry may set that get no default, so an entry without one
   # writes the same JSON as before they existed.
   # maxJobSeconds: the entry's job limit, which ./runner reads in place of
@@ -126,7 +131,7 @@ let
   unknownSettings = lib.subtractLists settingKeys (lib.attrNames ci);
 
   unknownKeys = lib.concatLists (lib.mapAttrsToList (name: e:
-    map (k: "${name}.${k}") (lib.subtractLists (lib.attrNames defaults ++ optional) (lib.attrNames e))
+    map (k: "${name}.${k}") (lib.subtractLists (lib.attrNames defaults ++ optional ++ removed) (lib.attrNames e))
   ) ci.repositories);
 
   # Values more than one entry has, by the key f gives.
@@ -166,8 +171,10 @@ in
 
   inherit cut;
 
+  # allowRepositoryScope is here for the scheduler, whose own check refuses
+  # a repository-scope entry unless the file allows it.
   file = builtins.toFile "ci-repositories.json" (builtins.toJSON {
-    inherit (ci) slots;
+    inherit (ci) slots allowRepositoryScope;
     profiles = lib.mapAttrs (_: p: { inherit (p) image; })
       (lib.filterAttrs (name: _: lib.elem name (map (e: e.profile) entries)) profiles);
     repositories = entriesByName;
@@ -184,20 +191,23 @@ in
       message = "mac/ci: slots must be 1 or 2: Apple's licence allows two macOS VMs at once";
     }
     # The scheduler is the only way a slot gets a job, and the heartbeat
-    # takes the Mac CI check down by Cut's poll, image and App files, so
+    # takes the Mac CI check down by Cut's poll and image, so
     # Cut's jobs go to GitHub's runners whenever the Studio cannot serve
     # them (DESIGN.md section 7, "Health, and Cut's fallback").
     {
       assertion = ci.repositories ? cut && fullName cut == "cut-watch/cut";
       message = "mac/ci: repositories must hold cut, the entry for cut-watch/cut, whose health the heartbeat reports";
     }
-    # The key holder is built (./key-holder), but a repository-scope runner
-    # left registered, by a busy or failed delete at exit or a config
-    # request killed at its limit, is removed by nothing until the
-    # scheduler's reads are decided (DESIGN.md section 1).
+    # true lets an entry take scope = "repository" (D1). Its runners
+    # register through the key holder, and a runner left registered, by a
+    # busy or failed delete at exit or a config request killed at its
+    # limit, is removed by the scheduler's cleanup through the key holder
+    # (DESIGN.md section 1; Orca HOMELAB-D9, built by HOMELAB-28 and
+    # HOMELAB-30). The scheduler reads it from the slots' file as a JSON
+    # boolean.
     {
-      assertion = ci.allowRepositoryScope == false;
-      message = "mac/ci: allowRepositoryScope must be false until the scheduler's reads are decided (DESIGN.md section 1, \"Open: the reads\"): the key holder is built, but nothing yet removes a repository-scope runner left registered";
+      assertion = builtins.isBool ci.allowRepositoryScope;
+      message = "mac/ci: allowRepositoryScope must be true or false";
     }
     {
       assertion = unknownSettings == [ ];
@@ -208,14 +218,14 @@ in
       message = "mac/ci: unknown repository attributes: ${lib.concatStringsSep ", " unknownKeys}";
     }
     (each (e: lib.any (k: e.${k} == null || e.${k} == "") required)
-      "each entry needs owner, repo, app, scope, label, profile and priority, none empty")
-    # They go into GitHub URLs and the key holder's requests, and `app`
-    # named a folder, ~/.config/ci/<app>, before HOMELAB-30, so "." and
-    # ".." would name another path
-    # and a leading "-" an option. GitHub allows none of them as a name.
-    # ./runner refuses the same (plain_name).
-    (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" "app" ])
-      "owner, repo and app must be names of letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
+      "each entry needs owner, repo, scope, label, profile and priority, none empty")
+    (each (e: e ? app)
+      "an entry names no App: there is one, ci-der, whose key only the key holder holds (Orca HOMELAB-D9); remove app")
+    # They go into GitHub URLs and the key holder's requests, so "." and
+    # ".." would name another path and a leading "-" an option. GitHub
+    # allows none of them as a name. ./runner refuses the same (plain_name).
+    (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" ])
+      "owner and repo must be names of letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
     # An entry's name is in the slot's cache folder, swiftpm-<entry>-<slot>,
     # in the services image's name and in every file of its runs, so "/",
     # "..", an empty name or a leading "-" must never get that far.
@@ -236,7 +246,7 @@ in
       ''scope must be "organization" or "repository"'')
     (each (e: (e.scope == "organization") != (e.group != null))
       "group is set exactly when the scope is organization: a personal account has no runner groups")
-    (each (e: e.scope == "repository" && !ci.allowRepositoryScope)
+    (each (e: e.scope == "repository" && ci.allowRepositoryScope != true)
       ''scope = "repository" needs allowRepositoryScope (DESIGN.md D1)'')
     (each (e: !(builtins.isString e.profile && ci.profiles ? ${e.profile}))
       "unknown image profile: each entry's profile must be a key of profiles")

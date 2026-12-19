@@ -454,7 +454,7 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 	t.Run("two groups of one organisation", func(t *testing.T) {
 		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
 			docs := Entry{
-				Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners",
+				Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs",
 				Scope: ScopeOrganization, Group: "cut-docs", Label: "cut-docs", Profile: "ios", Priority: 5, MaxSlots: 1,
 			}
 			e := newEnv(t, config(cutEntry(), docs))
@@ -634,7 +634,7 @@ func TestRestartNeitherLosesNorDoubles(t *testing.T) {
 		e.gh.failNext("cut-watch/cut", &RateLimitError{Until: reset})
 		e.pass()
 		if st := e.load(); len(st.RateLimits) != 1 || !st.RateLimits[0].Until.Equal(reset) ||
-			st.RateLimits[0].App != "cut-mac-runners" || st.RateLimits[0].Owner != "cut-watch" {
+			st.RateLimits[0].App != "ci-der" || st.RateLimits[0].Owner != "cut-watch" {
 			t.Fatalf("the wait was not saved: %+v", st.RateLimits)
 		}
 		// Restarts inside the wait, as a crash loop would.
