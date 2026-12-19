@@ -11,7 +11,9 @@ decision here changes this record in the same commit.
 Written 2026-12-17 for HOMELAB-2; Kyle's answers to D1, D2 and D4 recorded
 the same day for HOMELAB-15, and to D6 (Orca HOMELAB-D8) for HOMELAB-17.
 Corrected for HOMELAB-23 to match the runner and config of PR 181 and the
-scheduler's wider hold of PR 183.
+scheduler's wider hold of PR 183. Kyle's answer to D3, through Orca
+HOMELAB-D7 (option A, 2026-12-17), recorded for HOMELAB-24, which also
+corrected what PR 184's reviews noted and the lines PR 186 left.
 Nothing here changes a script, a Nix file or a workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
