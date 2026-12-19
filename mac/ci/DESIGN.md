@@ -1159,8 +1159,16 @@ for all external contributors", or has a `pull_request_target` or
 comment-triggered workflow on the Studio's label, or on `self-hosted`,
 `macOS` or `ARM64` alone, or needs secrets in pull
 request jobs. And it costs Administration: read on the App that serves it
-(section 2), which Kyle has not yet been asked to accept for a specific App:
-until he does, no public entry is served.
+(section 2). The record had that waiting for Kyle to accept it for a
+specific App, with no public entry served until he did. Since Orca
+HOMELAB-D9 and HOMELAB-D10 that App is always `ci-der`, which holds
+Administration: write on every installation, so a public entry asks for
+no permission it does not already hold. Kyle accepted it for `ci-der` on
+Pillar on 2026-12-19 by installing `ci-der` there and choosing Orca
+HOMELAB-D18 option B, Pillar's entry with both flags (D2, section 8).
+Whether the read token narrowed from that write gets the fork-approval
+policy is still section 12's item 17; if it doesn't, the trust test
+holds Pillar's runs rather than serving them unchecked.
 
 **Builds:** HOMELAB-7 (the trust check, the actor check and the hold,
 tested with fork, `pull_request_target`, re-run, outside-actor and mixed
@@ -1854,12 +1862,14 @@ for the repositories he hooks up, not A. So a public repository is served
 only when its entry has `allowPublicRepositories = true`, per entry and set
 only by Kyle, and section 6's trust test gains the actor check:
 both of a run's actors have write access or are members of the owning
-organisation. Still open under this answer: Administration: read on the App
-that serves a public repository (section 2), which Kyle has not yet been
-asked to accept for a specific App, so no public entry is served until he
-does; Members: read for an organisation's App, which the actor check's
-membership half needs (section 6); and the Studio checks of section 12,
-items 13 and 14. Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
+organisation. Still open under this answer, as written then:
+Administration: read on the App that serves a public repository
+(section 2), which Kyle had not yet been asked to accept for a specific
+App, so no public entry was served until he did (settled for `ci-der` on
+Pillar 2026-12-19, below); Members: read for an organisation's App, which
+the actor check's membership half needs (section 6), still open, and not
+needed for Pillar, which is on a personal account; and the Studio checks
+of section 12, items 13 and 14. Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
 follows from a fork run on default labels alone, or on none (section 6).
 Noted 2026-12-19 (HOMELAB-26): since Orca HOMELAB-D9 one App, `ci-der`,
 holds Administration: write on every installation (section 2). Kyle's
@@ -1885,6 +1895,19 @@ so item 14's open question applies to Pillar from this entry on. Kyle
 reports Pillar's setup as of 2026-12-19: `ci-der` is installed on it,
 its fork-approval policy is `all_external_contributors`, and
 `MAC_CI_RUNNER` is `github`.
+
+Settled 2026-12-19, by the same answer: Administration: read for
+`ci-der` on Pillar. The record had a public entry wait until Kyle
+accepted that permission for the App serving it (above, and section 6).
+Since HOMELAB-D9 and HOMELAB-D10 that App is `ci-der`, which already
+holds Administration: write on every installation, so serving a public
+entry grants it nothing new. Kyle installed `ci-der` on `ky1ejs/pillar`
+and chose D18's B, Pillar's entry with both flags, which the record
+takes as his acceptance for `ci-der` on Pillar. Whether the read token
+narrowed from that write gets the fork-approval policy stays section 12's
+item 17; until it does, the trust test holds Pillar's runs. Members: read
+for an organisation's App stays open, and Pillar, on a personal account,
+does not need it.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with

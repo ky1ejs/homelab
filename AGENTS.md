@@ -286,7 +286,8 @@ header comments carry the rationale, not just the mechanics:
   builders' file (`CI_BUILD_CONFIG`), or every Xcode bump restarts both
   slots. `test-config` checks both files' contents and fails when a
   build-only edit moves the slots' file. The slots' file carries
-  `allowRepositoryScope`, false on main, which the scheduler checks a
+  `allowRepositoryScope`, true on main since Pillar's entry (Orca
+  HOMELAB-D18 option B), which the scheduler checks a
   repository-scope entry against as the assertions do; setting it true
   onboards nothing, and `ky1ejs/homelab` and kylejs-macOS-bootstrap stay
   refused whatever it says, by the assertions, the allowlist, the key
