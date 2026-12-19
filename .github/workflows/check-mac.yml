@@ -354,7 +354,7 @@ jobs:
       # the workflow around it.
       - name: actionlint the workflow template
         run: |
-          docker run --rm -v "$PWD/mac/ci:/wf" -w /wf rhysd/actionlint:1.7.12 -color workflow-template.yml
+          docker run --rm -v "$PWD/mac/ci:/wf" -w /wf rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color workflow-template.yml
 
       # The app-store command's tokens, its key checks, and what it sends to
       # App Store Connect and xcodebuild, against stand-ins for both.
@@ -391,7 +391,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wf"
           sed -e 's/@SCHEME@/My App/' -e 's|@PROJECT@|MyApp.xcodeproj|' \
             mac/macos-signing/release.yml > "$RUNNER_TEMP/wf/release.yml"
-          docker run --rm -v "$RUNNER_TEMP/wf:/wf" -w /wf rhysd/actionlint:1.7.12 -color release.yml
+          docker run --rm -v "$RUNNER_TEMP/wf:/wf" -w /wf rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color release.yml
 
       # -I skips binary files: mac/wallpaper's PNG is not text.
       - name: ascii only
