@@ -444,9 +444,19 @@ reset; chmod 701 "$keydir"; key_refused "a key folder anyone can enter" "$expose
 reset; mv "$keydir/app.pem" "$tmp/app-moved.pem"; ln -s "$tmp/app-moved.pem" "$keydir/app.pem"
 key_refused "a key file that is a symlink" "$exposed (found: $keydir/app.pem)"
 rm -f "$tmp/app-moved.pem"
-reset; rm "$keydir/app.pem"; key_refused "no key file" "no key at $keydir/app.pem"
+reset; rm "$keydir/app.pem"; key_refused "no key file" "no key installed: the App's key is not in its folder"
+! grep -qF "$keydir" "$T/err" || fail "no key file: named the key's folder: $(cat "$T/err")"
 reset; : >"$keydir/client-id"; key_refused "an empty client ID" "no client ID in $keydir/client-id"
 reset; rm -rf "$keydir"; key_refused "no key folder" "no key folder $keydir"
+# A key openssl can't sign with: exit 1 before any call, and neither the
+# key holder nor openssl names the key's path.
+reset; printf 'not a key\n' >"$keydir/app.pem"
+run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$rc" -eq 1 ] || fail "a key that can't sign: exited $rc, not 1: $(cat "$T/err")"
+grep -qF "key-holder: could not sign with the App's key" "$T/err" || fail "a key that can't sign: $(cat "$T/err")"
+! grep -qF "$keydir" "$T/out" "$T/err" || fail "a key that can't sign: named the key's folder: $(cat "$T/err")"
+[ ! -e "$T/curl.calls" ] || fail "a key that can't sign: called GitHub: $(cat "$T/curl.calls")"
+pass "a key that can't sign: fails before any call, naming no path"
 if [ "$(id -u)" = 0 ]; then as_root=""; elif sudo -n true 2>/dev/null; then as_root="sudo -n"; else as_root=none; fi
 if [ "$as_root" != none ]; then
   reset; $as_root chown 65534 "$keydir/app.pem"
@@ -1139,7 +1149,7 @@ for i in $(seq 1 100); do
     j=$((j + 1))
     rc=0; wait "$pid" || rc=$?
     if [ "$rc" -eq 1 ] && [ ! -s "$T/err.$j" ]; then silent=$((silent + 1)); continue; fi
-    if [ "$rc" -ne 1 ] || ! grep -qF "key-holder: no key at $keydir/app.pem" "$T/err.$j"; then
+    if [ "$rc" -ne 1 ] || ! grep -qF "key-holder: no key installed" "$T/err.$j"; then
       unchurn
       fail "a request beside others moving their files exited $rc: $(cat "$T/out.$j" "$T/err.$j")"
     fi
@@ -1174,7 +1184,8 @@ for args in "runs ky1ejs/pr-bar queued" "jobs cut-watch/cut 29679449" "delete ky
   # shellcheck disable=SC2086
   run $args
   [ "$rc" -eq 1 ] || fail "no key, $args: exited $rc, not 1: $(cat "$T/out" "$T/err")"
-  grep -qF "key-holder: no key at $keydir/app.pem: the App's key is not installed" "$T/err" || fail "no key, $args: $(cat "$T/err")"
+  grep -qF "key-holder: no key installed: the App's key is not in its folder" "$T/err" || fail "no key, $args: $(cat "$T/err")"
+  ! grep -qF "$keydir" "$T/err" || fail "no key, $args: named the key's folder: $(cat "$T/err")"
   [ ! -s "$T/out" ] || fail "no key, $args: printed $(cat "$T/out")"
   [ ! -e "$T/curl.calls" ] && [ ! -e "$T/openssl.log" ] || fail "no key, $args: called GitHub or signed"
   [ -z "$(ls -A "$keydir")" ] || fail "no key, $args: left $(ls -A "$keydir")"

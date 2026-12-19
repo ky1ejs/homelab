@@ -3182,16 +3182,21 @@ It is installed whenever `repositories` has an entry, so the Studio gets it
 with Cut's entry alone, and `CI_KEY_HOLDER` is set in the slots only once
 an entry has repository scope: Cut's slots still register with their own
 App, so they don't use it. Until the key is in its folder, every request
-that isn't refused fails with `no key at /var/db/ci-key-holder/app.pem` and
+that isn't refused fails with `no key installed` and
 changes nothing, and nothing asks it anything yet: the scheduler moves to
 its reads later (DESIGN.md section 1, HOMELAB-30). Setting
 `homelab.ci.keyHolder.enable = false` in `mac/hosts/mac-studio.nix` leaves
 it all out; an apply refuses that while an entry has repository scope.
 `allowRepositoryScope` refuses those until the scheduler's reads are
-decided (DESIGN.md section 1). DESIGN.md section 12, items 3 and 18, list
-the checks for the Studio's side (the user, the folder, the sudo rule and
-that it keeps none of worker's variables, the TERM relay, the token
-cache). Setting it up, in this order:
+decided (DESIGN.md section 1). An organisation-scope request, such as
+Cut's, needs `ci-der` installed on the organisation, which comes with
+HOMELAB-31: the App the steps below make is on `ky1ejs` alone, so until
+then the key holder fails such a request with `the App has no installation
+on the organisation <owner>`. DESIGN.md section 12, items 3, 16 and 18,
+list the checks for the Studio's side (the user, the folder, the sudo rule
+and that it keeps none of worker's variables, the TERM relay, the token
+cache, an organisation's registration and delete). Setting it up, in this
+order:
 
 1. **Make the App**, on GitHub as Kyle. These steps make the earlier
    second App, not `ci-der` (DESIGN.md section 2), whose setup comes with

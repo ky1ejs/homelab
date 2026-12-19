@@ -415,7 +415,7 @@ exposed_shown() {
 bad="$(exposed)" || die "could not check the key's files: find failed in $KEY_DIR"
 [ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(exposed_shown "$bad"))"
 key_file="$KEY_DIR/app.pem"
-[ -f "$key_file" ] && [ -s "$key_file" ] || die "no key at $key_file: the App's key is not installed (docs/mac-studio.md, \"The key holder\")"
+[ -f "$key_file" ] && [ -s "$key_file" ] || die "no key installed: the App's key is not in its folder (docs/mac-studio.md, \"The key holder\")"
 [ -f "$KEY_DIR/client-id" ] || die "no client ID at $KEY_DIR/client-id"
 client_id="$(tr -d '[:space:]' <"$KEY_DIR/client-id")"
 case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-id" ;; esac
@@ -448,8 +448,10 @@ jwt() {
   now="$(date +%s)"
   header="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
   payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$client_id" | b64url)"
-  # Its own assignment, so a failed signature stops here.
-  sig="$(printf '%s.%s' "$header" "$payload" | "$OPENSSL" dgst -sha256 -sign "$key_file" -binary | b64url)" || return 1
+  # Its own assignment, so a failed signature stops here. openssl's own
+  # error names the key's path, which worker must never see: mint() says
+  # what failed instead.
+  sig="$(printf '%s.%s' "$header" "$payload" | "$OPENSSL" dgst -sha256 -sign "$key_file" -binary 2>/dev/null | b64url)" || return 1
   [ -n "$sig" ] || return 1
   printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
@@ -560,7 +562,7 @@ mint() {
     repository) at="/repos/$owner/$repo/installation"; where="$owner/$repo" ;;
     *) at="/orgs/$owner/installation"; where="the organisation $owner" ;;
   esac
-  signed="$(jwt)" || die "could not sign with $key_file"
+  signed="$(jwt)" || die "could not sign with the App's key"
   printf 'Authorization: Bearer %s\n' "$signed" >"$work/auth"
   api GET "$at" || exit 1
   rate_limited
