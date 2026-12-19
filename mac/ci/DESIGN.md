@@ -1374,42 +1374,57 @@ guest's macOS must not be newer than the host's.
 
 ## 10. Caches
 
-Before HOMELAB-8: one SwiftPM cache per slot, `swiftpm-<slot>`, copied into
-the VM before the job and back after. New namespace:
+**What main does** (`./runner`; HOMELAB-6 recorded and tested it, after
+Kyle's answer to Orca HOMELAB-D14, the record's D9):
+
+- Each entry has its own SwiftPM cache on each slot,
+  `~/Library/Caches/ci/swiftpm-<entry>-<slot>`. One repository's job never
+  reads another's, and neither folder is inside the other's: the entry's
+  name is a plain name (the runner's `plain_name`, and `repositories.nix`'s
+  `plainName`, refuse `/`, `..`, a leading `-` and an empty name), and the
+  slot is a number.
+- Before the scheduler there was one cache per slot, `swiftpm-<slot>`. It
+  seeds Cut's first job on a slot with no `swiftpm-cut-<slot>`: copied, not
+  moved, and never changed, so rolling back HOMELAB-8's merge (section 11)
+  finds it as it was, older and never missing. `Package.resolved` pins
+  what is built. The copy happens once: a slot that has Cut's folder keeps
+  it, and no other entry is seeded.
+- A public entry's cache is copied into its VM but never copied back: its
+  job may be anyone's.
+- Otherwise a finished job's cache is copied back to the entry's folder
+  for its next job on that slot. Not when the copy in failed or was cut
+  short (the folder is deleted), when the runner exited with an error, or
+  when a limit stopped the VM.
+- Deleting a folder resets that entry's cache on that slot (`hl`, and
+  `docs/mac-studio.md`, "To reset a slot's package cache").
+
+Cut and pillar are private and run only Kyle's own branches, so copying
+their caches back is an accepted risk (`docs/mac-studio.md`, "Accepted
+risks"). Revisit when a public repository needs its cache saved.
+
+**Not built: the plan this section first held** (Kyle dropped it, D9, below;
+kept for its reasoning, as AGENTS.md's "Reversals" asks). It named the
+caches
 
 ```
 ~/Library/Caches/ci/cache/<owner>/<repo>/<profile>-xcode<version>/<kind>/slot-<n>
 ```
 
-Per repository, so one repository's job never reads another's; per
-profile and Xcode version, so a toolchain change starts a fresh cache; per
-slot, so two jobs of one repository never write one folder at once.
-`<kind>` is from the entry's `caches` (`swiftpm` only for now). On the
-first run after the cutover, Cut's `swiftpm-<n>` is copied, not moved, into
-its namespace rather than rebuilt. A revert (section 11) goes back to
-`swiftpm-<n>`, so Cut's cache is as it was at the cutover: older, never
-missing, and `Package.resolved` pins what is built. Until HOMELAB-6, the
-runner keeps `swiftpm-<entry>-<n>` per entry and slot, and Cut's first job
-on a slot with no `swiftpm-cut-<n>` copies `swiftpm-<n>` into it the same
-way.
-
-**Not copied back** when:
-
-- the copy in failed or was cut short (today's rule: the folder is deleted);
-- the runner exited with an error, or a limit stopped the VM;
-- the scheduler has no record of which job the runner took, or that job
-  was not trusted by section 6's test (event and head repository, and for
-  a public repository the actor check). The
-  scheduler sees the job's `runner_name` once it is in progress and writes
-  `job-<slot>.json`; no record means no copy back;
-- for a public repository, the job was not a `push` to its default branch.
-
-Until HOMELAB-6, Cut keeps the behaviour from before the scheduler: always
-copied back after a finished job, an accepted risk because only Cut's
-private branches run. A public entry's is never copied back.
-
-**Builds:** HOMELAB-6, with the runner's test showing separate paths per
-repository and toolchain.
+per repository, per profile and Xcode version (so a toolchain change
+started a fresh cache), per slot, with `<kind>` from the entry's `caches`;
+and it copied back only when the scheduler had recorded which job the
+runner took, `job-<slot>.json`, and found it trusted by section 6's test
+(and, for a public repository, a `push` to its default branch). Both parts
+need what main does not have. The runner cannot see an Xcode version
+without a restart: the slots' file deliberately holds no Xcode, so an
+Xcode bump restarts no slot (`test-config` checks it), and the cache
+folder is attached before the VM can report its Xcode. Nothing writes
+`job-<slot>.json`, and no task builds it; requiring it would stop Cut's
+cache from being saved at all. The SwiftPM cache holds mostly package
+source checkouts, which do not depend on the Xcode version, and the trust
+gate guards a cache a fork could poison, which on main only a public
+repository's job could write, and its cache is never copied back. If an
+Xcode bump breaks a cache, deleting its folder is the fix.
 
 ## 11. No switch: the cutover and the rollback
 
@@ -1589,10 +1604,10 @@ the task named:
 
 ## Open decisions for Kyle
 
-D1, D2, D3, D4, D6 and D8 are answered; D5 and D7 are still open. The record
+D1, D2, D3, D4, D6, D8 and D9 are answered; D5 and D7 are still open. The record
 numbers its decisions in the order it raised them, and each answer cites
 its Orca ID, which differs: D3 is Orca HOMELAB-D6, answered through
-HOMELAB-D7, D6 is Orca HOMELAB-D8, and D8 is Orca HOMELAB-D9. Each answer is Kyle's in Orca, with the options and the
+HOMELAB-D7, D6 is Orca HOMELAB-D8, D8 is Orca HOMELAB-D9, and D9 is Orca HOMELAB-D14. Each answer is Kyle's in Orca, with the options and the
 recommendation kept as they were weighed: the record's for D1 to D5,
 Orca's for D6 and D8. D3's answer also quotes Orca's option.
 
@@ -1837,3 +1852,33 @@ deploy time because moving Cut breaks its CI until the App is set up on
 the Studio: putting `ci-der`'s key on the Studio (Orca HOMELAB-D11) and
 retiring `cut-mac-runners` (Orca HOMELAB-D13). This record decides
 neither.
+
+**D9. How far per-repository caches go.**
+Orca HOMELAB-D14 asked whether to keep what main does, or build section
+10's earlier plan (a cache folder per Xcode version, and no copy back
+without a trusted `job-<slot>.json`). Main cannot do either yet, for the
+reasons section 10 gives. The options, in its words:
+
+- A. Keep main's per-repository cache; drop the rest: "HOMELAB-6 shrinks
+  to a small record-and-test task: section 10 is rewritten to what main
+  does (per entry, no Xcode key, public never copied back), with tests for
+  the path checks and the per-repository folders. If an Xcode bump ever
+  breaks a cache, `hl` deletes it. Revisit when a public repository needs
+  its cache saved."
+- B. Build both: the scheduler reads the Xcode version, so it restarts on
+  an Xcode bump but the slots do not, and puts a cache key in each
+  assignment; it also writes `job-<slot>.json` with its trust verdict, and
+  the runner copies back only with a trusted record. "More code in the
+  trust path to test only on the Studio."
+- C. Xcode key only: as B for the cache folder name, without the trust
+  record; public repositories stay never-copied-back.
+
+Recommended **A**: main already isolates repositories from each other,
+which is what the goal needs; the two additions protect against problems
+that do not arise for SwiftPM's caches or for the repositories the Studio
+serves now.
+
+Decided 2026-12-19: **A** (Orca HOMELAB-D14). Kyle gave no words of his
+own. Section 10 states what main does; the Xcode key and `job-<slot>.json`
+are marked there as not built. Revisit when a public repository needs its
+cache saved.

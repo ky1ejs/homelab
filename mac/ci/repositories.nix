@@ -214,6 +214,12 @@ in
     # ./runner refuses the same (plain_name).
     (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" "app" ])
       "owner, repo and app must be names of letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
+    # An entry's name is in the slot's cache folder, swiftpm-<entry>-<slot>,
+    # in the services image's name and in every file of its runs, so "/",
+    # "..", an empty name or a leading "-" must never get that far.
+    # ./runner refuses the same (plain_name), whichever reads a name first.
+    (each (e: !plainName e.name)
+      "an entry's name must be letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
     {
       assertion = shared fullName == [ ];
       message = "mac/ci: a repository is listed twice: ${lib.concatStringsSep ", " (shared fullName)}";

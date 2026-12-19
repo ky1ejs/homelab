@@ -109,7 +109,7 @@ so in the run's summary.
 | `sim-caches` | CoreSimulator's caches | Nothing: CoreSimulator rebuilds them |
 | `worker-caches` | worker's `~/Library/Caches` | Its children are listed. `periphery` and `ci-cache` have their own rows |
 | `periphery` | Periphery's DerivedData | `mac/claude/sweep-sessions`: `periphery_max_kb`, `periphery_keep_hours` |
-| `ci-cache` | The CI runner's SwiftPM caches, one per slot | `mac/ci/runner` |
+| `ci-cache` | The CI runner's SwiftPM caches, one per entry and slot (`swiftpm-<entry>-<slot>`), and Cut's old `swiftpm-<slot>` | `mac/ci/runner` |
 | `worker-logs` | worker's `~/Library/Logs` | Nothing yet: a candidate for log rotation |
 | `kylejs-caches` | kylejs's `~/Library/Caches` | Nothing automatic. Propose nothing that deletes here |
 | `sim-runtimes` | Simulator runtimes Xcode installed | By hand, after an Xcode move (`docs/mac-studio.md`) |

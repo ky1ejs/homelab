@@ -137,6 +137,12 @@ let
     };
     "no services ports" = { change = withCut (e: e // { services = e.services // { ports = [ ]; }; }); expect = "at least one port"; };
     "no Compose file" = { change = withCut (e: e // { services = removeAttrs e.services [ "composeFile" ]; }); expect = "and a Compose file"; };
+    # An entry's name is in its cache folder, swiftpm-<entry>-<slot>.
+    "an entry named .." = { change = withEntry ".." other; expect = "starting with '-' (..)"; };
+    "an entry named with a slash" = { change = withEntry "a/b" other; expect = "starting with '-' (a/b)"; };
+    "an entry named starting with -" = { change = withEntry "-x" other; expect = "starting with '-' (-x)"; };
+    "an entry with an empty name" = { change = withEntry "" other; expect = "starting with '-' ()"; };
+    "an entry named pr-bar.2_x passes" = { change = withEntry "pr-bar.2_x" other; expect = null; };
     "an owner of .." = { change = withCut (e: e // { owner = ".."; }); expect = "not starting with '-' (cut)"; };
     "a repo of ." = { change = withCut (e: e // { repo = "."; }); expect = "not starting with '-' (cut)"; };
     "an App starting with -" = { change = withCut (e: e // { app = "-x"; }); expect = "not starting with '-' (cut)"; };

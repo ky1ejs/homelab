@@ -1379,7 +1379,9 @@ pass "no assignment file: the slot stays idle, touching neither Tart nor GitHub"
 # A taken file that is not an assignment, empty or half written included:
 # moved aside, so it is never read again, and the run fails before a VM.
 for bad in "" '{"id": "macapp-7", "entry": "maca' 'not json' '{"id": "../x", "entry": "macapp"}' \
-  '{"id": "macapp-7"}' '{"id": 7, "entry": "macapp"}'; do
+  '{"id": "macapp-7"}' '{"id": 7, "entry": "macapp"}' \
+  '{"id": "macapp-7", "entry": "/"}' '{"id": "macapp-7", "entry": "a/b"}' '{"id": "macapp-7", "entry": ".."}' \
+  '{"id": "macapp-7", "entry": "-x"}' '{"id": "macapp-7", "entry": ""}'; do
   reset
   printf '%s' "$bad" >"$T/assignment"
   echo 1 >"$T/assign-after"
@@ -1458,6 +1460,27 @@ grep -qx "GET $api/orgs/ky1ejs-ci/actions/runners/556" "$T/curl.calls" || fail "
   fail "the runner was not removed once: $(cat "$T/curl.calls")"
 no_assignment_files "the released waiting run"
 pass "a release while the runner waits removes it if it has no job and stops the VM"
+
+# Two entries on one slot, one after the other: each shares its own folder
+# with the VM, and neither folder is the other's parent. Cut's job first,
+# then macapp's, on slot 1.
+reset
+run_runner
+[ "$rc" -eq 0 ] || fail "the cut run exited $rc: $(cat "$T/out")"
+cut_dir="$(sed -n 's/^run .*--dir swiftpm:\([^ ]*\) .*/\1/p' "$T/tart.log")"
+rm -f "$T/tart.log"
+macapp_home
+run_entry=macapp
+run_runner
+[ "$rc" -eq 0 ] || fail "the macapp run, after Cut's on the slot, exited $rc: $(cat "$T/out")"
+macapp_dir="$(sed -n 's/^run .*--dir swiftpm:\([^ ]*\) .*/\1/p' "$T/tart.log")"
+run_entry="cut"
+[ "$cut_dir" = "$state/swiftpm-cut-1" ] || fail "the cut run shared '$cut_dir'"
+[ "$macapp_dir" = "$state/swiftpm-macapp-1" ] || fail "the macapp run shared '$macapp_dir'"
+case "$cut_dir/" in "$macapp_dir/"*) fail "$macapp_dir is a parent of $cut_dir" ;; esac
+case "$macapp_dir/" in "$cut_dir/"*) fail "$cut_dir is a parent of $macapp_dir" ;; esac
+[ -d "$macapp_dir" ] && [ -d "$cut_dir" ] || fail "a cache folder is missing: $(ls "$state")"
+pass "two entries on one slot share different folders, neither the other's parent"
 
 # A public repository's job may be anyone's, so its cache is copied in but
 # never back (DESIGN.md section 10).
