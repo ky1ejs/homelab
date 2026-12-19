@@ -482,7 +482,7 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 	// alone: the fake GitHub has no installations.
 	t.Run("an organisation group whose first entry is not installed", func(t *testing.T) {
 		docs := Entry{
-			Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners",
+			Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs",
 			Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-docs", Profile: "ios", Priority: 5, MaxSlots: 1,
 		}
 		e := newKeyHolderEnv(t, config(docs, cutEntry()))
