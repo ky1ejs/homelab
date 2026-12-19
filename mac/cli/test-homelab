@@ -279,6 +279,28 @@ echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) ok: wkr is logged in"
 out="$("$tmp/hl" --no-color status 2>&1)" || true
 expect "console stale" '\[FAIL\] console check +last ran 20m ago, so it has stopped' "$out"
 
+# A ping URL the claude heartbeat refused (a quote or a backslash in it) is
+# logged in the same " (not pinged: ...)" form, on the remote control line and
+# on the host line. Copied from read_url in mac/claude/heartbeat; hl status
+# cuts a row at the terminal width, so the asserts stop at the file name.
+rc_ts="$(date -d @$((now_s - 120)) '+%Y-%m-%d %H:%M:%S')"
+{
+  echo "$rc_ts remote control: ok (not pinged: /p/ping-url holds a quote or a backslash)"
+  echo "$rc_ts host: ok (not pinged: /p/host-ping-url holds a quote or a backslash)"
+} >"$whome/Library/Logs/claude-rc-heartbeat.log"
+out="$("$tmp/hl" --no-color status 2>&1)" || true
+expect "rc url refused" '\[warn\] remote control +2m ago: ok \(not pinged: /p/ping-url holds a quote' "$out"
+expect "host url refused" '\[warn\] host checks +2m ago: ok \(not pinged: /p/host-ping-url holds' "$out"
+{
+  echo "$rc_ts remote control: problems (not pinged: /p/ping-url holds a quote or a backslash):"
+  echo "- cut server: sign-in or trust error"
+  echo "$rc_ts host: problems (not pinged: /p/host-ping-url holds a quote or a backslash):"
+  echo "- swap over 8 GB"
+} >"$whome/Library/Logs/claude-rc-heartbeat.log"
+out="$("$tmp/hl" --no-color status 2>&1)" || true
+expect "rc problems url refused" '\[FAIL\] remote control +2m ago: problems \(not pinged: /p/ping-url' "$out"
+expect "host problems url refused" '\[FAIL\] host checks +2m ago: problems \(not pinged: /p/host-ping-url' "$out"
+
 # apply pulls first unless told not to, takes --pull for old habits, and
 # hands everything else to mac/apply in order.
 apply_case() { # description expected-call args...
