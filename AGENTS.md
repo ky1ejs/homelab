@@ -224,27 +224,29 @@ header comments carry the rationale, not just the mechanics:
   and refuses everything else: `jitconfig` and `delete` at either scope,
   an organisation's config in the runner group whose ID it looks up itself
   by the entry's group name, refused when the organisation has none of
-  that name, and the reads `runs` and `jobs` at either. A read prints only
-  the fields the scheduler's `Run` and `Job` hold, built by jq from
-  named fields, and its token, narrowed to the one repository and
-  Actions: read and Metadata: read, is cached in the key's folder under
-  the key's rule; `jitconfig` and `delete` mint their own write token
-  every time, Administration: write for the repository or organisation
-  Self-hosted runners: write and no repository, and never use a cached
-  one. No answer or log
-  line carries a token or a path to one. Its GitHub host,
-  its curl, jq and openssl and its key folder and allowlist are fixed
-  lines, never read from the environment or the request. It unsets every
-  variable the caller exported before anything else, and its header names
-  what each tool it runs reads by default and how that is shut out, so a
-  new tool there is a new line in that list; its sudo rule keeps no
-  variable either. `mac/ci/test-key-holder`, under bash 3.2 too, checks
-  each fixed line, rewrites exactly the ones that are paths and fails if
-  one changes, tests each refusal, counts token mints across requests,
-  runs reads in parallel against one cache, and runs every case with a
-  hostile HOME (a `.jq`, a `.curlrc`), PATH, proxies and openssl config.
-  A new request is a new set of those cases, and a new token permission
-  set a new cache file name.
+  that name, and the reads `runs`, `jobs`, `fork-approval`, `permission`,
+  `member` and `runners` at either. A read prints only the fields the
+  scheduler's `GitHub` interface returns for it, built by jq from named
+  fields, and `runners` only this Studio's runners. A read's token has
+  only the read permissions its endpoint needs, never a write, narrowed to
+  the one repository, or to none for an organisation's `member` and
+  `runners`, and is cached in the key's folder under the key's rule, one
+  file per repository or organisation and permission set; `jitconfig` and
+  `delete` mint their own write token every time, Administration: write
+  for the repository or organisation Self-hosted runners: write and no
+  repository, and never use a cached one. No answer or log line carries a
+  token or a path to one. Its GitHub host, its curl, jq and openssl and
+  its key folder and allowlist are fixed lines, never read from the
+  environment or the request. It unsets every variable the caller exported
+  before anything else, and its header names what each tool it runs reads
+  by default and how that is shut out, so a new tool there is a new line
+  in that list; its sudo rule keeps no variable either.
+  `mac/ci/test-key-holder`, under bash 3.2 too, checks each fixed line,
+  rewrites exactly the ones that are paths and fails if one changes, tests
+  each refusal, counts token mints across requests, runs reads in parallel
+  against one cache, and runs every case with a hostile HOME (a `.jq`, a
+  `.curlrc`), PATH, proxies and openssl config. A new request is a new set
+  of those cases, and a new token permission set a new cache file name.
   `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
   Studio can't serve them: it fails the *Mac CI* check on the scheduler's
   `scheduler.health` (missing, an old pass, Cut not polled for 10

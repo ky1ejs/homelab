@@ -3204,20 +3204,33 @@ HOMELAB-30:
 - `ci-key-holder jobs <owner>/<repo> <run ID> [<ETag>]` lists that run's
   latest jobs: each one's ID, run ID, status, labels, creation time and
   runner name.
+- `ci-key-holder fork-approval <owner>/<repo>` gives the repository's
+  approval policy for fork pull requests, and nothing else.
+- `ci-key-holder permission <owner>/<repo> <login>` gives the user's
+  permission level on the repository, and nothing else.
+- `ci-key-holder member <owner>/<repo> <login>` says whether the user is a
+  member of the entry's organisation: true or false, and false, with no
+  membership read, when the entry's owner is a personal account.
+- `ci-key-holder runners <owner>/<repo>` lists this Studio's runners at the
+  entry's target, the repository's or, at organisation scope, the whole
+  organisation's: each one's ID, name, whether it is online and whether it
+  is busy. Runners whose name isn't this Studio's are left out.
 
 A read answers one line of JSON: `ok` with those fields, GitHub's ETag and
 its rate-limit numbers; `not_modified` for a 304 to the ETag given;
 `rate_limited` with the time to wait until; or `not_installed`. It prints
-only those fields, whatever else GitHub sends, such as a job's steps.
+only those fields, whatever else GitHub sends, such as a job's steps or
+another account's runners.
 
 It refuses any other request, a repository off its allowlist,
 `ky1ejs/homelab` and `kylejs-macOS-bootstrap` whatever the allowlist says,
 a runner name other than this Studio's (`mac-studio-<slot>-<time>`), a label other than
 the entry's, a status other than `queued` or `in_progress`, an ID that is
-not 1 to 19 digits, an ETag outside `(W/)?"<letters and digits>"`, a
-delete of a runner GitHub names as not this Studio's, and an organisation's
-`jitconfig` when the organisation has no runner group of the entry's
-name. The allowlist is
+not 1 to 19 digits, an ETag outside `(W/)?"<letters and digits>"`, a login
+outside GitHub's pattern (letters, digits and hyphens, with an optional
+`[bot]`), a delete of a runner GitHub names as not this Studio's, and an
+organisation's `jitconfig` when the organisation has no runner group of
+the entry's name. The allowlist is
 every entry of `repositories`, with its scope and group, written to the
 Nix store by the apply. It also refuses to run if anything in its folder
 can be read, written or entered by anyone but `_cikeys`, or is a symlink,
@@ -3229,14 +3242,19 @@ Each `jitconfig` and `delete` mints a token for that request alone and
 keeps it only for that request: for the one repository and
 Administration: write, or at organisation scope for organisation
 Self-hosted runners: write and no repository. A read's
-token is for the one repository and Actions: read and Metadata: read, and
-is cached in `/var/db/ci-key-holder/tokens`, one file per repository and
-permission set, `_cikeys`'s and mode 600, under the key's rule above, until
+token has only the read permissions its endpoint needs and no write: the
+one repository with Actions: read and Metadata: read (`runs`, `jobs`),
+Administration: read (`fork-approval`, a repository's `runners`) or
+Metadata: read (`permission`); or the organisation, with no repository,
+and Members: read (`member`) or Self-hosted runners: read (an
+organisation's `runners`). It is cached in `/var/db/ci-key-holder/tokens`,
+one file per repository, or organisation, and permission set, `_cikeys`'s and mode 600, under the key's rule above, until
 5 minutes before it expires, or until GitHub answers 401 to it. One it
 can't write there serves its own read alone, logged as `could not cache the
 token for <owner>/<repo>`. No answer or log line carries a token or a path
 to one. Each request calls
-`api.github.com` only, at most four times, 10 seconds each.
+`api.github.com` only, at most four times (`runners` six, for its pages),
+10 seconds each.
 [`mac/ci/test-key-holder`](../mac/ci/test-key-holder) tests each request
 and refusal against stand-ins for curl and openssl.
 
@@ -3254,7 +3272,8 @@ it (DESIGN.md section 1, HOMELAB-30). DESIGN.md section 12, items 3, 15,
 16 and 18, list the checks for the Studio's side (the user, the folder,
 the sudo rule and that it keeps none of worker's variables, the TERM
 relay, the App's installations, the token cache, an organisation's
-registration and delete).
+registration and delete), and item 17 whether GitHub serves the reads to
+a token narrowed to read while `ci-der` holds write.
 
 Setting it up, in this order. Kyle did step 1 on 2026-12-19 (Orca
 HOMELAB-D10), so check it against this list rather than redo it. Steps 3
@@ -3479,17 +3498,22 @@ a revoked token (401) and a reinstalled App (404). DESIGN.md section 12
 lists the rest.
 
 Not yet tested: the key holder (added 2026-12-17; its reads, token
-cache and organisation-scope `jitconfig` and `delete` 2026-12-19). CI runs it on Linux against stand-ins for curl,
+cache, organisation-scope `jitconfig` and `delete`, and its trust and cleanup reads 2026-12-19). CI runs it on Linux against stand-ins for curl,
 openssl and GitHub. Not checked on the Studio: that the apply makes
 `_cikeys` and its folder as [The key holder](#the-key-holder) says, that
 `ci-key-holder` runs through the sudo rule with no password and keeps
 none of worker's variables, that a TERM the runner sends sudo reaches the
 key holder, that `tokens/` and its files are `_cikeys`'s, 700 and 600, and
-its requests against the real App, among them that the App's
+its requests against the real App: among them that the App's
 organisation permission on cut-watch serves the group lookup, the
-registration and the delete, and whether GitHub's delete refuses a busy
-runner. All but the last can be checked once
-the apply has installed it, before the key is in.
+registration and the delete, whether GitHub serves `fork-approval` and
+`runners` to a token narrowed to Administration: read, and an
+organisation's `runners` to one narrowed to Self-hosted runners: read,
+while the App holds write, every answer for a personal account's
+repository, and whether GitHub's delete refuses a busy runner. All but the
+last two can be checked once
+the apply has installed it, before the key is in. DESIGN.md section 12,
+items 3, 16, 17 and 18, lists them.
 
 Not yet tested: Cut's runner through the key holder (added 2026-12-19,
 HOMELAB-31). CI runs the runner against a stand-in key holder. On the
