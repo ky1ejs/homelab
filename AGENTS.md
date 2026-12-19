@@ -172,6 +172,11 @@ header comments carry the rationale, not just the mechanics:
   internet, through Softnet's default; never add `--net-softnet-allow` for a
   private range, which would let a pull request's code reach the LAN or the
   tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s.
+  Each run that took a job appends one line to `~/Library/Caches/ci/usage.jsonl`
+  (repository, slot, two timestamps, two durations, nothing else), which
+  `mac/usage`'s `parse_ci_records` reads for `hl ci usage`: a change to its
+  fields is a change to the parser, `test-runner` and `docs/mac-studio.md`'s
+  "Usage and cost".
   CI runs `mac/ci/test-runner`, under bash 3.2 too, which runs the runner
   unchanged against stand-ins and records what one slot's run does: its
   GitHub calls, its tart calls in order, the cache copies and the cleanup.

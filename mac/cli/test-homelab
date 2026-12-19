@@ -297,6 +297,10 @@ grep -q 'ci-drain release dev.kylejs.ci-runner-1$' "$calls" || fail "drain relea
 
 "$tmp/hl" usage --since 2026-11-17
 grep -qx 'mac-usage report --since 2026-11-17' "$calls" || fail "usage"
+"$tmp/hl" ci usage --since 2026-12-01 --json
+grep -qx 'mac-usage ci --since 2026-12-01 --json' "$calls" || fail "ci usage"
+"$tmp/hl" ci 2>/dev/null && fail "ci ran with no subcommand"
+"$tmp/hl" ci image 2>/dev/null && fail "ci took an unknown subcommand"
 "$tmp/hl" shell
 grep -qx 'worker-shell ' "$calls" || fail "shell"
 "$tmp/hl" image build 2>/dev/null && fail "image build ran as the admin"

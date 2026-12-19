@@ -161,6 +161,7 @@ case "$1" in
   stop)
     # The first stop is cleanup, once every subshell is stopped: count their
     # marks in bg-1, but for the timers the copy stand-in killed.
+    [ -e "$T/usage-at-stop" ] || { [ -s "$HOME/Library/Caches/ci/usage.jsonl" ] && echo yes || echo no; } >"$T/usage-at-stop"
     [ -e "$T/marks" ] || { n=0; for f in "$HOME/Library/Caches/ci/bg-1"/*; do [ ! -e "$f" ] || grep -qx "${f##*/}" "$T/killed" || n=$((n + 1)); done; echo "$n" >"$T/marks"; }
     touch "$T/stopped-$last" ;;
   delete) rm -rf "${TART_HOME:?}/vms/$2" ;;
@@ -201,7 +202,18 @@ case "$1" in
       # starts at the "Running job:" line, begin their waits before the job
       # ends, so the run can be checked for which limit each one used.
       [ ! -e "$T/limits-start" ] || started "$CI_MAX_IDLE_SECONDS" 1
+      # With $T/jobstart-fails: the runner cannot write the start of the job.
+      [ ! -e "$T/jobstart-fails" ] || { rm -f "$HOME/Library/Caches/ci/jobstart-1"; mkdir "$HOME/Library/Caches/ci/jobstart-1"; }
       echo "Running job: build"
+      # With $T/job-takes: the job runs this many real seconds.
+      [ ! -e "$T/job-takes" ] || "$REAL_SLEEP" "$(cat "$T/job-takes")"
+      # The runner watcher writes the start of the job from this line, and
+      # runs in a process substitution nobody waits for: wait for it.
+      end=$(($(date +%s) + 20))
+      while [ ! -s "$HOME/Library/Caches/ci/jobstart-1" ]; do
+        [ "$(date +%s)" -lt "$end" ] || { echo "the start of the job was never recorded" >>"$T/gave-up"; break; }
+        "$REAL_SLEEP" 0.01
+      done
       if [ -e "$T/limits-start" ]; then
         n=1
         [ "$job_s" != "$CI_MAX_IDLE_SECONDS" ] || n=2
@@ -384,6 +396,10 @@ if [ -e "$T/drain-while-waiting" ] && [ "$1" = 10 ]; then
 fi
 if [ -e "$T/release-while-waiting" ] && [ "$1" = 10 ]; then
   mv "$T/release-while-waiting" "$ci/release-1"
+fi
+if [ "$1" = 120 ] && [ -e "$T/fail-slow" ]; then
+  # Measurable: fail waits 2 seconds here, which a usage record must not count.
+  "$REAL_SLEEP" 2
 fi
 if [ "$1" = 120 ]; then
   if [ -e "$ci/assigned-1.json" ]; then echo yes; else echo no; fi >"$T/assigned-during-fail"
@@ -663,6 +679,21 @@ grep -q '^[0-9TZ:-]* booted cut-services-1$' "$home/Library/Logs/ci-services-1.l
   fail "the services log: $(cat "$home/Library/Logs/ci-services-1.log")"
 pass "after a job: status finished, the cache kept, only the images left, Tart's output timestamped in the logs"
 
+# The usage record: one line, the repository, the slot, timestamps and
+# durations, and nothing else (HOMELAB-11). The runner never reads a job's
+# name, branch or commands, so there is none to leak; this fixes the keys.
+[ "$(wc -l <"$state/usage.jsonl")" -eq 1 ] || fail "usage.jsonl: $(cat "$state/usage.jsonl")"
+jq -e '(keys == ["end", "job_s", "provision_s", "repo", "slot", "start"])
+  and .repo == "cut-watch/cut" and .slot == 1
+  and (.start | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")) and (.end | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))
+  and (.provision_s | type == "number" and . >= 0) and (.job_s | type == "number" and . >= 0)
+  and .start <= .end' "$state/usage.jsonl" >/dev/null || fail "the usage record: $(cat "$state/usage.jsonl")"
+[ ! -e "$state/jobstart-1" ] || fail "the job start file outlived the run"
+# Written before cleanup stops and deletes anything, so a slow or killed
+# cleanup cannot lose it or lengthen the job.
+[ "$(cat "$T/usage-at-stop")" = yes ] || fail "the usage record was not written before the VM was stopped"
+pass "a job leaves one usage record: repository, slot, timestamps and durations only"
+
 # Cut's cache from before the scheduler, swiftpm-1, seeds Cut's first job
 # on the slot: copied, never moved or changed, so a revert finds it. A slot
 # that already has Cut's cache keeps it, and another entry is never seeded.
@@ -778,6 +809,45 @@ grep -qF '/usr/bin/rsync -a --delete "$HOME/Library/Caches/org.swift.swiftpm/"' 
   fail "the failed runner was not removed from GitHub: $(cat "$T/curl.calls")"
 [ ! -e "$state/auth-1" ] || fail "the header file outlived the run"
 pass "a failed runner: an error for the heartbeat, both VMs stopped and deleted, the runner removed from GitHub"
+# The job started, so it is recorded though the runner failed, and its
+# length ends when the runner does, not after fail's wait: the job takes 1
+# second here and fail waits 2 more.
+reset
+echo 1 >"$T/runner-exit"
+echo 1 >"$T/job-takes"
+touch "$T/fail-slow"
+run_runner
+[ "$rc" -eq 1 ] || fail "the failed runner's run exited $rc: $(cat "$T/out")"
+[ "$(wc -l <"$state/usage.jsonl")" -eq 1 ] || fail "the failed run's usage: $(cat "$state/usage.jsonl" 2>&1)"
+jq -e '.job_s >= 1 and .job_s <= 2' "$state/usage.jsonl" >/dev/null ||
+  fail "a failed run's job_s counted fail's wait: $(cat "$state/usage.jsonl")"
+pass "a job that ends in a failure is recorded too, ending when the runner does"
+
+# A job the limit stops: the VM goes and the runner exits non-zero after
+# Running job, the same way.
+reset
+echo 143 >"$T/runner-exit"
+echo 1 >"$T/job-takes"
+touch "$T/fail-slow"
+run_runner
+jq -e '.job_s >= 1 and .job_s <= 2' "$state/usage.jsonl" >/dev/null ||
+  fail "a stopped job's job_s counted the wait after it: $(cat "$state/usage.jsonl")"
+pass "a job the limit stops is recorded with its own length"
+
+# The record is a convenience: a start of the job that cannot be written
+# must not fail the run (HOMELAB-11 review). Fails without the 2>/dev/null || true
+# on that write in watch_for_job.
+# limits-start makes the job wait until the job limit has begun, so a
+# watcher that died on the write fails the run.
+reset
+CI_MAX_IDLE_SECONDS=3600
+touch "$T/jobstart-fails" "$T/limits-start"
+run_runner
+CI_MAX_IDLE_SECONDS=7200
+[ "$rc" -eq 0 ] || fail "a failed write of the job start failed the run, exit $rc: $(cat "$T/out")"
+grep -q 'runner mac-studio-1-[0-9]* finished' "$T/out" || fail "no finished line: $(cat "$T/out")"
+[ ! -e "$state/usage.jsonl" ] || fail "a record with no job start: $(cat "$state/usage.jsonl")"
+pass "a job start that cannot be written costs the record only, not the run"
 
 # --- the idle limit apart from the job's -------------------------------------------
 
@@ -957,6 +1027,7 @@ idle_prbar() {
       fail "no limit line, answered $1: $(cat "$T/out")"
     grep -q 'with no job: removed it' "$T/out" && fail "the idle limit took $1 for removed: $(cat "$T/out")"
   fi
+  [ ! -e "$state/usage.jsonl" ] || fail "a run that took no job left a usage record: $(cat "$state/usage.jsonl")"
   CI_MAX_IDLE_SECONDS=7200 CI_MAX_JOB_SECONDS=7200
 }
 idle_prbar deleted yes
