@@ -44,13 +44,14 @@ buildGo127Module {
   env.CGO_ENABLED = "0";
   ldflags = [ "-s" "-w" ];
 
-  # The CPU tests, patched ones included. Upstream's tests need its
+  # The CPU tests, patched ones included; one takes the macOS path on any
+  # host, so CI's Linux build checks it too. Upstream's tests need its
   # `testing` build tag, and the rest of the package's open sockets and
   # write files that a build sandbox refuses.
   checkPhase = ''
     runHook preCheck
     go test -tags testing \
-      -run '^(TestGetAllBusy|TestCpuMetrics.*|TestSumCpuTimes|TestHostCpuTimes)$' \
+      -run '^(TestGetAllBusy|TestCpuMetrics.*|TestSumCpuTimes|TestHostCpuTimes.*)$' \
       ./agent
     runHook postCheck
   '';

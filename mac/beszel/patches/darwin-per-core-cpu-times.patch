@@ -8,12 +8,12 @@ once, so at 100 Hz they wrap after 2^32 / (100 * cores) seconds of
 uptime: about 28 days on 18 cores. Each wrap reports one sample of 0%
 CPU. The per-core counters last about 497 days, so sum those instead.
 ---
- agent/cpu.go      | 43 +++++++++++++++++++++++++++++++++++--
- agent/cpu_test.go | 54 +++++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 95 insertions(+), 2 deletions(-)
+ agent/cpu.go      | 52 ++++++++++++++++++++++++-
+ agent/cpu_test.go | 99 +++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 149 insertions(+), 2 deletions(-)
 
 diff --git a/agent/cpu.go b/agent/cpu.go
-index d80d05aa..cc448d58 100644
+index d80d05aa..4e717269 100644
 --- a/agent/cpu.go
 +++ b/agent/cpu.go
 @@ -14,7 +14,7 @@ var lastPerCoreCpuTimes = make(map[uint16][]cpu.TimesStat)
@@ -25,7 +25,7 @@ index d80d05aa..cc448d58 100644
  		lastCpuTimes[60000] = times[0]
  	}
  	if perCoreTimes, err := cpu.Times(true); err == nil && len(perCoreTimes) > 0 {
-@@ -44,13 +44,52 @@ func getCpuMetrics(cacheTimeMs uint16) (CpuMetrics, error) {
+@@ -44,13 +44,61 @@ func getCpuMetrics(cacheTimeMs uint16) (CpuMetrics, error) {
  		metrics.fromCgroup = true
  		return metrics, nil
  	}
@@ -48,10 +48,19 @@ index d80d05aa..cc448d58 100644
 +// too but each counts one core, so they last about 497 days: their sum is
 +// the same total without the early wrap.
 +func hostCpuTimes() ([]cpu.TimesStat, error) {
-+	if runtime.GOOS != "darwin" {
-+		return cpu.Times(false)
++	return hostCpuTimesFor(runtime.GOOS)
++}
++
++// readCpuTimes is gopsutil's cpu.Times; tests replace it.
++var readCpuTimes = cpu.Times
++
++// hostCpuTimesFor is hostCpuTimes for the named GOOS, so tests can take the
++// macOS path on any host.
++func hostCpuTimesFor(goos string) ([]cpu.TimesStat, error) {
++	if goos != "darwin" {
++		return readCpuTimes(false)
 +	}
-+	perCore, err := cpu.Times(true)
++	perCore, err := readCpuTimes(true)
 +	if err != nil || len(perCore) == 0 {
 +		return nil, err
 +	}
@@ -80,10 +89,18 @@ index d80d05aa..cc448d58 100644
  func cpuMetricsFromTimes(cacheTimeMs uint16, current cpu.TimesStat) CpuMetrics {
  	// if cacheTimeMs is not in lastCpuTimes, use 60000 as fallback lastCpuTime
 diff --git a/agent/cpu_test.go b/agent/cpu_test.go
-index 3fb722ac..8b2d0285 100644
+index 3fb722ac..a639dc33 100644
 --- a/agent/cpu_test.go
 +++ b/agent/cpu_test.go
-@@ -83,3 +83,57 @@ func TestCpuMetricsFromTimesCacheIntervals(t *testing.T) {
+@@ -3,6 +3,7 @@
+ package agent
+ 
+ import (
++	"math"
+ 	"runtime"
+ 	"testing"
+ 
+@@ -83,3 +84,101 @@ func TestCpuMetricsFromTimesCacheIntervals(t *testing.T) {
  	metrics = cpuMetricsFromTimes(1234, cpu.TimesStat{User: 30, System: 15, Idle: 255})
  	assert.InDelta(t, 15, metrics.Total, 1e-10)
  }
@@ -140,4 +157,48 @@ index 3fb722ac..8b2d0285 100644
 +		total, _ := getAllBusy(times[0])
 +		assert.Positive(t, total)
 +	}
++}
++
++// Across the all-core counter's wrap, the macOS path keeps measuring from
++// the per-core sum, while the all-core reading runs backwards.
++func TestHostCpuTimesOnMacOSSkipsAllCoreWrap(t *testing.T) {
++	const cacheTimeMs uint16 = 4322
++	savedTimes, savedRead := lastCpuTimes, readCpuTimes
++	t.Cleanup(func() { lastCpuTimes, readCpuTimes = savedTimes, savedRead })
++
++	const allCoreWrap = 42949672.96
++	var allCore cpu.TimesStat
++	var perCore []cpu.TimesStat
++	readCpuTimes = func(percpu bool) ([]cpu.TimesStat, error) {
++		if percpu {
++			return perCore, nil
++		}
++		return []cpu.TimesStat{allCore}, nil
++	}
++	set := func(user, coreIdle float64) {
++		perCore = []cpu.TimesStat{
++			{CPU: "cpu0", User: user, System: user / 2, Idle: coreIdle},
++			{CPU: "cpu1", User: user, System: user / 2, Idle: coreIdle},
++		}
++		// What HOST_CPU_LOAD_INFO reports: the same total, idle wrapped.
++		allCore = sumCpuTimes(perCore)
++		allCore.Idle = math.Mod(allCore.Idle, allCoreWrap)
++	}
++
++	set(1000, allCoreWrap/2-50)
++	before, err := hostCpuTimesFor("darwin")
++	assert.NoError(t, err)
++	linuxBefore, err := hostCpuTimesFor("linux")
++	assert.NoError(t, err)
++	assert.Equal(t, allCore, linuxBefore[0], "other systems keep the all-core reading")
++
++	set(1010, allCoreWrap/2+35)
++	after, err := hostCpuTimesFor("darwin")
++	assert.NoError(t, err)
++	assert.Less(t, allCore.Idle, linuxBefore[0].Idle, "the all-core idle counter has wrapped")
++
++	lastCpuTimes = map[uint16]cpu.TimesStat{cacheTimeMs: before[0]}
++	metrics := cpuMetricsFromTimes(cacheTimeMs, after[0])
++	assert.InDelta(t, 15, metrics.Total, 1e-6)
++	assert.InDelta(t, 85, metrics.Idle, 1e-6)
 +}
