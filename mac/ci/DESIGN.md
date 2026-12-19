@@ -302,16 +302,19 @@ entry of the same owner's: the key holder finds the installation from the
 entry's repository, so an entry whose repository the App is not
 installed on answers `not_installed` to its own member reads alone, and
 the owner's other entries are unaffected. At organisation scope `runners`
-and `delete` name the first entry, in the config's order, of the target's
-group, and go to the organisation's own paths, but only `runners` depends
-on which entry that is. It is a read, so the key holder finds its
-installation from the entry's repository: a first entry whose repository
-is not in the installation answers `not_installed`, the cleanup lists
-nothing for that group and logs an error each pass, though another entry
-of the group would have answered. `delete` is a write, which at
+and `delete` name an entry of the target's group and go to the
+organisation's own paths, but only `runners` depends on which entry. It
+is a read, so the key holder finds its installation from the entry's
+repository, and an entry whose repository is not in the installation
+answers `not_installed`. `ListRunners` names the group's first entry, in
+the config's order, and on `not_installed` alone asks again with the
+next, until one answers or the group has none left; the list is the
+organisation's whichever entry names it. Any other answer ends it there:
+a refusal (exit 2), a failure or a rate limit would meet the next entry
+too, and a rate limit is the installation's to wait out (Orca
+HOMELAB-66). `delete` names the first entry: it is a write, which at
 organisation scope mints from the organisation's installation
-(`GET /orgs/{org}/installation`), whatever entry it names. Orca
-HOMELAB-66 owns the `runners` case.
+(`GET /orgs/{org}/installation`), whatever entry it names.
 
 **Answers.** On stdout, one line of JSON with fixed keys, built by jq from
 the named fields alone, so a field GitHub adds (a job's `steps`, a run's
