@@ -25,7 +25,9 @@
 # What that costs: when the Studio or its scheduler is down, every job this
 # job sends there waits queued until it recovers, or until GitHub fails it
 # 24 hours later; it never moves to GitHub's runner on its own. Kyle gets
-# the Mac CI scheduler check's email. To move a repository sooner, set its
+# an email from one of the Studio's checks: Mac CI scheduler when the
+# scheduler stops serving an entry, Mac CI when the Studio can't serve Cut,
+# as for a full disk or no usable slot. To move a repository sooner, set its
 # MAC_CI_RUNNER to github, cancel the queued runs and use "Re-run all
 # jobs", which asks again; "Re-run failed jobs" keeps this job's old
 # answer. Set MAC_CI_RUNNER back to unset when the Studio is up.

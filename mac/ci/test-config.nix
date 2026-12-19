@@ -32,7 +32,7 @@ let
   # A made-up repository-scope entry, for allowRepositoryScope's cases.
   repoEntry = removeAttrs other [ "group" ] // { owner = "ky1ejs"; repo = "pr-bar"; scope = "repository"; };
   # The worked example in docs/mac-studio.md's "Onboarding a repository",
-  # as its step 5 writes it: a made-up public repository on a personal
+  # as its step 4 writes it: a made-up public repository on a personal
   # account, of ky1ejs/pillar's shape, at repository scope, on Cut's
   # profile, with no cache and no Docker. Its label is the one
   # ./workflow-template.yml names. The runbook and these must match.
@@ -136,7 +136,7 @@ let
       expect = ''scope = "repository" needs allowRepositoryScope (DESIGN.md D1) (prbar)'';
     };
     # The runbook's walk (docs/mac-studio.md, "Onboarding a repository"):
-    # its step 5 entry passes with allowRepositoryScope and fails without
+    # its step 4 entry passes with allowRepositoryScope and fails without
     # it, and each public-repository rule it states refuses a slip.
     "the runbook's example entry, with allowRepositoryScope, passes" = {
       change = onboarded;
@@ -397,7 +397,7 @@ let
       want = f: (f.allowRepositoryScope or null) == true && f.repositories.prbar.scope == "repository"
         && f.repositories.prbar.group == null && !(f.repositories.prbar ? app);
     };
-    # What the runbook's step 7 then reads back: a repository-scope,
+    # What the runbook's step 5 then reads back: a repository-scope,
     # public entry with no cache and no Docker, and Cut as it was.
     "the slots' file holds the runbook's example entry as written, and Cut unchanged" = {
       change = onboarded;
