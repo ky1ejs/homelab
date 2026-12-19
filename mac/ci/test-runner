@@ -281,7 +281,12 @@ esac
 # child holding its stdout, which a second later writes $T/linger-<request>,
 # as a child that registers or deletes a runner after the answer would. A
 # request named in $T/keyholder-floods answers without end; one named in
-# $T/keyholder-long answers 70000 bytes and exits 0.
+# $T/keyholder-long answers 70000 bytes and exits 0. A request named in
+# $T/keyholder-escapes answers, then leaves a child in a session of its
+# own holding its stdout for 30 seconds, as the real key holder, which runs
+# as _cikeys, does once sudo is gone: out of the runner's reach. Its PID is
+# in $T/escaped.pid, and it lacks TEST_RUNNER_RUN, so no_leftovers leaves
+# it to the case.
 stub key-holder '
 printf "%s\n" "$*" | sed -E "s/mac-studio-1-[0-9]{14}/NAME/" >>"$T/keyholder.calls"
 [ ! -e "$T/keyholder-refuses" ] || exit 1
@@ -296,6 +301,13 @@ if grep -qx "$1" "$T/keyholder-long" 2>/dev/null; then
 fi
 if grep -qx "$1" "$T/keyholder-lingers" 2>/dev/null; then
   ( "$REAL_SLEEP" 1; echo "a child ran on" >"$T/linger-$1" ) &
+fi
+if grep -qx "$1" "$T/keyholder-escapes" 2>/dev/null; then
+  # The child writes its PID once in its own session, and the answer waits
+  # for that, so the group KILL cannot catch it before it escapes.
+  env -u TEST_RUNNER_RUN setsid sh -c "echo \$\$ >\"\$1.new\"; mv \"\$1.new\" \"\$1\"; exec \"\$2\" 30" sh "$T/escaped.pid" "$REAL_SLEEP" &
+  i=0
+  while [ ! -e "$T/escaped.pid" ] && [ "$i" -lt 100 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 fi
 case "$#:$1:$2" in
   4:jitconfig:ky1ejs/pr-bar)
@@ -916,7 +928,7 @@ pass "a key holder that never answers the exit delete, TERM ignored or not: kill
 # The exit path's tally beside remove_runner: its rows add up to its total,
 # the key holder's rows are the runner's own values, and the total is
 # under the slot agents' ExitTimeOut in ./default.nix.
-tally="$(sed -n '/^# launchd stops a slot mid-run. Cleanup.s waits, at most, side by side:$/,/ total /p' "$here/runner")"
+tally="$(sed -n '/^# at most, side by side:$/,/ total /p' "$here/runner")"
 rows="$(printf '%s\n' "$tally" | sed -n '2,$p' | grep -v ' total ' | sed -E 's/.* ([0-9]+)( seconds)?$/\1/')"
 sum=0
 for n in $rows; do sum=$((sum + n)); done
@@ -924,13 +936,18 @@ total="$(printf '%s\n' "$tally" | sed -nE 's/.* total +([0-9]+), of ExitTimeOut 
 exit_timeout="$(sed -nE 's/^ *ExitTimeOut = ([0-9]+);$/\1/p' "$here/default.nix")"
 exit_seconds="$(sed -n 's/^key_holder_exit_seconds=//p' "$here/runner")"
 grace="$(sed -n 's/^key_holder_grace=//p' "$here/runner")"
-[ "$(printf '%s\n' "$rows" | wc -l)" -eq 5 ] || fail "the exit path's tally has other than 5 rows: $tally"
+drain="$(sed -n 's/^key_holder_drain_steps=//p' "$here/runner")"
+[ "$(printf '%s\n' "$rows" | wc -l)" -eq 6 ] || fail "the exit path's tally has other than 6 rows: $tally"
+if [ $((drain % 10)) -ne 0 ] || ! printf '%s\n' "$tally" | grep -qE "key_holder_drain_steps tenths +$((drain / 10))\$"; then
+  fail "the tally's drain is not key_holder_drain_steps tenths, $drain"
+fi
+grep -qx '      sleep 0.1' "$here/runner" || fail "head's drain no longer waits tenths of a second"
 [ "$total" = "$sum $exit_timeout" ] || fail "the exit path's tally: rows add up to $sum, ExitTimeOut is $exit_timeout, it says: $total"
 [ "$sum" -lt "$exit_timeout" ] || fail "the exit path's waits, $sum seconds, do not fit ExitTimeOut $exit_timeout"
 printf '%s\n' "$tally" | grep -qE "key_holder_exit_seconds +$exit_seconds\$" || fail "the tally's key holder limit is not key_holder_exit_seconds, $exit_seconds"
 printf '%s\n' "$tally" | grep -qE "key_holder_grace before its KILL +$grace\$" || fail "the tally's grace is not key_holder_grace, $grace"
 grep -qE '^ +tart stop --timeout 2 ' "$here/runner" || fail "stop_services' tart stop no longer has the tally's 2 seconds"
-pass "the exit path's waits, $sum seconds with the key holder's $exit_seconds and $grace, fit ExitTimeOut $exit_timeout"
+pass "the exit path's waits at repository scope, $sum seconds with the key holder's $exit_seconds, $grace and $((drain / 10)), fit ExitTimeOut $exit_timeout"
 
 # Registration: the run fails, and its VM is stopped and deleted.
 reset
@@ -1011,6 +1028,32 @@ for request in jitconfig delete; do
 done
 [ $(($(date +%s) - started)) -lt 20 ] || fail "the run waited for its key holder's children"
 pass "a key holder that leaves a child running: the child is killed when the key holder exits, and the run never waits for it"
+
+# A key holder whose answer a process the runner can't signal keeps open
+# (PR 187's review): head gets its moment, is killed, and the request fails,
+# so the exit path doesn't wait the 30 seconds out. Then at registration.
+for request in delete jitconfig; do
+  reset
+  macos_image
+  echo "$request" >"$T/keyholder-escapes"
+  started="$(date +%s)"
+  run_runner
+  took=$(($(date +%s) - started))
+  kill "$(cat "$T/escaped.pid")" 2>/dev/null || true
+  grep -qF "the key holder's answer to $request was still open after it ended, held by a process the runner can't stop" "$T/out" ||
+    fail "no line for the $request answer held open: $(cat "$T/out")"
+  [ "$took" -lt 20 ] || fail "the run waited ${took} seconds on a $request answer held open"
+  if [ "$request" = delete ]; then
+    [ "$rc" -eq 0 ] || fail "the prbar run, its exit delete's answer held open, exited $rc: $(cat "$T/out")"
+    grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
+      fail "the held exit delete not taken as failed: $(cat "$T/out")"
+  else
+    [ "$rc" -eq 1 ] || fail "the prbar run, its config answer held open, exited $rc: $(cat "$T/out")"
+    grep -q '^exec -i ' "$T/tart.log" && fail "the job ran on a config answer held open"
+  fi
+  [ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the $request answer held open: $(vms)"
+done
+pass "a key holder whose answer a process out of reach holds open: head is killed after its moment, the request fails, and the run doesn't wait"
 
 # A key holder that answers without end: what the runner reads stops at
 # key_holder_max_bytes, and the request fails. On the exit path, the run

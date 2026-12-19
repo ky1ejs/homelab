@@ -24,15 +24,40 @@
 # A failure exits 1. Either way it prints nothing on stdout.
 #
 # Worker reaches it through sudo, as _cikeys, with one rule for this
-# file's store path and nothing else (mac/ci/key-holder.nix). sudo resets
-# the environment, and this reads none of it anyway: every input is an
-# argument, taken as data, through a fixed grammar and a strict pattern
-# for each name, never eval'd and never a path. GitHub's paths are built
-# from the allowlist's owner and repository, not the request's spelling,
-# and a runner's ID, which must be digits.
+# file's store path and nothing else (mac/ci/key-holder.nix). Every input
+# is an argument, taken as data, through a fixed grammar and a strict
+# pattern for each name, never eval'd and never a path. GitHub's paths are
+# built from the allowlist's owner and repository, not the request's
+# spelling, and a runner's ID, which must be digits.
 #
-# What it reads, all fixed in this file, never from the environment or the
-# request:
+# Its environment is its own, whatever sudo passes: a tool that reads a
+# file or a variable from it is code the caller chooses. macOS's stock
+# sudoers keeps HOME, and jq loads $HOME/.jq into every program, where a
+# definition replaces a builtin (PR 187's review). So the first lines
+# below unset every exported variable and set PATH, HOME (/var/empty, a
+# root-owned empty folder on macOS), LC_ALL=C and IFS, cd to /, and read
+# stdin from /dev/null. What each tool would otherwise read:
+# - jq: $HOME/.jq, and with it its library path's ~/.jq; JQ_COLORS. HOME
+#   is /var/empty, which holds no .jq, and no program here imports or
+#   reads $ENV.
+# - openssl: OPENSSL_CONF (a config can load an engine), OPENSSL_ENGINES,
+#   OPENSSL_MODULES, RANDFILE and $HOME/.rnd, SSL_CERT_*. All unset, so it
+#   reads its compiled-in config in the Nix store.
+# - curl: .curlrc in HOME or CURL_HOME or XDG_CONFIG_HOME, the proxy
+#   variables (https_proxy, ALL_PROXY, NO_PROXY), CURL_CA_BUNDLE and
+#   SSL_CERT_*. It runs under env -i, with nothing, and -q, which reads no
+#   .curlrc.
+# - date, find, id, mktemp, tr, cut, wc, cat, rm: LC_* and LANG (C here),
+#   TZ (date +%s does not use it), TMPDIR (mktemp gets a full template),
+#   POSIXLY_CORRECT (unset). All are found on the fixed PATH.
+# - bash itself: IFS, GLOBIGNORE and CDPATH are set or unset here. BASH_ENV,
+#   ENV, SHELLOPTS, BASHOPTS, PS4 and exported functions act before the
+#   first line, so no script can undo them: sudo removes them whatever its
+#   config, and key-holder.nix's rule keeps no variable (!env_keep).
+#   mac/ci/test-key-holder runs it with each of these set by the caller.
+#
+# What it reads, all fixed in this file, never from the caller's
+# environment or the request:
 # - the allowlist, ALLOWLIST: a JSON file in the Nix store, so root's and
 #   read-only, written by mac/ci/repositories.nix from mac/ci/settings.nix:
 #   the entries with scope = "repository", their labels and the slot count;
@@ -73,9 +98,23 @@
 # jq programs are in single quotes, with their own $variables.
 # shellcheck disable=SC2016
 set -euo pipefail
-umask 077
+# Its own environment (see the header): nothing the caller exported, then
+# only these.
+IFS=$' \t\n'
+for name in $(compgen -e); do
+  # The variable named by $name, not name itself; export -n for one bash
+  # won't unset (a readonly one).
+  # shellcheck disable=SC2163
+  unset "$name" 2>/dev/null || export -n "$name" 2>/dev/null || true
+done
+unset CDPATH GLOBIGNORE
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-export PATH
+HOME=/var/empty
+LC_ALL=C
+export PATH HOME LC_ALL
+umask 077
+cd /
+exec </dev/null
 
 JQ="@jq@"
 OPENSSL="@openssl@"

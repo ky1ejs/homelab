@@ -104,10 +104,23 @@ user, `_cikeys` (uid 472, no login shell, no home), declared in Nix as
 `ci-key-holder`, which the slots' `CI_KEY_HOLDER` names. The user, its
 folder, the rule, the command and `CI_KEY_HOLDER` are installed only once
 an entry registers at repository scope (`homelab.ci.keyHolder.enable`), so
-today's Studio gets none of them and its applies create no user. A launchd daemon behind a socket was the
-alternative: a second program to write, bound and test for two short
-requests, where sudo resets the environment, passes the runner's TERM on,
-and has the Studio's precedent in Softnet's rule.
+today's Studio gets none of them and its applies create no user; setting
+`homelab.ci.keyHolder.enable = true` installs them early, with an empty
+allowlist, so the Studio's side can be checked first. A launchd daemon
+behind a socket was the alternative: a second program to write, bound and
+test for two short requests, where sudo passes the runner's TERM on, its
+rule can keep none of worker's environment, and it has the Studio's
+precedent in Softnet's rule.
+
+- **Its environment** is its own. macOS's stock sudoers keeps HOME, and
+  jq loads `$HOME/.jq` into every program, where a definition replaces a
+  builtin: PR 187's review showed a planted one making the delete remove a
+  busy runner that wasn't this Studio's. So the script unsets every
+  exported variable before anything else and sets PATH, `HOME=/var/empty`,
+  `LC_ALL=C` and IFS, and its header names what each tool it runs would
+  otherwise read. The sudo rule's own Defaults keep no variable
+  (`env_reset, !env_keep, !setenv`), which covers what acts before the
+  script's first line, such as `BASH_ENV` (sudo strips those anyway).
 
 - **The key** is `/var/db/ci-key-holder/app.pem`, with `client-id` beside
   it, in a folder root makes `_cikeys`'s, mode 700, and never looks
@@ -145,14 +158,28 @@ and not removed on the other paths. The request runs in a process group of
 its own: at the limit the runner sends the group TERM, then KILL 3 seconds
 later (`key_holder_grace`), and once the request ends, in time or not, it
 kills whatever the request left in its group. The answer goes through a
-FIFO to `head`, outside that group, capped at 64 KB; a longer one fails
-the request. So a key holder that ignores TERM, leaves a child or writes
-without end holds a run at most its limit and the grace. The real key
-holder's processes are `_cikeys`'s, which worker cannot signal: sudo passes
-the TERM on (unverified on macOS, section 12), and the runner never waits
-on it past the KILL either way. Cleanup's 12 seconds keep the whole
-cleanup inside the slot agents' 60-second `ExitTimeOut`; `mac/ci/runner`'s
-`remove_runner` adds the waits up.
+FIFO to `head`, in a group of its own, capped at 64 KB; a longer one fails
+the request. `head` ends only when every writer has closed the FIFO, so
+once the request has ended it gets one more second
+(`key_holder_drain_steps`); if a writer the runner can't signal still holds
+the FIFO, `head` is killed and the request fails. So a key holder that
+ignores TERM, leaves a child in its group or out of it, or writes without
+end holds a run at most its limit, the grace and that second, and the
+runner waits on nothing it can't kill. At repository scope, cleanup's 12
+seconds keep the whole cleanup inside the slot agents' 60-second
+`ExitTimeOut`; `mac/ci/runner`'s `remove_runner` adds the waits up (54
+seconds). Its organisation-scope cleanup, Cut's, is not counted there: its
+GitHub sign-in and delete go through `api()`'s retried 30-second calls.
+
+The bound the runner can't give: the real key holder's processes are
+`_cikeys`'s, which worker cannot signal. sudo passes the TERM on
+(unverified on macOS, section 12); if it does not, or sudo is KILLed
+first, the key holder runs on by itself and can still register or delete
+after the runner gave up. Its own limits bound that: at most 4 calls of 10
+seconds, so 40 seconds from the request's start. That is under the 90 a
+config gets, so no config arrives after its run gave up, but over
+cleanup's 12, so cleanup's delete can still go through after cleanup
+logged the runner as not removed, which leaves it removed.
 
 What it does not remove: worker can still ask for a JIT config for an
 allowlisted repository, so a compromised worker can register a runner that
@@ -1037,9 +1064,13 @@ For Kyle, after the tasks merge:
    it: that the apply creates `_cikeys` and `/var/db/ci-key-holder` as
    `_cikeys`'s, mode 700; that worker cannot read that folder; that
    `ci-key-holder` runs through the sudo rule without a password and with
-   the arguments as given; that a TERM worker sends to sudo reaches the key
-   holder and ends it; and that a KILL to sudo leaves a key holder that ends
-   by itself.
+   the arguments as given, and that its Defaults keep none of worker's
+   variables (`sudo -l -U worker` lists them, and a delete run with
+   worker's HOME holding a `.jq` is still refused for a runner not this
+   Studio's); that a TERM worker sends to sudo reaches
+   the key holder and ends it; and that a KILL to sudo leaves a key holder
+   that ends by itself. These can run before any repository-scope entry,
+   with `homelab.ci.keyHolder.enable = true`.
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not

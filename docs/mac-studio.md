@@ -2482,11 +2482,17 @@ profile's), services and `maxJobSeconds`, if it sets one, from the slots'
   60-second `ExitTimeOut` (`remove_runner` in the runner adds it up). At
   the limit it sends the group TERM, then KILL 3 seconds later, and once
   the request ends it kills whatever the group left behind. It reads at
-  most 64 KB of the answer; a longer one counts as failed. A request
-  killed or cut off that way counts as failed: no config at registration,
-  which fails the run, and not removed anywhere else. A config request
-  killed that way may still have registered a runner whose ID the run
-  never learns; it is left registered the same way. Until the reads are
+  most 64 KB of the answer; a longer one counts as failed, and so does an
+  answer still held open a second after the request ended, by a process the
+  runner can't signal, such as the key holder itself once sudo is gone. A
+  request killed or cut off that way counts as failed: no config at
+  registration, which fails the run, and not removed anywhere else. A
+  config request killed that way may still have registered a runner whose
+  ID the run never learns; it is left registered the same way. The key
+  holder can outlive the runner's limit if sudo doesn't pass the TERM on,
+  for at most its own 40 seconds (four 10-second calls): under a config's
+  90, so no config comes late, but over cleanup's 12, so cleanup's delete
+  may still go through after the run logged it as not removed. Until the reads are
   decided, `mac/ci/repositories.nix` refuses a repository-scope entry,
   and the runner refuses one when no key holder is set.
 
@@ -2890,7 +2896,10 @@ it. [`mac/ci/key-holder.nix`](../mac/ci/key-holder.nix) declares a hidden
 user for it, `_cikeys` (uid 472), with no shell and no home, and makes
 `/var/db/ci-key-holder`, `_cikeys`'s, mode 700, which root never looks in.
 worker reaches it only through one sudo rule, for the key holder's store
-path, run as `_cikeys`: the `ci-key-holder` command does exactly that.
+path, run as `_cikeys` and keeping none of worker's variables: the
+`ci-key-holder` command does exactly that. The key holder also starts from
+an environment of its own, whatever sudo passes, so worker's HOME, PATH or
+proxies can't change what it does.
 
 What worker can ask, and nothing more:
 
@@ -2914,7 +2923,12 @@ tests each refusal against stand-ins for curl and openssl.
 None of this is installed while no entry has repository scope, and
 `allowRepositoryScope` refuses those until the scheduler's reads are
 decided (DESIGN.md section 1), so the Studio has no `_cikeys`, folder,
-rule, command or `CI_KEY_HOLDER` yet. Setting it up, once that changes, in
+rule, command or `CI_KEY_HOLDER` yet. To check the Studio's side before
+that (the user, the folder, the sudo rule and that it keeps none of
+worker's variables, the TERM relay), set `homelab.ci.keyHolder.enable =
+true` in `mac/hosts/mac-studio.nix`: it installs all of it with an empty
+allowlist, so every request is refused, and DESIGN.md section 12, item 3,
+lists the checks. Setting it up, once repository scope is allowed, in
 this order:
 
 1. **Make the App**, on GitHub as Kyle: in `ky1ejs`'s settings, Developer
@@ -2925,7 +2939,8 @@ this order:
    **Only select repositories**: the repository-scope entries' repositories,
    never `homelab` or `kylejs-macOS-bootstrap`.
 2. **Apply, once from a desktop session.** The apply that adds the first
-   repository-scope entry creates `_cikeys`, which over SSH stops at
+   repository-scope entry, or sets `homelab.ci.keyHolder.enable`, creates
+   `_cikeys`, which over SSH stops at
    activation, as `_macdiag`'s did: apply from Terminal with Full Disk
    Access, as step 1 of the [Diagnostics connector](#diagnostics-connector)'s
    "Setting it up" says. nix-darwin never deletes `_cikeys` (uid
@@ -3039,9 +3054,11 @@ Not yet tested: the key holder (added 2026-12-17). CI runs it on Linux
 against stand-ins for curl, openssl and GitHub. Not checked on the Studio:
 that the apply makes `_cikeys` and its folder as [The key
 holder](#the-key-holder) says, that `ci-key-holder` runs through the sudo
-rule with no password, that a TERM the runner sends sudo reaches the key
-holder, and its two requests against the real App. DESIGN.md section 12,
-item 3, lists them.
+rule with no password and keeps none of worker's variables, that a TERM
+the runner sends sudo reaches the key holder, and its two requests against
+the real App. All but the last can be checked with
+`homelab.ci.keyHolder.enable` before any repository-scope entry. DESIGN.md
+section 12, item 3, lists them.
 
 Not yet tested: image profiles (added 2026-12-17). CI builds each profile
 against a stand-in Tart, which can't show that Tart or macOS answer the

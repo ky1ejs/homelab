@@ -51,7 +51,8 @@
 #     prints deleted, busy or gone (no such runner).
 # Each exits non-zero when the key holder refuses or fails, and one that
 # runs past its limit (90 seconds, 12 in cleanup) is killed, with anything
-# it started, and fails, as does an answer over 64 KB (key_holder). The
+# it started that the runner can signal, and fails, as does an answer over
+# 64 KB or one still held open a second after it ended (key_holder). The
 # runner treats a failure, or any other answer, as not removed, never as
 # deleted.
 # So at repository scope a drain or the idle limit sends a delete where it
@@ -554,19 +555,30 @@ key_holder_delete() {
 # fails (143) on every path: no config at registration, not removed in a
 # drain, the idle limit or cleanup. Once the request ends, in time or not,
 # anything left in its group is killed, so a child it leaves can't register
-# or delete a runner afterwards. So a key holder that ignores TERM, or
-# leaves children, holds a run at most its limit and the grace, its VM
-# booted or deleted. The real key holder runs as _cikeys, through sudo,
-# whose processes worker can't signal: sudo passes the TERM on, and the
-# key holder bounds its own calls (./key-holder), but the runner never
-# waits on it past the KILL either way. Its answer goes through a FIFO to
-# head, which writes it to a file, not the caller's pipe, capped at
+# or delete a runner afterwards. Its answer goes through a FIFO to head,
+# which writes it to a file, not the caller's pipe, capped at
 # key_holder_max_bytes: one longer fails the request, and an answer without
-# end fills nothing. head is outside the request's group, so the runner
-# waits for the key holder alone, never for a child it leaves holding its
-# stdout. Logs go to stderr, as callers capture stdout.
+# end fills nothing. head is in a group of its own, and once the request
+# has ended and its group is killed, head gets key_holder_drain_steps
+# tenths of a second to finish; if a writer the runner can't signal still
+# holds the FIFO, head is killed and the request fails. So a key holder
+# that ignores TERM, leaves children in its group or out of it, or writes
+# without end, holds a run at most its limit, the grace and that second,
+# its VM booted or deleted, and the runner waits on nothing it can't kill.
+#
+# What it can't bound: the real key holder runs as _cikeys, through sudo,
+# whose processes worker can't signal. sudo passes the TERM on; if it
+# doesn't, or sudo is KILLed first, the key holder runs on by itself and
+# can still register or delete a runner after the runner gave up. Its own
+# limit bounds that: at most 4 calls of 10 seconds, so 40 seconds from the
+# start of the request (./key-holder). That is under key_holder_seconds, so
+# a config can't come after the run gave up on it, but over
+# key_holder_exit_seconds: cleanup's delete can still go through after
+# cleanup has logged the runner as not removed, which leaves it removed.
+# Logs go to stderr, as callers capture stdout.
 key_holder_seconds=90
 key_holder_grace=3
+key_holder_drain_steps=10
 key_holder_max_bytes=65536
 key_holder() {
   local seconds="$1" out status=0
@@ -578,40 +590,55 @@ key_holder() {
   if [ -e "$out.late" ]; then
     status=143
     log "the key holder did not answer $1 within $seconds seconds" >&2
+  elif [ -e "$out.held" ]; then
+    status=1
+    log "the key holder's answer to $1 was still open after it ended, held by a process the runner can't stop" >&2
   elif [ "$status" -eq 0 ] && [ "$(wc -c <"$out")" -gt "$key_holder_max_bytes" ]; then
     status=1
     log "the key holder answered $1 with over $key_holder_max_bytes bytes" >&2
   elif [ "$status" -eq 0 ]; then
     cat "$out"
   fi
-  rm -f "$out" "$out.late" "$out.fifo"
+  rm -f "$out" "$out.late" "$out.fifo" "$out.read" "$out.held"
   return "$status"
 }
-# key_holder's job, in a subshell. The reader, head, starts first, in the
-# subshell's own process group. Then, with job control on, the key holder
-# and the timer each start in a group of their own, whose ID is their PID.
-# Returns the key holder's status.
+# key_holder's job, in a subshell. With job control on, the reader (head,
+# which marks $out.read when it ends), the key holder and the timer each
+# start in a group of their own, whose ID is their PID. Returns the key
+# holder's status, and marks $out.held when head had to be killed.
 key_holder_run() {
   (
-    local seconds="$1" out="$2" fifo="$2.fifo" reader job killer status=0
+    local seconds="$1" out="$2" fifo="$2.fifo" reader job killer status=0 i=0
     shift 2
     mkfifo "$fifo" || exit 1
-    head -c $((key_holder_max_bytes + 1)) <"$fifo" >"$out" &
-    reader=$!
     set -m
+    { head -c $((key_holder_max_bytes + 1)) <"$fifo" >"$out"; : >"$out.read"; } &
+    reader=$!
     "$CI_KEY_HOLDER" "$@" </dev/null >"$fifo" 2>&3 &
     job=$!
     ( mark_started; sleep "$seconds"; touch "$out.late"
       kill -TERM -- "-$job" 2>/dev/null; sleep "$key_holder_grace"; kill -KILL -- "-$job" 2>/dev/null ) &
     killer=$!
     wait "$job" || status=$?
-    # Whatever it left. Then no writer holds the FIFO, and head ends; the
-    # open and close below end it too if nothing ever opened the FIFO.
+    # Whatever it left in its group. The open and close below end head if
+    # nothing ever opened the FIFO.
     kill -KILL -- "-$job" 2>/dev/null || true
     stop_bg "$killer"
     kill -KILL -- "-$killer" 2>/dev/null || true
     : 1<>"$fifo"
-    wait "$reader" || true
+    # head ends once every writer has closed the FIFO. One outside the
+    # group, which the runner can't signal (the real key holder once sudo
+    # is gone), would hold it open: head gets key_holder_drain_steps
+    # tenths of a second, then is killed, and the request fails.
+    while [ ! -e "$out.read" ] && [ "$i" -lt "$key_holder_drain_steps" ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if [ ! -e "$out.read" ]; then
+      kill -KILL -- "-$reader" 2>/dev/null || true
+      touch "$out.held"
+    fi
+    wait "$reader" 2>/dev/null || true
     exit "$status"
   )
 }
@@ -642,18 +669,24 @@ request_jitconfig() {
 #
 # Its limit is key_holder_exit_seconds, not key_holder_seconds, so that the
 # whole cleanup fits the slot agents' ExitTimeOut (./default.nix) when
-# launchd stops a slot mid-run. Cleanup's waits, at most, side by side:
+# launchd stops a slot mid-run, at repository scope. Cleanup's waits there,
+# at most, side by side:
 #   stop_bg for the sampler and both watchers   3 x 2 =  6 seconds
 #   tart stop of the job's VM, Tart's default           30
 #   stop_services' tart stop --timeout 2                 2
 #   this delete: key_holder_exit_seconds                12
 #   then key_holder_grace before its KILL                3
-#                                               total   53, of ExitTimeOut 60
-# leaving 7 for the two tart deletes, the cache's rm and the rest, which
+#   then head's key_holder_drain_steps tenths            1
+#                                               total   54, of ExitTimeOut 60
+# leaving 6 for the two tart deletes, the cache's rm and the rest, which
 # have no limit of their own. ./test-runner adds up these rows and checks
 # them against the values here and ExitTimeOut, so a new wait in cleanup
-# is a new row. At 90 seconds the delete alone would outlast ExitTimeOut. A delete answers in a few seconds; one that
-# doesn't is logged, and the runner left registered, as for busy.
+# is a new row. At 90 seconds the delete alone would outlast ExitTimeOut.
+# A delete answers in a few seconds; one that doesn't is logged, and the
+# runner left registered, as for busy. Not counted: at organisation scope,
+# Cut's, cleanup may sign in to GitHub again (github_login) and deletes
+# through org_runners_api, each through api(), whose 30-second calls retry,
+# so that path can outlast ExitTimeOut; it is unchanged here.
 key_holder_exit_seconds=12
 remove_runner() {
   local answer

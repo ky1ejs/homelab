@@ -175,24 +175,32 @@ header comments carry the rationale, not just the mechanics:
   delete unless busy, answered deleted, busy or gone. It gets no read,
   takes nothing but deleted or gone for removed. Each request runs in its
   own process group with a limit, 90 seconds or 12 in cleanup: the runner
-  sends the group TERM, then KILL, kills what it left once it ends, and
-  reads at most 64 KB of its answer. Cleanup's waits must add up to under
-  launchd's 60-second `ExitTimeOut`; `remove_runner` tallies them and
+  sends the group TERM, then KILL, kills what it left once it ends, reads
+  at most 64 KB of its answer, and gives up on an answer still held open a
+  second later, so it never waits on a process it can't signal. At
+  repository scope, cleanup's waits must add up to under launchd's
+  60-second `ExitTimeOut`; `remove_runner` tallies them (organisation
+  scope's retried GitHub calls aren't counted) and
   `test-runner` checks the exit path, so a new wait there changes both. A
   named entry reads its App's key from `~/.config/ci/<app>/` only, never
   the shared files.
   The key holder (`mac/ci/key-holder`, installed by `key-holder.nix`) runs
   as its own hidden user, `_cikeys`, through one sudo rule, and holds the
   repository-scope App's key in a folder worker can't enter. It is
-  installed only while an entry has repository scope, and the apply that
-  first installs it creates a user. It answers those two requests alone,
-  for its allowlist (the repository-scope entries, never this repo or
+  installed only while an entry has repository scope, or
+  `homelab.ci.keyHolder.enable` is set, and the apply that first installs
+  it creates a user. It answers those two requests alone, for its
+  allowlist (the repository-scope entries, never this repo or
   kylejs-macOS-bootstrap), and refuses everything else. Its GitHub host,
   its curl, jq and openssl and its key folder and allowlist are fixed
-  lines, never read from the environment or the request;
-  `mac/ci/test-key-holder`, under bash 3.2 too, checks each of those
-  lines, rewrites exactly the ones that are paths and fails if one
-  changes, and tests each refusal.
+  lines, never read from the environment or the request. It unsets every
+  variable the caller exported before anything else, and its header names
+  what each tool it runs reads by default and how that is shut out, so a
+  new tool there is a new line in that list; its sudo rule keeps no
+  variable either. `mac/ci/test-key-holder`, under bash 3.2 too, checks
+  each fixed line, rewrites exactly the ones that are paths and fails if
+  one changes, tests each refusal, and runs every case with a hostile
+  HOME (a `.jq`, a `.curlrc`), PATH, proxies and openssl config.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs

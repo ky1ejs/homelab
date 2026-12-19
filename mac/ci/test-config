@@ -180,6 +180,11 @@ case "$rule" in
   *) fail "the key holder's sudo rule: $rule" ;;
 esac
 program="${rule##* }"
+if jq -r .sudo "$tmp/keyholder.json" | grep -qxF "Defaults!$program !use_pty, env_reset, !env_keep, !setenv"; then
+  pass "the key holder's sudo rule keeps none of worker's environment"
+else
+  fail "the key holder's sudo Defaults: $(jq -r .sudo "$tmp/keyholder.json")"
+fi
 if jq -r .request "$tmp/keyholder.json" | grep -qxF "exec /usr/bin/sudo -n -u _cikeys -- $program \"\$@\""; then
   pass "worker's ci-key-holder runs exactly that path, through sudo"
 else

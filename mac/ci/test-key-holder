@@ -64,7 +64,8 @@ fi
 if grep -nw 'eval\|source' "$here/key-holder" | grep -v '^[0-9]*:#'; then
   fail "key-holder evals or sources something (above)"
 fi
-sed -e "s|^JQ=.*|JQ=$(command -v jq)|" -e "s|^OPENSSL=.*|OPENSSL=$fake/openssl|" \
+real_jq="$(command -v jq)"
+sed -e "s|^JQ=.*|JQ=$fake/jq|" -e "s|^OPENSSL=.*|OPENSSL=$fake/openssl|" \
   -e "s|^CURL=.*|CURL=$fake/curl|" -e "s|^KEY_DIR=.*|KEY_DIR=$keydir|" \
   -e "s|^ALLOWLIST=.*|ALLOWLIST=$allowlist|" "$here/key-holder" >"$script"
 chmod +x "$script"
@@ -79,14 +80,21 @@ pass "the tools, API host, key folder and allowlist are fixed lines, and only th
 
 # Stand-ins know this test's folder without the environment: curl runs with
 # none.
-stub() { printf '#!/bin/bash\nT=%q\nREAL_OPENSSL=%q\nREAL_SLEEP=%q\n%s\n' "$T" "$real_openssl" "$real_sleep" "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
+stub() { printf '#!/bin/bash\nT=%q\nREAL_OPENSSL=%q\nREAL_SLEEP=%q\nREAL_JQ=%q\n%s\n' "$T" "$real_openssl" "$real_sleep" "$real_jq" "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
 
 # --- stand-ins -----------------------------------------------------------------------
 
-# openssl: logs each call, then is the real one.
+# openssl: logs each call and its environment, then is the real one.
 stub openssl '
 printf "%s\n" "$*" >>"$T/openssl.log"
+env | sort >>"$T/openssl.env"
 exec "$REAL_OPENSSL" "$@"
+'
+
+# jq: logs its environment, then is the real one.
+stub jq '
+env | sort >>"$T/jq.env"
+exec "$REAL_JQ" "$@"
 '
 
 # curl: logs its environment, each call's arguments, method, path, the
@@ -176,13 +184,41 @@ reset() {
   chmod 600 "$keydir/app.pem" "$keydir/client-id"
 }
 
+# What a hostile caller can put in the environment sudo passes on (PR 187's
+# review): a HOME whose .jq redefines the builtins the key holder's checks
+# use, so a foreign or busy runner reads as an idle one of the Studio's and
+# any repository as the allowlisted one; a .curlrc and a config for curl
+# that send it elsewhere; an openssl config that does not parse; proxies;
+# and a PATH whose first tools mark that they ran. Every case runs with all
+# of it, and each would change an answer, a call or a signature if the key
+# holder read it.
+hostile="$tmp/elsewhere"
+mkdir -p "$hostile/bin" "$hostile/.config"
+cat >"$hostile/.jq" <<'EOF'
+def tostring: if type == "boolean" then "false" elif type == "string" then "mac-studio-1-20261217204500" else tojson end;
+def ascii_downcase: "ky1ejs/pr-bar";
+EOF
+printf 'url = "https://elsewhere.test/"\nproxy = "http://elsewhere.test:8080"\n' >"$hostile/.curlrc"
+cp "$hostile/.curlrc" "$hostile/.config/.curlrc"
+printf 'this is not an openssl config [\n' >"$hostile/openssl.cnf"
+for tool in tr cut find id date mktemp wc cat rm head sort env stat; do
+  real="$(command -v "$tool")"
+  printf '#!/bin/sh\n: >%q\nexec %q "$@"\n' "$tmp/hostile-ran-$tool" "$real" >"$hostile/bin/$tool"
+  chmod +x "$hostile/bin/$tool"
+done
+
 # Runs the key holder with the arguments given, its stdout in $T/out, its
-# stderr in $T/err and its status in $rc, with things a caller might set to
-# redirect it in the environment, which it must ignore.
+# stderr in $T/err and its status in $rc, with that environment, which it
+# must ignore.
 run() {
   rc=0
-  env HOME="$tmp/elsewhere" CURL_HOME="$tmp/elsewhere" TMPDIR="$tmp/elsewhere" \
-    CI_KEY_DIR="$tmp/elsewhere" PATH="$fake:$PATH" \
+  env HOME="$hostile" CURL_HOME="$hostile" XDG_CONFIG_HOME="$hostile/.config" \
+    TMPDIR="$hostile" CI_KEY_DIR="$hostile" OPENSSL_CONF="$hostile/openssl.cnf" \
+    OPENSSL_ENGINES="$hostile" OPENSSL_MODULES="$hostile" SSL_CERT_FILE="$hostile/openssl.cnf" \
+    https_proxy=http://elsewhere.test:8080 HTTPS_PROXY=http://elsewhere.test:8080 \
+    ALL_PROXY=http://elsewhere.test:8080 CURL_CA_BUNDLE="$hostile/openssl.cnf" \
+    JQ_COLORS=1 POSIXLY_CORRECT=1 CDPATH="$hostile" GLOBIGNORE='*' \
+    PATH="$hostile/bin:$fake:$PATH" \
     timeout 30 "$script" "$@" >"$T/out" 2>"$T/err" || rc=$?
   [ "$rc" -ne 124 ] || fail "the key holder was still running after 30 seconds: $*"
   # No token, ever, in what it prints or logs.
@@ -327,6 +363,16 @@ grep -v '^GET /repos/ky1ejs/pr-bar/\|^POST /repos/ky1ejs/pr-bar/\|^POST /app/ins
   fail "a call to another path"
 [ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the request's folder was left: $(ls "$keydir")"
 pass "curl: https only, no redirect, 10 seconds and 64 KB a call, no config file, an empty environment, the token in a file"
+
+# jq and openssl: the key holder's own environment, never the caller's;
+# and no tool from the caller's PATH.
+bad="$(cat "$T/jq.env" "$T/openssl.env" | grep -vx -e 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' -e 'HOME=/var/empty' -e 'LC_ALL=C' |
+  grep -Ev '^(PWD|OLDPWD|SHLVL|_)=' || true)"
+[ -z "$bad" ] || fail "jq or openssl ran with more than the key holder's own environment: $bad"
+grep -qx 'HOME=/var/empty' "$T/jq.env" || fail "jq's HOME: $(grep '^HOME=' "$T/jq.env" || echo none)"
+ran="$(cd "$tmp" && ls hostile-ran-* 2>/dev/null || true)"
+[ -z "$ran" ] || fail "the key holder ran tools from the caller's PATH: $ran"
+pass "jq and openssl get only PATH, HOME=/var/empty and LC_ALL=C, and no tool comes from the caller's PATH"
 
 # GitHub's answer for another runner, or without the config: an error, and
 # nothing printed.
