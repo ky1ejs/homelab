@@ -32,9 +32,9 @@
 #    scope and group, never ky1ejs/homelab or kylejs-macOS-bootstrap,
 #    whatever the assertions say.
 # 5. The key holder's user, its sudo rule, worker's command for it and its
-#    allowlist file, as the mac studio's config evaluates them: installed
-#    with Cut as the only entry, its allowlist holding each entry in
-#    testdata/repositories.json (Cut's alone on main), and
+#    allowlist file, as the mac studio's config evaluates them: installed,
+#    its allowlist holding each entry in testdata/repositories.json (Cut's
+#    and Pillar's on main), and
 #    every slot and the scheduler naming it in CI_KEY_HOLDER, since every
 #    entry registers through it and the scheduler reads GitHub through it;
 #    no agent naming a path under ~/.config/ci; left out with
@@ -185,10 +185,10 @@ cases="$(jq length "$tmp/cases.json")"
 #    shell; one sudo rule letting worker run its store path as that user
 #    and nothing else; worker's command running exactly that path through
 #    sudo; and its allowlist, a file in the Nix store from the config,
-#    holding every entry. The mac studio's config installs all of it with
-#    Cut as its only entry, and every slot and the scheduler name it:
-#    Cut's slots register through it, at organisation scope (HOMELAB-31),
-#    and the scheduler reads GitHub through it (HOMELAB-30).
+#    holding every entry. The mac studio's config installs all of it, and
+#    every slot and the scheduler name it: the slots register through it,
+#    Cut's at organisation scope (HOMELAB-31) and Pillar's at repository
+#    scope, and the scheduler reads GitHub through it (HOMELAB-30).
 #    key-holder.nix's build fails if a placeholder is left in the script,
 #    but a darwin build can't run here.
 on="$(nix eval --no-update-lock-file --json "$config" --apply '
@@ -199,15 +199,15 @@ on="$(nix eval --no-update-lock-file --json "$config" --apply '
     folder = builtins.match ".*install -d -m 700 -o _cikeys -g _cikeys /var/db/ci-key-holder.*" c.system.activationScripts.users.text != null;
   }')"
 if [ "$on" = '{"enabled":true,"folder":true,"request":true,"user":true}' ]; then
-  pass "with Cut as its only entry, the mac studio gets the key holder, its user, folder and command"
+  pass "the mac studio gets the key holder, its user, folder and command"
 else
-  fail "the key holder with Cut as the only entry: $on"
+  fail "the key holder: $on"
 fi
 if jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables.CI_KEY_HOLDER]
     | length == 3 and all(. == "/run/current-system/sw/bin/ci-key-holder")' "$tmp/agents.raw.json" >/dev/null &&
   jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler" | not) | .EnvironmentVariables | has("CI_KEY_HOLDER")] | any | not' \
     "$tmp/agents.raw.json" >/dev/null; then
-  pass "both slots and the scheduler, and only they, name the key holder in CI_KEY_HOLDER, with Cut as the only entry"
+  pass "both slots and the scheduler, and only they, name the key holder in CI_KEY_HOLDER"
 else
   fail "the agents' CI_KEY_HOLDER: $(jq -c '[.[] | {(.Label): .EnvironmentVariables.CI_KEY_HOLDER}]' "$tmp/agents.raw.json")"
 fi
@@ -256,7 +256,8 @@ case "$allowlist" in
   *) fail "the key holder's allowlist is not a file in the Nix store: $allowlist" ;;
 esac
 # The entries testdata/repositories.json holds, which section 2 compared
-# with the slots' file: Cut's alone on main, at organisation scope.
+# with the slots' file: on main, Cut's at organisation scope and Pillar's
+# at repository scope.
 want_allowlist="$(jq -cS '{slots, repositories: [.repositories | to_entries[] | .value | {owner, repo, label, scope, group}]}' \
   "$here/testdata/repositories.json")"
 if [ "$(jq -cS . "$allowlist" 2>/dev/null)" = "$want_allowlist" ]; then

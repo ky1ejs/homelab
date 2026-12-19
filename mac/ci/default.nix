@@ -7,7 +7,8 @@
 # assertions (no more than 2 slots, no repository or label twice, known
 # profiles, service ports under 10000, never ky1ejs/homelab or
 # kylejs-macOS-bootstrap, and the rest) and writes it to a JSON file in the
-# Nix store, which the agents name in CI_REPOSITORIES. Cut is the only entry.
+# Nix store, which the agents name in CI_REPOSITORIES. The entries are Cut's
+# and Pillar's.
 #
 # A third agent runs the scheduler (./scheduler, DESIGN.md section 7), which
 # polls each entry's queue and hands each slot the entry it serves next;
