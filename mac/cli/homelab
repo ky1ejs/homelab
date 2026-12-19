@@ -107,8 +107,8 @@ homelab and hl are the same command.
                                      CI minutes and hosted-runner savings by repository
 
   $PROG ci status                    the scheduler's health, each slot, the images, disk
-  $PROG ci queue                     each repository's wait for a runner, as the
-                                     scheduler last saw it
+  $PROG ci queue                     each repository's queued jobs and wait for a
+                                     runner, as the scheduler last saw them
   $PROG ci repositories              the configured entries
   $PROG ci drain <slot> [minutes]    drain wait: hold the slot's next job (below)
   $PROG ci resume <slot>             drain release: let the slot take jobs again
@@ -1154,17 +1154,24 @@ EOF
 }
 
 # What the scheduler writes about waiting jobs: since when each entry has
-# had more queued jobs than runners waiting for them (its want line), the
-# assignments a slot has not taken yet, and holds. It keeps no list of jobs
-# or count of them on disk, so neither is shown: GitHub's Actions tab has
-# them.
+# had more queued jobs than runners waiting for them (scheduler.health's
+# want line), how many queued jobs it had at its last poll and when the
+# oldest of them was created (scheduler.queue), the assignments a slot has
+# not taken yet, and holds. The job list stays on GitHub: the Actions tab
+# has it.
+#
+# scheduler.queue is read as untrusted, as every state file here: a line is
+# used only for a configured entry and only when its fields are numbers, so
+# nothing else in it reaches the terminal. With no file, as from a
+# scheduler that predates it, the count rows are left out.
 ci_queue() {
   if [ "$#" -ne 0 ]; then die "usage: $PROG ci queue"; fi
   ci_need_entries
   ci_need_worker queue
   ci_need_health
-  local dir e repo p w slot a entry t
+  local dir e repo p w slot a entry t queue qp qn qo
   dir="$(ci_state)"
+  queue="$(as_worker cat "$dir/scheduler.queue" 2>/dev/null || true)"
 
   section "queue"
   # A want over 10 minutes warns: mac/ci/heartbeat's max_want_age_seconds,
@@ -1180,6 +1187,23 @@ ci_queue() {
       row info "$e" "a job waiting for a runner for $(ago "$w"), since $(clock "$w")"
     else
       row ok "$e" "every queued job had a runner at the poll $(ago "$p") ago"
+    fi
+    # queue.go's Format: queue <entry> <poll epoch> <jobs> <oldest epoch or ->.
+    qp=""; qn=""; qo=""
+    read -r qp qn qo _ <<<"$(printf '%s\n' "$queue" | awk -v e="$e" '$1 == "queue" && $2 == e { print $3, $4, $5; exit }')" || true
+    # Numbers of at most 10 digits with no leading zero, so no arithmetic
+    # overflows or reads one as octal.
+    case "$qn" in '' | *[!0-9]* | 0?* | ???????????*) qp="" ;; esac
+    case "$qp" in '' | *[!0-9]* | 0* | ???????????*) qp="" ;; esac
+    case "$qo" in '' | *[!0-9]* | 0* | ???????????*) qo="" ;; esac
+    if [ -z "$qp" ]; then
+      :
+    elif [ "$qn" -eq 0 ]; then
+      row info "$e" "no queued jobs at the poll $(ago "$qp") ago"
+    elif [ -n "$qo" ]; then
+      row info "$e" "$qn queued at the poll $(ago "$qp") ago, the oldest waiting $(ago "$qo")"
+    else
+      row info "$e" "$qn queued at the poll $(ago "$qp") ago"
     fi
     if as_worker test -e "$dir/hold-${repo%%/*}--${repo#*/}"; then
       row warn "$e" "on hold: a queued run it does not trust"
@@ -1200,7 +1224,7 @@ ci_queue() {
   done <<EOF
 $(ci_entries)
 EOF
-  printf '\nThe scheduler records since when each repository has wanted a runner,\nnot its jobs: the repository'"'"'s Actions tab lists them.\n'
+  printf '\nQueued jobs are those on the entry'"'"'s label that passed the trust test;\nthe repository'"'"'s Actions tab lists them.\n'
 }
 
 ci_repositories() {

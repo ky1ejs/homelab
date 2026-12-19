@@ -460,15 +460,47 @@ expect "ci agent down" '\[FAIL\] agent +dev.kylejs.ci-scheduler not running' "$o
 expect "ci pass old" '\[FAIL\] last pass +6m ago, over 3 of its 15s intervals' "$out"
 expect "ci cut image missing" '\[FAIL\] cut-ci +missing for cut: hl image build ios' "$out"
 
+# With no scheduler.queue, as from a scheduler before it, no count rows.
 out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
 expect "queue cut" '\[warn\] cut +a job waiting for a runner for 12m, since [0-9]{2}:[0-9]{2}$' "$out"
 expect "queue app" '\[ok  \] app +every queued job had a runner at the poll 11m ago$' "$out"
 expect "queue app hold" '\[warn\] app +on hold: a queued run it does not trust$' "$out"
 expect "queue app assigned" '\[    \] app +assigned slot 2 [0-9]+[sm] ago, not taken yet$' "$out"
+if printf '%s\n' "$out" | grep -E '\] (cut|app) +([0-9]+ queued|no queued)' >/dev/null; then fail "count rows with no scheduler.queue: $out"; fi
+expect "queue says where the jobs are" 'Actions tab lists them' "$out"
 # A modification time stat cannot give is an unknown time, never an error.
 out="$(STAT_FAILS=1 "$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with no mtime exited $?: $out"
 expect "queue app assigned, no mtime" '\[    \] app +assigned slot 2 at an unknown time, not taken yet$' "$out"
-expect "queue says what it lacks" 'not its jobs' "$out"
+
+# scheduler.queue as queue.go's Format writes it: Cut had 3 queued jobs at
+# its poll 20 seconds ago, the oldest created 13 minutes ago; app none at
+# its poll 11 minutes ago. Lines for an entry not configured, or with a
+# field that is not a plain number, are never shown.
+{
+  echo "queue app $((now_s - 660)) 0 -"
+  echo "queue cut $((now_s - 20)) 3 $((now_s - 780))"
+  printf 'queue other %s 9 %s\n' "$((now_s - 20))" "$((now_s - 20))"
+} >"$ci_state/scheduler.queue"
+: >"$calls"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with scheduler.queue exited $?: $out"
+expect "queue cut count" '\[    \] cut +3 queued at the poll [0-9]+s ago, the oldest waiting 13m$' "$out"
+expect "queue app count" '\[    \] app +no queued jobs at the poll 11m ago$' "$out"
+if printf '%s\n' "$out" | grep -q 'other'; then fail "a queue line for an entry not configured was shown: $out"; fi
+grep -q '^sudo -n -u wkr cat '"$ci_state"'/scheduler.queue' "$calls" || fail "ci queue did not read the queue file as worker"
+# No oldest time: the count alone.
+sed -i "s/^queue cut .*/queue cut $((now_s - 20)) 2 -/" "$ci_state/scheduler.queue"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
+expect "queue cut count, no oldest" '\[    \] cut +2 queued at the poll [0-9]+s ago$' "$out"
+# Fields that are not plain numbers, or an escape sequence, drop the row
+# and reach neither the terminal nor the shell's arithmetic.
+printf 'queue cut 1x 3 %s\nqueue app %s 0%s 5\n' "$((now_s - 780))" "$((now_s - 20))" $'\033[2J' >"$ci_state/scheduler.queue"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with a bad queue file exited $?: $out"
+if printf '%s\n' "$out" | grep -E '\] (cut|app) +([0-9]+ queued|no queued)' >/dev/null; then fail "a bad queue line was shown: $out"; fi
+if printf '%s' "$out" | grep $'\033' >/dev/null; then fail "an escape sequence from scheduler.queue reached the output"; fi
+printf 'queue cut %s 08 %s\nqueue app %s 99999999999 -\n' "$((now_s - 20))" "$((now_s - 780))" "$((now_s - 20))" >"$ci_state/scheduler.queue"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with a leading zero or a long count exited $?: $out"
+if printf '%s\n' "$out" | grep -E '\] (cut|app) +([0-9]+ queued|no queued)' >/dev/null; then fail "a leading-zero or overlong count was shown: $out"; fi
+rm "$ci_state/scheduler.queue"
 sed -i '/^poll app /d' "$ci_state/scheduler.health"
 out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
 expect "queue app unpolled" '\[warn\] app +not polled since the scheduler started$' "$out"

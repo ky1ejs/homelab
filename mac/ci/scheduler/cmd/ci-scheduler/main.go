@@ -8,7 +8,7 @@
 //     from mac/ci/settings.nix, which config.go reads key for key;
 //   - CI_STATE, ~/Library/Caches/ci, where the slots' files are and where
 //     it keeps scheduler.json and writes scheduler.health, which
-//     mac/ci/heartbeat reads;
+//     mac/ci/heartbeat reads, and scheduler.queue, which hl ci queue reads;
 //   - CI_CONFIG_DIR, ~/.config/ci, each App's client ID and key, the same
 //     files mac/ci/runner reads for the entry an assignment names;
 //   - TART_HOME, for the start's cleanup of VMs no slot owns.
@@ -61,6 +61,7 @@ func run(log *slog.Logger) error {
 		Now:     time.Now,
 		Log:     log,
 		Health:  scheduler.HealthFile{Path: filepath.Join(env["CI_STATE"], "scheduler.health")},
+		Queue:   scheduler.QueueFile{Path: filepath.Join(env["CI_STATE"], "scheduler.queue")},
 	}
 	log.Info("ci-scheduler starting", "entries", len(cfg.Entries), "slots", cfg.Slots)
 	return scheduler.Serve(ctx, cfg, deps, scheduler.TartVMs{Home: env["TART_HOME"]}, scheduler.Sleep)
