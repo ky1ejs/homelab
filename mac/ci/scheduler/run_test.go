@@ -166,25 +166,30 @@ func (h *healthLog) Write(x Health) error {
 	return nil
 }
 
-// Serve writes scheduler.health after every pass: an entry's poll time
+// Serve writes the health file after every pass: each entry's poll time
 // moves only when its poll succeeds, another entry's failure leaves it,
 // and a pass that ends on an error is written with that error and the
 // error's wait. A rebuild that keeps failing writes nothing, so the file
-// ages (mac/ci/heartbeat fails on that).
+// ages (mac/ci/heartbeat fails on that). Through the key holder: what
+// stops Cut's poll is the key holder failing or refusing, which the file
+// reports, and which ages Cut's poll line until the heartbeat sends Cut's
+// jobs to GitHub's runners (mac/ci/test-heartbeat).
 func TestServeWritesHealthAfterEveryPass(t *testing.T) {
-	e := newEnv(t, config(cutEntry(), repoEntry("orca", 5)))
+	e := newKeyHolderEnv(t, config(cutEntry(), repoEntry("orca", 5)))
 	start := e.clock.Now()
 	sl := &fakeSleep{clock: e.clock, n: 4, onSleep: func(i int) {
 		switch i {
 		case 0:
-			// Cut cannot be polled, as without a token: orca still is.
-			e.gh.failNext("cut-watch/cut", errors.New("minting a token: 403"))
+			// Cut cannot be polled, as with no key in the key holder's
+			// folder: orca still is.
+			e.gh.failNext("cut-watch/cut", errors.New("no key installed"))
 		case 1:
 			e.slots.readErr, e.slots.readFails = errors.New("unreadable"), true
 		}
 	}}
 	h := &healthLog{}
-	d := Deps{GitHub: e.gh, Remover: e.gh, Slots: e.slots, Store: FileStore{Path: e.path}, Now: e.clock.Now, Health: h}
+	gh, rm := e.github()
+	d := Deps{GitHub: gh, Remover: rm, Slots: e.slots, Store: FileStore{Path: e.path}, Now: e.clock.Now, Health: h}
 	if err := Serve(context.Background(), e.cfg, d, &fakeVMs{}, sl.sleep); err != nil {
 		t.Fatal(err)
 	}
@@ -197,11 +202,35 @@ func TestServeWritesHealthAfterEveryPass(t *testing.T) {
 		t.Fatalf("first pass: %+v", first)
 	}
 	if !second.Pass.After(start) || !second.Polls["cut"].Equal(start) || !second.Polls["orca"].Equal(second.Pass) ||
-		!strings.Contains(second.Err, "minting a token: 403") {
-		t.Fatalf("second pass, Cut's poll failing: %+v", second)
+		!strings.Contains(second.Err, "the key holder failed runs cut-watch/cut: exit 1") {
+		t.Fatalf("second pass, the key holder failing Cut's poll: %+v", second)
+	}
+	if strings.Contains(second.Err, "no key") {
+		t.Fatalf("the key holder's stderr reached the health file: %q", second.Err)
 	}
 	if third.Interval != errorWait || !strings.Contains(third.Err, "unreadable") {
 		t.Fatalf("a pass that ended on an error: %+v", third)
+	}
+}
+
+// A key holder that refuses Cut's reads: Cut is never polled, and the
+// file says why.
+func TestServeHealthWhenTheKeyHolderRefuses(t *testing.T) {
+	e := newKeyHolderEnv(t, config(cutEntry(), repoEntry("orca", 5)))
+	e.kh.Run.(*fakeKeyHolder).refuse = map[string]bool{"cut-watch/cut": true}
+	h := &healthLog{}
+	gh, rm := e.github()
+	d := Deps{GitHub: gh, Remover: rm, Slots: e.slots, Store: FileStore{Path: e.path}, Now: e.clock.Now, Health: h}
+	if err := Serve(context.Background(), e.cfg, d, &fakeVMs{}, (&fakeSleep{clock: e.clock, n: 1}).sleep); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.written) != 2 || !strings.Contains(h.written[0].Err, "the key holder refused ") || !strings.Contains(h.written[0].Err, " cut-watch/cut") {
+		t.Fatalf("the key holder refusing Cut's reads: %+v", h.written)
+	}
+	for i, w := range h.written {
+		if _, ok := w.Polls["cut"]; ok || !w.Polls["orca"].Equal(w.Pass) {
+			t.Fatalf("pass %d: Cut polled, or orca not: %+v", i, w)
+		}
 	}
 }
 

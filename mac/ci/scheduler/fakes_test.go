@@ -1,18 +1,23 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-// Stand-ins for GitHub, the slots, the clock and a crash. No test reaches
-// the network or sleeps: time moves only when a test moves it.
+// Stand-ins for GitHub, the key holder's command, the slots, the clock and
+// a crash. No test reaches the network or sleeps: time moves only when a
+// test moves it.
 
 // --- the clock ---------------------------------------------------------------
 
@@ -229,7 +234,8 @@ func (g *fakeGitHub) ListRuns(_ context.Context, _ Installation, repo Repo, stat
 		}
 	}
 	r := g.repo(repo.String())
-	tag := fmt.Sprintf("%q", fmt.Sprintf("runs-%s-%d", status, r.version))
+	// Letters and digits alone, as the key holder passes an ETag on.
+	tag := fmt.Sprintf("%q", fmt.Sprintf("runs%sv%d", strings.ReplaceAll(status, "_", ""), r.version))
 	if etag == tag {
 		g.notModRuns++
 		return Page[Run]{NotModified: true, Rate: g.rate}, nil
@@ -247,7 +253,7 @@ func (g *fakeGitHub) ListJobs(_ context.Context, _ Installation, repo Repo, runI
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	r := g.repo(repo.String())
-	tag := fmt.Sprintf("%q", fmt.Sprintf("jobs-%d-%d", runID, r.version))
+	tag := fmt.Sprintf("%q", fmt.Sprintf("jobs%dv%d", runID, r.version))
 	if etag == tag {
 		g.notModJobs++
 		return Page[Job]{NotModified: true, Rate: g.rate}, nil
@@ -330,6 +336,162 @@ func (g *fakeGitHub) DeleteRunner(_ context.Context, _ Installation, t Target, i
 		}
 	}
 	return errors.New("no such runner")
+}
+
+// --- the key holder's command -------------------------------------------------
+
+// keyHolderPath is worker's command for the key holder, as
+// mac/ci/default.nix sets CI_KEY_HOLDER.
+const keyHolderPath = "/run/current-system/sw/bin/ci-key-holder"
+
+// scriptedCommand answers every call with what a test set, and records
+// each call's command, arguments and the time its context left it.
+type scriptedCommand struct {
+	stdout, stderr string
+	exit           int
+	err            error
+	// hang waits for the call's context to end, as a key holder that
+	// never answers; flood writes to stdout until the write fails, then
+	// waits for the context to end, as one that writes without end.
+	hang, flood bool
+	calls       [][]string
+	left        []time.Duration
+	// cancelled is whether the context had ended when flood's write
+	// failed: the KeyHolder stops the process the moment it has too much.
+	cancelled bool
+}
+
+func (c *scriptedCommand) Run(ctx context.Context, path string, args []string, stdout, stderr io.Writer) (int, error) {
+	c.calls = append(c.calls, append([]string{path}, args...))
+	if d, ok := ctx.Deadline(); ok {
+		c.left = append(c.left, time.Until(d))
+	}
+	switch {
+	case c.hang:
+		<-ctx.Done()
+		return -1, ctx.Err()
+	case c.flood:
+		chunk := bytes.Repeat([]byte("x"), 1000)
+		for {
+			if _, err := stdout.Write(chunk); err != nil {
+				c.cancelled = ctx.Err() != nil
+				<-ctx.Done()
+				return -1, ctx.Err()
+			}
+		}
+	}
+	io.WriteString(stdout, c.stdout)
+	io.WriteString(stderr, c.stderr)
+	return c.exit, c.err
+}
+
+// fakeKeyHolder is mac/ci/key-holder over a fakeGitHub: it takes the
+// requests the key holder takes, for the config's entries, and answers as
+// its header says, a rate limit included. It checks no pattern: the
+// KeyHolder's own tests and mac/ci/test-key-holder do.
+type fakeKeyHolder struct {
+	gh    *fakeGitHub
+	cfg   Config
+	calls []string
+	// refuse refuses every request for these entries, as for one off the
+	// allowlist.
+	refuse map[string]bool
+}
+
+func (f *fakeKeyHolder) Run(ctx context.Context, _ string, args []string, stdout, stderr io.Writer) (int, error) {
+	f.calls = append(f.calls, strings.Join(args, " "))
+	var e Entry
+	found := false
+	for _, c := range f.cfg.Entries {
+		if c.repo().Is(args[1]) {
+			e, found = c, true
+		}
+	}
+	if !found || f.refuse[args[1]] {
+		fmt.Fprintf(stderr, "key-holder: refused: %s is not on the allowlist\n", args[1])
+		return 2, nil
+	}
+	in, repo := e.installation(), e.repo()
+	rate := func(r Rate) map[string]int { return map[string]int{"remaining": r.Remaining, "limit": r.Limit} }
+	var out map[string]any
+	var err error
+	switch args[0] {
+	case "runs", "jobs":
+		etag := ""
+		if len(args) == 4 {
+			etag = args[3]
+		}
+		var items any
+		var p Page[Run]
+		var pj Page[Job]
+		if args[0] == "runs" {
+			p, err = f.gh.ListRuns(ctx, in, repo, args[2], etag)
+			runs := []map[string]any{}
+			for _, r := range p.Items {
+				runs = append(runs, map[string]any{"id": r.ID, "event": r.Event, "head_repository": r.HeadRepository,
+					"actor": r.Actor, "triggering_actor": r.TriggeringActor, "private": r.Private})
+			}
+			items = runs
+		} else {
+			id, _ := strconv.ParseInt(args[2], 10, 64)
+			pj, err = f.gh.ListJobs(ctx, in, repo, id, etag)
+			p = Page[Run]{ETag: pj.ETag, NotModified: pj.NotModified, Rate: pj.Rate}
+			jobs := []map[string]any{}
+			for _, j := range pj.Items {
+				jobs = append(jobs, map[string]any{"id": j.ID, "run_id": j.RunID, "status": j.Status, "labels": j.Labels,
+					"created_at": j.CreatedAt.UTC().Format(time.RFC3339), "runner_name": j.RunnerName})
+			}
+			items = jobs
+		}
+		if p.NotModified {
+			out = map[string]any{"answer": "not_modified", "etag": etag, "rate": rate(p.Rate)}
+		} else {
+			out = map[string]any{"answer": "ok", args[0]: items, "etag": p.ETag, "rate": rate(p.Rate)}
+		}
+	case "fork-approval":
+		var v string
+		v, err = f.gh.ForkApprovalPolicy(ctx, in, repo)
+		out = map[string]any{"answer": "ok", "approval_policy": v, "etag": "", "rate": rate(Rate{})}
+	case "permission":
+		var v string
+		v, err = f.gh.CollaboratorPermission(ctx, in, repo, args[2])
+		out = map[string]any{"answer": "ok", "permission": v, "etag": "", "rate": rate(Rate{})}
+	case "member":
+		var v bool
+		v, err = f.gh.IsOrgMember(ctx, in, e.Owner, args[2])
+		out = map[string]any{"answer": "ok", "member": v, "etag": "", "rate": rate(Rate{})}
+	case "runners":
+		var rs []Runner
+		rs, err = f.gh.ListRunners(ctx, in, e.target())
+		runners := []map[string]any{}
+		for _, r := range rs {
+			runners = append(runners, map[string]any{"id": r.ID, "name": r.Name, "online": r.Online, "busy": r.Busy})
+		}
+		out = map[string]any{"answer": "ok", "runners": runners, "etag": "", "rate": rate(Rate{})}
+	case "delete":
+		id, _ := strconv.ParseInt(args[2], 10, 64)
+		// A rate limit to a delete is a failure (key-holder's header).
+		if err := f.gh.DeleteRunner(ctx, in, e.target(), id); err != nil {
+			fmt.Fprintf(stderr, "key-holder: GitHub refused to delete runner %d: %v\n", id, err)
+			return 1, nil
+		}
+		io.WriteString(stdout, "deleted\n")
+		return 0, nil
+	default:
+		fmt.Fprintf(stderr, "key-holder: refused: unknown request '%s'\n", args[0])
+		return 2, nil
+	}
+	var rl *RateLimitError
+	switch {
+	case errors.As(err, &rl):
+		out = map[string]any{"answer": "rate_limited", "until": rl.Until.Unix()}
+	case err != nil:
+		fmt.Fprintf(stderr, "key-holder: could not read the %s of %s: %v\n", args[0], args[1], err)
+		return 1, nil
+	}
+	b, _ := json.Marshal(out)
+	stdout.Write(append(b, '\n'))
+	return 0, nil
 }
 
 // --- the slots ---------------------------------------------------------------
@@ -564,6 +726,7 @@ type env struct {
 	slots *fakeSlots
 	path  string
 	s     *Scheduler
+	kh    *KeyHolder // set by newKeyHolderEnv
 }
 
 func newEnv(t *testing.T, cfg Config) *env {
@@ -579,11 +742,49 @@ func newEnv(t *testing.T, cfg Config) *env {
 	return e
 }
 
+// newKeyHolderEnv is newEnv with the scheduler's GitHub and Remover the
+// real KeyHolder, over fakeKeyHolder, which answers from the same fake
+// GitHub as the key holder would: what reaches the scheduler has been
+// through the key holder's arguments and answers and back.
+func newKeyHolderEnv(t *testing.T, cfg Config) *env {
+	t.Helper()
+	c := &fakeClock{t: t0}
+	e := &env{
+		t: t, cfg: cfg, clock: c,
+		gh:    newFakeGitHub(c),
+		slots: newFakeSlots(cfg.Slots),
+		path:  filepath.Join(t.TempDir(), "scheduler.json"),
+	}
+	e.kh = &KeyHolder{
+		Path: keyHolderPath, Run: &fakeKeyHolder{gh: e.gh, cfg: cfg}, Entries: cfg.Entries,
+		Timeout: keyHolderTimeout, RunnersTimeout: keyHolderRunnersTimeout,
+	}
+	e.restart(FileStore{Path: e.path})
+	return e
+}
+
+// bothWays runs a test with newEnv, the fake GitHub as the scheduler's,
+// and again with newKeyHolderEnv, through the KeyHolder.
+func bothWays(t *testing.T, test func(t *testing.T, newEnv func(*testing.T, Config) *env)) {
+	t.Run("with the fake GitHub", func(t *testing.T) { test(t, newEnv) })
+	t.Run("through the key holder", func(t *testing.T) { test(t, newKeyHolderEnv) })
+}
+
+// github is the scheduler's GitHub and Remover: the KeyHolder in an env
+// newKeyHolderEnv made, else the fake GitHub.
+func (e *env) github() (GitHub, Remover) {
+	if e.kh != nil {
+		return e.kh, e.kh
+	}
+	return e.gh, e.gh
+}
+
 // restart builds a new scheduler over the same GitHub, slots and state
 // file, as launchd would after the process stopped.
 func (e *env) restart(store Store) {
 	e.t.Helper()
-	s, err := New(e.cfg, Deps{GitHub: e.gh, Remover: e.gh, Slots: e.slots, Store: store, Now: e.clock.Now})
+	gh, rm := e.github()
+	s, err := New(e.cfg, Deps{GitHub: gh, Remover: rm, Slots: e.slots, Store: store, Now: e.clock.Now})
 	if err != nil {
 		e.t.Fatal(err)
 	}

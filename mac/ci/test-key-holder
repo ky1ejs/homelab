@@ -11,8 +11,9 @@
 # makes and what each carries, at repository and at organisation scope,
 # the organisation's registration body against mac/ci/runner's and its
 # runner group looked up by name; the deleted, busy and gone answers; the
-# reads' answers (ok, a 304, a rate limit, no installation), that they
-# print only the named fields, and their failures; the token cache:
+# reads' answers (ok, a 304, a rate limit, no installation), each the
+# line recorded in testdata/key-holder/, which the scheduler's parser
+# reads too, that they print only the named fields, and their failures; the token cache:
 # mints counted across requests, an expired token, a 401, a cache file
 # refused as the key is, and requests run in parallel; that a request
 # beside others moving their files checks the folder whole and never
@@ -791,8 +792,14 @@ pass "an organisation-scope entry with no runner group: a failure, no call"
 
 # --- reads ------------------------------------------------------------------------------
 
-runs_ok='{"answer":"ok","runs":[{"id":30433642,"event":"push","head_repository":"ky1ejs/pr-bar","actor":"ky1ejs","triggering_actor":"ky1ejs","private":true},{"id":30433643,"event":"pull_request","head_repository":"","actor":"someone","triggering_actor":"dependabot[bot]","private":false}],"etag":"W/\"abc123\"","rate":{"remaining":4999,"limit":5000}}'
-jobs_ok='{"answer":"ok","jobs":[{"id":399444496,"run_id":29679449,"status":"queued","labels":["cut-mac"],"created_at":"2026-12-19T10:00:00Z","runner_name":""},{"id":399444497,"run_id":29679449,"status":"in_progress","labels":["self-hosted","cut-mac"],"created_at":"2026-12-19T10:00:01Z","runner_name":"mac-studio-1-20261219100002"}],"etag":"W/\"abc123\"","rate":{"remaining":4999,"limit":5000}}'
+# recorded <file>: an answer from testdata/key-holder/, the scheduler's
+# copy of what the key holder prints. mac/ci/scheduler's keyholder_test.go
+# parses the same files, so the key holder's answers and the scheduler's
+# parser can't drift apart: a change to either fails one of the two tests.
+recorded() { cat "$here/testdata/key-holder/$1"; }
+
+runs_ok="$(recorded runs.json)"
+jobs_ok="$(recorded jobs.json)"
 read_token='{"repositories":["pr-bar"],"permissions":{"actions":"read","metadata":"read"}}'
 cache="$keydir/tokens/ky1ejs+pr-bar+actions-read"
 mints() { grep -c '/access_tokens$' "$T/curl.calls" || true; }
@@ -911,7 +918,7 @@ pass "the reads: jq, openssl and curl get only the key holder's environment, and
 reset
 printf '304\n' >"$T/answer-GET-runs"
 printf 'etag: "def456"\nx-ratelimit-remaining: 4990\nx-ratelimit-limit: 5000\n' >"$T/headers-GET-runs"
-answered "a 304" '{"answer":"not_modified","etag":"\"def456\"","rate":{"remaining":4990,"limit":5000}}' runs ky1ejs/pr-bar queued 'W/"abc123"'
+answered "a 304" "$(recorded not-modified.json)" runs ky1ejs/pr-bar queued 'W/"abc123"'
 [ "$(cat "$T/curl.etags")" = '/repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100 W/"abc123"' ] ||
   fail "the If-None-Match sent: $(cat "$T/curl.etags")"
 pass "an ETag goes as If-None-Match, and a 304 answers not_modified with GitHub's ETag and rate"
@@ -972,7 +979,7 @@ fails_read delete ky1ejs/pr-bar 777
 # No installation: a distinct answer for a read, a failure for a write.
 reset
 printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-installation"
-answered "no installation" '{"answer":"not_installed"}' runs ky1ejs/pr-bar queued
+answered "no installation" "$(recorded not-installed.json)" runs ky1ejs/pr-bar queued
 [ "$(cat "$T/curl.calls")" = "GET /repos/ky1ejs/pr-bar/installation" ] || fail "calls after no installation: $(cat "$T/curl.calls")"
 [ -z "$(ls -A "$keydir/tokens")" ] || fail "no installation, yet the cache holds $(ls -A "$keydir/tokens")"
 pass "a read with no installation answers not_installed"
@@ -1044,7 +1051,7 @@ admin_cache="$keydir/tokens/ky1ejs+pr-bar+administration-read"
 # fork-approval: the repository's token with Administration: read alone,
 # then the policy and nothing else.
 reset
-answered "fork-approval" '{"answer":"ok","approval_policy":"first_time_contributors",'"$rate"'}' fork-approval KY1EJS/pr-bar
+answered "fork-approval" "$(recorded fork-approval.json)" fork-approval KY1EJS/pr-bar
 calls_were "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" \
   "GET /repos/ky1ejs/pr-bar/actions/permissions/fork-pr-contributor-approval"
 token_asked 9 "$admin_read"
@@ -1055,7 +1062,7 @@ pass "fork-approval: a token for the one repository and Administration: read, ca
 
 # runners at repository scope: the same token set, from the cache, and
 # only this Studio's runners, with their ID, name, online and busy.
-studio_runners='{"answer":"ok","runners":[{"id":21,"name":"mac-studio-1-20261219100002","online":true,"busy":true},{"id":24,"name":"mac-studio-2-20261219100004","online":false,"busy":false}],'"$rate"'}'
+studio_runners="$(recorded runners.json)"
 : >"$T/curl.calls"
 answered "runners" "$studio_runners" runners ky1ejs/pr-bar
 calls_were "GET /repos/ky1ejs/pr-bar/actions/runners?per_page=100&page=1"
@@ -1137,7 +1144,7 @@ fails_read runners cut-watch/cut
 # permission: the repository's token with Metadata: read alone, the
 # login in the path, and only the permission level.
 reset
-answered "permission" '{"answer":"ok","permission":"write",'"$rate"'}' permission ky1ejs/pr-bar Some-User1
+answered "permission" "$(recorded permission.json)" permission ky1ejs/pr-bar Some-User1
 calls_were "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" \
   "GET /repos/ky1ejs/pr-bar/collaborators/Some-User1/permission"
 token_asked 9 '{"repositories":["pr-bar"],"permissions":{"metadata":"read"}}'
@@ -1171,14 +1178,14 @@ done
 # member, of an organisation: a token for no repository and Members:
 # read, cached per owner; true for 204, false for 404 or 302.
 reset
-answered "a member" '{"answer":"ok","member":true,'"$rate"'}' member cut-watch/cut someone
+answered "a member" "$(recorded member.json)" member cut-watch/cut someone
 calls_were "GET /repos/cut-watch/cut/installation" "POST /app/installations/8/access_tokens" "GET /orgs/cut-watch/members/someone"
 token_asked 8 '{"permissions":{"members":"read"}}'
 [ -f "$keydir/tokens/cut-watch+members-read" ] || fail "no cached Members: read token: $(ls -A "$keydir/tokens")"
 for code in 404 302; do
   : >"$T/curl.calls"
   printf '%s\n{"message": "x", "url": "https://elsewhere.test/"}\n' "$code" >"$T/answer-GET-someone"
-  answered "a $code to member" '{"answer":"ok","member":false,'"$rate"'}' member cut-watch/cut someone
+  answered "a $code to member" "$(recorded member-false.json)" member cut-watch/cut someone
   calls_were "GET /orgs/cut-watch/members/someone"
 done
 : >"$T/curl.calls"; rm -f "$T/answer-GET-someone"
@@ -1192,7 +1199,7 @@ pass "member of an organisation: a token for no repository and Members: read, tr
 
 # member, of a personal account: false, no member read and no token.
 reset
-answered "a personal account's member" '{"answer":"ok","member":false,"etag":"","rate":{"remaining":0,"limit":0}}' member ky1ejs/pr-bar someone
+answered "a personal account's member" "$(recorded member-personal.json)" member ky1ejs/pr-bar someone
 calls_were "GET /repos/ky1ejs/pr-bar/installation"
 [ -z "$(ls -A "$keydir/tokens")" ] || fail "a personal account's member left $(ls -A "$keydir/tokens")"
 reset
@@ -1224,7 +1231,7 @@ for req in "fork-approval ky1ejs/pr-bar" "permission ky1ejs/pr-bar someone" "mem
   reset
   printf '403\n{"message": "API rate limit exceeded"}\n' >"$T/answer-$key"
   printf 'x-ratelimit-remaining: 0\nx-ratelimit-reset: 1798000002\n' >"$T/headers-$key"
-  answered "a rate limit to $req" '{"answer":"rate_limited","until":1798000002}' "$@"
+  answered "a rate limit to $req" "$(recorded rate-limited.json)" "$@"
   reset
   printf '429\n{"message": "slow down"}\n' >"$T/answer-POST-access_tokens"
   printf 'retry-after: 60\n' >"$T/headers-POST-access_tokens"
@@ -1233,7 +1240,7 @@ for req in "fork-approval ky1ejs/pr-bar" "permission ky1ejs/pr-bar someone" "mem
   jq -e '.answer == "rate_limited"' "$T/out" >/dev/null || fail "a rate limit to $req's mint: $(cat "$T/out")"
   reset
   printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-installation"
-  answered "no installation for $req" '{"answer":"not_installed"}' "$@"
+  answered "no installation for $req" "$(recorded not-installed.json)" "$@"
   [ "$(cat "$T/curl.calls")" = "GET /repos/$2/installation" ] || fail "calls after no installation for $req: $(cat "$T/curl.calls")"
 done
 pass "fork-approval, permission, member and runners: a rate limit and no installation are distinct answers"
