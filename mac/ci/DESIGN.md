@@ -427,9 +427,10 @@ HOMELAB-27:
   and "Notice about upcoming new format for GitHub App installation
   tokens",
   <https://github.blog/changelog/2026-04-24-notice-about-upcoming-new-format-for-github-app-installation-tokens/>,
-  GitHub changelog, cited 2026-12-19 from HOMELAB-67: github.blog was
-  outside the authoring session's network, so neither was opened, and
-  the format is as HOMELAB-67 and the Studio's refused token report it.)
+  GitHub changelog. A web search on 2026-12-19 returned both URLs and
+  summaries giving this format: `ghs_<APPID>_<JWT>`, about 520
+  characters, variable length, two dots. github.blog was outside the
+  session's network, so neither page has been read in full.)
   The key holder refused them until HOMELAB-67.
 - **Write tokens are never cached.** `jitconfig` and `delete` mint a fresh
   token each, Administration: write or Self-hosted runners: write, keep it

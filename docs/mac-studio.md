@@ -3776,7 +3776,25 @@ order for each.
    `GitHub's installation token for cut-watch/cut is not one` means the
    installed key holder is from before HOMELAB-67, which refused
    GitHub's stateless tokens (`ghs_<App ID>_<JWT>`, with dots and `-`):
-   `hl apply` to install the current one, and run it again.
+   `hl apply` to install the current one, and run it again. If the
+   message is still there after `hl apply`, it has one of two causes,
+   and the message is the same for both. The key holder deletes
+   GitHub's answer when it exits and never prints a token, so nothing
+   it leaves says which:
+   - GitHub sent no token: the 201 answer's `token` was empty, null or
+     missing, or the answer wasn't a JSON object. The format hasn't
+     changed and editing the key holder fixes nothing. Check
+     [GitHub's status](https://www.githubstatus.com/) and the App's
+     installation on cut-watch, then run it again; a passing outage
+     clears on its own.
+   - GitHub sent a token with a character the key holder doesn't
+     accept: anything but letters, digits, `_`, `.` and `-`. GitHub has
+     changed the format again. Suspect this when the message stays
+     after a retry while GitHub reports no trouble, and check its
+     changelog for a new token format. See `mac/ci/DESIGN.md` section
+     1, "What a token may hold", and change `a_token()` in
+     `mac/ci/key-holder`, which holds the character set (`mint()` calls
+     it), with its test in `mac/ci/test-key-holder`.
 
    That read needs only the repository permissions. Cut's runner needs
    the organisation one too, so check it with a read that needs it and
