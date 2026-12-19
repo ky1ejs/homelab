@@ -3396,6 +3396,10 @@ order for each.
    It worked when it prints one line starting `{"answer":"ok","runs":[`.
    `{"answer":"not_installed"}` means `ci-der` isn't installed on
    cut-watch with `cut` selected (step 1); `no key installed`, step 3.
+   `GitHub's installation token for cut-watch/cut is not one` means the
+   installed key holder is from before HOMELAB-67, which refused
+   GitHub's stateless tokens (`ghs_<App ID>_<JWT>`, with dots and `-`):
+   `hl apply` to install the current one, and run it again.
 
    That read needs only the repository permissions. Cut's runner needs
    the organisation one too, so check it with a read that needs it and

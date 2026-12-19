@@ -16,7 +16,8 @@
 # answers (deleted, busy, gone) and the reads' (ok, a 304, a rate limit,
 # no installation), each the line recorded in testdata/key-holder/, which
 # the scheduler's parser reads too; that the reads print only the named
-# fields, and their failures; the token cache:
+# fields, and their failures; GitHub's stateless tokens and tokens with
+# any other character (HOMELAB-67); the token cache:
 # mints counted across requests, an expired token, a 401, a cache file
 # refused as the key is, and requests run in parallel; that a request
 # beside others moving their files checks the folder whole and never
@@ -122,7 +123,8 @@ exec "$REAL_JQ" "$@"
 # header file's contents and mode, its If-None-Match and its body; answers
 # as GitHub would, into -o's file, with its headers into -D's and the code
 # on stdout. Each installation token it mints is ghs_SECRETTOKEN<n>, the
-# nth this case, expiring in an hour or at $T/expires's time. A case
+# nth this case, or $T/token-shape's line with @N@ made <n>, expiring in
+# an hour or at $T/expires's time. A case
 # changes an answer by writing $T/answer-<METHOD>-<last path part, no
 # query>, or $T/once-<...> for the next call alone: its first line the
 # code, the rest the body; and its headers with $T/headers-<...>, which
@@ -192,7 +194,8 @@ else
       code=201
       n=$(($(cat "$T/minted" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/minted"
       if [ -e "$T/expires" ]; then expires="$(cat "$T/expires")"; else expires="$(date -u -d "@$(($(date +%s) + 3600))" +%Y-%m-%dT%H:%M:%SZ)"; fi
-      echo "{\"token\": \"ghs_SECRETTOKEN$n\", \"expires_at\": \"$expires\"}" >"$out" ;;
+      if [ -e "$T/token-shape" ]; then token="$(sed "s/@N@/$n/" "$T/token-shape")"; else token="ghs_SECRETTOKEN$n"; fi
+      echo "{\"token\": \"$token\", \"expires_at\": \"$expires\"}" >"$out" ;;
     "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig")
       code=201
       name="$(printf "%s" "$body" | jq -r .name)"
@@ -377,7 +380,8 @@ run() {
   [ "$rc" -ne 124 ] || fail "the key holder was still running after 30 seconds: $*"
   # No token, ever, in what it prints or logs, nor any path in the key's
   # folder, the folder's own included (HOMELAB-65).
-  ! grep -q 'ghs_SECRETTOKEN' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
+  ! grep -q 'ghs_' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
+  [ ! -e "$T/curl.args" ] || ! grep -q 'ghs_' "$T/curl.args" || fail "a token on curl's command line for $*: $(cat "$T/curl.args")"
   ! grep -qF "$keydir" "$T/out" "$T/err" || fail "a path in the key's folder was printed for $*: $(cat "$T/out" "$T/err")"
 }
 # invoke <stdout file> <stderr file> <args...>: the key holder in that
@@ -1442,6 +1446,71 @@ check="a 401 to a new token" message="GitHub said 401 to GET /repos/ky1ejs/pr-ba
 fails_read runs ky1ejs/pr-bar queued
 [ "$(mints)" = 1 ] || fail "a 401 to a new token: $(mints) mints"
 
+# --- stateless tokens (HOMELAB-67) -----------------------------------------------------
+
+# GitHub's stateless installation tokens, ghs_<App ID>_<JWT>: about 520
+# characters, varying, with the JWT's two dots and base64url '-' and '_'.
+# The key holder from before HOMELAB-67 took letters, digits and '_' alone,
+# and failed every request on the Studio "is not one". Each length here is
+# minted, sent as the Authorization header, cached whole and read back from
+# the cache, and run() checks it is never printed, logged or put on curl's
+# command line.
+# token_shape <length>: $T/token-shape's line, @N@ the mint's count, of
+# exactly <length> characters once @N@ is one digit.
+token_shape() {
+  local head='ghs_1234567_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3Mi-_' tail='.c2ln-_Zm9v_-'
+  local pad=$(($1 - ${#head} - ${#tail} - 1))
+  printf '%s%s@N@%s\n' "$head" "$(head -c "$pad" /dev/zero | tr '\0' a)" "$tail" >"$T/token-shape"
+}
+for length in 521 1100; do
+  reset; token_shape "$length"
+  tok1="$(sed 's/@N@/1/' "$T/token-shape")"
+  tok2="$(sed 's/@N@/2/' "$T/token-shape")"
+  [ "${#tok1}" = "$length" ] || fail "the stateless token is ${#tok1} characters, not $length"
+  answered "runs of Cut with a stateless token of $length" "$runs_ok" runs cut-watch/cut queued
+  [ "$(sed -n 3p "$T/curl.auth")" = "GET /repos/cut-watch/cut/actions/runs?status=queued&per_page=100 Authorization: Bearer $tok1 600" ] ||
+    fail "the read's header with a stateless token of $length: $(sed -n 3p "$T/curl.auth")"
+  [ "$(sed -n 2p "$keydir/tokens/cut-watch+cut+actions-read")" = "$tok1" ] ||
+    fail "the cache holds $(sed -n 2p "$keydir/tokens/cut-watch+cut+actions-read")"
+  : >"$T/curl.calls"; : >"$T/curl.auth"
+  answered "runs of Cut from the cache with a stateless token of $length" "$runs_ok" runs cut-watch/cut in_progress
+  [ "$(cat "$T/curl.auth")" = "GET /repos/cut-watch/cut/actions/runs?status=in_progress&per_page=100 Authorization: Bearer $tok1 600" ] ||
+    fail "the cached stateless token of $length's header: $(cat "$T/curl.auth")"
+  run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+  [ "$rc" -eq 0 ] || fail "a config with a stateless token of $length: exited $rc: $(cat "$T/err")"
+  grep -qxF "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig Authorization: Bearer $tok2 600" "$T/curl.auth" ||
+    fail "the config's header with a stateless token of $length: $(cat "$T/curl.auth")"
+  pass "a stateless token of $length characters: minted, sent, cached, read back, and never printed"
+done
+
+# Anything but letters, digits, '_', '.' and '-', or nothing, is refused:
+# from GitHub, the request fails and caches nothing; from the cache, it is
+# not used, and a new one is minted in its place.
+for bad in ' ' '"' "$(printf 'a\nb')" '/' '+' '=' "$(printf '\r')" ':' "\\"; do
+  reset
+  jq -n --arg t "ghs_1234567_eyJ.a${bad}b.c-_" '{token: $t, expires_at: "2099-01-01T00:00:00Z"}' |
+    sed '1s/^/201\n/' >"$T/answer-POST-access_tokens"
+  fails "a token with $(printf '%q' "$bad") in it" "GitHub's installation token for ky1ejs/pr-bar is not one" runs ky1ejs/pr-bar queued
+  ! grep -q '/actions/runs' "$T/curl.calls" || fail "a read was sent with a token with $(printf '%q' "$bad") in it"
+  [ -z "$(ls -A "$keydir/tokens")" ] || fail "a token with $(printf '%q' "$bad") in it was cached: $(ls -A "$keydir/tokens")"
+done
+for body in '{"token": "", "expires_at": "2099-01-01T00:00:00Z"}' '{"token": null}' '{}'; do
+  reset; printf '201\n%s\n' "$body" >"$T/answer-POST-access_tokens"
+  fails "a token answer of $body" "GitHub's installation token for ky1ejs/pr-bar is not one" runs ky1ejs/pr-bar queued
+done
+for bad in 'ghs_1234567_eyJ.a/b.c' 'ghs_1234567_eyJ.a b.c' 'ghs_1234567_eyJ.a=b.c' ''; do
+  reset
+  answered "a first read" "$runs_ok" runs ky1ejs/pr-bar queued
+  printf '%s\n%s\n' $(($(date +%s) + 3000)) "$bad" >"$cache"
+  : >"$T/curl.auth"
+  answered "a read with $(printf '%q' "$bad") cached" "$runs_ok" runs ky1ejs/pr-bar queued
+  [ "$(mints)" = 2 ] || fail "a cached $(printf '%q' "$bad"): $(mints) mints"
+  ! grep -qF "Bearer $bad " "$T/curl.auth" || [ -z "$bad" ] || fail "a cached $(printf '%q' "$bad") was sent"
+  grep -q 'Bearer ghs_SECRETTOKEN2 600$' <<<"$(tail -n 1 "$T/curl.auth")" || fail "the read after a cached $(printf '%q' "$bad"): $(tail -n 1 "$T/curl.auth")"
+  [ "$(sed -n 2p "$cache")" = ghs_SECRETTOKEN2 ] || fail "a cached $(printf '%q' "$bad") was not replaced"
+done
+pass "a token with any other character, or none, from GitHub or from the cache, is refused"
+
 # A cache file or folder anyone else can read or enter, a symlink, or
 # someone else's: refused as the key is, naming no cached token.
 # cache_refused <check> <found>: after the case's change, every request
@@ -1484,7 +1553,7 @@ fi
 race="$tmp/race"
 mkdir -p "$race/tokens"
 cache_fn() { awk -v n="$1() {" '$0 == n { p = 1 } p { print } p && $0 == "}" { exit }' "$here/key-holder"; }
-{ cache_fn digits; cache_fn cached; cache_fn store; cache_fn drop; } >"$race/all"
+{ cache_fn digits; cache_fn a_token; cache_fn cached; cache_fn store; cache_fn drop; } >"$race/all"
 grep -v '^  \[ -f "\$cache" \] && \[ ! -L "\$cache" \] || return [01]$' "$race/all" >"$race/fns" || true
 [ "$(($(wc -l <"$race/all") - $(wc -l <"$race/fns")))" = 2 ] ||
   fail "cached() and drop() no longer start with the file check this test takes out"
