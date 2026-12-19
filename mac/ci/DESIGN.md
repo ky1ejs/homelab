@@ -233,9 +233,11 @@ vulnerability-alert and automated-security-fix settings; and traffic
 full list. On `cut` that would be all of the above, including its deploy
 keys, branch protection and traffic, none of which D3 gives the App today.
 
-`cut-mac-runners`' files live beside today's: `~/.config/ci/<app>/client-id`
-and `<app>.pem`, mode 600, with today's `github-app-client-id` and
-`github-app.pem` read as cut-watch's until HOMELAB-12 moves them. The second
+`cut-mac-runners`' files are `~/.config/ci/<app>/client-id` and
+`<app>.pem`, mode 600. Since HOMELAB-8 the runner and the scheduler read an
+App's files from its own folder only. The shared `github-app-client-id` and
+`github-app.pem` in `~/.config/ci` are read by nothing. They stay on disk
+for a revert of HOMELAB-8 (docs/mac-studio.md, "Rolling back"). The second
 App's key is never in worker's home: it is the key holder's (section 1),
 and where the key holder keeps it is HOMELAB-18's.
 
@@ -667,8 +669,8 @@ never removes a runner a slot owns.
 written to a temporary name and renamed:
 
 1. A run starts in phase `idle`: no VM, no runner. It first deletes any
-   `assigned-<slot>.json` and `release-<slot>` an earlier run left, then every
-   5 seconds it checks for a drain request (then parks, as today) or an
+   `assigned-<slot>.json` and `release-<slot>` an earlier run left, then
+   every 5 seconds it checks for a drain request (then parks, as today) or an
    assignment.
 2. The scheduler writes `assign-<slot>.json` only to a slot whose phase is
    `idle`: an assignment ID, the entry's name, owner, repository, scope,
@@ -689,10 +691,13 @@ written to a temporary name and renamed:
 
 **State.** In memory: per repository, the ETags, its backoff and when it
 was last served; per slot, its assignment. Saved to `scheduler.json` after
-each change, but only as a cache. On start the scheduler rebuilds from the
-truth: phase files and `assign-`/`assigned-` files, then each target's
-runner list, matching runners named `mac-studio-<slot>-...` to slots. An
-`assign-` file left from before the restart is withdrawn and recounted.
+each change. On start the scheduler reads it back for the backoffs, the
+rate-limit waits and when each entry was last served, then takes each
+slot's assignment from the truth: its `assign-` and `assigned-` files. An
+`assign-` file left from before the restart is withdrawn and recounted;
+an `assigned-` file is kept, so its job is neither lost nor doubled. The
+start lists no runners. The first pass's cleanup (below) lists each
+target's, and spares any runner an `assigned-` file names.
 
 **Dedupe** is section 4's count: a demand is provisioned only when queued
 matching jobs exceed assignments in flight plus registered idle runners.
@@ -722,8 +727,8 @@ any other phase, or holding an assignment, owns.
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
 when the *Mac CI* check is down, and the heartbeat before HOMELAB-8 counted
 any running slot that is not parked and has no recent error as healthy,
-which an `idle` slot is. So a dead scheduler must take the check down, or Cut's jobs wait
-on the Studio until GitHub fails them after 24 hours. After each pass of
+which an `idle` slot is. So a dead scheduler must take the check down, or
+Cut's jobs wait on the Studio until GitHub fails them after 24 hours. After each pass of
 its poll loop, whatever each entry returned or however long another entry
 is backed off, the scheduler writes `scheduler.health`: the epoch the pass
 ended, the interval it chose, the epoch of each entry's last successful
@@ -743,10 +748,11 @@ files of Cut's App (section 2). A missing image or key of any other entry
 is a note, not a failure, since it leaves Cut served.
 
 **Draining** is unchanged: a slot parks on a drain request in every phase
-it had before the scheduler, and `idle` holds no VM and no runner, so `ci-drain` counts it
-safe to restart alongside `parked` and `failed`. A parked slot gets no
-assignment, and a run that took one as the request came gives it back by
-ending, before it boots a VM, so its next run parks. `build-image` borrows the last slot as today.
+it had before the scheduler, and `idle` holds no VM and no runner, so
+`ci-drain` counts it safe to restart alongside `parked` and `failed`. A
+parked slot gets no assignment, and a run that took one as the request
+came gives it back by ending, before it boots a VM, so its next run parks.
+`build-image` borrows the last slot as today.
 
 **Builds:** HOMELAB-7 (the core, against fakes for GitHub and the slots);
 HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
@@ -1089,12 +1095,12 @@ For Kyle, after the tasks merge:
 
 ## Open decisions for Kyle
 
-D1, D2, D4 and D6 are answered; D3, D5 and D7 are still open. The record
+D1, D2, D3, D4 and D6 are answered; D5 and D7 are still open. The record
 numbers its decisions in the order it raised them, and each answer cites
-its Orca ID, which differs: D3 is Orca HOMELAB-D6, and D6 is Orca
-HOMELAB-D8. Each answer is Kyle's in Orca, with the options and the
+its Orca ID, which differs: D3 is Orca HOMELAB-D6, answered through
+HOMELAB-D7, and D6 is Orca HOMELAB-D8. Each answer is Kyle's in Orca, with the options and the
 recommendation kept as they were weighed: the record's for D1 to D5,
-Orca's for D6.
+Orca's for D6. D3's answer also quotes Orca's option.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -1164,11 +1170,15 @@ worker's `cut-watch` token already can. Recommend **yes**. With the switch
 gone (section 11), the first apply after HOMELAB-8 merges needs it: without
 it the scheduler sees no queue and the heartbeat takes the check down.
 
-Not yet answered (Orca HOMELAB-D6): Kyle asked how discovery should work,
-and that question is now Orca decision HOMELAB-D7, which is not the
-record's D7 below. D3 waits on its answer;
-until then section 3's polling and this permission are as proposed, not
-decided.
+Decided 2026-12-17: **yes**, through Orca HOMELAB-D7, which is not the
+record's D7 below. Orca HOMELAB-D6 put D3 to Kyle, and he asked how
+discovery should work. HOMELAB-D7 asked that question. Kyle chose its
+option A, "Outbound polling, with Actions: read on each served
+repository", whose consequence reads "You add Actions: read to
+cut-mac-runners and set its installation to cut only". He gave no words
+of his own. Section 3's polling and this permission are therefore
+decided. Since HOMELAB-8 (section 11), polling is the only way a slot
+gets work.
 
 **D4. `deadcode` for the scheduler's module.**
 The dead code rule needs a checker in CI from the module's first pull
