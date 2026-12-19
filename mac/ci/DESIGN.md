@@ -414,6 +414,23 @@ HOMELAB-27:
   read sent again once. A token with no `expires_at` that parses is used
   for its request alone, as is one the key holder cannot write to the
   cache, which it logs as `could not cache the token for <owner>/<repo>`.
+- **What a token may hold**: letters, digits, `_`, `.` and `-`, and
+  nothing else, since it is written into the request's header file and
+  the cache file a line each; any other character, or none, fails the
+  request (`is not one`) or misses the cache. GitHub's stateless tokens,
+  which every installation now gets, are `ghs_<App ID>_<JWT>`: about
+  520 characters, varying as the claims do, with the JWT's two dots and
+  base64url `-` and `_`. The key holder checks no length; the answer
+  that carries a token is at most 64 KB. ("Stateless GitHub App
+  installation tokens rolled out",
+  <https://github.blog/changelog/2026-10-02-stateless-github-app-installation-tokens-rolled-out/>,
+  and "Notice about upcoming new format for GitHub App installation
+  tokens",
+  <https://github.blog/changelog/2026-04-24-notice-about-upcoming-new-format-for-github-app-installation-tokens/>,
+  GitHub changelog, cited 2026-12-19 from HOMELAB-67: github.blog was
+  outside the authoring session's network, so neither was opened, and
+  the format is as HOMELAB-67 and the Studio's refused token report it.)
+  The key holder refused them until HOMELAB-67.
 - **Write tokens are never cached.** `jitconfig` and `delete` mint a fresh
   token each, Administration: write or Self-hosted runners: write, keep it
   only in the request's own temporary folder, as HOMELAB-18 does, and

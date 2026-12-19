@@ -318,6 +318,22 @@ a_login() {
   [ "${#v}" -le 39 ]
 }
 
+# An installation token: letters, digits, '_', '.' and '-', nothing else,
+# since it is written into the request's header file and the cache file,
+# a line each, and a space, quote, slash, newline or CR there would be
+# something other than one token. GitHub's old tokens are ghs_ and 36
+# letters and digits; its stateless ones, which every installation now
+# gets, are ghs_<App ID>_<a JWT>, about 520 characters, varying as the
+# claims do, with two dots and the JWT's base64url, so '-' and '_'
+# ("Stateless GitHub App installation tokens rolled out", GitHub
+# changelog, 2026-10-02, and "Notice about upcoming new format for GitHub
+# App installation tokens", 2026-04-24; DESIGN.md section 1, "Installation
+# tokens", has the links; HOMELAB-67). No length is checked
+# here: the answer that carries it is at most MAX_BYTES.
+a_token() {
+  case "$1" in '' | *[!A-Za-z0-9_.-]*) return 1 ;; esac
+}
+
 # mac-studio-<slot>-<YYYYmmddHHMMSS>, with a slot from 1 to the config's.
 studio_runner() {
   local rest slot stamp
@@ -708,7 +724,7 @@ mint() {
   rate_limited
   [ "$code" = 201 ] || { said "$code" POST "/app/installations/$installation/access_tokens"; die "GitHub refused an installation token for $where"; }
   token="$("$JQ" -r '.token // ""' "$work/answer" 2>/dev/null)" || token=""
-  case "$token" in '' | *[!A-Za-z0-9_]*) die "GitHub's installation token for $where is not one" ;; esac
+  a_token "$token" || die "GitHub's installation token for $where is not one"
   expires="$("$JQ" -r '.expires_at | fromdateiso8601 | floor | tostring' "$work/answer" 2>/dev/null)" || expires=""
   printf 'Authorization: Bearer %s\n' "$token" 2>/dev/null >"$work/auth" || die "could not write the request's files"
 }
@@ -736,7 +752,7 @@ cached() {
   [ -f "$cache" ] && [ ! -L "$cache" ] || return 1
   { IFS= read -r until && IFS= read -r saved; } 2>/dev/null <"$cache" || return 1
   digits "$until" 12 || return 1
-  case "$saved" in '' | *[!A-Za-z0-9_]*) return 1 ;; esac
+  a_token "$saved" || return 1
   [ "$(date +%s)" -lt $((10#$until - 300)) ] || return 1
   token="$saved"
 }
