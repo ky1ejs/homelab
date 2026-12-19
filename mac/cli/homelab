@@ -8,8 +8,8 @@
 # It wraps the existing commands rather than replacing them: mac/apply,
 # mac-usage, build-image, build-services-image, ci-drain, worker-shell and
 # relogin all still work by their own names, and docs/mac-studio.md still
-# shows them. What it adds is `status`, `logs`, and knowing which user each
-# command needs.
+# shows them. What it adds is `status`, `logs`, `ci`, and knowing which user
+# each command needs.
 #
 # Two users run it:
 # - kylejs, the admin, over SSH. Anything of worker's (its launchd agents,
@@ -34,6 +34,10 @@ DOTFILES="@dotfiles@"
 SLOTS="@slots@"
 DRAIN_MINUTES="@drainMinutes@"
 SW="@sw@"
+# The slots' JSON file, mac/ci/repositories.nix's, which the scheduler and
+# the slots name in CI_REPOSITORIES; a Nix store path anyone can read.
+CI_REPOSITORIES="@ciRepositories@"
+JQ="@jq@"
 
 PROG="$(basename "$0")"
 ME="$(id -un)"
@@ -102,6 +106,13 @@ homelab and hl are the same command.
   $PROG ci usage [--since YYYY-MM-DD] [--json]
                                      CI minutes and hosted-runner savings by repository
 
+  $PROG ci status                    the scheduler's health, each slot, the images, disk
+  $PROG ci queue                     each repository's wait for a runner, as the
+                                     scheduler last saw it
+  $PROG ci repositories              the configured entries
+  $PROG ci drain <slot> [minutes]    drain wait: hold the slot's next job (below)
+  $PROG ci resume <slot>             drain release: let the slot take jobs again
+
   $PROG apply [args]                 pull both checkouts, then apply (mac/apply --pull)
   $PROG apply --no-pull              apply the checkouts as they stand
   $PROG apply build                  pull, then build without switching
@@ -129,7 +140,7 @@ Run as worker in its session:  ssh -t ms $PROG shell, then $PROG image build
 
 kylejs only: apply, update, git, shell, relogin.
 worker only: image build, image services.
-Either: status, logs, usage, ci usage, drain (kylejs's goes through sudo).
+Either: status, logs, usage, ci, drain (kylejs's goes through sudo).
 
 drain wait stops the slot taking a new job for up to <minutes> plus 5, and
 returns once the slot's current job, if any, has ended. The hold stays until
@@ -258,7 +269,7 @@ access_row() {
 }
 
 status_host() {
-  local v boot up console load ncpu level swap used unit used_mb kb gb
+  local v boot up console load ncpu level swap used unit used_mb
 
   section "mac studio"
 
@@ -308,6 +319,11 @@ status_host() {
     fi
   fi
 
+  disk_row
+}
+
+disk_row() {
+  local kb gb
   kb="$(df -k /System/Volumes/Data 2>/dev/null | awk 'NR == 2 { print $4 }')"
   case "$kb" in
     '' | *[!0-9]*) row warn "disk free" "could not read it" ;;
@@ -528,6 +544,8 @@ EOF
     fi
     case "$phase" in
       registered) row ok "slot $slot" "registered$t: waiting for or running a job" ;;
+      # The scheduler's slot with no assignment: no VM, no runner.
+      idle) row ok "slot $slot" "idle$t: waiting for the scheduler's assignment" ;;
       starting | saving) row ok "slot $slot" "$phase$t" ;;
       # The runner rewrites a parked phase every few seconds, so its time is
       # always now: no duration.
@@ -601,14 +619,30 @@ status_heartbeats() {
     fi
   done
 
-  # mac/ci/heartbeat: "<UTC time> ok, ..." or "<UTC time> fail: a;b". Its
-  # ping's curl writes to the same log, unstamped, only when the ping fails.
-  # The result is the last stamped line; an unstamped line after it is that
-  # failure.
+  # mac/ci/heartbeat logs two lines a run. The scheduler check's, "<UTC
+  # time> scheduler: ok...", "... scheduler: fail: a;b" or "... scheduler:
+  # not installed, so not pinged", carries its ping's failure on the line.
+  # Then the Mac CI check's, "<UTC time> ok, ..." or "<UTC time> fail: a;b",
+  # whose ping's curl writes to the same log, unstamped, only when the ping
+  # fails. Each result is the last stamped line of its kind; an unstamped
+  # line after a Mac CI line is that failure.
   out="$(as_worker tail -n 50 "$logs/ci-heartbeat.log" 2>/dev/null | awk '
-    /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z / { r = $0; d = ""; next }
-    r != "" && d == "" && $0 != "" { d = "ping failed: " $0 }
-    END { print r; print d }' || true)"
+    /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z / {
+      if (index($0, " scheduler: ") == 21) { s = $0; k = "s" } else { r = $0; d = ""; k = "r" }
+      next
+    }
+    k == "r" && d == "" && $0 != "" { d = "ping failed: " $0 }
+    END { print r; print d; print s }' || true)"
+  line="$(printf '%s\n' "$out" | sed -n 3p)"
+  if [ -z "$line" ]; then
+    row warn "CI scheduler" "no runs logged"
+  else
+    rest="${line#* scheduler: }"
+    case "$rest" in
+      "not installed"*) row info "CI scheduler" "$rest" ;;
+      *) heartbeat_row "CI scheduler" "$(to_epoch utc "${line%% *}")" "$rest" "" ;;
+    esac
+  fi
   line="$(printf '%s\n' "$out" | sed -n 1p)"
   detail="$(printf '%s\n' "$out" | sed -n 2p)"
   if [ -z "$line" ]; then
@@ -889,15 +923,341 @@ cmd_usage() {
 
 # --- CI ----------------------------------------------------------------------------
 
-# The CI commands about the slots' work, apart from image and drain. Only
-# usage so far: mac-usage ci, which reads the summary state worker's collect
-# agent writes, so it needs no user.
+# hl ci: the scheduler's and the slots' state, read from the files they
+# write in worker's CI state folder (mac/ci/scheduler, files.go and
+# health.go; mac/ci/runner; mac/ci/drain), and the entries from the slots'
+# JSON file. It reads; only drain and resume change anything, through
+# ci-drain. When there is nothing to read, no entry configured or no
+# scheduler.health yet, each reading command says so and exits 0: that is a
+# state of the Mac, not an error of the command. drain and resume say so
+# and act all the same. A repositories file jq cannot read is an error,
+# never "no entries".
+
+ci_state() { printf '%s' "$WORKER_HOME/Library/Caches/ci"; }
+
+# The entries, one a line: name owner/repo scope profile image label
+# priority maxSlots services, sorted by name. Nothing when the file is
+# missing or holds none.
+ci_entries() {
+  [ -r "$CI_REPOSITORIES" ] || return 0
+  # shellcheck disable=SC2016 # $p is jq's.
+  "$JQ" -r '.profiles as $p | (.repositories // {}) | to_entries | sort_by(.key) | .[]
+    | [.key, "\(.value.owner)/\(.value.repo)", (.value.scope // "-"), (.value.profile // "-"),
+       ($p[.value.profile].image // "-"), (.value.label // "-"), (.value.priority // "-"),
+       (.value.maxSlots // "-"), (if .value.services == null then "-" else "\(.key)-services" end)]
+    | map(tostring | gsub("[^A-Za-z0-9._/-]"; "?")) | join(" ")' "$CI_REPOSITORIES" 2>/dev/null || true
+}
+
+# ci_repositories_problem: says what is wrong with a repositories file
+# that is there but that jq cannot read as one, and fails; prints nothing
+# and succeeds otherwise, a missing file included.
+ci_repositories_problem() {
+  [ -e "$CI_REPOSITORIES" ] || return 0
+  if [ ! -r "$CI_REPOSITORIES" ]; then
+    printf 'cannot read %s' "$CI_REPOSITORIES"
+    return 1
+  fi
+  if ! "$JQ" -e '(.repositories // {}) | type == "object"' "$CI_REPOSITORIES" >/dev/null 2>&1; then
+    printf '%s is not a repositories file jq can read: mac/ci/repositories.nix writes it' "$CI_REPOSITORIES"
+    return 1
+  fi
+}
+
+# Exits 0, saying so, when no entry is configured; exits 1 when the file
+# cannot be read.
+ci_need_entries() {
+  local problem
+  if ! problem="$(ci_repositories_problem)"; then die "$problem"; fi
+  if [ -z "$(ci_entries)" ]; then
+    printf 'No repositories are configured for CI (%s holds none), so the scheduler serves nothing.\n' "$CI_REPOSITORIES"
+    exit 0
+  fi
+}
+
+# Reading worker's state needs worker or sudo.
+ci_need_worker() {
+  if [ -z "$(worker_uid)" ]; then die "no $WORKER user on this Mac"; fi
+  if ! can_reach_worker; then
+    die "$WORKER's CI state needs sudo, which needs a terminal: ssh -t ms $PROG ci $1"
+  fi
+}
+
+# Sets HEALTH to scheduler.health's lines, or exits 0 saying the scheduler
+# has not run yet.
+HEALTH=""
+ci_need_health() {
+  local f
+  f="$(ci_state)/scheduler.health"
+  if ! as_worker test -f "$f"; then
+    printf 'The scheduler has not run yet: there is no %s.\n' "$f"
+    printf 'Its agent is dev.kylejs.ci-scheduler; %s logs scheduler shows why.\n' "$PROG"
+    exit 0
+  fi
+  HEALTH="$(as_worker cat "$f" 2>/dev/null || true)"
+}
+
+# health_at <pass|poll|want> [entry]: the epoch on that scheduler.health
+# line (health.go's Format), if it is a number.
+health_at() {
+  local t
+  if [ "$1" = pass ]; then
+    t="$(printf '%s\n' "$HEALTH" | awk '$1 == "pass" { print $2; exit }')"
+  else
+    t="$(printf '%s\n' "$HEALTH" | awk -v k="$1" -v e="$2" '$1 == k && $2 == e { print $3; exit }')"
+  fi
+  case "$t" in '' | *[!0-9]*) ;; *) printf '%s' "$t" ;; esac
+}
+
+# A file's modification time, as worker.
+mtime() {
+  as_worker stat -f %m "$1" 2>/dev/null || as_worker stat -c %Y "$1" 2>/dev/null || true
+}
+
+# assignment <file>: "<entry> <owner>/<repo> <runner name or ->" from an
+# assign- or assigned- file (slots.go's Assignment), or nothing.
+assignment() {
+  as_worker cat "$1" 2>/dev/null | "$JQ" -r '[.entry, "\(.owner)/\(.repo)", (.runnerName // "-")]
+    | map(tostring | gsub("[^A-Za-z0-9._/-]"; "?")) | join(" ")' 2>/dev/null || true
+}
+
+ci_status() {
+  if [ "$#" -ne 0 ]; then die "usage: $PROG ci status"; fi
+  ci_need_entries
+  ci_need_worker status
+  ci_need_health
+  local dir uid out lstate pid pass interval max e repo profile image services kind
+  local p w err slot phase since t a taken entry runner f seen=" "
+  dir="$(ci_state)"
+  uid="$(worker_uid)"
+
+  # The heartbeat's rules (mac/ci/heartbeat's min_pass_age_seconds and
+  # max_poll_age_seconds, copied by hand): a pass older than 3 of its
+  # intervals and at least 5 minutes, a poll over 10 minutes old.
+  section "scheduler"
+  out="$(lc_print "gui/$uid/dev.kylejs.ci-scheduler" 2>/dev/null || true)"
+  lstate="$(printf '%s\n' "$out" | lc_field state)"
+  pid="$(printf '%s\n' "$out" | lc_field pid)"
+  if [ "$lstate" = running ]; then
+    row ok "agent" "running${pid:+, pid $pid}"
+  else
+    row bad "agent" "dev.kylejs.ci-scheduler not running: $PROG logs scheduler"
+  fi
+  pass="$(health_at pass)"
+  interval="$(printf '%s\n' "$HEALTH" | awk '$1 == "pass" { print $3; exit }')"
+  case "$interval" in '' | *[!0-9]*) interval=0 ;; esac
+  max=$((interval * 3))
+  if [ "$max" -lt 300 ]; then max=300; fi
+  if [ -z "$pass" ]; then
+    row bad "last pass" "scheduler.health has no pass line"
+  elif [ $(($(now) - pass)) -gt "$max" ]; then
+    row bad "last pass" "$(ago "$pass") ago, over 3 of its ${interval}s intervals: stopped or stuck"
+  else
+    row ok "last pass" "$(ago "$pass") ago, every ${interval}s"
+  fi
+  while read -r e repo _; do
+    p="$(health_at poll "$e")"
+    w="$(health_at want "$e")"
+    w="${w:+, wanting a runner for $(ago "$w")}"
+    if [ -z "$p" ]; then
+      row bad "poll $e" "$repo not polled since the scheduler started$w"
+    elif [ $(($(now) - p)) -gt 600 ]; then
+      row bad "poll $e" "$repo last polled $(ago "$p") ago$w"
+    else
+      row ok "poll $e" "$repo polled $(ago "$p") ago$w"
+    fi
+    if as_worker test -e "$dir/hold-${repo%%/*}--${repo#*/}"; then
+      row warn "hold $e" "on hold: a queued run it does not trust"
+    fi
+  done <<EOF
+$(ci_entries)
+EOF
+  err="$(printf '%s\n' "$HEALTH" | sed -n 's/^error //p' | tail -n 1)"
+  if [ -n "$err" ]; then row warn "last error" "$err"; fi
+
+  section "slots"
+  for slot in $SLOTS; do
+    phase=""; since=""
+    read -r phase since _ <<EOF || true
+$(as_worker cat "$dir/runner-$slot.phase" 2>/dev/null || true)
+EOF
+    case "$since" in '' | *[!0-9]*) since="" ;; esac
+    t=""
+    if [ -n "$since" ] && [ "$phase" != parked ]; then t=" for $(ago "$since")"; fi
+    a=""; taken=""
+    if as_worker test -f "$dir/assigned-$slot.json"; then
+      a="$(assignment "$dir/assigned-$slot.json")"; taken=1
+    elif as_worker test -f "$dir/assign-$slot.json"; then
+      a="$(assignment "$dir/assign-$slot.json")"
+    fi
+    if [ -n "$a" ]; then
+      read -r entry repo runner <<EOF
+$a
+EOF
+      if [ -n "$taken" ]; then
+        if [ "$runner" = - ]; then runner="no runner named yet"; else runner="runner $runner"; fi
+        a="$repo ($entry), $runner"
+      else
+        a="$repo ($entry), assigned, not taken yet"
+      fi
+    fi
+    out="$(lc_print "gui/$uid/dev.kylejs.ci-runner-$slot" 2>/dev/null || true)"
+    lstate="$(printf '%s\n' "$out" | lc_field state)"
+    drain_hold "$dir" "$slot"
+    if [ "$lstate" != running ]; then
+      row bad "slot $slot" "runner not running (last phase: ${phase:-none})"
+    elif [ -n "$HOLD_UNTIL" ]; then
+      row warn "slot $slot" "${phase:-?}$t, held by $HOLD_BY until $(clock "$HOLD_UNTIL")"
+    else
+      case "$phase" in
+        failed) row bad "slot $slot" "failed$t" ;;
+        parked) row warn "slot $slot" "parked" ;;
+        '') row warn "slot $slot" "no phase file yet" ;;
+        *) row ok "slot $slot" "$phase$t" ;;
+      esac
+    fi
+    # Its job, on a row of its own: a runner's name fills most of a row.
+    if [ -n "$a" ]; then row info "slot $slot job" "$a"; fi
+  done
+
+  # Each entry's images, once each: its profile's macOS image and, for an
+  # entry with services, its Linux one. build-image keeps the one it
+  # replaced as -prev. A missing image of Cut's is a FAIL, as it fails the
+  # heartbeat; another entry's is a warning.
+  section "images"
+  while read -r e _ _ profile image _ _ _ services; do
+    kind=warn
+    if [ "$e" = cut ]; then kind=bad; fi
+    for f in "$image" "$services"; do
+      case "$f" in - | '') continue ;; esac
+      case "$seen" in *" $f "*) continue ;; esac
+      seen="$seen$f "
+      if as_worker test -f "$WORKER_HOME/.tart/vms/$f/config.json"; then
+        if as_worker test -f "$WORKER_HOME/.tart/vms/$f-prev/config.json"; then
+          row ok "$f" "for $e, $f-prev kept"
+        else
+          row ok "$f" "for $e"
+        fi
+      elif [ "$f" = "$services" ]; then
+        row "$kind" "$f" "missing for $e: $PROG image services $e"
+      else
+        row "$kind" "$f" "missing for $e: $PROG image build $profile"
+      fi
+    done
+  done <<EOF
+$(ci_entries)
+EOF
+
+  section "disk"
+  disk_row
+  printf '\n'
+  if [ "$FAILS" -gt 0 ]; then exit 1; fi
+}
+
+# What the scheduler writes about waiting jobs: since when each entry has
+# had more queued jobs than runners waiting for them (its want line), the
+# assignments a slot has not taken yet, and holds. It keeps no list of jobs
+# or count of them on disk, so neither is shown: GitHub's Actions tab has
+# them.
+ci_queue() {
+  if [ "$#" -ne 0 ]; then die "usage: $PROG ci queue"; fi
+  ci_need_entries
+  ci_need_worker queue
+  ci_need_health
+  local dir e repo p w slot a entry t
+  dir="$(ci_state)"
+
+  section "queue"
+  # A want over 10 minutes warns: mac/ci/heartbeat's max_want_age_seconds,
+  # copied by hand.
+  while read -r e repo _; do
+    p="$(health_at poll "$e")"
+    w="$(health_at want "$e")"
+    if [ -z "$p" ]; then
+      row warn "$e" "not polled since the scheduler started"
+    elif [ -n "$w" ] && [ $(($(now) - w)) -gt 600 ]; then
+      row warn "$e" "a job waiting for a runner for $(ago "$w"), since $(clock "$w")"
+    elif [ -n "$w" ]; then
+      row info "$e" "a job waiting for a runner for $(ago "$w"), since $(clock "$w")"
+    else
+      row ok "$e" "every queued job had a runner at the poll $(ago "$p") ago"
+    fi
+    if as_worker test -e "$dir/hold-${repo%%/*}--${repo#*/}"; then
+      row warn "$e" "on hold: a queued run it does not trust"
+    fi
+    for slot in $SLOTS; do
+      if as_worker test -f "$dir/assign-$slot.json"; then
+        a="$(assignment "$dir/assign-$slot.json")"
+        entry="${a%% *}"
+        if [ "$entry" = "$e" ]; then
+          t="$(mtime "$dir/assign-$slot.json")"
+          case "$t" in
+            '' | *[!0-9]*) row info "$e" "assigned slot $slot at an unknown time, not taken yet" ;;
+            *) row info "$e" "assigned slot $slot $(ago "$t") ago, not taken yet" ;;
+          esac
+        fi
+      fi
+    done
+  done <<EOF
+$(ci_entries)
+EOF
+  printf '\nThe scheduler records since when each repository has wanted a runner,\nnot its jobs: the repository'"'"'s Actions tab lists them.\n'
+}
+
+ci_repositories() {
+  if [ "$#" -ne 0 ]; then die "usage: $PROG ci repositories"; fi
+  ci_need_entries
+  local e repo scope profile image label prio cap
+  printf '%-10s %-24s %-13s %-14s %-10s %-4s %s\n' ENTRY REPOSITORY SCOPE "PROFILE:IMAGE" LABEL PRIO "MAX SLOTS"
+  while read -r e repo scope profile image label prio cap _; do
+    printf '%-10s %-24s %-13s %-14s %-10s %-4s %s\n' "$e" "$repo" "$scope" "$profile:$image" "$label" "$prio" "$cap"
+  done <<EOF
+$(ci_entries)
+EOF
+  printf '\nFrom %s, which mac/ci/repositories.nix writes from mac/ci/settings.nix.\n' "$CI_REPOSITORIES"
+}
+
+# drain and resume are drain wait and drain release. They need neither
+# the entries nor the scheduler: a hold works on the slot's runner whoever
+# assigns it. So a repositories file that is missing, empty or unreadable,
+# or no scheduler.health, is a note, and ci-drain runs all the same.
+ci_drain() {
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then die "usage: $PROG ci drain <slot> [minutes]"; fi
+  ci_notes
+  cmd_drain wait "$@"
+}
+
+ci_resume() {
+  if [ "$#" -ne 1 ]; then die "usage: $PROG ci resume <slot>"; fi
+  ci_notes
+  cmd_drain release "$@"
+}
+
+ci_notes() {
+  local problem
+  if ! problem="$(ci_repositories_problem)"; then
+    log "$problem: the hold applies to the slot all the same"
+  elif [ -z "$(ci_entries)" ]; then
+    log "no repositories are configured for CI: the hold applies to the slot all the same"
+  fi
+  if [ -n "$(worker_uid)" ] && can_reach_worker && ! as_worker test -f "$(ci_state)/scheduler.health"; then
+    log "the scheduler has not run yet (no scheduler.health): the hold applies to the slot all the same"
+  fi
+}
+
+# The CI commands about the slots' work, apart from image and drain. usage
+# is mac-usage ci, which reads the summary state worker's collect agent
+# writes, so it needs no user; the rest are above.
 cmd_ci() {
   local sub="${1:-}"
   if [ "$#" -gt 0 ]; then shift; fi
   case "$sub" in
+    status) ci_status "$@" ;;
+    queue) ci_queue "$@" ;;
+    repositories) ci_repositories "$@" ;;
+    drain) ci_drain "$@" ;;
+    resume) ci_resume "$@" ;;
     usage) exec "$SW/mac-usage" ci "$@" ;;
-    *) die "usage: $PROG ci usage [--since YYYY-MM-DD] [--json]" ;;
+    *) die "usage: $PROG ci status | ci queue | ci repositories | ci drain <slot> [minutes] | ci resume <slot> | ci usage [--since YYYY-MM-DD] [--json]" ;;
   esac
 }
 

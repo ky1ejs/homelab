@@ -8,7 +8,10 @@
 # both slots idle), unable to reach GitHub or mint a token (Cut's poll old
 # or never), not assigning (Cut wanting a runner while a slot idles), and
 # the rules' edges. Then Cut's image and App files, and
-# another entry's, which only notes.
+# another entry's, which only notes. Last, the scheduler's own check: the
+# same rules for every entry, pinged only while the scheduler is installed,
+# a missing URL file only a note, and neither URL ever on curl's command
+# line.
 #
 # Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
 # shellcheck disable=SC2016 # The stand-ins expand when they run.
@@ -37,15 +40,27 @@ slot="${2##*ci-runner-}"
 [ ! -e "$T/stopped-$slot" ] && echo "	state = running"
 exit 0'
 stub df 'printf "Filesystem 1G-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1800 900 %s 50%% /System/Volumes/Data\n" "$(cat "$T/free-gb")"'
-# curl: the URL it was given, then the body.
+# curl: the URL it read from its config on standard input (-K -), then
+# the body, in $T/curl, or $T/sched-curl for the scheduler check's URL.
+# Every command line it was given goes in $T/argv, which must never hold a
+# URL. $T/curl-fails makes it fail as curl does.
 stub curl '
-for a; do last="$a"; done
-body=""
+echo "$*" >>"$T/argv"
+body="" conf=""
 while [ "$#" -gt 0 ]; do
   [ "$1" = --data-raw ] && body="$2"
+  [ "$1" = -K ] && conf="$2"
   shift
 done
-printf "%s\n%s\n" "$last" "$body" >"$T/curl"'
+[ "$conf" = - ] || { echo "curl: no -K -" >&2; exit 2; }
+url="$(sed -n "s/^url = \"\(.*\)\"\$/\1/p")"
+case "$url" in
+  */sched-uuid*) out="$T/sched-curl" ;;
+  *) out="$T/curl" ;;
+esac
+printf "%s\n%s\n" "$url" "$body" >"$out"
+if [ -e "$T/curl-fails" ]; then echo "curl: (6) Could not resolve host: hc-ping.example" >&2; exit 6; fi
+exit 0'
 
 # Cut's entry and another at organisation scope, as ./repositories.nix
 # writes them.
@@ -85,6 +100,9 @@ reset() {
     echo "not a real key" >"$home/.config/ci/$app/$app.pem"
   done
   echo https://hc-ping.example/uuid >"$home/.config/ci/ping-url"
+  echo https://hc-ping.example/sched-uuid >"$home/.config/ci/scheduler-ping-url"
+  mkdir -p "$home/Library/LaunchAgents"
+  echo "<plist/>" >"$home/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
   echo 500 >"$T/free-gb"
   now="$(date +%s)"
   for s in 1 2; do echo "idle $now" >"$state/runner-$s.phase"; done
@@ -107,6 +125,9 @@ beat() {
   env -i HOME="$home" PATH="$fake:$PATH" CI_SLOTS=2 CI_MIN_FREE_GB=50 \
     CI_REPOSITORIES="$CI_REPOSITORIES" CI_STATE="$state" TART_HOME="$home/.tart" \
     timeout 30 bash "$here/heartbeat" >"$T/out" 2>&1 || fail "the heartbeat exited $?: $(cat "$T/out")"
+  if [ -e "$T/argv" ] && grep -F hc-ping.example "$T/argv" >/dev/null; then
+    fail "a URL went on curl's command line: $(cat "$T/argv")"
+  fi
 }
 
 # ok <case>: the check went up.
@@ -231,5 +252,93 @@ beat
 [ ! -e "$T/curl" ] || fail "pinged with no ping URL: $(cat "$T/curl")"
 grep -q "fail: .*(not pinged: no $home/.config/ci/ping-url)$" "$T/out" || fail "no ping URL: $(cat "$T/out")"
 pass "no ping URL: the line says so and nothing is sent"
+
+# The scheduler check: its own URL, the same rules for every entry, and a
+# line of its own before the Mac CI check's.
+sched_up() { # case
+  [ "$(sed -n 1p "$T/sched-curl")" = https://hc-ping.example/sched-uuid ] || fail "$1: the scheduler check got $(cat "$T/sched-curl" 2>&1)"
+  grep -q '^[0-9TZ:-]* scheduler: ok' "$T/out" || fail "$1: $(cat "$T/out")"
+  pass "$1: the scheduler check stays up"
+}
+sched_down() { # case text
+  [ "$(sed -n 1p "$T/sched-curl")" = https://hc-ping.example/sched-uuid/fail ] || fail "$1: the scheduler check got $(cat "$T/sched-curl" 2>&1)"
+  grep -qF -- "$2" "$T/sched-curl" || fail "$1: the scheduler body: $(cat "$T/sched-curl")"
+  grep -q '^[0-9TZ:-]* scheduler: fail: ' "$T/out" || fail "$1: $(cat "$T/out")"
+  grep -qF -- "$2" "$T/out" || fail "$1: the log: $(cat "$T/out")"
+  pass "$1: the scheduler check goes down"
+}
+
+reset
+beat
+sched_up "a scheduler that polled both entries"
+[ "$(sed -n 2p "$T/sched-curl")" = ok ] || fail "the scheduler's healthy body: $(cat "$T/sched-curl")"
+[ "$(sed -n 1p "$T/out" | cut -d' ' -f2-)" = "scheduler: ok" ] || fail "the scheduler line is not first: $(cat "$T/out")"
+grep -q '^[0-9TZ:-]* ok, 2 of 2 slots healthy$' "$T/out" || fail "the Mac CI line: $(cat "$T/out")"
+
+reset
+rm "$state/scheduler.health"
+beat
+sched_down "no health file" "the scheduler has written no $state/scheduler.health"
+
+# Slots are not the scheduler's: with neither running, the Mac CI check goes
+# down and the scheduler check stays up. And the other way round: another
+# entry's poll failing leaves Mac CI up and takes the scheduler check down.
+reset
+touch "$T/stopped-1" "$T/stopped-2"
+echo 49 >"$T/free-gb"
+down "no slot running and a full disk" "no runner slot is healthy"
+sched_up "no slot running and a full disk"
+reset
+health "$((now - 5))" 30 "$((now - 30))" "app: a 502"
+sed -i '/^poll app /d' "$state/scheduler.health"
+ok "another entry never polled"
+sched_down "another entry never polled" "the scheduler has not polled app's queue since it started"
+grep -qF "last error: app: a 502" "$T/sched-curl" || fail "the error is not in the scheduler body: $(cat "$T/sched-curl")"
+reset
+sed -i "s/^poll app .*/poll app $((now - 700))/" "$state/scheduler.health"
+beat
+sched_down "another entry last polled 11 minutes ago" "the scheduler last polled app's queue 70"
+reset
+echo "idle $((now - 1200))" >"$state/runner-1.phase"
+echo "want app $((now - 1200))" >>"$state/scheduler.health"
+ok "another entry wanting a runner for 20 minutes, slot 1 idle for 20"
+sched_down "another entry wanting a runner for 20 minutes, slot 1 idle for 20" \
+  "app has had a queued job with no runner for 1200 seconds while slot 1 waited idle"
+reset
+health "$((now - 5))" 15 "$((now - 60))" "cut: a 502"
+beat
+sched_up "both polled, an error"
+[ "$(sed -n 2p "$T/sched-curl")" = "the scheduler's last error: cut: a 502" ] || fail "the error note: $(cat "$T/sched-curl")"
+
+# Not installed: no ping, and the line says so.
+reset
+rm "$home/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
+beat
+[ ! -e "$T/sched-curl" ] || fail "pinged the scheduler check with no scheduler installed"
+grep -q '^[0-9TZ:-]* scheduler: not installed, so not pinged$' "$T/out" || fail "not installed: $(cat "$T/out")"
+pass "no scheduler installed: no ping to its check"
+
+# No URL file, or one that could break curl's config line: a note, and the
+# Mac CI check is still pinged.
+for bad in none quote; do
+  reset
+  if [ "$bad" = none ]; then
+    rm "$home/.config/ci/scheduler-ping-url"
+  else
+    echo 'https://hc-ping.example/sched-uuid" -o "/tmp/x' >"$home/.config/ci/scheduler-ping-url"
+  fi
+  beat
+  [ ! -e "$T/sched-curl" ] || fail "$bad: pinged the scheduler check: $(cat "$T/sched-curl")"
+  grep -q "^[0-9TZ:-]* scheduler: ok (not pinged: no $home/.config/ci/scheduler-ping-url)$" "$T/out" || fail "$bad: $(cat "$T/out")"
+  [ "$(sed -n 1p "$T/curl")" = https://hc-ping.example/uuid ] || fail "$bad: the Mac CI check was not pinged"
+  pass "scheduler URL file $bad: a logged note, and Mac CI still pinged"
+done
+
+# A ping that fails says so on the scheduler's line; the run still exits 0.
+reset
+touch "$T/curl-fails"
+beat
+grep -q '^[0-9TZ:-]* scheduler: ok; ping failed: curl: (6)' "$T/out" || fail "failed scheduler ping: $(cat "$T/out")"
+pass "a failed scheduler ping: on its line, and the run exits 0"
 
 echo "all heartbeat checks passed"

@@ -1188,6 +1188,16 @@ holds no key file to check: the health file reports the key holder
 failing or refusing instead, and the heartbeat still fails on it, so
 Cut's jobs fall back to GitHub's runners.
 
+The heartbeat also pings a second check, *Mac CI scheduler*, about the
+scheduler alone (HOMELAB-10): *Mac CI* is Cut's routing, and a full disk
+or no healthy slot takes it down as much as the scheduler does. The
+scheduler check applies the pass, poll and want rules above to every
+entry, not only Cut, and nothing else, from its own ping URL in worker's
+home. It is pinged while the scheduler's agent is installed; with no URL
+file the heartbeat logs that it did not ping, and nothing fails. `hl ci
+status` and `hl ci queue` read the same file, and the slots' `assign-`,
+`assigned-` and `hold-` files.
+
 **Draining** is unchanged: a slot parks on a drain request in every phase
 it had before the scheduler, and `idle` holds no VM and no runner, so
 `ci-drain` counts it safe to restart alongside `parked` and `failed`. A
@@ -1201,7 +1211,8 @@ HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
 heartbeat's rules above, with a test per rule: a missing or stale
 `scheduler.health` pings `/fail` while both slots are `idle`, and so do an
 old or missing poll of Cut and Cut's unmet demand beside an idle slot);
-HOMELAB-10 (`hl ci`, `hl status` for the new phases and files). Until
+HOMELAB-10 (`hl ci`, `hl status` for the new phases and files, and the
+scheduler check). Until
 2026-12-17 the heartbeat's rules were HOMELAB-10's, since nothing needed
 them while the switch was off.
 

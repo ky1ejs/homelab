@@ -34,7 +34,7 @@ the host, the same rule [`host.md`](host.md) follows.
 
 `homelab`, or `hl`, is the mac studio's management command, the
 counterpart of the NAS's [`bin/homelab`](../bin/homelab). It puts the
-commands below behind one name, and adds `status` and `logs`. Every
+commands below behind one name, and adds `status`, `logs` and `ci`. Every
 command it wraps still works by its own name, and the rest of this page
 still shows them that way. [`mac/cli`](../mac/cli/) installs it on `PATH`
 for both users, so `ssh -t ms hl status` works from the laptop or the
@@ -46,10 +46,15 @@ ssh -t ms hl status
 
 | Command | Runs | As |
 |---|---|---|
-| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
+| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's, the CI scheduler check's among them), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
 | `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
-| `hl ci usage [--since <date>] [--json]` | `mac-usage ci`: CI minutes and the GitHub-hosted cost of them, by repository. See [Usage and cost](#usage-and-cost). More `hl ci` commands will sit beside it | either |
+| `hl ci status` | The scheduler (its agent, its last pass against 3 of its intervals and at least 5 minutes, each entry's last poll against 10 minutes and how long it has wanted a runner, holds, the last error), each slot's phase and drain hold with its job's repository and runner name on a row of its own, each entry's images and their `-prev`, and free disk. Read from [the scheduler](#the-scheduler)'s and the runners' files. Exits 1 when a row says FAIL, as `hl status` does | either |
+| `hl ci queue` | Each entry's wait for a runner, from `scheduler.health`'s `want` line: how long it has had more queued jobs than runners waiting, as of its last poll. Also a slot's assignment not yet taken, and holds. The scheduler keeps no list or count of jobs on disk, so neither is shown; the repository's Actions tab has them | either |
+| `hl ci repositories` | The configured entries, from the slots' JSON file `mac/ci/repositories.nix` writes from `mac/ci/settings.nix`: repository, scope, profile and image, label, priority, slot cap | either |
+| `hl ci drain <slot> [minutes]` | `hl drain wait` | either |
+| `hl ci resume <slot>` | `hl drain release` | either |
+| `hl ci usage [--since <date>] [--json]` | `mac-usage ci`: CI minutes and the GitHub-hosted cost of them, by repository. See [Usage and cost](#usage-and-cost) | either |
 | `hl apply [args]` | `~/homelab/mac/apply --pull [args]`, which pulls both checkouts, then applies. `--no-pull` applies them as they stand. The rest go to `mac/apply`: `build`, `--no-wait`, `--wait-minutes <n>`. `--pull` is still taken | kylejs |
 | `hl update` | `git pull --ff-only` in `~/homelab` and the dotfiles checkout, with no apply | kylejs |
 | `hl git <args>` | `git` in `~/homelab` | kylejs |
@@ -80,6 +85,14 @@ last fetch, which it dates, and it takes no git lock. A CI slot counts only
 while its runner agent runs, and a phase written before the last restart
 shows as such.
 
+When there is nothing to read, `hl ci` says so and exits 0: with no entry
+in the slots' JSON file, `ci status`, `ci queue` and `ci repositories` say
+no repositories are configured; with no `scheduler.health` yet, `ci status`
+and `ci queue` say the scheduler has not run. A slots' JSON file that jq
+can't read is an error of those three, exit 1, never "no entries".
+`ci drain` and `ci resume` note any of these and hold or release the slot
+all the same, since a hold works on the slot's runner whoever assigns it.
+
 It does not wrap `session-cleanup`. That is the agent sessions' own command,
 run from a session's folder, and their permission rule names it exactly
 ([Fresh main, and any repo](#fresh-main-and-any-repo)), so a second name for
@@ -87,9 +100,9 @@ it would route around that rule. It does not restart the Mac or unlock it
 either: see [FileVault](#filevault).
 
 `mac/cli/homelab` is the script. `mac/cli/default.nix` fills in the user
-names, the paths, the CI slots and the drain minutes from the rest of the
-config, so a slot added in `mac/ci` shows in `hl status` and `hl drain` with
-no change to the script. The disk and swap thresholds, the heartbeats'
+names, the paths, the CI slots, the drain minutes and the slots' JSON file
+from the rest of the config, so a slot or an entry added in `mac/ci` shows
+in `hl status`, `hl drain` and `hl ci` with no change to the script. The disk and swap thresholds, the heartbeats'
 interval and the daemon list are copied by hand, and each source says so. CI runs it against stand-ins for macOS's commands
 (`mac/cli/test-homelab`), which checks its parsing and user checks, not
 that macOS still prints what the stand-ins copy.
@@ -2350,7 +2363,7 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs |
-| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too |
+| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too, and the *Mac CI scheduler* check, about the scheduler alone |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
 
 ### The repositories it serves
@@ -2604,6 +2617,19 @@ logged in. The heartbeat takes the scheduler's word for how many of Cut's
 jobs are queued: a scheduler that counts a queue as empty when it isn't
 is the scheduler's tests' to catch.
 
+The heartbeat also pings a second check, *Mac CI scheduler*, about the
+scheduler alone, apart from the slots: Cut's routing reads *Mac CI*, which
+goes down for a full disk or no healthy slot as much as for the scheduler.
+The scheduler check pings `/fail` when `scheduler.health` is missing, has
+no pass line or an old pass, when any entry's queue has not been polled in
+10 minutes or since the start, or when any entry has wanted a runner for 10
+minutes while a slot sat `idle`, with the last error in the body. Its ping
+URL is `~/.config/ci/scheduler-ping-url`. It is pinged whenever the
+scheduler's agent is installed; with no URL file the heartbeat logs that it
+did not ping, and nothing fails. Neither ping URL goes on curl's command
+line, where `ps` would show it to every user: the heartbeat hands it to
+curl on standard input.
+
 ### Setting it up
 
 Once, in this order. Steps 1 to 3 are on GitHub and Healthchecks.io, as Kyle;
@@ -2643,6 +2669,14 @@ the rest in `ssh -t ms worker-shell`.
 
    ```sh
    (umask 077; printf 'ping URL: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/ping-url)
+   ```
+
+   The *Mac CI scheduler* check, made like the *Mac CI* one (a 5-minute
+   period and 10 minutes' grace, slug `mac-ci-scheduler`), takes its own
+   URL. Without it the heartbeat only logs that it did not ping:
+
+   ```sh
+   (umask 077; printf 'scheduler ping URL: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/scheduler-ping-url)
    ```
 
    The key is many lines, so this one waits until Ctrl-D. Open the `.pem`
@@ -3019,7 +3053,8 @@ no job is killed.
 sudo tail -n 20 ~worker/Library/Logs/ci-scheduler.log    # "ci-scheduler starting", then no error
 sudo cat ~worker/Library/Caches/ci/scheduler.health       # a pass line, and "poll cut <time>" within the last minute
 sudo cat ~worker/Library/Caches/ci/runner-1.phase         # "idle ..." while no job waits
-hl status                                                 # the CI heartbeat line says "ok"
+hl status                                                 # the CI and CI scheduler heartbeat lines say "ok"
+hl ci status                                              # a recent pass, and "poll cut" within the last minute
 ```
 
 No `poll cut` line, with an `error` line about Cut's poll, most likely
