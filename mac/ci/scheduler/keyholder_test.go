@@ -386,6 +386,85 @@ func TestKeyHolderMemberNamesTheCheckedEntry(t *testing.T) {
 	}
 }
 
+// An organisation's runner list names the group's first entry and, when
+// the key holder answers not_installed for it, the next, in the config's
+// order; delete still names the first. A refusal or a rate limit for one
+// entry is not asked again with another, and a target whose every entry
+// is not installed fails.
+func TestKeyHolderRunnersTryTheGroupsEntries(t *testing.T) {
+	ctx := context.Background()
+	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
+	other := Entry{Name: "cut-other", Owner: "cut-watch", Repo: "cut-other", App: "cut-mac-runners", Scope: ScopeOrganization, Group: "cut-other", Label: "cut-other", Profile: "ios"}
+	second := cutEntry()
+	cfg := config(first, other, second)
+	setup := func() (*fakeGitHub, *fakeKeyHolder, *KeyHolder) {
+		gh := newFakeGitHub(&fakeClock{t: t0})
+		gh.runners[second.target()] = []Runner{{ID: 1, Name: "mac-studio-0-x"}}
+		gh.notInstalled["cut-watch/cut-docs"] = true
+		fk := &fakeKeyHolder{gh: gh, cfg: cfg}
+		return gh, fk, &KeyHolder{Path: keyHolderPath, Run: fk, Entries: cfg.Entries, Timeout: keyHolderTimeout, RunnersTimeout: keyHolderRunnersTimeout}
+	}
+
+	t.Run("not_installed asks the next entry", func(t *testing.T) {
+		_, fk, k := setup()
+		rs, err := k.ListRunners(ctx, anyIn, second.target())
+		if err != nil || len(rs) != 1 || rs[0].ID != 1 {
+			t.Fatalf("runners %v, %v", rs, err)
+		}
+		if err := k.DeleteRunner(ctx, anyIn, second.target(), 1); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"runners cut-watch/cut-docs", "runners cut-watch/cut", "delete cut-watch/cut-docs 1"}
+		if !slices.Equal(fk.calls, want) {
+			t.Fatalf("calls %q, want %q", fk.calls, want)
+		}
+	})
+	t.Run("a refusal is not asked again", func(t *testing.T) {
+		_, fk, k := setup()
+		fk.refuse = map[string]bool{"cut-watch/cut-docs": true}
+		if _, err := k.ListRunners(ctx, anyIn, second.target()); err == nil || !strings.Contains(err.Error(), "refused runners cut-watch/cut-docs") {
+			t.Fatalf("err %v", err)
+		}
+		if want := []string{"runners cut-watch/cut-docs"}; !slices.Equal(fk.calls, want) {
+			t.Fatalf("calls %q, want %q", fk.calls, want)
+		}
+	})
+	t.Run("a rate limit is not asked again", func(t *testing.T) {
+		gh, fk, k := setup()
+		delete(gh.notInstalled, "cut-watch/cut-docs")
+		gh.runnersErr = &RateLimitError{Until: t0.Add(time.Hour)}
+		var rl *RateLimitError
+		if _, err := k.ListRunners(ctx, anyIn, second.target()); !errors.As(err, &rl) {
+			t.Fatalf("err %v, want a rate limit", err)
+		}
+		if want := []string{"runners cut-watch/cut-docs"}; !slices.Equal(fk.calls, want) {
+			t.Fatalf("calls %q, want %q", fk.calls, want)
+		}
+	})
+	t.Run("a failure is not asked again", func(t *testing.T) {
+		gh, fk, k := setup()
+		delete(gh.notInstalled, "cut-watch/cut-docs")
+		gh.runnersErr = errors.New("a 502")
+		if _, err := k.ListRunners(ctx, anyIn, second.target()); err == nil {
+			t.Fatal("no error")
+		}
+		if want := []string{"runners cut-watch/cut-docs"}; !slices.Equal(fk.calls, want) {
+			t.Fatalf("calls %q, want %q", fk.calls, want)
+		}
+	})
+	t.Run("no entry installed fails", func(t *testing.T) {
+		gh, fk, k := setup()
+		gh.notInstalled["cut-watch/cut"] = true
+		_, err := k.ListRunners(ctx, anyIn, second.target())
+		if !errors.Is(err, errNotInstalled) || !strings.Contains(err.Error(), "runners cut-watch/cut:") {
+			t.Fatalf("err %v", err)
+		}
+		if want := []string{"runners cut-watch/cut-docs", "runners cut-watch/cut"}; !slices.Equal(fk.calls, want) {
+			t.Fatalf("calls %q, want %q", fk.calls, want)
+		}
+	})
+}
+
 // Each call's context has its limit, runners its own longer one; a key
 // holder that never answers is stopped at the limit, and the call fails.
 func TestKeyHolderTimeLimit(t *testing.T) {

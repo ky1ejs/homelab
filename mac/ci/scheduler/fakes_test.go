@@ -68,7 +68,8 @@ type fakeGitHub struct {
 	// afterList changes the runners after each list, under the lock.
 	afterList func(map[Target][]Runner)
 	// notInstalled are repositories the App is not installed on: a member
-	// read through one fails.
+	// read through one fails, and fakeKeyHolder answers a member or runners
+	// request naming one not_installed.
 	notInstalled map[string]bool
 	deletedAt    []Target // the target each delete named
 
@@ -530,6 +531,12 @@ func (f *fakeKeyHolder) Run(ctx context.Context, _ string, args []string, stdout
 		}
 		out = map[string]any{"answer": "ok", "member": v, "etag": "", "rate": rate(Rate{})}
 	case "runners":
+		// The key holder finds a list's installation from the entry's
+		// repository, at organisation scope too.
+		if f.gh.notInstalled[strings.ToLower(repo.String())] {
+			out = map[string]any{"answer": "not_installed"}
+			break
+		}
 		var rs []Runner
 		rs, err = f.gh.ListRunners(ctx, in, e.target())
 		runners := []map[string]any{}

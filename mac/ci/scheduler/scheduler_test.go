@@ -476,6 +476,30 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 			}
 		})
 	})
+	// Two entries of one organisation's group, the first's repository not
+	// in the App's installation: the list is asked again with the second,
+	// and the orphan is still removed (HOMELAB-66). Through the key holder
+	// alone: the fake GitHub has no installations.
+	t.Run("an organisation group whose first entry is not installed", func(t *testing.T) {
+		docs := Entry{
+			Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners",
+			Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-docs", Profile: "ios", Priority: 5, MaxSlots: 1,
+		}
+		e := newKeyHolderEnv(t, config(docs, cutEntry()))
+		e.gh.notInstalled["cut-watch/cut-docs"] = true
+		old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+		e.gh.runners[cutEntry().target()] = []Runner{{ID: 1, Name: "mac-studio-0-" + old}}
+		res := e.pass()
+		if len(res.Errors) != 0 {
+			t.Fatalf("errors %v", res.Errors)
+		}
+		if got := strings.Join(e.gh.deleted, ","); got != "mac-studio-0-"+old {
+			t.Fatalf("deleted %q, want the orphan", got)
+		}
+		if e.gh.runnersCalls != 1 || e.gh.deleteCalls != 1 {
+			t.Fatalf("%d lists and %d deletes, want 1 of each", e.gh.runnersCalls, e.gh.deleteCalls)
+		}
+	})
 	// A runner that became busy after the list is left, an error for the
 	// next cleanup; one deleted by someone else after the list is gone,
 	// which is removed and no error.
