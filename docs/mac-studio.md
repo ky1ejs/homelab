@@ -3079,35 +3079,65 @@ is in. Nothing else breaks, and no job is lost: a job that found no runner
 goes to GitHub's on its next push, or set Cut's `IOS_RUNNER` to `github`
 to send them there at once.
 
-The order at deploy time depends on whether the Studio already has the
-key holder, from an apply of HOMELAB-27 or later. Over `ssh ms`, run `id
-_cikeys`: it prints `uid=472(_cikeys)` when it does, and `no such user`
-when it doesn't.
+The order at deploy time depends on which key holder the Studio has. The
+first apply of HOMELAB-27 or later installs it and creates `_cikeys`, but
+the `runners` request that step 5's second check uses came with
+HOMELAB-28 (merged 2026-12-19). Over `ssh ms`, run `id _cikeys`: it prints
+`uid=472(_cikeys)` when the key holder is installed, and `no such user`
+when it isn't. When it is, do [The key holder](#the-key-holder)'s step 1
+if it isn't done, skip step 2, whose apply is behind you, and do steps 3
+and 4. Then, in `worker-shell`, run step 5's second check, `ci-key-holder
+runners cut-watch/cut`. A key holder from before HOMELAB-28 refuses it
+without asking GitHub: `key-holder: refused: unknown request 'runners':
+only jitconfig, delete, runs and jobs`.
 
-- **`_cikeys` exists.** Do [The key holder](#the-key-holder)'s step 1 if
-  it isn't done, skip step 2, whose apply is behind you, and do steps 3
-  to 5: the client ID and key go in, then both checks of step 5 pass.
-  Then apply. Cut's jobs stay on the Studio throughout, on
+- **`_cikeys` exists and `runners` is answered.** Finish step 5: both its
+  checks pass. Then apply. Cut's jobs stay on the Studio throughout, on
   `cut-mac-runners` until that apply and on `ci-der` from it.
+- **`_cikeys` exists and `runners` is refused as an unknown request.**
+  Run step 5's first check, `ci-key-holder runs cut-watch/cut queued`,
+  which that key holder answers. The second can't pass until the apply
+  carrying HOMELAB-31 installs the newer key holder, and that apply also
+  moves Cut's runner to it, so nothing has checked the organisation
+  permission Cut's runner needs before Cut depends on it. Set Cut's
+  `IOS_RUNNER` to `github`, apply (an ordinary `hl apply`: `_cikeys`
+  exists, so no desktop session), then run step 5's second check again
+  until it passes, and see [Bringing Cut back](#bringing-cut-back).
 - **`_cikeys` does not exist.** The apply carrying HOMELAB-31 is then
   also the key holder's step 2: it creates `_cikeys` and moves Cut's
   runner at once, so run it from a desktop session as step 2 says. Cut has
   no runner on the Studio from that apply until the key is in, so its jobs
-  go to GitHub's runners through the heartbeat, as above; set
+  go to GitHub's runners through the heartbeat, as above. Set
   `IOS_RUNNER` to `github` before the apply to send them there from the
-  start, and set it back once Cut is back. Then do steps 3 to 5 straight
-  away.
+  start, then do steps 3 to 5 straight away, and see [Bringing Cut
+  back](#bringing-cut-back).
 
-  Cut is back on the Studio when the *Mac CI* check is up on
-  Healthchecks.io and the next Cut job runs there: its
-  `ci-runner-<slot>.log` shows `runner mac-studio-<slot>-... waiting for
-  a job` and then `finished`, with no `the key holder refused` line. The
-  scheduler's backoff for Cut's failed registrations doubles up to 30
-  minutes, so that first job can wait up to 30 minutes after the key goes
-  in; while it waits, the heartbeat may take the check down again, and
-  that job goes to GitHub's runners on its next push.
+#### Bringing Cut back
 
-Either way, after that: one Cut job through `ci-der` (DESIGN.md section
+While `IOS_RUNNER` is `github`, no Cut job reaches the Studio, so the sign
+that it can take them again is one that needs no Cut job:
+
+1. Both checks of [The key holder](#the-key-holder)'s step 5 pass, in
+   `worker-shell`.
+2. `hl status`, over `ssh ms`, shows each slot under *CI slots* as `idle
+   for <time>: waiting for the scheduler's assignment`, not `failed`, and
+   `CI` under *heartbeats* as `<minutes> ago: ok, 2 of 2 slots healthy`.
+   A slot whose registration failed counts unhealthy to the heartbeat
+   until that error is 15 minutes old, so if one failed before the key
+   went in, wait for that.
+
+Then set `IOS_RUNNER` back to what it was before, and confirm with the
+next Cut job: its `ci-runner-<slot>.log` shows `runner
+mac-studio-<slot>-... waiting for a job` and then `finished`, with no
+`the key holder refused` line. The scheduler's backoff for Cut's failed
+registrations doubles up to 30 minutes, so if any registration failed
+before the key went in, that first job can wait up to 30 minutes; while it
+waits, the heartbeat may take the *Mac CI* check down, and that job goes
+to GitHub's runners on its next push. If a slot logs `the key holder
+refused a runner config` instead, set `IOS_RUNNER` to `github` again and
+check step 5 once more.
+
+In every case, after that: one Cut job through `ci-der` (DESIGN.md section
 12, Done-when check 6), then [Retiring
 cut-mac-runners](#retiring-cut-mac-runners) once HOMELAB-30 is applied
 too.
@@ -3308,9 +3338,9 @@ a token narrowed to read while `ci-der` holds write.
 Setting it up, in this order. Kyle did step 1 on 2026-12-19 (Orca
 HOMELAB-D10), so check it against this list rather than redo it. Steps 3
 to 5 need step 2's apply first. Which apply that is, and whether Cut's
-jobs leave the Studio meanwhile, depends on whether `_cikeys` exists yet:
-[Before the first apply](#before-the-first-apply) gives the order for
-both.
+jobs leave the Studio meanwhile, depends on which key holder the Studio
+has, if any: [Before the first apply](#before-the-first-apply) gives the
+order for each.
 
 1. **Make the App, `ci-der`**, on GitHub as Kyle
    ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 2).
@@ -3401,7 +3431,10 @@ both.
    prints `key-holder: GitHub said ... to POST
    /app/installations/.../access_tokens: ...` and then `key-holder: GitHub
    refused an installation token for cut-watch/cut`, so approve it in
-   cut-watch's settings (step 1) and run it again.
+   cut-watch's settings (step 1) and run it again. `key-holder: refused:
+   unknown request 'runners'` means the installed key holder is from
+   before HOMELAB-28: [Before the first apply](#before-the-first-apply)
+   says what to do.
 
 Decision HOMELAB-D11 lists steps 2 to 4 as they stood on 2026-12-19;
 where the two differ, these are the steps to follow.
