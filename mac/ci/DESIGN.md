@@ -534,8 +534,10 @@ App never gains Administration. Kyle answered D1 with B, so the second App
 exists, and its key is held by the key holder (section 1, HOMELAB-18), not
 by worker.
 
-*Written for two Apps. Since 2026-12-19 one App, `ci-der`, serves every
-entry, public or not, and holds Administration: write. Kyle answered Orca
+*Written for two Apps. Since 2026-12-19 one App, `ci-der`, would serve
+every entry, and it holds Administration: write on every installation.
+Whether a public entry is served is still Kyle's to accept (section 6,
+D2). Kyle answered Orca
 HOMELAB-D10 "Done"; before asking, D10's text set out what Administration:
 write on `cut` means (whoever holds the key could delete `cut`, change
 its settings or add a deploy key). Whether that write serves the read
@@ -1664,6 +1666,11 @@ does; Members: read for an organisation's App, which the actor check's
 membership half needs (section 6); and the Studio checks of section 12,
 items 13 and 14. Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
 follows from a fork run on default labels alone, or on none (section 6).
+Noted 2026-12-19 (HOMELAB-26): since Orca HOMELAB-D9 one App, `ci-der`,
+holds Administration: write on every installation (section 2). Kyle's
+"Done" to Orca HOMELAB-D10 made that App; it does not accept serving
+public entries. Whether a public entry is served is still his to accept,
+and the loop will ask when a public entry is first wanted.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with
