@@ -92,3 +92,24 @@ func TestQueuesFormat(t *testing.T) {
 		t.Fatalf("the file holds %q %v", b, err)
 	}
 }
+
+// A held entry's line counts every trusted queued job on its label, all of
+// them kept waiting by the hold, and leaves out the untrusted run's job,
+// which is also not the oldest it names even when queued first.
+func TestQueueOfHeldEntryCountsTrustedJobs(t *testing.T) {
+	e := newEnv(t, config(cutEntry()))
+	e.gh.queue("cut-watch/cut", Run{Private: true, Event: "issue_comment"}, 1, "cut-mac")
+	e.clock.advance(time.Minute)
+	trustedAt := e.clock.Now()
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 2, "cut-mac")
+	res := e.pass()
+	if !e.slots.holds["cut-watch/cut"] {
+		t.Fatal("no hold file written")
+	}
+	if len(res.Assigned) != 0 {
+		t.Fatalf("assigned %v during a hold", res.Assigned)
+	}
+	if c := res.Queues["cut"]; c.Jobs != 2 || !c.Oldest.Equal(trustedAt) {
+		t.Fatalf("held Cut: %+v, want the 2 trusted jobs, the oldest created at %v", c, trustedAt)
+	}
+}

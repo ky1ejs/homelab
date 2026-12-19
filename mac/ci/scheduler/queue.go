@@ -11,8 +11,10 @@ import (
 
 // Queue is one entry's queued jobs at its last successful poll: how many
 // trusted queued jobs carry its label and when the oldest of them was
-// created. It counts what the demand count counts (scheduler.go's poll),
-// so a job a hold keeps waiting is not in it.
+// created. It counts the jobs poll puts in the demand count
+// (scheduler.go), so a run that fails the trust test has no job in it. An
+// entry on hold still has its trusted jobs counted, though the hold keeps
+// every one of them waiting (TestQueueOfHeldEntryCountsTrustedJobs).
 type Queue struct {
 	Polled time.Time
 	Jobs   int

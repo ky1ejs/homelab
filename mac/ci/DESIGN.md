@@ -1183,7 +1183,9 @@ scheduler writes `scheduler.queue` for `hl ci queue` (HOMELAB-34): a line
 `queue <entry> <poll epoch> <jobs> <oldest epoch, or ->` per entry polled
 since it started, from that entry's last successful poll. `jobs` is the
 number the demand count counts (trusted queued jobs on the entry's label)
-and the last field is the oldest of them's creation time. Nothing else
+and the last field is the oldest of them's creation time. An entry on
+hold still counts its trusted jobs, all of them waiting on the hold, and
+leaves out only the untrusted run's. Nothing else
 reads it, and nothing fails on it: a write that fails is logged. It holds
 no text from GitHub, only the configured entry name, which is left out
 unless it is one plain word, and numbers; `hl` reads it as untrusted all
