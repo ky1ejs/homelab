@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +87,7 @@ func TestOneQueuedJobOneAssignment(t *testing.T) {
 // Only jobs from configured, enabled repositories whose labels match the
 // entry's are eligible. The config has no per-entry switch (mac/ci/
 // settings.nix): an entry is enabled by being listed, and removed to stop
-// it. Whether the scheduler runs at all is section 11's switch, launchd's.
+// it.
 func TestOnlyConfiguredEnabledMatchingJobsEligible(t *testing.T) {
 	e := newEnv(t, config(cutEntry()))
 	e.gh.queue("ky1ejs/unlisted", Run{Private: true}, 1, "unlisted")   // not configured
@@ -162,6 +163,16 @@ func TestUntrustedRunNeverEligible(t *testing.T) {
 			}
 		})
 	}
+
+	// A held entry wants a runner, so a hold that lasts on Cut takes the
+	// Mac CI check down (health.go) rather than leave its jobs queued.
+	t.Run("a held entry is wanting", func(t *testing.T) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.queue("cut-watch/cut", Run{Private: true, Event: "issue_comment"}, 1, "cut-mac")
+		if got := e.pass().Wanting; !slices.Equal(got, []string{"cut"}) {
+			t.Fatalf("wanting %v during a hold, want cut", got)
+		}
+	})
 
 	t.Run("mixed queue, a slot free: the trusted job gets no runner", func(t *testing.T) {
 		e := newEnv(t, config(cutEntry()))

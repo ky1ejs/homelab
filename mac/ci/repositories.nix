@@ -6,12 +6,13 @@
 # gives:
 #   assertions  nix-darwin assertions, each failing with its own message
 #   entries     each repository with its defaults filled in and its `name`
-#   only        the entry whose values feed the runner's CI_* variables while
-#               the scheduler is off, when exactly one entry exists
+#   cut         Cut's entry, which the heartbeat's health rules and the
+#               build wrappers' defaults read (DESIGN.md section 7, "Health,
+#               and Cut's fallback")
 #   profiles    each image profile with its defaults filled in
-#   file        the slots' JSON file in the Nix store: the switch, the slot
-#               count, the image of each profile an entry uses, and every
-#               entry. The slots' and heartbeat's agents name it in
+#   file        the slots' JSON file in the Nix store: the slot count, the
+#               image of each profile an entry uses, and every entry. The
+#               slots', heartbeat's and scheduler's agents name it in
 #               CI_REPOSITORIES, so a change to it changes their plists and
 #               the apply drains and restarts both slots. So it holds only
 #               what a slot reads: never a profile's xcode, source or tools,
@@ -53,9 +54,8 @@ let
   required = [ "owner" "repo" "app" "scope" "label" "profile" "priority" ];
   # Attributes an entry may set that get no default, so an entry without one
   # writes the same JSON as before they existed.
-  # maxJobSeconds: the entry's job limit, which ./runner reads for a named
-  # entry in place of the slots' maxJobSeconds. A run with no entry named
-  # uses the slots', so with the scheduler off an entry may not set it.
+  # maxJobSeconds: the entry's job limit, which ./runner reads in place of
+  # the slots' maxJobSeconds.
   optional = [ "maxJobSeconds" ];
 
   scopes = [ "organization" "repository" ];
@@ -103,8 +103,17 @@ let
   servicesRepository = "cut-watch/cut";
 
   entries = lib.mapAttrsToList (name: e: defaults // e // { inherit name; }) ci.repositories;
+  # Cut's entry; the defaults only when its assertion fails.
+  cut = lib.findFirst (e: e.name == "cut") (defaults // { name = "cut"; }) entries;
 
   fullName = e: lib.toLower "${toString e.owner}/${toString e.repo}";
+
+  # The settings' own keys. `scheduler`, the switch, is gone (DESIGN.md
+  # section 11): one left in would read as a way back to Cut alone, which
+  # is a revert, so it is refused like any other unknown key.
+  settingKeys = [ "slots" "cpu" "memoryMB" "minFreeGB" "maxJobSeconds" "maxIdleSeconds"
+    "allowRepositoryScope" "profiles" "repositories" ];
+  unknownSettings = lib.subtractLists settingKeys (lib.attrNames ci);
 
   unknownKeys = lib.concatLists (lib.mapAttrsToList (name: e:
     map (k: "${name}.${k}") (lib.subtractLists (lib.attrNames defaults ++ optional) (lib.attrNames e))
@@ -135,10 +144,10 @@ in
 
   profiles = lib.mapAttrs (_: p: removeAttrs p [ "name" ]) profiles;
 
-  only = if entries == [ ] then defaults // { name = ""; } else lib.head entries;
+  inherit cut;
 
   file = builtins.toFile "ci-repositories.json" (builtins.toJSON {
-    inherit (ci) scheduler slots;
+    inherit (ci) slots;
     profiles = lib.mapAttrs (_: p: { inherit (p) image; })
       (lib.filterAttrs (name: _: lib.elem name (map (e: e.profile) entries)) profiles);
     repositories = entriesByName;
@@ -154,17 +163,21 @@ in
       assertion = isInt ci.slots && ci.slots >= 1 && ci.slots <= 2;
       message = "mac/ci: slots must be 1 or 2: Apple's licence allows two macOS VMs at once";
     }
+    # The scheduler is the only way a slot gets a job, and the heartbeat
+    # takes the Mac CI check down by Cut's poll, image and App files, so
+    # Cut's jobs go to GitHub's runners whenever the Studio cannot serve
+    # them (DESIGN.md section 7, "Health, and Cut's fallback").
     {
-      assertion = ci.scheduler == false;
-      message = "mac/ci: scheduler must be false until HOMELAB-8 builds the scheduler (DESIGN.md section 11)";
-    }
-    {
-      assertion = ci.scheduler || lib.length entries == 1;
-      message = "mac/ci: with the scheduler off, repositories must hold exactly one entry, whose values feed the runner's CI_* variables";
+      assertion = ci.repositories ? cut && fullName cut == "cut-watch/cut";
+      message = "mac/ci: repositories must hold cut, the entry for cut-watch/cut, whose health the heartbeat reports";
     }
     {
       assertion = ci.allowRepositoryScope == false;
       message = "mac/ci: allowRepositoryScope must be false until HOMELAB-18 builds the key holder (DESIGN.md D1)";
+    }
+    {
+      assertion = unknownSettings == [ ];
+      message = "mac/ci: unknown settings: ${lib.concatStringsSep ", " unknownSettings} (there is no scheduler switch: rolling back to Cut alone is reverting the change, DESIGN.md section 11)";
     }
     {
       assertion = unknownKeys == [ ];
@@ -224,8 +237,6 @@ in
       "maxSlots must be between 1 and slots")
     (each (e: e ? maxJobSeconds && !(isInt e.maxJobSeconds && e.maxJobSeconds > 0))
       "maxJobSeconds must be a whole number of seconds over 0")
-    (each (e: !ci.scheduler && e ? maxJobSeconds)
-      "maxJobSeconds applies only when the scheduler names an entry: with it off, the slots use maxJobSeconds")
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
       ''caches may hold only "swiftpm"'')
     (each (e: e.services != null && fullName e != servicesRepository)
@@ -239,7 +250,5 @@ in
       "services must be { ports; composeFile; }, with at least one port and a Compose file")
     (each (e: e.services != null && !(lib.all portOk (e.services.ports or [ ])))
       "each of services.ports must be under 10000, so slot N's copy fits at N * 10000 + port")
-    (each (e: !ci.scheduler && e.services == null)
-      "with the scheduler off, the entry needs services: the slots run ./runner with no entry named, which reads them from CI_SERVICES_* and always boots the services VM")
   ];
 }
