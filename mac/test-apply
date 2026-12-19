@@ -23,6 +23,11 @@ export HOME="$tmp/home" CALLS="$calls"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# A pipe into grep -q fails at random under pipefail: grep -q exits at its first
+# match, the writer's next write gets SIGPIPE and it exits 141. So every check
+# that reads a pipe uses qgrep, which reads to the end and drops the output.
+# grep -q on a file is fine.
+qgrep() { grep "$@" >/dev/null; }
 stub() { printf '#!/bin/bash\n%s\n' "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
 
 # A Mac, as a user who is not root, with no darwin-rebuild yet: apply falls
@@ -81,7 +86,7 @@ grep -qx 'sudo tee /var/run/homelab-apply-drain-minutes' "$calls" || fail "--no-
 grep -q ' switch --flake ' "$calls" || fail "apply --pull --no-wait did not switch"
 
 # --help prints before any pull.
-"$apply" --pull --help | grep -q 'mac/apply --pull' || fail "--pull --help printed no usage"
+"$apply" --pull --help | qgrep 'mac/apply --pull' || fail "--pull --help printed no usage"
 
 # A pull that cannot fast-forward stops the apply before any switch, and says
 # how to apply the checkouts as they stand.
@@ -89,7 +94,7 @@ git -C "$HOME/kylejs-macOS-bootstrap" commit -q --allow-empty -m local
 git -C "$tmp/dotfiles-origin" commit -q --allow-empty -m three
 : >"$calls"
 if out="$("$apply" --pull 2>&1)"; then fail "apply went on after a failed pull"; fi
-printf '%s\n' "$out" | grep -q 'hl apply --no-pull' || { printf '%s\n' "$out" >&2; fail "a failed pull does not name --no-pull"; }
+printf '%s\n' "$out" | qgrep 'hl apply --no-pull' || { printf '%s\n' "$out" >&2; fail "a failed pull does not name --no-pull"; }
 grep -q 'switch' "$calls" && fail "apply switched after a failed pull"
 
 # No dotfiles checkout: this repo still pulls, and the apply goes on.
@@ -100,6 +105,6 @@ grep -q ' switch --flake ' "$calls" || fail "apply did not switch without a dotf
 
 "$apply" frobnicate 2>/dev/null && fail "an unknown argument exited 0"
 "$apply" --wait-minutes 0 2>/dev/null && fail "--wait-minutes took 0"
-"$apply" --help | grep -q 'mac/apply --pull' || fail "--help lists no --pull"
+"$apply" --help | qgrep 'mac/apply --pull' || fail "--help lists no --pull"
 
 echo "ok: mac/apply"

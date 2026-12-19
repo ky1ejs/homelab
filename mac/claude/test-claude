@@ -44,6 +44,11 @@ cleanup() {
 trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# A pipe into grep -q fails at random under pipefail: grep -q exits at its first
+# match, the writer's next write gets SIGPIPE and it exits 141. So every check
+# that reads a pipe uses qgrep, which reads to the end and drops the output.
+# grep -q on a file is fine.
+qgrep() { grep "$@" >/dev/null; }
 real_ps="$(command -v ps)"
 real_sleep="$(command -v sleep)"
 fake="$tmp/bin"
@@ -160,7 +165,7 @@ done
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
 
-running() { kill -0 "$1" 2>/dev/null && ! "$real_ps" -o stat= -p "$1" | grep -q Z; }
+running() { kill -0 "$1" 2>/dev/null && ! "$real_ps" -o stat= -p "$1" | qgrep Z; }
 check_stopped() {
   running "$2" && fail "sweep: $1's process is still running"
   grep -q "stopped bash (pid $2, .*in $wts/$1: it had no parent, and no session had worked there for 4 days" "$caches/stopped-processes" \
@@ -187,7 +192,7 @@ grep -q "had already stopped" "$tmp/sweep.log" || fail "sweep: no log line for r
 grep -q "could not stop" "$caches/sweep-failed" 2>/dev/null && fail "sweep: a stop failed: $(cat "$caches/sweep-failed")"
 # The children went too: the shells are gone, and no sleep 300 of theirs.
 for p in $p_idle $p_stubborn; do
-  "$real_ps" -eo ppid= | grep -qx " *$p" && fail "sweep: a child of $p is still running"
+  "$real_ps" -eo ppid= | qgrep -x " *$p" && fail "sweep: a child of $p is still running"
 done
 echo "ok   sweep stops only what idle folders hold"
 
@@ -244,13 +249,13 @@ git -C "$code/cut" push -q -f origin main:refs/pull/8/head
 "$here/sync-repos" cut=owner/cut 2>"$tmp/sync.log" || fail "sync-repos: $(cat "$tmp/sync.log")"
 [ "$(git -C "$code/cut" rev-parse refs/pull-heads/8)" = "$(git -C "$code/cut" rev-parse main)" ] \
   || fail "sync-repos: did not move pull request 8's head after its force-push"
-git -C "$code/cut" reflog refs/pull-heads/8 | grep -q forced \
+git -C "$code/cut" reflog refs/pull-heads/8 | qgrep forced \
   || fail "sync-repos: the replaced pull request head is in no reflog"
 [ "$(git -C "$code/cut" rev-parse refs/pull-heads/7)" = "$(git -C "$wts/bridge-merged" rev-parse HEAD)" ] \
   || fail "sync-repos: did not fetch pull request 7's head into refs/pull-heads/7"
 git -C "$code/cut" show-ref --verify --quiet refs/remotes/origin/bridge-deleted \
   && fail "sync-repos: did not prune the deleted branch"
-git -C "$code/cut" branch -r | grep -q pull && fail "sync-repos: pull request heads show in git branch -r"
+git -C "$code/cut" branch -r | qgrep pull && fail "sync-repos: pull request heads show in git branch -r"
 touch "$wts/agent-dirty/notes.txt"
 # The lock reasons Claude Code writes.
 git -C "$code/cut" worktree lock --reason "claude agent agent-a1b2c3 (pid $$ start 1795370848)" "$wts/agent-locked"
@@ -409,7 +414,7 @@ gone "$pc/DerivedData-b"
 gone "$pc/DerivedData-c"
 
 # xcrun's stand-in fails, so the simulators' lines are expected.
-if [ -f "$caches/sweep-failed" ] && grep -v '^simulators: ' "$caches/sweep-failed" | grep -q .; then
+if [ -f "$caches/sweep-failed" ] && grep -v '^simulators: ' "$caches/sweep-failed" | qgrep .; then
   fail "sweep: $(cat "$caches/sweep-failed")"
 fi
 # The cap goes oldest first in Xcode's DerivedData too. d, 90 minutes old,
@@ -550,7 +555,7 @@ grep -q "dropped Cut database cut_wt_$h_gone: no checkout has it" "$tmp/sweep3.l
 printf '%s\n' 'DERIVED_DB_NAME="cut_wt_v2_$1"' 'DERIVED_TEST_DB_PREFIX=x' 'DERIVED_REDIS_KEY_PREFIX=x' >"$derive"
 sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped with names it did not expect"
-cut_failures | grep -q "no longer gives the names" || fail "sweep: no failure for names of another form"
+cut_failures | qgrep "no longer gives the names" || fail "sweep: no failure for names of another form"
 cp "$tmp/derive-resources.sh" "$derive"
 
 # A checkout whose worktrees git cannot list: nothing dropped, and a failure.
@@ -558,7 +563,7 @@ mkdir -p "$code/broken"
 echo "gitdir: $tmp/nowhere" >"$code/broken/.git"
 sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a checkout's worktrees were not listed"
-cut_failures | grep -q "could not list every checkout's worktrees" || fail "sweep: no failure for the unlisted worktrees"
+cut_failures | qgrep "could not list every checkout's worktrees" || fail "sweep: no failure for the unlisted worktrees"
 rm -rf "$code/broken"
 
 # Postgres or one Redis database that cannot be listed, or a Redis listing
@@ -566,18 +571,18 @@ rm -rf "$code/broken"
 mv "$dk/dbs" "$dk/dbs.kept"
 sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though Postgres could not be listed"
-cut_failures | grep -q "could not list Postgres's databases" || fail "sweep: no failure for the Postgres listing"
+cut_failures | qgrep "could not list Postgres's databases" || fail "sweep: no failure for the Postgres listing"
 mv "$dk/dbs.kept" "$dk/dbs"
 touch "$dk/redis-fail-3"
 sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a Redis database could not be listed"
-cut_failures | grep -q "could not list the keys in Redis database 3" || fail "sweep: no failure for the Redis listing"
+cut_failures | qgrep "could not list the keys in Redis database 3" || fail "sweep: no failure for the Redis listing"
 rm "$dk/redis-fail-3"
 cp "$dk/redis-$n_gone" "$dk/redis.kept"
 echo "ERR unknown command" >>"$dk/redis-$n_gone"
 sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a Redis listing held an error"
-cut_failures | grep -q "gave 'ERR unknown command', not a key prefix" || fail "sweep: no failure for the error in the Redis listing"
+cut_failures | qgrep "gave 'ERR unknown command', not a key prefix" || fail "sweep: no failure for the error in the Redis listing"
 mv "$dk/redis.kept" "$dk/redis-$n_gone"
 
 # A Docker call that hangs is stopped, and the drop ends there: nothing
@@ -587,7 +592,7 @@ started=$SECONDS
 SWEEP_CUT_WAIT_SECONDS=2 sweep3
 [ $((SECONDS - started)) -lt 25 ] || fail "sweep: waited $((SECONDS - started)) seconds on a Docker call that hangs"
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a connection count hung"
-cut_failures | grep -q "did not answer in 2 seconds, so the sweep stopped dropping" \
+cut_failures | qgrep "did not answer in 2 seconds, so the sweep stopped dropping" \
   || fail "sweep: no failure for the Docker call that hung"
 rm "$dk/hang"
 # The same when the call that finds Cut's containers hangs: the drop ends at
@@ -597,7 +602,7 @@ started=$SECONDS
 SWEEP_CUT_WAIT_SECONDS=2 sweep3
 [ $((SECONDS - started)) -lt 12 ] || fail "sweep: waited $((SECONDS - started)) seconds on a docker ps that hangs"
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though docker ps hung"
-cut_failures | grep -q "did not answer in 2 seconds, so the sweep stopped dropping" \
+cut_failures | qgrep "did not answer in 2 seconds, so the sweep stopped dropping" \
   || fail "sweep: no failure for the docker ps that hung"
 rm "$dk/hang-ps"
 
@@ -709,17 +714,17 @@ echo 1000 >"$la/now"
 
 # WindowServer over 100,000 ports, and a sample whose ports top could not read.
 echo '{"t":"x","windowserver_ports":100001}' >"$la/sample"
-apple_check | grep -q "WindowServer holds 100001 Mach ports" || fail "heartbeat: no problem for 100,001 ports"
+apple_check | qgrep "WindowServer holds 100001 Mach ports" || fail "heartbeat: no problem for 100,001 ports"
 echo '{"t":"x","windowserver_ports":100000}' >"$la/sample"
 [ -z "$(apple_check)" ] || fail "heartbeat: flagged 100,000 ports: $(apple_check)"
 echo '{"t":"x","windowserver_ports":null}' >"$la/sample"
-apple_check | grep -q "could not read WindowServer's Mach ports" || fail "heartbeat: no problem for unread ports"
+apple_check | qgrep "could not read WindowServer's Mach ports" || fail "heartbeat: no problem for unread ports"
 echo '{"t":"x"}' >"$la/sample"
 [ -z "$(apple_check)" ] || fail "heartbeat: flagged a sample from before ports were read: $(apple_check)"
 
 # Not disabled: a problem.
 printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => enabled\n}\n' >"$la/disabled"
-apple_check | grep -q "com.apple.DiagnosticsReporter is not disabled for worker" || fail "heartbeat: no problem for an agent left enabled"
+apple_check | qgrep "com.apple.DiagnosticsReporter is not disabled for worker" || fail "heartbeat: no problem for an agent left enabled"
 printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => true\n}\n' >"$la/disabled"
 [ -z "$(apple_check)" ] || fail "heartbeat: missed the older 'true' form of disabled: $(apple_check)"
 
@@ -729,7 +734,7 @@ printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => true\n}\n' >
 echo 50 >"$la/runs"; echo 1000 >"$la/now"
 [ -z "$(apple_check)" ] || fail "heartbeat: flagged a first count: $(apple_check)"
 echo 330 >"$la/runs"; echo 1300 >"$la/now"
-apple_check | grep -q "relaunched 280 times in 5 minutes in worker's session, 56 a minute" \
+apple_check | qgrep "relaunched 280 times in 5 minutes in worker's session, 56 a minute" \
   || fail "heartbeat: no problem for 56 relaunches a minute: $(apple_check)"
 echo 355 >"$la/runs"; echo 1600 >"$la/now"
 [ -z "$(apple_check)" ] || fail "heartbeat: flagged 5 relaunches a minute: $(apple_check)"
@@ -921,7 +926,7 @@ running "$(session_pid mcp)" || fail "session-cleanup: stopped the session's MCP
 for n in group-shell execd background; do
   running "$(session_pid "$n")" && fail "session-cleanup: did not stop $n: $(cat "$tmp/cleanup.log")"
 done
-"$real_ps" -eo args= | grep -q "^$real_sleep 30[13]\$" && fail "session-cleanup: a shell's server is still running"
+"$real_ps" -eo args= | qgrep "^$real_sleep 30[13]\$" && fail "session-cleanup: a shell's server is still running"
 running "$p_other" || fail "session-cleanup: stopped another session's server"
 [ "$(cat "$tmp/deleted" 2>/dev/null)" = U1 ] || fail "session-cleanup: deleted $(cat "$tmp/deleted" 2>/dev/null), not only U1"
 echo "ok   session-cleanup stops its session's servers, not its tools or other sessions'"
