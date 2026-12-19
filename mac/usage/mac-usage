@@ -10,6 +10,9 @@
 #                             then writes the summary
 #   mac-usage report [--since YYYY-MM-DD] [--json]
 #                             anyone: prints the summary
+#   mac-usage ci [--since YYYY-MM-DD] [--json]
+#                             anyone: prints the CI section alone, minutes and
+#                             savings by repository (`hl ci usage`)
 #
 # What each measures, and its limits (docs/mac-studio.md, "Usage and cost"):
 # - CI: every job of every cut-watch repo from GitHub's Actions API, with the
@@ -19,6 +22,20 @@
 #   Each Mac Studio job is priced at what the same job took on xcode-27 with
 #   the same outcome, from that history (see hosted_durations), and counted
 #   apart when GitHub would have run it anyway.
+# - CI by repository: each slot's run appends one line to worker's
+#   ~/Library/Caches/ci/usage.jsonl (mac/ci/runner, "Usage record"), which
+#   collect copies into state.json. A line is the repository, the slot, two
+#   timestamps and two durations: parse_ci_records keeps those and drops
+#   every other field, so a job's name, a branch or a command never reaches
+#   the state even from a line that has them. Minutes are the job's seconds
+#   rounded up to a whole minute, at least one, as GitHub bills them, and are
+#   priced at HOSTED_MACOS_USD_PER_MIN. Unlike the Cut section above, which
+#   reads GitHub, this covers every repository the slots serve, from the
+#   runner's own clock: from the runner's "Running job:" line to its exit.
+#   The repository is the entry's owner/repo, not read from the job, so the
+#   figure is per entry: per repository only while the entry's group admits
+#   that one repository, as the runbook sets cut-mac to cut. A group that
+#   admits several would count them all under the entry's.
 # - Agent sessions: worker's ~/.claude/projects/*/*.jsonl, with each
 #   session's subagent transcripts (<session>/subagents/*.jsonl) counted as
 #   part of it, and one session per worktree (session_id_of). A session is
@@ -94,6 +111,16 @@ HOSTED_USD_PER_MIN = 0.102
 # such runs, at their median, so one outlier can't set the price.
 MEAN_MIN_RUNS = 5
 FAILED_CONCLUSIONS = ("failure", "timed_out")
+
+# What a minute of any repository's CI would cost on GitHub's standard
+# macOS runner, `macos-latest` (3-core or 4-core, M1: the `actions_macos` SKU),
+# per docs.github.com/en/billing/reference/actions-runner-pricing, read 19
+# December 2026 from the page's source in github/docs (the table row
+# `macOS 3-core or 4-core (M1 or Intel) | actions_macos | $0.062`), since the
+# rendered page was not reachable. Larger runners are dearer (12-core $0.077,
+# M2 Pro $0.102), so this is the low end for a repository whose job needs
+# more. GitHub rounds each job up to a whole minute. `hl ci usage` shows it.
+HOSTED_MACOS_USD_PER_MIN = 0.062
 
 # What agent sessions would cost without the Mac Studio: hosted Macs while
 # they are active, since cloud sessions run on Linux, with no Xcode or
@@ -190,6 +217,11 @@ def data_dir():
 
 def token_file():
     return os.path.join(WORKER_HOME, ".config", "github-tokens", ORG)
+
+
+def ci_usage_file():
+    """mac/ci/runner's usage record, in worker's home."""
+    return os.environ.get("MAC_USAGE_CI_FILE") or os.path.join(WORKER_HOME, "Library", "Caches", "ci", "usage.jsonl")
 
 
 def transcripts_globs():
@@ -1112,6 +1144,53 @@ def collect_builds(state):
         cache[path] = {"key": key, "session": manifest_session(path), "logs": dict(old, **logs)}
 
 
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$")
+# A record's own duration can't pass a day: the runner's job limit is hours.
+MAX_RECORD_SECONDS = 86400
+
+
+def parse_ci_records(text):
+    """The valid lines of mac/ci/runner's usage record: repository, slot,
+    start, end, provision_s and job_s, and nothing else. Any other field is
+    dropped, and a line that is not one of these, whatever it holds, is
+    skipped, so no job name, branch or command can get into the state."""
+    out = []
+    for line in text.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        repo, slot = rec.get("repo"), rec.get("slot")
+        start, end = parse_time(rec.get("start")) if isinstance(rec.get("start"), str) else None, \
+            parse_time(rec.get("end")) if isinstance(rec.get("end"), str) else None
+        durations = [rec.get(k) for k in ("provision_s", "job_s")]
+        if not (isinstance(repo, str) and REPO_RE.match(repo) and ".." not in repo):
+            continue
+        if type(slot) is not int or not 0 < slot < 100 or not start or not end or end < start:
+            continue
+        if any(type(d) is not int or not 0 <= d <= MAX_RECORD_SECONDS for d in durations):
+            continue
+        out.append({"repo": repo, "slot": slot, "start": iso(start), "end": iso(end),
+                    "provision_s": durations[0], "job_s": durations[1]})
+    return out
+
+
+def collect_ci_runs(state):
+    """Copies the usage record into state["ci_runs"], keyed by slot and start
+    so a line read twice counts once, and the record can be cleared by hand
+    without losing history. No file yet is no jobs, not a problem."""
+    try:
+        with open(ci_usage_file()) as f:
+            text = f.read()
+    except FileNotFoundError:
+        return
+    runs = state.setdefault("ci_runs", {})
+    for r in parse_ci_records(text):
+        runs["%s|%s" % (r["slot"], r["start"])] = r
+
+
 def cmd_collect(_args):
     state_path = os.path.join(data_dir(), "state.json")
     state = read_json(state_path, {})
@@ -1125,6 +1204,10 @@ def cmd_collect(_args):
     # rather than ending the run before what was fetched is saved.
     except Exception as e:  # noqa: BLE001
         problems.append("CI jobs not collected at %s: %s: %s" % (iso(now), type(e).__name__, e))
+    try:
+        collect_ci_runs(state)
+    except Exception as e:  # noqa: BLE001
+        problems.append("CI usage record not collected at %s: %s: %s" % (iso(now), type(e).__name__, e))
     try:
         collect_sessions(state)
     except Exception as e:  # noqa: BLE001
@@ -1252,6 +1335,29 @@ def summarize_ci(jobs, since, now):
             out["speed"][k] = {"mac_median": statistics.median(v), "mac_n": len(v), "hosted_median": h["median"],
                                "hosted_mean": round(h["mean"], 1), "hosted_n": h["n"]}
     return out
+
+
+def summarize_ci_repos(runs, since, now):
+    """Minutes and the hosted price of them for each repository, from the
+    runs that started in [since, now]. A run's minutes are its job seconds
+    rounded up, at least one, as GitHub bills a job. Provisioning (cloning
+    and booting the VM) is shown but not priced: GitHub's runner is ready
+    when the job starts."""
+    repos = {}
+    for r in runs.values():
+        start = parse_time(r.get("start"))
+        if not start or start < since or start > now:
+            continue
+        o = repos.setdefault(r["repo"], {"jobs": 0, "minutes": 0, "job_seconds": 0, "provision_seconds": 0})
+        o["jobs"] += 1
+        o["minutes"] += max(1, math.ceil(r["job_s"] / 60))
+        o["job_seconds"] += r["job_s"]
+        o["provision_seconds"] += r["provision_s"]
+    for o in repos.values():
+        o["savings_usd"] = round(o["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
+    total = {k: sum(o[k] for o in repos.values()) for k in ("jobs", "minutes", "job_seconds", "provision_seconds")}
+    total["savings_usd"] = round(total["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
+    return {"usd_per_min": HOSTED_MACOS_USD_PER_MIN, "repos": dict(sorted(repos.items())), "total": total}
 
 
 def merge_spans(spans):
@@ -1868,6 +1974,7 @@ def build_summary(state, samples, since, now):
         "host_stale": host is None or host["last_age_min"] > STALE_HOST_MINUTES,
         "problems": state.get("problems", []),
         "ci": ci,
+        "ci_repos": summarize_ci_repos(state.get("ci_runs", {}), since, now),
         "agents": agents,
         "host": host,
         "headroom": summarize_headroom(samples),
@@ -2037,6 +2144,25 @@ def render_sessions(ag):
     return out
 
 
+def render_ci_repos(cr):
+    out = ["## CI by repository", ""]
+    if not cr["repos"]:
+        out.append("No jobs recorded yet by the runners (~worker/Library/Caches/ci/usage.jsonl).")
+        out.append("")
+        return out
+    out.append("What each repository's jobs on the Mac Studio's slots would have cost on GitHub's macOS runner, "
+               "$%.3f a minute, each job rounded up to a whole minute. Savings are an estimate: the job's own "
+               "length here, not what it would take there." % cr["usd_per_min"])
+    out.append("")
+    out.append("| Repository | Jobs | Billed minutes | Estimated savings | Provisioning, mean |")
+    out.append("|---|---|---|---|---|")
+    for repo, o in list(cr["repos"].items()) + [("Total", cr["total"])]:
+        out.append("| %s | %d | %d | $%.2f | %s |" % (
+            repo, o["jobs"], o["minutes"], o["savings_usd"], fmt_wait(o["provision_seconds"] / o["jobs"])))
+    out.append("")
+    return out
+
+
 def render_markdown(s):
     ci, ag, host, m = s["ci"], s["agents"], s["host"], s["money"]
     mac = ci["mac-studio"]
@@ -2132,6 +2258,7 @@ def render_markdown(s):
         out.append("- Mac Studio minutes by day (UTC): " +
                    ", ".join("%s %d" % (d[5:], n) for d, n in ci["mac_minutes_by_day"].items()))
     out.append("")
+    out.extend(render_ci_repos(s["ci_repos"]))
     out.extend(render_sessions(ag))
     out.append("## Host")
     out.append("")
@@ -2162,6 +2289,16 @@ def cmd_report(args):
         print(render_markdown(summary))
 
 
+def cmd_ci(args):
+    since = parse_time((args.since or HISTORY_FROM) + "T00:00:00Z")
+    state = read_json(os.path.join(data_dir(), "state.json"), {})
+    cr = summarize_ci_repos(state.get("ci_runs", {}), since, utcnow())
+    if args.json:
+        print(json.dumps(cr, indent=2, sort_keys=True))
+    else:
+        print("\n".join(render_ci_repos(cr)))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="mac-usage")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -2170,8 +2307,11 @@ def main(argv=None):
     r = sub.add_parser("report")
     r.add_argument("--since", help="YYYY-MM-DD, UTC; default the Mac Studio's first CI job")
     r.add_argument("--json", action="store_true")
+    c = sub.add_parser("ci")
+    c.add_argument("--since", help="YYYY-MM-DD, UTC; default %s" % HISTORY_FROM)
+    c.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
-    {"sample": cmd_sample, "collect": cmd_collect, "report": cmd_report}[args.cmd](args)
+    {"sample": cmd_sample, "collect": cmd_collect, "report": cmd_report, "ci": cmd_ci}[args.cmd](args)
 
 
 if __name__ == "__main__":

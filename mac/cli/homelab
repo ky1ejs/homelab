@@ -103,6 +103,8 @@ homelab and hl are the same command.
   $PROG status                       config, worker, CI slots, heartbeats, disk
   $PROG logs [name] [-f] [-n <lines>] a log, -f to follow; no name lists them
   $PROG usage [args]                 mac-usage report: CI minutes, agent hours, payback
+  $PROG ci usage [--since YYYY-MM-DD] [--json]
+                                     CI minutes and hosted-runner savings by repository
 
   $PROG ci status                    the scheduler's health, each slot, the images, disk
   $PROG ci queue                     each repository's wait for a runner, as the
@@ -1210,6 +1212,9 @@ ci_note_health() {
   fi
 }
 
+# The CI commands about the slots' work, apart from image and drain. usage
+# is mac-usage ci, which reads the summary state worker's collect agent
+# writes, so it needs no user; the rest are above.
 cmd_ci() {
   local sub="${1:-}"
   if [ "$#" -gt 0 ]; then shift; fi
@@ -1219,7 +1224,8 @@ cmd_ci() {
     repositories) ci_repositories "$@" ;;
     drain) ci_drain "$@" ;;
     resume) ci_resume "$@" ;;
-    *) die "usage: $PROG ci status | ci queue | ci repositories | ci drain <slot> [minutes] | ci resume <slot>" ;;
+    usage) exec "$SW/mac-usage" ci "$@" ;;
+    *) die "usage: $PROG ci status | ci queue | ci repositories | ci drain <slot> [minutes] | ci resume <slot> | ci usage [--since YYYY-MM-DD] [--json]" ;;
   esac
 }
 

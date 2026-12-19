@@ -134,6 +134,19 @@
 # the client ID and private key of the App the entry names (DESIGN.md
 # section 2). With its App's folder missing, the run fails naming it.
 #
+# Usage record (HOMELAB-11). A run that took a job appends one line to
+# ~/Library/Caches/ci/usage.jsonl as it cleans up, which mac/usage reads
+# (`hl ci usage`): {"repo":"<owner>/<repo>","slot":<n>,"start":<UTC>,
+# "end":<UTC>,"provision_s":<n>,"job_s":<n>}. Start is the take of the
+# assignment; provision_s runs to the runner waiting for a job; job_s runs
+# from the runner's "Running job:" line to its exit, before the SwiftPM
+# copy back. A run that took no job writes none. It holds the repository,
+# the slot, timestamps and durations only: never a job's name, branch or
+# command, which the runner doesn't read. The repository is the entry's, not
+# the job's: per entry, and per repository only while the entry's group
+# admits one. mac/usage's parser drops any other
+# field, so a change to these is a change to it and to test-runner.
+#
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
 # ~/Library/Caches/ci/swiftpm-<entry>-<slot>. Deleting that folder resets
@@ -166,6 +179,10 @@ status_file="$state/runner-$slot.status"
 phase_file="$state/runner-$slot.phase"
 # Written when this run removed its idle runner for a drain.
 drained_file="$state/drained-$slot"
+# The usage record (see the header), and the epoch at which this run's
+# runner printed "Running job:", written by watch_for_job.
+usage_file="$state/usage.jsonl"
+job_start_file="$state/jobstart-$slot"
 # A file for each background subshell this run has started (see stop_bg).
 bg_dir="$state/bg-$slot"
 # The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
@@ -284,7 +301,7 @@ drop_assignment() {
 # taken file that is not an assignment is moved to rejected-<slot>.json, so
 # it is never read again, and fails the run. Sets assignment_id and entry.
 # Left by a run that did not get to its cleanup: that run is over.
-rm -f "$assigned_file" "$release_file"
+rm -f "$assigned_file" "$release_file" "$job_start_file"
 phase_now=""
 while :; do
   if drain_requested; then
@@ -317,6 +334,9 @@ if ! assignment_id="$(jq -er '.id | strings' "$assigned_file" 2>/dev/null)" ||
   fail "the scheduler's assignment is not one, moved to $rejected_file"
 fi
 log "took assignment $assignment_id: entry $entry"
+run_start="$(date +%s)"
+provisioned_at=""
+job_ended=""
 
 # The entry this run serves: owner, repo, scope, group, label, app, image,
 # svc_image (empty for no services), svc_ports, max_job and public.
@@ -867,8 +887,8 @@ nap() {
   wait "$nap_pid"
 }
 
-# Passes the runner's output through, and starts the job limit at the
-# runner's "Running job:" line. A job that runs past every workflow's own
+# Passes the runner's output through, records the time of the runner's
+# "Running job:" line for the usage record, and starts the job limit at it. A job that runs past every workflow's own
 # timeout is stuck: the limit stops the VM. The time the runner waits for a
 # job doesn't count; watch_idle covers that. The limit is this function's
 # child, so it goes when the runner's output ends.
@@ -879,6 +899,9 @@ watch_for_job() {
     case "$line" in
       *"Running job:"*)
         [ -z "$limit_pid" ] || continue
+        # Only for the usage record: a write that fails must not end this
+        # watcher, which starts the job limit and keeps the runner's pipe open.
+        date +%s >"$job_start_file" 2>/dev/null || true
         (
           trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
           mark_started
@@ -930,6 +953,24 @@ login_at=0
 # Set while the cache folder may be half written; cleanup then deletes it, so
 # the next job starts with no cache rather than a broken one.
 drop_cache=""
+# Appends this run's usage record (see the header) if its runner took a job.
+# Written from the top of cleanup so a job that ends in a limit or a failure counts too.
+# Never fails the cleanup.
+record_usage() {
+  local job_start end prov
+  [ -s "$job_start_file" ] || return 0
+  job_start="$(cat "$job_start_file")"
+  case "$job_start" in '' | *[!0-9]*) return 0 ;; esac
+  end="${job_ended:-$(date +%s)}"
+  prov="$(( ${provisioned_at:-$job_start} - run_start ))"
+  [ "$prov" -ge 0 ] || prov=0
+  [ "$end" -ge "$job_start" ] || end="$job_start"
+  jq -nc --arg repo "$owner/$repo" --arg slot "$slot" --argjson s "$run_start" \
+    --argjson e "$end" --argjson p "$prov" --argjson j "$((end - job_start))" \
+    '{repo: $repo, slot: ($slot | tonumber), start: ($s | todate), end: ($e | todate),
+      provision_s: $p, job_s: $j}' >>"$usage_file" 2>/dev/null || true
+}
+
 # Only the runner's own shell may clean up. Any subshell it forks (a
 # watcher, a timer, a process substitution, or a command before its exec)
 # holds these traps for a moment after its fork (see stop_bg). A TERM then,
@@ -943,6 +984,10 @@ cleanup() {
   set +e
   me="$(exec /bin/sh -c 'echo "$PPID"')"
   [ -z "$me" ] || [ "$me" = "$$" ] || return 0
+  # First, while the end of the job is the time it is: the VM stops and
+  # deletes below take most of a minute, and launchd may end the run at
+  # ExitTimeOut before they finish.
+  record_usage
   stop_bg "$sampler_pid"
   stop_bg "$drain_watch_pid"
   stop_bg "$idle_watch_pid"
@@ -962,7 +1007,7 @@ cleanup() {
     [ $(($(date +%s) - login_at)) -lt 3000 ] || github_login
     remove_runner
   fi
-  rm -f "$auth_file"
+  rm -f "$auth_file" "$job_start_file"
   rm -rf "$bg_dir"
   drop_assignment
 }
@@ -1125,13 +1170,21 @@ fi
 log "runner $name waiting for a job"
 printf '%s runner %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >>"$net_log"
 printf 'ok %s waiting\n' "$(date +%s)" >"$status_file"
+provisioned_at="$(date +%s)"
 set_phase registered
 watch_for_drain &
 drain_watch_pid=$!
 watch_idle &
 idle_watch_pid=$!
-if printf '%s\n' "$config" |
-  tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job); then
+job_status=0
+printf '%s\n' "$config" |
+  tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job) ||
+  job_status=$?
+# The end of the job, whatever the runner returned: fail below waits 2
+# minutes and a stopped VM may have run to its limit, and the usage record
+# must not count either.
+job_ended="$(date +%s)"
+if [ "$job_status" -eq 0 ]; then
   stop_bg "$idle_watch_pid"
   idle_watch_pid=""
   log "runner $name finished"

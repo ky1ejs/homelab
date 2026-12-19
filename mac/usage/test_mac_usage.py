@@ -3,6 +3,7 @@
 import datetime as dt
 import importlib.machinery
 import importlib.util
+import json
 import os
 import plistlib
 import tempfile
@@ -257,6 +258,89 @@ class CI(unittest.TestCase):
         self.assertEqual((failed["n"], failed["price"]), (2, 31))
         self.assertEqual(h[("lint", "success")]["price"], 22)
         self.assertEqual(len(h), 3)
+
+
+def ci_line(**kw):
+    rec = {"repo": "cut-watch/cut", "slot": 1, "start": "2026-11-14T02:00:00Z", "end": "2026-11-14T02:10:00Z",
+           "provision_s": 90, "job_s": 540}
+    rec.update(kw)
+    return json.dumps(rec)
+
+
+class CIRepos(unittest.TestCase):
+    def test_a_record_holds_repository_slot_times_and_durations_only(self):
+        # Fields a runner never writes, and one that a hand-edited line might
+        # carry: none may get through. The parser's output is exactly six keys.
+        line = ci_line(job_name="build", branch="secret-feature", command="xcodebuild -scheme Cut")
+        recs = mu.parse_ci_records(line + "\n")
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(sorted(recs[0]), ["end", "job_s", "provision_s", "repo", "slot", "start"])
+        self.assertNotIn("secret-feature", json.dumps(recs))
+        self.assertNotIn("xcodebuild", json.dumps(recs))
+
+    def test_lines_that_are_not_records_are_skipped(self):
+        bad = [ci_line(repo="../etc"), ci_line(repo="nobar"), ci_line(slot="1"), ci_line(slot=True),
+               ci_line(job_s=-1), ci_line(job_s=1.5), ci_line(job_s=10 ** 6), ci_line(start="soon"),
+               ci_line(end="2026-11-14T01:00:00Z"), "{", "[]", "null", ""]
+        self.assertEqual(mu.parse_ci_records("\n".join(bad) + "\n"), [])
+        self.assertEqual(len(mu.parse_ci_records("\n".join(bad + [ci_line()]))), 1)
+
+    def test_collect_reads_the_file_once_per_run_and_keeps_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "usage.jsonl")
+            old = os.environ.get("MAC_USAGE_CI_FILE")
+            os.environ["MAC_USAGE_CI_FILE"] = path
+            try:
+                state = {}
+                mu.collect_ci_runs(state)
+                self.assertEqual(state, {})
+                with open(path, "w") as f:
+                    f.write(ci_line() + "\n")
+                mu.collect_ci_runs(state)
+                mu.collect_ci_runs(state)
+                self.assertEqual(len(state["ci_runs"]), 1)
+                os.remove(path)
+                mu.collect_ci_runs(state)
+                self.assertEqual(len(state["ci_runs"]), 1)
+            finally:
+                if old is None:
+                    del os.environ["MAC_USAGE_CI_FILE"]
+                else:
+                    os.environ["MAC_USAGE_CI_FILE"] = old
+
+    def runs(self, *lines):
+        return {str(i): r for i, r in enumerate(mu.parse_ci_records("\n".join(lines)))}
+
+    def test_minutes_round_up_per_job_and_are_priced_per_repository(self):
+        runs = self.runs(ci_line(job_s=61), ci_line(job_s=60, start="2026-11-14T03:00:00Z", end="2026-11-14T03:05:00Z"),
+                         ci_line(job_s=0, start="2026-11-14T04:00:00Z", end="2026-11-14T04:01:00Z"),
+                         ci_line(repo="ky1ejs/pr-bar", slot=2, job_s=600, provision_s=30))
+        s = mu.summarize_ci_repos(runs, t(SINCE), t(NOW))
+        cut = s["repos"]["cut-watch/cut"]
+        self.assertEqual((cut["jobs"], cut["minutes"]), (3, 2 + 1 + 1))
+        self.assertEqual(cut["savings_usd"], round(4 * mu.HOSTED_MACOS_USD_PER_MIN, 2))
+        self.assertEqual(s["repos"]["ky1ejs/pr-bar"]["minutes"], 10)
+        self.assertEqual(s["total"]["minutes"], 14)
+        self.assertEqual(s["total"]["savings_usd"], round(14 * mu.HOSTED_MACOS_USD_PER_MIN, 2))
+        self.assertEqual(list(s["repos"]), ["cut-watch/cut", "ky1ejs/pr-bar"])
+
+    def test_since_and_now_bound_the_runs(self):
+        runs = self.runs(ci_line(), ci_line(start="2026-10-01T00:00:00Z", end="2026-10-01T00:10:00Z"),
+                         ci_line(start="2026-12-01T00:00:00Z", end="2026-12-01T00:10:00Z"))
+        s = mu.summarize_ci_repos(runs, t(SINCE), t(NOW))
+        self.assertEqual(s["total"]["jobs"], 1)
+
+    def test_the_price_is_the_documented_standard_macos_rate(self):
+        self.assertEqual(mu.HOSTED_MACOS_USD_PER_MIN, 0.062)
+
+    def test_report_shows_repositories_and_says_when_there_are_none(self):
+        s = mu.build_summary({"ci_runs": self.runs(ci_line())}, [], t(SINCE), t(NOW))
+        text = "\n".join(mu.render_ci_repos(s["ci_repos"]))
+        self.assertIn("| cut-watch/cut | 1 | 9 | $0.56 | 90 s |", text)
+        self.assertIn("| Total | 1 | 9 | $0.56 |", text)
+        self.assertIn("## CI by repository", mu.render_markdown(s))
+        empty = mu.build_summary({}, [], t(SINCE), t(NOW))
+        self.assertIn("No jobs recorded yet", "\n".join(mu.render_ci_repos(empty["ci_repos"])))
 
 
 class FakeGitHub:

@@ -172,6 +172,11 @@ header comments carry the rationale, not just the mechanics:
   internet, through Softnet's default; never add `--net-softnet-allow` for a
   private range, which would let a pull request's code reach the LAN or the
   tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s.
+  Each run that took a job appends one line to `~/Library/Caches/ci/usage.jsonl`
+  (repository, slot, two timestamps, two durations, nothing else), which
+  `mac/usage`'s `parse_ci_records` reads for `hl ci usage`: a change to its
+  fields is a change to the parser, `test-runner` and `docs/mac-studio.md`'s
+  "Usage and cost".
   CI runs `mac/ci/test-runner`, under bash 3.2 too, which runs the runner
   unchanged against stand-ins and records what one slot's run does: its
   GitHub calls, its tart calls in order, the cache copies and the cleanup.
@@ -183,8 +188,8 @@ header comments carry the rationale, not just the mechanics:
   agents alone. A taken assignment file that is not one is moved aside,
   never read twice.
   At repository scope it never reads a key or mints a token, and asks the
-  key holder (`CI_KEY_HOLDER`) only for the two requests
-  `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
+  key holder (`CI_KEY_HOLDER`) only for the two runner requests of
+  `mac/ci/DESIGN.md` section 1, `jitconfig` and `delete`, answered as decision
   HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
   delete unless busy, answered deleted, busy or gone. It gets no read,
   takes nothing but deleted or gone for removed. Each request runs in its

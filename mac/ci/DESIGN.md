@@ -15,6 +15,12 @@ scheduler's wider hold of PR 183. Section 1 records the key holder as
 HOMELAB-18 built it. Kyle's answer to D3, through Orca HOMELAB-D7 (option
 A, 2026-12-17), recorded for HOMELAB-24, which also corrected what PR
 184's reviews noted and the lines PR 186 left.
+Rewritten 2026-12-19 for HOMELAB-26 to Kyle's answer to Orca HOMELAB-D9
+(the record's D8): one GitHub App, `ci-der`, for every owner the Studio
+serves, its key held by the key holder alone. That reverses section 2's
+two Apps and the token worker minted under D3 (Orca HOMELAB-D7). Sections
+1, 2, 3, 7, 8 and 12 say what the later tasks (HOMELAB-27 to HOMELAB-32)
+build, each marked **not yet built** where main does not do it yet.
 Nothing here changes a script, a Nix file or a workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
@@ -22,7 +28,8 @@ and the date it was read. docs.github.com itself did not resolve from the
 session that wrote this, so every page was read on 2026-12-17 from GitHub's
 own source for it, the `github/docs` repository's `main` branch (the page's
 Markdown, its reusables, and the REST and permission data the reference
-pages are built from). The link given is the published page. A claim marked
+pages are built from). The pages HOMELAB-26 added were read the same way,
+on 2026-12-19, and say so. The link given is the published page. A claim marked
 **unverified** is not stated on any page read; it is listed again in section
 12 when only the Studio can settle it.
 
@@ -67,16 +74,20 @@ when it is minted, but the key can mint an unnarrowed one
 read 2026-12-17), so the narrowing protects against a leaked token, not a
 leaked key. A key kept as a file in worker's home is readable by worker's
 Remote Control sessions (docs/mac-studio.md, "Accepted risks"), which is
-why D1 puts this one elsewhere.
+why D1 puts this one elsewhere. Since Orca HOMELAB-D9 (2026-12-19, section
+2) one App, `ci-der`, holds both permissions on every account it is
+installed on, so its key can do both lists, on `cut` too. That is why only
+the key holder holds it.
 
 Consequence: an App with Administration is never installed on
 `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the Studio and the NAS
 deploy as root, and the config refuses either repository (section 8).
 
-**Repository-level registration goes through the key holder** (D1, B).
-The second App's key (section 2) is held by a separate macOS user, the key
-holder, never by worker. Its interface to worker is two requests, for a
-repository on an allowlist worker cannot change:
+**Registration goes through the key holder** (D1, B; at both scopes since
+Orca HOMELAB-D9). The App's key (section 2) is held by a separate macOS
+user, the key holder, never by worker. Kyle's answer to D1 gave it two
+requests from worker, for a repository on an allowlist worker cannot
+change:
 
 - give a JIT config: worker names the repository, the runner's name and
   labels, and gets back the encoded JIT config and the runner's numeric ID,
@@ -87,9 +98,12 @@ repository on an allowlist worker cannot change:
 
 Worker gets no read through these two requests, not even the status read
 the busy check needs. Kyle answered D6 with A (Orca
-HOMELAB-D8), which settles the runner's busy check and its deletion at
-repository scope only: the scheduler's reads ("Open: the reads", below)
-stay open for HOMELAB-18 to propose and Kyle to accept.
+HOMELAB-D8), which settled the runner's busy check and its deletion at
+repository scope. The scheduler's reads were left open, and Kyle settled
+them on 2026-12-19 through Orca HOMELAB-D9 (the record's D8): one App,
+its key with the key holder only, so the key holder answers every read
+the scheduler makes, and both requests at organisation scope too.
+"The key holder's interface to worker", below, is the whole of it.
 
 It must refuse: a repository not on its allowlist; `ky1ejs/homelab` and
 `kylejs-macOS-bootstrap` whatever the allowlist says; a runner whose name
@@ -99,7 +113,8 @@ token. `allowRepositoryScope` (section 8) may be true only when
 registration goes through it.
 
 **How it is built** (HOMELAB-18, `mac/ci/key-holder`,
-`mac/ci/key-holder.nix`). A bash script that runs as its own hidden macOS
+`mac/ci/key-holder.nix`), as merged; what HOMELAB-27 to HOMELAB-29 add is
+in the interface below. A bash script that runs as its own hidden macOS
 user, `_cikeys` (uid 472, no login shell, no home), declared in Nix as
 `mac/diag-mcp`'s `_macdiag` is. Worker reaches it through one sudo rule,
 `worker ALL = (_cikeys) NOPASSWD: <its store path>`, by the command
@@ -108,7 +123,9 @@ folder, the rule, the command and `CI_KEY_HOLDER` are installed only once
 an entry registers at repository scope (`homelab.ci.keyHolder.enable`), so
 today's Studio gets none of them and its applies create no user; setting
 `homelab.ci.keyHolder.enable = true` installs them early, with an empty
-allowlist, so the Studio's side can be checked first. A launchd daemon
+allowlist, so the Studio's side can be checked first. (HOMELAB-27 installs
+them whenever the config has an entry, Cut's included, since every entry
+will need the key holder: **not yet built**.) A launchd daemon
 behind a socket was the alternative: a second program to write, bound and
 test for two short requests, where sudo passes the runner's TERM on, its
 rule can keep none of worker's environment, and it has the Studio's
@@ -190,7 +207,8 @@ do in cut-watch today with the org App's key in its home. What it removes is
 the rest of the list above: no deleted repository, deploy key or changed
 setting through this key.
 
-**Open: the reads.** Kyle's answer names JIT configs and runner deletions,
+**The reads: closed 2026-12-19** (this paragraph was "Open: the reads").
+Kyle's answer to D1 names JIT configs and runner deletions,
 and D6 (Orca HOMELAB-D8) puts the busy check a deletion needs inside the
 delete request, so worker's runner needs no read of a runner's status:
 the key holder's delete reads it. At repository scope the scheduler still
@@ -198,17 +216,166 @@ reads: the runner list (Administration: read, the table above), the queue
 (Actions: read, section 3), the fork-approval policy (Administration: read,
 section 6) and the actor check (section 6). The key holder answering those
 too, or minting worker an installation token narrowed to read permissions
-on the allowlisted repositories (the narrowing above), are the two ways
+on the allowlisted repositories (the narrowing above), were the two ways
 seen. HOMELAB-18 built the key holder without either and put the choice to
-Kyle; it is not decided, and until it is, `allowRepositoryScope` stays
-refused. A narrowed token with Administration: read would expose section
-2's list of reads to worker on those repositories.
+Kyle as Orca HOMELAB-D9, which also offered a third, read-only App for
+worker. A narrowed token with Administration: read would expose section
+2's list of reads to worker on those repositories. Kyle chose none of the
+options and answered with one App whose key only the key holder holds
+(section 2), so the key holder answers every read: the first of the two
+ways, at both scopes. Until those requests are built (HOMELAB-27,
+HOMELAB-28) and the scheduler uses them (HOMELAB-30),
+`allowRepositoryScope` stays refused (section 8).
+
+**The key holder's interface to worker** (Orca HOMELAB-D9, 2026-12-19).
+This replaces "two requests". Worker's whole surface on the key holder is
+the eight requests below, and the key holder refuses anything else. On
+main only `jitconfig` and `delete` at repository scope exist (HOMELAB-18);
+the rest is **not yet built**: HOMELAB-27 builds the token cache, the
+allowlist of every entry and `runs` and `jobs`; HOMELAB-28 `fork-approval`,
+`permission`, `member` and `runners`; HOMELAB-29 `jitconfig` and `delete`
+at organisation scope. HOMELAB-30 moves the scheduler onto them and
+HOMELAB-31 moves Cut's runner.
+
+Every request is arguments only, `ci-key-holder <request> <owner>/<repo>
+...`, through the fixed grammar and patterns HOMELAB-18 set. The
+`<owner>/<repo>` names an entry on the allowlist, which from HOMELAB-27
+lists every entry of `mac/ci/settings.nix`, organisation scope included,
+with its scope, group and label. The entry's scope picks the endpoint;
+the owner, repository, group and label in GitHub's paths and bodies come
+from the allowlist, never the request's spelling.
+
+| Request | Arguments after the entry | GitHub | Token narrowed to | Answer |
+|---|---|---|---|---|
+| `jitconfig` | runner name, label | repository: `POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig`. Organisation: `GET /orgs/{org}/actions/runner-groups`, for the ID of the group the entry names, then `POST /orgs/{org}/actions/runners/generate-jitconfig` | the repository and Administration: write; at organisation scope, organisation Self-hosted runners: write and no repository permission | `runner_id`, `encoded_jit_config` |
+| `delete` | runner ID | `GET` then `DELETE` `.../actions/runners/{runner_id}` at the entry's scope | as `jitconfig` | `deleted`, `busy` or `gone` |
+| `runs` | `queued` or `in_progress`, optional ETag | `GET /repos/{owner}/{repo}/actions/runs?status=...&per_page=100` | the repository, Actions: read and Metadata: read | per run `id`, `event`, `head_repository` (its full name), `actor` and `triggering_actor` (logins), `private` |
+| `jobs` | run ID, optional ETag | `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100` | as `runs` | per job `id`, `run_id`, `status`, `labels`, `created_at`, `runner_name` (empty while GitHub's is null) |
+| `fork-approval` | none | `GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval` | the repository, Administration: read | `approval_policy` |
+| `permission` | login | `GET /repos/{owner}/{repo}/collaborators/{username}/permission` | the repository, Metadata: read | `permission`; any status but 200 is a failure |
+| `member` | login | an organisation owner: `GET /orgs/{org}/members/{username}`. A personal account: no call | organisation Members: read | `member`: true for 204, false for 404 or 302; false, with no call, when the installation's account is a user |
+| `runners` | none | repository: `GET /repos/{owner}/{repo}/actions/runners?per_page=100&page=N`. Organisation: `GET /orgs/{org}/actions/runners?per_page=100&page=N`. Pages until a short one, at most 3; a fourth is a failure | repository: the repository, Administration: read. Organisation: Self-hosted runners: read | per runner whose name is this Studio's (`mac-studio-<slot>-<14 digits>`) only: `id`, `name`, `online` (GitHub's `status` is `online`), `busy` |
+
+The endpoints' permissions are from [Permissions required for GitHub
+Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
+read 2026-12-19 from `src/github-apps/data/fpt-2022-11-28/server-to-server-permissions.json`
+in `github/docs`; the run and job fields are section 3's. Each maps to one
+method on main: `runs` to `GitHub.ListRuns`, `jobs` to `ListJobs`,
+`fork-approval` to `ForkApprovalPolicy`, `permission` to
+`CollaboratorPermission`, `member` to `IsOrgMember`, `runners` to
+`ListRunners`, and `delete` to `Remover.DeleteRunner`, all in
+`mac/ci/scheduler/github.go`; `jitconfig` is the runner's alone. The
+organisation runner list is the organisation's, not the group's: a runner
+of this Studio's in another group is still this Studio's to clean up, and
+it needs no group lookup. `DeleteRunner` counts `deleted` and `gone` as
+removed and `busy` as not, which leaves the runner for the next cleanup.
+
+**Answers.** On stdout, one line of JSON with fixed keys, built by jq from
+the named fields alone, so a field GitHub adds (a job's `steps`, a run's
+`repository` object) is never printed. `jitconfig` and `delete` keep
+HOMELAB-18's answers. A read answers one of:
+
+- `{"answer":"ok", <its fields>, "etag":..., "rate":{"remaining":N,"limit":N}}`;
+- `{"answer":"not_modified","etag":...,"rate":{...}}` for a 304 to the
+  ETag it was given, and nothing else, so the scheduler keeps what it had
+  (`Page.NotModified`);
+- `{"answer":"rate_limited","until":<epoch seconds>}` for a 403 or 429
+  GitHub marked as a rate limit, `until` from `retry-after`, or
+  `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, or a minute on for
+  a 429 with neither, as the client on main does (section 3), so the
+  scheduler waits as `RateLimitError.Until` says;
+- `{"answer":"not_installed"}` when GitHub has no installation of the App
+  for the entry's repository or organisation.
+
+`etag` is the answer's ETag header, empty when it has none. `rate` is its
+`x-ratelimit-remaining` and `x-ratelimit-limit`, 0 when absent, as `Rate`
+holds them. `jitconfig` and `delete` treat a rate
+limit as a failure, as now: the runner counts it as no config, or not
+removed. Exit status 0 is an answer, 2 a refusal and 1 a failure, the last
+two with nothing on stdout, as HOMELAB-18 set.
+
+**ETags.** Only `runs` and `jobs` take one, as an optional last argument
+matching `(W/)?"<1 to 128 letters and digits>"`, sent as `If-None-Match`.
+The key holder keeps no ETag: the scheduler keeps them (section 7, State)
+and hands each back.
+
+**Refused** (exit 2), beyond HOMELAB-18's list (an entry not on the
+allowlist, the two deployed repositories, a runner name not this
+Studio's, a label not the entry's, any other request): a status other
+than `queued` or `in_progress`; a run or runner ID that is not 1 to 19
+digits; an ETag outside its pattern; a login outside GitHub's pattern (a
+letter or digit, then up to 38 letters, digits or hyphens, with an
+optional `[bot]` suffix, since Dependabot's runs have `dependabot[bot]` as
+actor, section 6), which goes into the path percent-encoded, so curl reads
+no `[` as a glob; and an organisation-scope `jitconfig` for an
+organisation with no group of the entry's name.
+
+**Time.** Each GitHub call keeps HOMELAB-18's 10 seconds. A read whose
+token is cached makes one call (`runners` up to 3); minting one adds two
+(the installation lookup, then the token), and a 401 to a cached token
+adds those two and the read again. So a read ends within 40 seconds of
+network (`runners` 60). `jitconfig` and `delete` stay within 4 calls, 40
+seconds, at either scope: an organisation's registration is the lookup,
+the token, the group list and the registration; a delete the lookup, the
+token, the read and the delete. That keeps the runner's 90 seconds;
+cleanup's 12 are short of it at both scopes, as section 1 already counts
+at repository scope. GitHub's answer to a read is read up to 4 MB, since
+100 runs each carry the repository twice (about 1.5 MB a page, estimated,
+not measured); the key holder's own answer stays under the 64 KB the
+runner reads, and the scheduler caps what it reads too (HOMELAB-30).
+
+**Installation tokens.** The key holder mints them itself, as HOMELAB-18
+does: the App's JWT, the installation lookup (`GET
+/repos/{owner}/{repo}/installation`, or `GET /orgs/{org}/installation`),
+then `POST /app/installations/{installation_id}/access_tokens` with
+`repositories` and `permissions`. A token "cannot be granted permissions
+that the app was not granted", and "will expire after 1 hour"
+([Generating an installation access token for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
+read 2026-12-19 from its source and the reusable
+`data/reusables/apps/generate-installation-access-token.md`). From
+HOMELAB-27, **not yet built**:
+
+- **Read tokens are cached** in `/var/db/ci-key-holder/tokens/`, a folder
+  inside the key's, `_cikeys`'s, mode 700, one file per token, mode 600,
+  written to a temporary name there and renamed, so two requests at once
+  never read half a token; two that both miss each mint one, which costs a
+  mint, not a wrong answer. The cache is under the key's rule: anything
+  there not `_cikeys`'s alone, or a symlink, and the key holder refuses to
+  run. Worker cannot enter `/var/db/ci-key-holder` at all ("The key",
+  above).
+- **Each is keyed and narrowed** to one repository and one permission set
+  of the table: Actions: read and Metadata: read for `runs` and `jobs`;
+  Administration: read for `fork-approval` and the repository `runners`;
+  Metadata: read for `permission`; at organisation scope, no repository
+  and Self-hosted runners: read for `runners`, or Members: read for
+  `member`. The file's name comes from the allowlist's spelling and the
+  set's name, never the request's.
+- **For how long**: reused until 5 minutes before the `expires_at` GitHub
+  gave with it, so at most 55 minutes; replaced at once when GitHub
+  answers 401 to it, and the read sent again once.
+- **Write tokens are never cached.** `jitconfig` and `delete` mint a fresh
+  token each, Administration: write or Self-hosted runners: write, keep it
+  only in the request's own temporary folder, as HOMELAB-18 does, and
+  never use a read token. They run a few times a job; a cached write token
+  would outlive the request that needed it.
+
+**Why worker never receives a token.** A token is a bearer credential for
+every endpoint its permissions open, on every repository it names, for up
+to an hour. Actions: read reads a repository's logs and artifacts, and
+Administration: read section 2's list (deploy keys, rulesets, settings,
+traffic). A typed answer carries only the fields the scheduler uses.
+Whatever worker can read, its Remote Control sessions, which run other
+people's code, can read (docs/mac-studio.md, "Accepted risks"). That was
+Orca HOMELAB-D9's option C, which Kyle did not choose.
 
 **Builds:** HOMELAB-5 registers either way, by the repository entry's
 `scope`, with the label and group from the entry, and deletes the runner
 at the same scope: at organisation scope with the org App's key, at
 repository scope through the key holder's delete request (D6, Orca
-HOMELAB-D8; HOMELAB-18), sending no read there.
+HOMELAB-D8; HOMELAB-18), sending no read there. HOMELAB-27 to HOMELAB-29
+build the rest of the interface above, HOMELAB-30 moves the scheduler's
+reads and deletions onto it, and HOMELAB-31 Cut's runner, after which no
+process of worker's reads a key or mints a token at either scope.
 
 At organisation scope `./runner` deletes on three paths (`mac/ci/runner` on
 main at 66efb5a). The drain watcher (`watch_for_drain`) and the idle limit
@@ -228,9 +395,9 @@ or waiting, so the runner stays registered, offline. A `jitconfig`
 request killed at its limit (below) after GitHub registered the runner
 leaves one too, whose ID the run never learns. Nothing removes such a
 runner yet. Section 7's cleanup, the record's backstop for a runner left
-registered, lists a repository's runners before it deletes one, a read
-that "Open: the reads" leaves open and D6 does not give worker, so it
-waits on Kyle deciding the scheduler's reads. That is why
+registered, lists a repository's runners before it deletes one: the key
+holder's `runners` request, which Orca HOMELAB-D9 settled and HOMELAB-28
+builds (**not yet built**), followed by its `delete`. That is why
 `allowRepositoryScope` stays refused now the key holder is built.
 
 ## 2. One App or two
@@ -246,6 +413,116 @@ installed on, cut-watch included
 ([Modifying a GitHub App registration](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration#changing-the-permissions-of-a-github-app),
 read 2026-12-17).
 
+**Decision, 2026-12-19: one App** (Orca HOMELAB-D9, the record's D8).
+Kyle answered with none of its options: "I don't fully understand the
+question, but I don't want to have to go through like 3 apps to get Mac
+Studio CI to work. It should work through one app for ease of management
+and installation." Asked in the session the same day who holds that one
+App's key, he chose "Key holder only". So one GitHub App serves every
+owner the Studio serves, cut-watch and ky1ejs; only the key holder holds
+its key; worker holds no App key and asks the key holder for
+registrations, deletions and every read the scheduler makes (section 1,
+"The key holder's interface to worker"). Orca HOMELAB-D10 then asked
+Kyle to make the App, owned by `ky1ejs`, set to "Any account", with the
+permissions below, installed on cut-watch with `cut` selected and on
+ky1ejs with only the repositories to serve. He answered it "Done" the
+same day, in his words: "Made an app called "ci-der" and installed on
+both Pillar and Cut. I have the pem on my laptop." So the App is
+`ci-der`, installed on Pillar and on Cut; its owner, visibility and
+permissions are what D10 asked for, which his words do not confirm
+(section 12, item 15). Cut moves off
+`cut-mac-runners` to it (HOMELAB-31). Putting its key on the Studio (Orca
+HOMELAB-D11) and retiring `cut-mac-runners` (Orca HOMELAB-D13) stay open:
+Kyle takes both at deploy time, since moving Cut breaks its CI until the
+new App is set up on the Studio. This record decides neither.
+
+What changed the answer: the two Apps below left the scheduler's reads
+with no answer, and Orca HOMELAB-D9's ways to give them one were a third
+App or a wider key holder. Kyle put one App, for ease of management and
+installation, above the two-App design's separation of keys between
+accounts. The two-App decision and its reasons follow as they were
+weighed, each paragraph marked where it is reversed.
+
+**`ci-der`'s permissions**, each with the requests of section 1 that need
+it ([Permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
+read 2026-12-19 from `src/github-apps/data/fpt-2022-11-28/server-to-server-permissions.json`):
+
+- Repository **Administration: write**: `jitconfig` and `delete` at
+  repository scope (`POST .../actions/runners/generate-jitconfig`, `GET`
+  and `DELETE .../actions/runners/{runner_id}`). GitHub lists
+  `fork-approval` and the repository's `runners` at Administration: read;
+  whether a token narrowed to read is minted from this write, and serves
+  them, is **unverified** (section 12, item 17).
+- Repository **Actions: read**: `runs` and `jobs`.
+- Repository **Metadata: read**: `permission`
+  (`GET .../collaborators/{username}/permission`).
+- Organisation **Self-hosted runners: write**: `jitconfig` and `delete` at
+  organisation scope (`POST /orgs/{org}/actions/runners/generate-jitconfig`,
+  `GET` and `DELETE /orgs/{org}/actions/runners/{runner_id}`), and at read
+  the group lookup (`GET /orgs/{org}/actions/runner-groups`) and the
+  organisation's `runners` (`GET /orgs/{org}/actions/runners`), which
+  GitHub lists at read; whether a token narrowed to read serves them is
+  section 12, item 17.
+
+Not asked for now: organisation **Members: read**, which `member` needs
+for a public repository an organisation owns (`GET
+/orgs/{org}/members/{username}`, section 6). No such entry exists. Adding
+it later is a new organisation permission each organisation approves (the
+page above), and until then a `member` request for an organisation fails,
+since the key holder cannot mint a token with it, so the actor check fails
+and holds such an entry. On a personal account the organisation
+permissions reach nothing: they "allow your app to access resources
+related to the organization where the app is installed, if it is installed
+on an organization account"
+([Choosing permissions for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app),
+read 2026-12-19).
+
+**What follows from one App on two accounts.**
+
+- **It must be public.** A private App "can only be installed on the
+  account that owns the app" (above); `ci-der` is installed on Cut, in
+  cut-watch, and on Pillar, in ky1ejs, so it must be set to **Any
+  account** under
+  "Where can this GitHub App be installed?"
+  ([Registering a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app),
+  read 2026-12-19). A public App has "a landing page with an **Install**
+  button, so that other people can install the app on their accounts"
+  ([Making a GitHub App public or private](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private),
+  read 2026-12-19). What that lets a stranger do: see the page, and install
+  `ci-der` on their own account, which gives the App, so whoever holds its
+  key, access to the stranger's repositories, not the stranger access to
+  ours. What it does not let them do: get the key or a token (the key
+  holder hands neither to anyone, section 1); have the Studio serve their
+  repository (the key holder answers only its allowlist, which
+  `mac/ci/settings.nix` writes, and the scheduler polls only those
+  entries, section 8); or change the App's permissions or settings, which
+  only its owner can (Modifying a GitHub App registration, above). Their
+  installation is never used.
+- **Its permissions are the same on every installation.** "When a user
+  installs an app on their user account or organization, they see and
+  grant the repository and organization permissions that the app
+  requested" (Choosing permissions for a GitHub App, above); the installer
+  chooses the repositories, not the permissions (Reviewing and modifying
+  installed GitHub Apps, below; that there is no per-repository choice is
+  still **unverified**, as below). So `ci-der` holds repository
+  Administration: write on `cut` as well as on `pillar`, and the rule
+  "cut-watch's App never gains Administration" is **reversed**. A leaked
+  key now reaches `cut` with Administration: write: section 1's list
+  (delete the repository, change its settings, add a deploy key with write
+  access, delete its branch protection), which narrowing a token does not
+  stop, since the key can mint an unnarrowed one (section 1).
+- **Why the key holder is the answer.** The key is the one thing that
+  grants that, and it is a file only `_cikeys` can read, in a folder
+  worker cannot enter (section 1). Worker, whose Remote Control sessions
+  run other people's code, gets JIT configs and typed answers, never the
+  key and never a token. What worker can still do is section 1's "What it
+  does not remove", now at both scopes: ask for a JIT config for an
+  allowlisted repository, whose runner takes that repository's next job.
+- **Rate limits** stay per installation (section 3): `ci-der`'s on
+  cut-watch and its on ky1ejs each have their own.
+
+*Reversed 2026-12-19 (Orca HOMELAB-D9, above); kept for its reasoning:*
+
 Decision: **two Apps**. `cut-mac-runners` stays private to cut-watch with
 its organisation permission, plus Actions: read (section 3). A second App,
 owned by `ky1ejs`, private, with Administration: write and Actions: read,
@@ -256,6 +533,15 @@ one account; a leak of the second does not reach cut-watch, and cut-watch's
 App never gains Administration. Kyle answered D1 with B, so the second App
 exists, and its key is held by the key holder (section 1, HOMELAB-18), not
 by worker.
+
+*Written for two Apps. Since 2026-12-19 one App, `ci-der`, would serve
+every entry, and it holds Administration: write on every installation.
+Whether a public entry is served is still Kyle's to accept (section 6,
+D2). Kyle answered Orca
+HOMELAB-D10 "Done"; before asking, D10's text set out what Administration:
+write on `cut` means (whoever holds the key could delete `cut`, change
+its settings or add a deploy key). Whether that write serves the read
+endpoints is still the open question below (section 12, item 17):*
 
 **Public entries need Administration: read, for each App.** The fork-approval
 check of section 6 (`GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval`)
@@ -270,6 +556,9 @@ by that App. If write includes read, it gains nothing; if not, it needs
 read added, and gains the list below on the repositories it is installed
 on, including traffic and rule suites, which no write endpoint in the data
 changes.
+
+*Reversed 2026-12-19: one App holds Administration on `cut` (above), so
+the rule this paragraph keeps is gone. Kept for its reasoning:*
 
 **The rule stays as written.** "cut-watch's App never gains Administration"
 covers every level, read included, and nothing in this section changes it.
@@ -318,13 +607,24 @@ App's files from its own folder only. The shared `github-app-client-id` and
 for a revert of HOMELAB-8 (docs/mac-studio.md, "Rolling back"). The second
 App's key is never in worker's home: it is the key holder's, in
 `/var/db/ci-key-holder`, which only `_cikeys` can enter (section 1).
+With one App, `ci-der`'s key is that key. Once HOMELAB-30 and HOMELAB-31
+merge, nothing reads `~/.config/ci/` (**not yet built**); deleting
+`cut-mac-runners`' files from worker's home is part of retiring that App,
+Orca HOMELAB-D13, which Kyle takes at deploy time.
 
 **Builds:** HOMELAB-4 names the App per repository entry (`app`);
 HOMELAB-5 picks the key by it, or the key holder for the second App.
+Since the one App: HOMELAB-27 to HOMELAB-29 (the key holder's requests),
+HOMELAB-30 (the scheduler through them), HOMELAB-31 (Cut's runner through
+them, and the docs for setting up `ci-der`), HOMELAB-32 (`app` dropped).
 
 ## 3. Finding queued jobs by polling
 
-Per repository, with an installation token:
+Per repository, with an installation token. Since Orca HOMELAB-D9 the
+scheduler sends both reads through the key holder, as section 1's `runs`
+and `jobs`, and the key holder holds the token; **not yet built**
+(HOMELAB-27, HOMELAB-30). On main the scheduler's client mints the token
+itself from `cut-mac-runners`' key in worker's home.
 
 1. `GET /repos/{owner}/{repo}/actions/runs?status=queued` and
    `?status=in_progress`, `per_page=100`. A run in progress can hold queued
@@ -351,6 +651,9 @@ changed from *No repositories* to `cut` only: without that, the permission
 reaches no repository. It gives the org App's key read access to `cut`'s
 workflow runs, logs and artifacts, which adds nothing worker cannot already
 read: worker's `cut-watch` token reads every cut-watch repository.
+Changed 2026-12-19 with section 2: `ci-der` holds Actions: read on `cut`,
+and on every repository it serves, once Cut moves to it (HOMELAB-31);
+until then `cut-mac-runners` holds it, as above.
 
 **Rate limits.** An installation token gets 5,000 requests an hour,
 growing by 50 per repository over 20 (and per organisation user over 20)
@@ -364,7 +667,8 @@ read 2026-12-17). A conditional GET that returns `304 Not Modified` does
 not count against the primary limit
 ([Best practices: use conditional requests](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests),
 read 2026-12-17). Limits are per installation, so each App's installation
-on each account has its own.
+on each account has its own: with one App (section 2), `ci-der`'s
+installation on cut-watch and its installation on ky1ejs.
 
 **Interval.** Each poll is 2 list calls per repository plus one jobs call
 per active run, `2N + R` for N repositories and R active runs on one
@@ -379,6 +683,24 @@ seconds, with R from the last poll, and doubles it while
 `x-ratelimit-remaining` is under a quarter of `x-ratelimit-limit`. One Cut
 push starting 15 runs gives `I = 26` seconds. Webhooks would be cheaper but
 need an inbound endpoint, which the Studio has no way in for.
+
+**A process per request** (through the key holder, section 1; **not yet
+built**, HOMELAB-30). The arithmetic above counts GitHub calls, and it
+holds unchanged: with its token cached, each of the `2N + R` reads is
+still one GitHub call, and the cache adds at most two calls (the lookup
+and the mint) per repository and permission set every 55 minutes, which
+is a handful an hour against the 2,500 the interval keeps to. So the
+interval stays `max(15, ceil(1.5 * (2N + R)))`. What changes is how long
+a pass takes. Each read is now a sudo, a bash, jq and curl starting, and
+the round trip, say p seconds, so a pass takes about `(2N + R) * p`. The
+scheduler sleeps the interval after a pass ends (`mac/ci/scheduler/run.go`),
+so a slower pass lowers the rate of calls, never raises it, but a queued
+job can wait up to `I + (2N + R) * p` for its assignment. For one Cut push
+of 15 runs that is `17 * p` on top of the 26 seconds; p is **unmeasured**
+(section 12, item 19). The heartbeat calls a pass stale when the last one
+ended over 3 intervals and at least 5 minutes ago (section 7); passes end
+`I` plus a pass apart, so a healthy scheduler stays clear of it while a
+pass takes under `max(3 * I, 300) - I` seconds, 274 for that push.
 
 **Not the Runner Scale Set Client.** GitHub documents a third way: the
 Runner Scale Set Client, "a standalone Go-based module" for autoscaling
@@ -725,7 +1047,7 @@ docs/mac-studio.md and the template's rules).
 ## 7. Scheduler
 
 **Go, standard library only.** It polls several installations with ETags,
-signs JWTs, keeps a state machine across restarts, and must pass
+signs JWTs (until HOMELAB-30 hands that to the key holder), keeps a state machine across restarts, and must pass
 `go test -race` for the cap, dedupe, fairness, cancellation and restart
 (HOMELAB-1's done-when 3). bash 3.2 can do none of that testably. No new Go
 dependency is linked into it, which this repo asks about first. It lives in
@@ -802,6 +1124,23 @@ that slot is `idle` with no assignment, or numbered past `slots`. It never
 touches an image, its `-new`, `-prev` or `-rollback`, or a VM a slot in
 any other phase, or holding an assignment, owns.
 
+Cleanup through the key holder is **not yet built**. On main the
+scheduler's client lists and deletes organisation runners only, with
+`cut-mac-runners`' key, and fails for a repository-scope target. Once
+HOMELAB-28 and HOMELAB-29 build the key holder's `runners` and its
+organisation-scope `delete`, and HOMELAB-30 moves the scheduler onto them,
+cleanup at either scope is a `runners` request, which lists this Studio's
+runners only (section 1), then `delete` for each one the rules above
+pick. `delete` is "delete unless busy": `deleted` and `gone` count as
+removed, and `busy` leaves the runner for the next cleanup. That is what
+removes a repository-scope runner the runner's exit path left registered
+(section 1), but only once GitHub stops reporting it busy: whether GitHub
+still reports an offline runner busy, for example one whose VM a limit
+stopped mid-job, is **unverified** (section 1). If it does, cleanup leaves
+that runner registered. After HOMELAB-31 Cut's exit path also sends
+"delete unless busy", so it gains the busy check at organisation scope,
+and the same holds for Cut's runners.
+
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
 when the *Mac CI* check is down, and the heartbeat before HOMELAB-8 counted
 any running slot that is not parked and has no recent error as healthy,
@@ -823,7 +1162,11 @@ Another entry's backoff never ages the file. An `idle` slot counts as
 healthy only while the scheduler is. Its other fatal checks read the Cut
 entry's files: the image of Cut's profile (`cut-ci`, section 9) and the key
 files of Cut's App (section 2). A missing image or key of any other entry
-is a note, not a failure, since it leaves Cut served.
+is a note, not a failure, since it leaves Cut served. Once the scheduler
+reads through the key holder (HOMELAB-30, **not yet built**), worker
+holds no key file to check: the health file reports the key holder
+failing or refusing instead, and the heartbeat still fails on it, so
+Cut's jobs fall back to GitHub's runners.
 
 **Draining** is unchanged: a slot parks on a drain request in every phase
 it had before the scheduler, and `idle` holds no VM and no runner, so
@@ -894,6 +1237,20 @@ refuse an unknown top-level attribute too, such as `enabled = false`
 beside `slots`, or the removed `scheduler` (section 11). Adding it
 changes `repositories.nix` and this record.
 
+**`app` and `allowRepositoryScope` after the one App** (section 2;
+**not yet built**). On main each entry names its App in `app`, which picks
+a key folder in worker's home. With one App whose key only the key holder
+holds, nothing will read it once HOMELAB-30 and HOMELAB-31 merge, and
+HOMELAB-32 drops it from every entry, from the files `repositories.nix`
+writes and from `mac/ci/scheduler/config.go`; an entry that still sets it
+fails evaluation with a message naming Orca HOMELAB-D9.
+`allowRepositoryScope` stays false on main, and the assertion keeps
+refusing true, until the key holder answers the scheduler's reads and its
+cleanup and the scheduler uses them (HOMELAB-28, HOMELAB-30); HOMELAB-32
+then accepts it, with `ky1ejs/homelab` and `kylejs-macOS-bootstrap` still
+refused whatever it says. Setting it onboards nothing: a repository-scope
+entry is still Kyle's to add.
+
 An entry's own job limit is an option since PR 181 (HOMELAB-5):
 `maxJobSeconds`, optional and with no default, so an entry without it
 writes the same JSON as before. `./runner` reads it only for a run that
@@ -912,8 +1269,9 @@ when a script reads it; and a wrong but valid number need not fail.
 Assertions, all 29 of `repositories.nix`'s: `slots` 1 or 2; an entry
 named `cut` for `cut-watch/cut`, whose health the heartbeat reports
 (section 7); no top-level setting it does not know, `scheduler` included
-(section 11); `allowRepositoryScope` false until Kyle decides the
-scheduler's reads (section 1: the key holder is built, but nothing yet
+(section 11); `allowRepositoryScope` false until the key holder answers
+the scheduler's reads and its cleanup, as Kyle decided on 2026-12-19
+(Orca HOMELAB-D9; section 1: the key holder is built, but nothing yet
 removes a repository-scope runner left registered). Per entry: no attribute the checks do not know; none of
 the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
 `priority`) missing or empty; `owner`, `repo` and `app` plain names, of
@@ -940,7 +1298,9 @@ Repository names and labels are compared in lower case. Entries with
 `scope = "repository"`, and no others, are the key holder's allowlist,
 which `repositories.nix` writes to a third JSON file in the Nix store,
 `ci-key-holder.json`, whose path is written into the key holder (section
-1); `test-config` checks what it holds.
+1); `test-config` checks what it holds. HOMELAB-27 makes it list every
+entry, organisation scope included, with each one's scope and group, since
+the key holder answers every entry (section 1; **not yet built**).
 
 `repositories.nix` writes two JSON files in the Nix store: the slots'
 (`CI_REPOSITORIES`), with each entry and only the image of each profile an
@@ -1144,7 +1504,8 @@ For Kyle, after the tasks merge:
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
-   counted.
+   counted. Once Cut moves to `ci-der` (HOMELAB-31), the same through the
+   key holder's `runs` and `jobs`.
 5. One queued job gives one assignment and one runner;
    cancelling the run releases the runner within two polls; two repositories'
    jobs take turns at the slots.
@@ -1184,14 +1545,56 @@ For Kyle, after the tasks merge:
     `runs-on` to name the label, the default labels alone or no label holds
     the repository before anyone has looked at it.
 
+Added for the one App (Orca HOMELAB-D9, 2026-12-19), each before or with
+the task named:
+
+15. `ci-der` is as Orca HOMELAB-D10 asked, which Kyle's "Done" does not
+    spell out: owned by `ky1ejs`, set to "Any account", holding section
+    2's permissions and nothing else; installed on cut-watch with `cut`
+    selected and its organisation permission, Self-hosted runners: write,
+    approved; on ky1ejs with only the repositories to serve, never
+    `homelab` or `kylejs-macOS-bootstrap`. The key holder's installation
+    lookup finds each (`GET /orgs/cut-watch/installation`,
+    `GET /repos/ky1ejs/pillar/installation`) and a `runs` request answers
+    for `cut` (HOMELAB-27, HOMELAB-31).
+16. An organisation-scope registration through the key holder: a Cut job
+    runs on a runner the key holder registered in `cut-mac`, with the
+    name, group, labels and work folder `./runner` sends on main; its
+    `delete` answers `deleted`, `busy` or `gone`; both answer within the
+    runner's 90 seconds, and a delete within cleanup's 12 (HOMELAB-29,
+    HOMELAB-31).
+17. Whether a write permission serves its read endpoints, for both
+    permissions the reads use. Administration: GitHub mints a token
+    narrowed to Administration: read from `ci-der`, which holds write,
+    and that token gets the fork-approval policy and a repository's
+    runner list (section 2). Self-hosted runners at organisation scope:
+    a token narrowed to Self-hosted runners: read gets the runner-group
+    list and the organisation's runner list, which GitHub lists at read.
+    Evidence, not proof, for the second: on main `mac/ci/runner` (the
+    group lookup, `/orgs/{org}/actions/runner-groups`, and its runner
+    reads) and the scheduler's `client.go` (`ListRunners`) already call
+    those GETs with a token narrowed to `organization_self_hosted_runners:
+    write`, so write serves them; that says nothing of a token narrowed
+    to read. If either narrowing to read is refused, the key holder
+    narrows those reads to write instead, and this record says so
+    (HOMELAB-28, HOMELAB-29).
+18. The token cache's modes: `/var/db/ci-key-holder/tokens` is
+    `_cikeys`'s, mode 700, and each token file `_cikeys`'s, mode 600;
+    worker can neither list nor read them; a cached token serves a second
+    request without a mint, and one near its expiry is replaced
+    (HOMELAB-27).
+19. How long one read through sudo and the key holder takes on the
+    Studio, section 3's p, against the interval for Cut's busiest push
+    (HOMELAB-30).
+
 ## Open decisions for Kyle
 
-D1, D2, D3, D4 and D6 are answered; D5 and D7 are still open. The record
+D1, D2, D3, D4, D6 and D8 are answered; D5 and D7 are still open. The record
 numbers its decisions in the order it raised them, and each answer cites
 its Orca ID, which differs: D3 is Orca HOMELAB-D6, answered through
-HOMELAB-D7, and D6 is Orca HOMELAB-D8. Each answer is Kyle's in Orca, with the options and the
+HOMELAB-D7, D6 is Orca HOMELAB-D8, and D8 is Orca HOMELAB-D9. Each answer is Kyle's in Orca, with the options and the
 recommendation kept as they were weighed: the record's for D1 to D5,
-Orca's for D6. D3's answer also quotes Orca's option.
+Orca's for D6 and D8. D3's answer also quotes Orca's option.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -1218,6 +1621,15 @@ true only when registration goes through it (section 8). HOMELAB-18 built
 it; the flag stays false until Kyle decides the scheduler's reads, since
 until then nothing removes a repository-scope runner left registered
 (section 1).
+
+Changed 2026-12-19 by Orca HOMELAB-D9 (D8, below). B stands, with two
+changes. The App with Administration: write is no longer a second App
+beside `cut-mac-runners` but the one App, `ci-der`, installed on
+cut-watch too, so its key reaches `cut` with Administration (section 2).
+And the key holder hands worker every read the scheduler makes and
+registers and deletes at organisation scope too, not JIT configs and
+deletions for repositories alone (section 1). Kyle has decided the reads;
+the flag stays false until they are built (section 8).
 
 **D2. Public repositories on the Studio at all.**
 
@@ -1254,6 +1666,11 @@ does; Members: read for an organisation's App, which the actor check's
 membership half needs (section 6); and the Studio checks of section 12,
 items 13 and 14. Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
 follows from a fork run on default labels alone, or on none (section 6).
+Noted 2026-12-19 (HOMELAB-26): since Orca HOMELAB-D9 one App, `ci-der`,
+holds Administration: write on every installation (section 2). Kyle's
+"Done" to Orca HOMELAB-D10 made that App; it does not accept serving
+public entries. Whether a public entry is served is still his to accept,
+and the loop will ask when a public entry is first wanted.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with
@@ -1272,6 +1689,17 @@ cut-mac-runners and set its installation to cut only". He gave no words
 of his own. Section 3's polling and this permission are therefore
 decided. Since HOMELAB-8 (section 11), polling is the only way a slot
 gets work.
+
+Changed 2026-12-19 by Orca HOMELAB-D9 (D8, below). Polling and Actions:
+read stand. What changes is who holds the permission and who reads.
+`ci-der` holds Actions: read on every repository it serves, Cut included,
+and the scheduler reads runs and jobs through the key holder's `runs` and
+`jobs` (section 1), holding no token: under Orca HOMELAB-D7 it minted one
+from `cut-mac-runners`' key in worker's home, which is reversed. That
+consequence of HOMELAB-D7's option A, Actions: read on `cut-mac-runners`
+with its installation set to `cut`, holds until Cut moves to `ci-der`
+(HOMELAB-31). Retiring `cut-mac-runners` is Orca HOMELAB-D13, open, and
+Kyle's at deploy time.
 
 **D4. `deadcode` for the scheduler's module.**
 The dead code rule needs a checker in CI from the module's first pull
@@ -1334,11 +1762,14 @@ unbuilt and unreviewed until HOMELAB-18."
 
 Decided 2026-12-17: **A** (Orca HOMELAB-D8). Section 1 records the two
 requests. It settles the runner's busy check and deletion at repository
-scope only; the scheduler's reads (section 1, "Open: the reads") stay
-HOMELAB-18's to propose and Kyle's to accept. PR 181 (HOMELAB-5) settled
+scope only. The scheduler's reads went to Kyle as Orca HOMELAB-D9 (D8,
+below), which settled them on 2026-12-19: the key holder answers them
+(section 1). PR 181 (HOMELAB-5) settled
 how the runner's exit path treats a "busy" answer: it logs it and leaves
-the runner registered. What removes that runner is HOMELAB-18's (section
-1).
+the runner registered. What removes that runner is the scheduler's
+cleanup, through the key holder's `runners` and `delete` (sections 1 and
+7; HOMELAB-28 and HOMELAB-30, **not yet built**). Since D8 the same two
+requests serve organisation scope as well (HOMELAB-29).
 
 **D7 (the record's own, not Orca HOMELAB-D7). Untrusted jobs a runner
 group shares.** Not asked yet. A job with no
@@ -1354,3 +1785,55 @@ does, the scheduler counts it neither as demand nor in the trust test,
 since it polls only the entries' repositories, and no hold or release
 keeps it off them. Limiting the group to the entries' repositories
 would close both cases.
+
+**D8. Who answers the scheduler's reads at repository scope.**
+Orca HOMELAB-D9 asked: "For a personal repository such as ky1ejs/pillar,
+who answers the scheduler's reads from GitHub: the runner list, the job
+queue, the fork-approval policy and the actor check?" Section 1's two
+requests gave worker no read, and the scheduler, which runs as worker,
+needs four at repository scope (section 1, "The reads"). The options, in
+its words:
+
+- A. Split: a third read-only App for worker, two more key-holder
+  requests: "You create a third App on ky1ejs with only Actions: read and
+  Metadata: read; worker holds its key, as it holds cut-mac-runners'. It
+  answers the queue and the actor check. The key holder gains two typed
+  read requests: this Studio's runners on a repository, and the
+  fork-approval policy. Administration in any form stays with the key
+  holder. Cost: a third App to make, install and rotate; the scheduler
+  reads from two places. A new task builds it."
+- B. The key holder answers every read: "About six more typed requests on
+  the key holder, each returning only the fields the scheduler uses. No
+  third App. Cost: worker's surface on the key holder grows from two
+  requests to about eight; every poll goes through sudo and a fresh token
+  unless the key holder caches one on disk; the scheduler gets a second
+  GitHub implementation. A new task builds it."
+- C. The key holder mints worker a read-only token: "Smallest change:
+  worker gets an installation token for one repository with Actions,
+  Administration and Metadata: read, for at most an hour. Cost:
+  Administration: read shows settings, rulesets, deploy-key and webhook
+  lists on every allowlisted repository to anything running as worker.
+  The design record's section 1 already counted that against this shape."
+
+Recommended **A**: "Administration stays with the key holder alone, worker
+gains only two fixed-field read answers, and the frequent polling never
+goes through sudo. With the runner list answered, the scheduler's
+existing cleanup removes a leftover runner through delete-unless-busy. If
+you do not want a third App, B is the fallback."
+
+Decided 2026-12-19: **none of the options** (Orca HOMELAB-D9). In Kyle's
+words: "I don't fully understand the question, but I don't want to have
+to go through like 3 apps to get Mac Studio CI to work. It should work
+through one app for ease of management and installation." (Orca holds his
+words with a typographic apostrophe; this record is ASCII.) Asked in the
+session the same day who holds that one App's key, he chose "Key holder
+only". So one App for every owner, its key with the key holder alone
+(section 2), and the key holder answers every read, as B proposed, at
+organisation scope too (section 1); the token cache B named is section
+1's. It reverses section 2's two Apps (D1's second App) and the token
+worker minted under D3, as their notes above say. Kyle made the App,
+`ci-der`, the same day (Orca HOMELAB-D10). Still open, and Kyle's at
+deploy time because moving Cut breaks its CI until the App is set up on
+the Studio: putting `ci-der`'s key on the Studio (Orca HOMELAB-D11) and
+retiring `cut-mac-runners` (Orca HOMELAB-D13). This record decides
+neither.
