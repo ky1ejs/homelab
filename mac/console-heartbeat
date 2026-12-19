@@ -36,7 +36,7 @@
 # The ping URL is ping-url in the state folder, /var/db/console-heartbeat,
 # outside this repo. Root hands it to curl, so it is used only when it is a
 # regular file owned by root that nobody else can write, and only when it is
-# an https URL; otherwise this only logs, and each log line says why. The
+# an https URL with no quote or backslash; otherwise this only logs, and each log line says why. The
 # state folder also keeps last-seen, the epoch worker was last seen logged in.
 #
 # Usage: console-heartbeat <user>. CONSOLE_HEARTBEAT_DIR moves the state
@@ -124,6 +124,7 @@ else
   else
     url="$(tr -d '[:space:]' <"$ping_file")"
     case "$url" in
+      *'"'* | *\\*) url=""; unsent=" (not pinged: $ping_file holds a quote or a backslash)" ;;
       https://*) ;;
       *) url=""; unsent=" (not pinged: $ping_file holds no https URL)" ;;
     esac
@@ -133,7 +134,9 @@ fi
 if [ -n "$url" ]; then
   target="$url"
   if [ "$result" = fail ]; then target="$url/fail"; fi
-  if ! err="$(curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$body" "$target" 2>&1)"; then
+  # The URL goes to curl on its standard input, never as an argument, which
+  # ps shows to every user; a quote or backslash in it was refused above.
+  if ! err="$(printf 'url = "%s"\n' "$target" | curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$body" -K - 2>&1)"; then
     unsent="; ping failed: $(printf '%s' "$err" | tr '\n' ' ')"
   fi
 fi

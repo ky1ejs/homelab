@@ -124,7 +124,10 @@ header comments carry the rationale, not just the mechanics:
   a Healthchecks.io check of its own: pinging the host check from root would
   hide that check's silence. Root hands its ping URL to curl, so the URL
   lives in a root-only file and the script refuses one anyone else can
-  write; keep both. `hl status` parses its log line (`status_heartbeats()`),
+  write; keep both. The URL goes to curl on standard input (`-K -`), never
+  as an argument, which `ps` shows to every user, so the script refuses one
+  holding a quote or a backslash; `mac/test-console-heartbeat`'s curl
+  stand-in fails when a URL is in argv. `hl status` parses its log line (`status_heartbeats()`),
   so a format change is a change there and to `mac/cli/test-homelab`. CI
   runs `mac/test-console-heartbeat`, under bash 3.2 too, and the script goes
   in `check-mac.yml`'s two lists
@@ -141,7 +144,10 @@ header comments carry the rationale, not just the mechanics:
   before Nix or Homebrew exist, and every part must be safe to repeat when
   already done, because the runbook says to run it again after a failure
 - `mac/claude/` — the `worker` user's Remote Control servers, heartbeat and
-  sign-in scripts. nix-darwin installs launchd agents only for kylejs, so its
+  sign-in scripts. The heartbeat's `send_ping` gives each ping URL to curl on
+  standard input (`-K -`), never as an argument, which `ps` shows to every
+  user, and `read_url` refuses a URL holding a quote or a backslash;
+  `mac/claude/test-claude`'s curl stand-in fails when a URL is in argv. nix-darwin installs launchd agents only for kylejs, so its
   activation script installs worker's itself. Its scripts run under macOS's
   `/bin/bash` 3.2, and a new one goes in `check-mac.yml`'s shellcheck and
   executable-bit lists. Servers are only for repos with an iOS app. No Bash
