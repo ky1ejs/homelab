@@ -51,7 +51,7 @@ ssh -t ms hl status
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
 | `hl ci status` | The scheduler (its agent, its last pass against 3 of its intervals and at least 5 minutes, each entry's last poll against 10 minutes and how long it has wanted a runner, holds, the last error), each slot's phase and drain hold with its job's repository and runner name on a row of its own, each entry's images and their `-prev`, and free disk. Read from [the scheduler](#the-scheduler)'s and the runners' files. Exits 1 when a row says FAIL, as `hl status` does | either |
 | `hl ci queue` | Each entry's wait for a runner, from `scheduler.health`'s `want` line: how long it has had more queued jobs than runners waiting, as of its last poll. Also a slot's assignment not yet taken, and holds. The scheduler keeps no list or count of jobs on disk, so neither is shown; the repository's Actions tab has them | either |
-| `hl ci repositories` | The configured entries, from the slots' JSON file `mac/ci/settings.nix` writes: repository, scope, profile and image, label, priority, slot cap | either |
+| `hl ci repositories` | The configured entries, from the slots' JSON file `mac/ci/repositories.nix` writes from `mac/ci/settings.nix`: repository, scope, profile and image, label, priority, slot cap | either |
 | `hl ci drain <slot> [minutes]` | `hl drain wait` | either |
 | `hl ci resume <slot>` | `hl drain release` | either |
 | `hl ci usage [--since <date>] [--json]` | `mac-usage ci`: CI minutes and the GitHub-hosted cost of them, by repository. See [Usage and cost](#usage-and-cost) | either |

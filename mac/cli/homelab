@@ -1030,7 +1030,8 @@ ci_status() {
   dir="$(ci_state)"
   uid="$(worker_uid)"
 
-  # The heartbeat's rules (mac/ci/heartbeat): a pass older than 3 of its
+  # The heartbeat's rules (mac/ci/heartbeat's min_pass_age_seconds and
+  # max_poll_age_seconds, copied by hand): a pass older than 3 of its
   # intervals and at least 5 minutes, a poll over 10 minutes old.
   section "scheduler"
   out="$(lc_print "gui/$uid/dev.kylejs.ci-scheduler" 2>/dev/null || true)"
@@ -1166,6 +1167,8 @@ ci_queue() {
   dir="$(ci_state)"
 
   section "queue"
+  # A want over 10 minutes warns: mac/ci/heartbeat's max_want_age_seconds,
+  # copied by hand.
   while read -r e repo _; do
     p="$(health_at poll "$e")"
     w="$(health_at want "$e")"
@@ -1210,7 +1213,7 @@ ci_repositories() {
   done <<EOF
 $(ci_entries)
 EOF
-  printf '\nFrom %s, which mac/ci/settings.nix writes.\n' "$CI_REPOSITORIES"
+  printf '\nFrom %s, which mac/ci/repositories.nix writes from mac/ci/settings.nix.\n' "$CI_REPOSITORIES"
 }
 
 # drain and resume are drain wait and drain release. They need neither

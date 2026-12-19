@@ -75,7 +75,10 @@ uid="$(id -u)"
 now="$(date +%s)"
 max_error_age_seconds=$((15 * 60))
 # DESIGN.md section 7: 3 intervals and at least 5 minutes for the pass, 10
-# minutes for Cut's poll.
+# minutes for Cut's poll. These three limits, the 3 intervals and the
+# 10-minute want below are copied by hand into mac/cli/homelab's
+# ci_status() (pass, poll) and ci_queue() (want): a change is a change
+# there.
 min_pass_age_seconds=$((5 * 60))
 max_poll_age_seconds=$((10 * 60))
 # How long Cut may want a runner while a slot sits idle.

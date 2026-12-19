@@ -290,7 +290,10 @@ header comments carry the rationale, not just the mechanics:
   `CI_REPOSITORIES`) from the config. It copies a few facts by hand, each marked
   at its source: the 50 GB the runners stop at (`mac/ci`'s `minFreeGB`), the
   heartbeat's 150 GB and 8 GB swap (`mac/claude/heartbeat`), the heartbeats'
-  5-minute interval, and the root daemons and their `/var/log` names
+  5-minute interval, `mac/ci/heartbeat`'s scheduler limits (a pass older
+  than 3 intervals and at least 300 seconds, a poll over 600, a want over
+  600, in `ci_status()` and `ci_queue()`), and the root daemons and their
+  `/var/log` names
   (`status_daemons()`, `ROOT_LOGS`). A change to one is a change here. A new command
   goes in its `usage()` heredoc, its `main()` and the command table in
   `docs/mac-studio.md`. `hl status` parses the files `mac/ci/runner`,
