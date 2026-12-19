@@ -55,7 +55,9 @@ import (
 //     ETag only: Page.NotModified, so the caller keeps what it had;
 //   - exit 0 and {"answer":"rate_limited","until":<epoch>}: a
 //     *RateLimitError, so the scheduler waits that installation out;
-//   - exit 0 and {"answer":"not_installed"}: an error;
+//   - exit 0 and {"answer":"not_installed"}: an error, which for an
+//     organisation's runners sends the request again with the group's
+//     next entry (ListRunners);
 //   - exit 0 and deleted, gone or busy, for delete: removed, removed, and
 //     an error, which leaves the runner for the next cleanup;
 //   - exit 2 (refused), exit 1 (failed), any other exit, a time limit, an
@@ -260,24 +262,33 @@ func (k *KeyHolder) logStderr(what string, exit int, stderr []byte, cut bool) {
 
 func entryArg(owner, repo string) string { return owner + "/" + repo }
 
-// target is the entry a Target's requests name: its repository, or at
-// organisation scope the first entry, in the config's order, in that
+// targets are the entries a Target's requests may name: its repository,
+// or at organisation scope every entry, in the config's order, in that
 // organisation and group. The key holder lists and deletes at the
 // organisation's own paths. A delete mints from the organisation's
-// installation whatever entry it names; a list finds its installation
-// from the entry's repository, so it answers not_installed when that one
-// repository is not in the installation (DESIGN.md section 1, HOMELAB-66).
-func (k *KeyHolder) target(t Target) (string, error) {
+// installation whatever entry it names, so it names the first. A list
+// finds its installation from the entry's repository, so it answers
+// not_installed when that one repository is not in the installation, and
+// ListRunners then asks with the next (DESIGN.md section 1).
+func (k *KeyHolder) targets(t Target) ([]string, error) {
 	if t.Repo != "" {
-		return entryArg(t.Owner, t.Repo), nil
+		return []string{entryArg(t.Owner, t.Repo)}, nil
 	}
+	var out []string
 	for _, e := range k.Entries {
 		if strings.EqualFold(e.Owner, t.Owner) && e.Scope == ScopeOrganization && e.Group == t.Group {
-			return entryArg(e.Owner, e.Repo), nil
+			out = append(out, entryArg(e.Owner, e.Repo))
 		}
 	}
-	return "", fmt.Errorf("no entry of %s's in group %s for the key holder to name", t.Owner, t.Group)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no entry of %s's in group %s for the key holder to name", t.Owner, t.Group)
+	}
+	return out, nil
 }
+
+// errNotInstalled is in the error a not_installed answer becomes, so
+// ListRunners can tell it from every other failure.
+var errNotInstalled = errors.New("the App is not installed there")
 
 // keyHolderETag is the pattern the key holder takes and gives: (W/)?"<1
 // to 128 letters and digits>". One outside it is not sent: the key holder
@@ -408,7 +419,7 @@ func parseRead(request, what string, out []byte, sentETag bool) (read, error) {
 		if !has("answer") {
 			return bad("not the fields of a not_installed answer")
 		}
-		return read{}, fmt.Errorf("the key holder answered %s: the App is not installed there", what)
+		return read{}, fmt.Errorf("the key holder answered %s: %w", what, errNotInstalled)
 	default:
 		return bad("an unknown answer")
 	}
@@ -530,13 +541,25 @@ func (k *KeyHolder) IsOrgMember(ctx context.Context, _ Installation, repo Repo, 
 
 // ListRunners is this Studio's runners at the target: the key holder
 // lists the repository's, or the whole organisation's, and leaves out
-// every runner whose name is not the Studio's.
+// every runner whose name is not the Studio's. At organisation scope it
+// asks with the group's first entry and, on not_installed alone, with the
+// next, in the config's order: the list is the organisation's whichever
+// entry names it, and only the entry's repository decides whether the key
+// holder finds the installation. Any other failure, a refusal or a rate
+// limit included, ends the list there, as another entry would meet it too.
 func (k *KeyHolder) ListRunners(ctx context.Context, _ Installation, t Target) ([]Runner, error) {
-	entry, err := k.target(t)
+	entries, err := k.targets(t)
 	if err != nil {
 		return nil, err
 	}
-	r, err := k.read(ctx, "runners", entry)
+	var r read
+	var entry string
+	for _, entry = range entries {
+		r, err = k.read(ctx, "runners", entry)
+		if !errors.Is(err, errNotInstalled) {
+			break
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -556,10 +579,11 @@ func (k *KeyHolder) ListRunners(ctx context.Context, _ Installation, t Target) (
 // delete as a failure (DESIGN.md section 1), so one comes back as an
 // error, not a *RateLimitError; the next pass's reads meet the limit.
 func (k *KeyHolder) DeleteRunner(ctx context.Context, _ Installation, t Target, runnerID int64) error {
-	entry, err := k.target(t)
+	entries, err := k.targets(t)
 	if err != nil {
 		return err
 	}
+	entry := entries[0]
 	out, err := k.call(ctx, k.Timeout, "delete", entry, strconv.FormatInt(runnerID, 10))
 	if err != nil {
 		return err
