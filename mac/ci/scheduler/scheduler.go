@@ -107,7 +107,7 @@ type Result struct {
 	Assigned []Assignment
 	// Polled are the entries whose poll succeeded this pass.
 	Polled []string
-	// Wanting are the polled entries, not on hold, with more trusted
+	// Wanting are the polled entries on hold, and those with more trusted
 	// queued jobs on their label than runners of theirs waiting for one,
 	// whether or not a backoff or another entry kept a slot from them.
 	// Serve times how long each stays here (health.go).
@@ -364,6 +364,10 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 			continue
 		}
 		if p.hold != "" {
+			// A held entry's queued jobs wait for no runner, so it wants
+			// one: for Cut, a hold that lasts takes the Mac CI check
+			// down and its jobs go to GitHub's runners (health.go).
+			res.Wanting = append(res.Wanting, e.Name)
 			if s.held[e.Name] != "on" {
 				s.d.Log.Warn("entry on hold", "entry", e.Name, "why", p.hold)
 				if err := s.d.Slots.SetHold(e.repo(), true); err != nil {

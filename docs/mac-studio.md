@@ -2576,9 +2576,11 @@ Studio can't serve Cut:
   intervals and at least 5 minutes: it is not running, or is stuck;
 - the scheduler hasn't polled Cut's queue in 10 minutes, or since it
   started: it can't reach GitHub, or can't get a token from Cut's App;
-- Cut has had more queued jobs than runners waiting for 10 minutes while a
-  slot sat `idle` for as long: the scheduler polls but isn't assigning, or
-  Cut's runners keep failing to register and it backs Cut off;
+- Cut has had more queued jobs than runners waiting, or has been on hold,
+  for 10 minutes while a slot sat `idle` for as long: the scheduler polls
+  but isn't assigning, Cut's runners keep failing to register and it backs
+  Cut off, or a queued run it doesn't trust (DESIGN.md section 6) holds
+  every Cut job;
 - Cut's image, or Cut's App files in `~/.config/ci/cut-mac-runners/`, are
   missing;
 - the disk is under 50 GB free;
@@ -2934,7 +2936,7 @@ After every pass it writes `scheduler.health` in
 `~worker/Library/Caches/ci`, which the heartbeat reads: a `pass` line with
 the time and its interval, a `poll` line per entry with the time of its
 last successful poll, a `want` line per entry that has had more queued jobs
-than runners waiting since that time, and the last error.
+than runners waiting, or a hold, since that time, and the last error.
 
 A slot drains as before: waiting `idle` it parks on a request, and
 `ci-drain` counts `idle` safe to restart, since it holds no VM and no

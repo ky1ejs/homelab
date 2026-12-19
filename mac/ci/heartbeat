@@ -15,10 +15,11 @@
 #   5 minutes, as when the scheduler is not running or is stuck; or when
 #   Cut's last successful poll is over 10 minutes old or never happened, as
 #   when it cannot reach GitHub or mint a token; or when, for over 10
-#   minutes, Cut has had more queued jobs than runners waiting (its `want`
-#   line) while a slot sat `idle` waiting for an assignment, as when the
-#   scheduler polls but stops assigning, or Cut's registrations keep
-#   failing and back it off. The file's last error goes in the body;
+#   minutes, Cut has had more queued jobs than runners waiting, or a hold
+#   (its `want` line), while a slot sat `idle` waiting for an assignment,
+#   as when the scheduler polls but stops assigning, Cut's registrations
+#   keep failing and back it off, or an untrusted run holds Cut. The
+#   file's last error goes in the body;
 # - Cut's image (its profile's) is missing, or Cut's App's files are;
 # - the disk has under CI_MIN_FREE_GB free;
 # - no slot is healthy. A slot is healthy when its launchd job is running, it

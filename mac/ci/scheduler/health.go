@@ -18,14 +18,16 @@ import (
 // the heartbeat pings /fail when it is missing, when its pass is older
 // than 3 of its intervals and at least 5 minutes, when Cut's last
 // successful poll is over 10 minutes old, or when Cut has wanted a runner
-// for over 10 minutes while a slot sat idle for as long.
+// (more queued jobs than runners waiting, or a hold) for over 10 minutes
+// while a slot sat idle for as long.
 //
 // The file is lines of words, for a bash 3.2 reader:
 //
 //	pass <epoch> <interval seconds>
 //	poll <entry> <epoch>     one per entry polled since the start
 //	want <entry> <epoch>     since when the entry has had more queued jobs
-//	                         than runners waiting, polled without a break
+//	                         than runners waiting, or a hold, polled
+//	                         without a break
 //	error <text>             the pass's last error, if it had one
 //
 // Every pass writes it, whatever each entry returned, so another entry's

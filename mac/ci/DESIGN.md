@@ -719,13 +719,14 @@ its poll loop, whatever each entry returned or however long another entry
 is backed off, the scheduler writes `scheduler.health`: the epoch the pass
 ended, the interval it chose, the epoch of each entry's last successful
 poll, since when each entry has had more trusted queued jobs than runners
-waiting for one (polled without a break, whatever a backoff or fairness
-did), and the last error. The heartbeat pings `/fail` when that file is
+waiting for one, or a hold (polled without a break, whatever a backoff or
+fairness did), and the last error. The heartbeat pings `/fail` when that file is
 missing, when its pass is older than 3 of its own intervals and at least 5
 minutes, when Cut's last successful poll is over 10 minutes old, or when
 Cut has wanted a runner for over 10 minutes while a slot sat `idle` for as
-long: a scheduler that polls but stops assigning, or keeps Cut backed off
-after failed registrations, sends Cut's jobs to GitHub's runners too.
+long: a scheduler that polls but stops assigning, keeps Cut backed off
+after failed registrations, or holds Cut for an untrusted run, sends Cut's
+jobs to GitHub's runners too.
 Another entry's backoff never ages the file. An `idle` slot counts as
 healthy only while the scheduler is. Its other fatal checks read the Cut
 entry's files: the image of Cut's profile (`cut-ci`, section 9) and the key
