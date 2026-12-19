@@ -80,7 +80,7 @@ expect ky1ejs cut api https://api.github.com/repos/ky1ejs/orca/issues
 # A query or fragment straight after the repo name is not part of it.
 : >"$CURL_LOG"
 expect ky1ejs cut api 'repos/ky1ejs/orca?per_page=5'
-if [ "$(grep -c 'repos/ky1ejs/orca$' "$CURL_LOG")" != 1 ] || qgrep '?' "$CURL_LOG"; then
+if [ "$(grep -c 'repos/ky1ejs/orca$' "$CURL_LOG")" != 1 ] || grep -q '?' "$CURL_LOG"; then
   fail "the query string reached the repo check: $(cat "$CURL_LOG")"
 fi
 expect ky1ejs-read cut api 'repos/ky1ejs/homelab?ref=main'
