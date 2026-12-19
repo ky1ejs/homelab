@@ -2407,15 +2407,16 @@ limit, no cache and no services. Kyle's go-ahead for Pillar's entry and for
 the two flags it needs, `allowRepositoryScope` and
 `allowPublicRepositories`, is Orca HOMELAB-D18 option B: the entry went in
 before [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 12 items 13 and
-14, which are checked on Pillar itself. No Pillar workflow names
-`pillar-mac` yet, and Pillar's `MAC_CI_RUNNER` variable, `github`, keeps
+14, which were checked on Pillar itself on 2026-12-19. No Pillar
+workflow names `pillar-mac` yet, and Pillar's `MAC_CI_RUNNER` variable, `github`, keeps
 its own runs on GitHub's runners once its workflows get the template's
 `runner` job. The variable does not stop a fork's run, whose edited
 `runs-on` never reads it: the scheduler's trust test (head repository,
 fork-approval policy and actors, each refusing on an error), the hold and
-Pillar's fork-approval setting do ([Trust model](#trust-model)). Item 14's
-open question, whether a fork run waiting for approval already holds the
-repository, applies to Pillar from this entry on.
+Pillar's fork-approval setting do ([Trust model](#trust-model)). A fork
+run waiting for approval holds nothing; once approved, it holds Pillar
+until the run ends: cancelled, or failed by GitHub when its queued job
+reaches 24 hours ([Trust model](#trust-model) says how to clear it).
 
 An image profile, in `profiles` beside the entries
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 9), is an image the slots
@@ -3117,7 +3118,10 @@ left over is under [Accepted risks](#accepted-risks).
   A fork's run only reaches the Studio if the fork edits `runs-on` and a
   maintainer approves it; the trust test then refuses it and it holds the
   repository until the maintainer cancels it, so cancelling is part of
-  approving such a run.
+  approving such a run. A run still waiting for approval lists no job and
+  holds nothing (checked on Pillar, 2026-12-19). An approved run's
+  `actor` is the fork's author and its `triggering_actor` the approver,
+  so the approver's write access does not carry it past the actor check.
 
 | Who | Can run code on the Studio |
 |---|---|
@@ -3127,6 +3131,25 @@ left over is under [Accepted risks](#accepted-risks).
 | Dependabot and other bots | Not through the template, which routes them to GitHub's runner. On a private entry nothing in the scheduler refuses a bot's run of a trusted event, so a workflow that sends one to the Studio's label has it served. On a public entry the actor check refuses a bot without write access |
 | Anyone, through `pull_request_target`, `issue_comment` and the other events that run the default branch's workflow | No: the template routes them to GitHub's runner, and the trust test refuses them |
 | A repository with no entry | No: no runner is ever registered for it |
+
+**Clearing a hold.** `hl ci status` and `hl ci queue` list holds, and
+the marker is `hold-<owner>--<repo>` in worker's cache folder; the
+scheduler's log says which run caused it, as
+`entry on hold ... why="run <id>: ..."`. Both are worker's, so as
+kylejs:
+
+```sh
+sudo ls ~worker/Library/Caches/ci/                                   # hold-<owner>--<repo>
+sudo grep 'entry on hold' ~worker/Library/Logs/ci-scheduler.log | tail -n 5
+```
+
+Cancel that run, in the repository's Actions tab or with `gh run cancel
+<id> --repo <owner>/<repo>`. The hold and its file go at the entry's next poll that
+succeeds, which finds no untrusted queued job; a poll that fails leaves
+them. Never delete the file by hand: that does not end the hold, which
+the scheduler keeps in memory and writes to the file only when the hold
+begins or the scheduler restarts, but it takes away the marker a runner
+checks just before it registers.
 
 ### Workflow template
 
@@ -3235,10 +3258,14 @@ installs `ci-der` and writes `allowRepositoryScope` and
    repository on an organisation also needs `ci-der` to hold
    *Organization: Members: read* for the actor check, which it does not
    hold ([The key holder](#the-key-holder), step 1): ask Kyle before such
-   an entry. DESIGN.md section 12, items 13 and 14, are checked on
-   Pillar, the first public entry, which went in before them under Orca
-   HOMELAB-D18 option B; see [Still to test](#still-to-test-3). Until
-   they are, Pillar's `MAC_CI_RUNNER` stays `github`.
+   an entry. DESIGN.md section 12, items 13 and 14, were checked on
+   Pillar, the first public entry, on 2026-12-19, after it went in under
+   Orca HOMELAB-D18 option B; the answers are in DESIGN.md section 6,
+   "Checked on Pillar". Item 13's organisation part, what the
+   membership check answers for a non-member, is still open: check it
+   before the first public entry an organisation owns. Whether Pillar's
+   `MAC_CI_RUNNER` stays `github` is Kyle's call; DESIGN.md section 12,
+   item 17, is still open for it.
 1. **Install `ci-der` on it**, as Kyle: the owner's settings (for
    `ky1ejs`, Settings, Applications, Installed GitHub Apps), `ci-der`,
    Configure, Repository access, *Only select repositories*, add the
@@ -4101,14 +4128,17 @@ give the commands for those they name:
     another entry's missing image leaves it up, with a note.
 12. After a revert and an apply, the slots use `cut-ci` and
     `swiftpm-<n>`, and a Cut job passes.
-13. On Pillar, before its jobs move to the Studio (Orca HOMELAB-D18
-    option B): what GitHub's permission endpoint answers for
-    `dependabot[bot]`, who the actors of an approved fork run are, and
-    what the membership check gets for a non-member.
-14. On Pillar, before its jobs move to the Studio: whether a fork run
-    waiting for approval already holds its repository. Pillar is set to
-    require approval for all external contributors. Its entry is on main,
-    so until this is answered a fork pull request may hold it.
+13. Before the first public entry an organisation owns: what the
+    membership check gets for a non-member. The rest was checked on
+    Pillar on 2026-12-19: `dependabot[bot]`'s permission is `none`, an
+    approved fork run's actor is its author and its triggering actor the
+    approver, and a personal account's membership answer is `false`
+    after the key holder's installation lookup alone, with no
+    membership call.
+14. Checked on Pillar on 2026-12-19: a fork run waiting for approval
+    holds nothing, and an approved one holds Pillar until the run
+    ends: cancelled, or failed by GitHub at 24 hours
+    ([Trust model](#trust-model)). No longer open.
 15. `ci-der`'s ownership, installations and permissions are as Orca
     HOMELAB-D10 asked, and the key holder finds each installation.
 16. An organisation-scope registration and delete through the key holder,
