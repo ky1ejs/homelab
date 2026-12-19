@@ -5,13 +5,13 @@
 # cannot serve Cut. A slot gets a job only through the scheduler, and a
 # slot waiting for one looks healthy, so most cases here are the
 # scheduler's: not running (no health file, or one whose pass is old, with
-# both slots idle), unable to reach GitHub or mint a token (Cut's poll old
-# or never), not assigning (Cut wanting a runner while a slot idles), and
-# the rules' edges. Then Cut's image and App files, and
-# another entry's, which only notes. Last, the scheduler's own check: the
-# same rules for every entry, pinged only while the scheduler is installed,
-# a missing URL file only a note, and neither URL ever on curl's command
-# line.
+# both slots idle), unable to poll Cut because the key holder fails or
+# refuses its reads (Cut's poll old or never), not assigning (Cut wanting
+# a runner while a slot idles), and the rules' edges. Then Cut's image,
+# and another entry's, which only notes, and that no App's files in
+# ~/.config/ci are needed. Last, the scheduler's own check: the same rules
+# for every entry, pinged only while the scheduler is installed, a missing
+# URL file only a note, and neither URL ever on curl's command line.
 #
 # Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
 # shellcheck disable=SC2016 # The stand-ins expand when they run.
@@ -86,19 +86,15 @@ cat >"$CI_REPOSITORIES" <<'EOF'
 }
 EOF
 
-# A Studio that can serve Cut: both images, both Apps' files, 500 GB free,
-# both slots idle, a ping URL, and a scheduler that passed and polled Cut a
-# minute ago.
+# A Studio that can serve Cut: both images, 500 GB free, both slots idle,
+# the two ping URLs and no App's files, and a scheduler that passed and
+# polled Cut a minute ago.
 reset() {
   rm -rf "$T"
   mkdir -p "$state" "$home/.tart/vms/cut-ci" "$home/.tart/vms/ci-macos"
   echo "{}" >"$home/.tart/vms/cut-ci/config.json"
   echo "{}" >"$home/.tart/vms/ci-macos/config.json"
-  for app in cut-mac-runners ky1ejs-ci-runners; do
-    mkdir -p "$home/.config/ci/$app"
-    echo Iv23liTEST >"$home/.config/ci/$app/client-id"
-    echo "not a real key" >"$home/.config/ci/$app/$app.pem"
-  done
+  mkdir -p "$home/.config/ci"
   echo https://hc-ping.example/uuid >"$home/.config/ci/ping-url"
   echo https://hc-ping.example/sched-uuid >"$home/.config/ci/scheduler-ping-url"
   mkdir -p "$home/Library/LaunchAgents"
@@ -174,17 +170,19 @@ reset
 echo "garbage" >"$state/scheduler.health"
 down "a health file with no pass line" "has no pass line"
 
-# The scheduler running but not reaching Cut's queue: GitHub unreachable, or
-# no token (Actions: read not granted, a bad key).
+# The scheduler running but not reaching Cut's queue: the key holder fails
+# its reads (no key in its folder, GitHub unreachable, Actions: read not
+# granted) or refuses them (Cut off its allowlist). The errors are the
+# ones mac/ci/scheduler/keyholder.go writes.
 reset
-health "$((now - 5))" 30 "$((now - 601))" "cut: minting a token: 403 Resource not accessible by integration"
-down "Cut's last poll over 10 minutes ago, with the scheduler's error" \
+health "$((now - 5))" 30 "$((now - 601))" "cut: the key holder failed runs cut-watch/cut: exit 1"
+down "Cut's last poll over 10 minutes ago, the key holder failing" \
   "the scheduler last polled Cut's queue 60"
-grep -qF "last error: cut: minting a token: 403 Resource not accessible by integration" "$T/curl" ||
+grep -qF "last error: cut: the key holder failed runs cut-watch/cut: exit 1" "$T/curl" ||
   fail "the error is not in the body: $(cat "$T/curl")"
 reset
-health "$((now - 5))" 30 "" "cut: Get https://api.github.com/app/installations: dial tcp: no such host"
-down "Cut never polled since the start" "the scheduler has not polled Cut's queue since it started: last error: cut: Get"
+health "$((now - 5))" 30 "" "cut: the key holder refused runs cut-watch/cut"
+down "Cut never polled since the start, the key holder refusing" "the scheduler has not polled Cut's queue since it started: last error: cut: the key holder refused runs cut-watch/cut"
 reset
 health "$((now - 5))" 30 "$((now - 590))" "app: a 502"
 ok "Cut polled under 10 minutes ago, another entry failing"
@@ -219,19 +217,31 @@ for s in 1 2; do echo "idle $((now - 1200))" >"$state/runner-$s.phase"; done
 echo "want app $((now - 1200))" >>"$state/scheduler.health"
 ok "another entry wanting a runner for 20 minutes, both slots idle"
 
-# Cut's files fail the check; another entry's are a note.
+# Cut's image fails the check; another entry's is a note.
 reset
 rm -r "$home/.tart/vms/cut-ci"
 down "no cut-ci image" "no cut-ci image for cut"
 reset
-: >"$home/.config/ci/cut-mac-runners/cut-mac-runners.pem"
-down "Cut's App key empty" "no $home/.config/ci/cut-mac-runners/cut-mac-runners.pem for cut"
+rm -r "$home/.tart/vms/ci-macos"
+ok "another entry with no image"
+grep -qF "no ci-macos image for app" "$T/curl" || fail "the other entry's missing image is not noted: $(cat "$T/curl")"
+
+# No App's files are read: the runner and the scheduler reach GitHub only
+# through the key holder. reset leaves none in ~/.config/ci, as after
+# docs/mac-studio.md's "Retiring cut-mac-runners"; old ones left there
+# change nothing either.
 reset
-rm -r "$home/.tart/vms/ci-macos" "$home/.config/ci/ky1ejs-ci-runners"
-ok "another entry with no image and no App files"
-for want in "no ci-macos image for app" "no $home/.config/ci/ky1ejs-ci-runners/client-id for app"; do
-  grep -qF "$want" "$T/curl" || fail "the other entry's problem is not noted, $want: $(cat "$T/curl")"
+[ "$(ls "$home/.config/ci")" = "$(printf 'ping-url\nscheduler-ping-url')" ] ||
+  fail "the fixture's ~/.config/ci: $(ls "$home/.config/ci")"
+ok "no App's files in ~/.config/ci"
+[ "$(sed -n 2p "$T/curl")" = ok ] || fail "no App's files: the body: $(cat "$T/curl")"
+reset
+for app in cut-mac-runners ky1ejs-ci-runners; do
+  mkdir -p "$home/.config/ci/$app"
+  : >"$home/.config/ci/$app/client-id"
 done
+ok "empty App folders left in ~/.config/ci"
+[ "$(sed -n 2p "$T/curl")" = ok ] || fail "old App folders: the body: $(cat "$T/curl")"
 
 # The rules from before the scheduler.
 reset

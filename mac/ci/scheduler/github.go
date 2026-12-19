@@ -8,8 +8,10 @@ import (
 )
 
 // What the scheduler asks GitHub, as an interface, so the tests run against
-// a fake and no test reaches the network. The real client, with its JWTs,
-// installation tokens and HTTP, is HOMELAB-8's, which wires this package in.
+// a fake and no test reaches the network. The real one is KeyHolder
+// (keyholder.go), which asks mac/ci/key-holder for each read and each
+// deletion: the scheduler holds no key and no token (DESIGN.md section 1,
+// Orca HOMELAB-D9).
 //
 // Discovery is outbound polling of runs and jobs (DESIGN.md section 3,
 // decision HOMELAB-D7, option A): no webhook, no Runner Scale Set Client.
@@ -112,21 +114,21 @@ type Target struct {
 	Group string
 }
 
-// GitHub is every read the scheduler makes.
-//
-// ForkApprovalPolicy and CollaboratorPermission need Administration: read
-// and Metadata: read; IsOrgMember needs Members: read on an organisation,
-// and answers no for a personal account, which has no members (sections 2
-// and 6).
-// At repository scope who answers those reads, the key holder or a token
-// narrowed to reads, is still open (section 1, "Open: the reads") and
-// Kyle's to decide: whichever it is sits behind this interface.
+// GitHub is every read the scheduler makes. The key holder answers each,
+// at either scope, with a token narrowed to that read's permission
+// (section 1, "The key holder's interface to worker"): the runs and jobs
+// need Actions: read and Metadata: read; ForkApprovalPolicy and a
+// repository's runners Administration: read; CollaboratorPermission
+// Metadata: read; IsOrgMember Members: read on the repository's owner,
+// asked through the entry whose run is checked, and it answers no for a
+// personal account, which has no members (section 6); an organisation's
+// runners Self-hosted runners: read, the whole organisation's.
 type GitHub interface {
 	ListRuns(ctx context.Context, in Installation, repo Repo, status, etag string) (Page[Run], error)
 	ListJobs(ctx context.Context, in Installation, repo Repo, runID int64, etag string) (Page[Job], error)
 	ForkApprovalPolicy(ctx context.Context, in Installation, repo Repo) (string, error)
 	CollaboratorPermission(ctx context.Context, in Installation, repo Repo, user string) (string, error)
-	IsOrgMember(ctx context.Context, in Installation, org, user string) (bool, error)
+	IsOrgMember(ctx context.Context, in Installation, repo Repo, user string) (bool, error)
 	ListRunners(ctx context.Context, in Installation, t Target) ([]Runner, error)
 }
 
@@ -134,9 +136,10 @@ type GitHub interface {
 // (section 7, "Cleanup"). It never registers one: the slot's runner does
 // that, from the assignment (section 7, step 3).
 //
-// At repository scope this is the key holder (section 1, decision D1 B,
-// task HOMELAB-18): the scheduler names the repository and the runner's ID
-// and never holds that App's key. At organisation scope it is the org App.
+// It is the key holder at either scope (section 1, decisions D1 B and
+// Orca HOMELAB-D8 and HOMELAB-D9): the scheduler names the entry and the
+// runner's ID, the key holder deletes the runner unless it is busy, and
+// the scheduler never holds the App's key.
 type Remover interface {
 	DeleteRunner(ctx context.Context, in Installation, t Target, runnerID int64) error
 }

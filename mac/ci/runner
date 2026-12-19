@@ -706,9 +706,8 @@ key_holder_run() {
 # VM mid-job: that is logged and cleanup carries on. It never retries or
 # waits, and only deleted or gone is removed. The runner stays registered,
 # offline, for the scheduler's cleanup (DESIGN.md section 7, "Cleanup"),
-# which at organisation scope lists and deletes the organisation's runners
-# (with cut-mac-runners' key until HOMELAB-30 moves it to the key holder),
-# and at repository scope waits on that move. Before the one App, the
+# which lists and deletes them through the key holder's runners and
+# delete at either scope (HOMELAB-30). Before the one App, the
 # organisation path deleted here with no busy check and ignored the answer.
 #
 # Its limit is key_holder_exit_seconds, not key_holder_seconds, so that the

@@ -34,9 +34,9 @@
 # 5. The key holder's user, its sudo rule, worker's command for it and its
 #    allowlist file, as the mac studio's config evaluates them: installed
 #    with Cut as the only entry, its allowlist holding Cut's entry, and
-#    every slot naming it in CI_KEY_HOLDER, since every entry registers
-#    through it; no slot or heartbeat naming a path under ~/.config/ci, and
-#    the scheduler only CI_CONFIG_DIR, until HOMELAB-30; left out with
+#    every slot and the scheduler naming it in CI_KEY_HOLDER, since every
+#    entry registers through it and the scheduler reads GitHub through it;
+#    no agent naming a path under ~/.config/ci; left out with
 #    homelab.ci.keyHolder.enable = false, which is refused while the
 #    config has an entry.
 #
@@ -185,8 +185,9 @@ cases="$(jq length "$tmp/cases.json")"
 #    and nothing else; worker's command running exactly that path through
 #    sudo; and its allowlist, a file in the Nix store from the config,
 #    holding every entry. The mac studio's config installs all of it with
-#    Cut as its only entry, and every slot names it: Cut's slots register
-#    through it, at organisation scope (HOMELAB-31).
+#    Cut as its only entry, and every slot and the scheduler name it:
+#    Cut's slots register through it, at organisation scope (HOMELAB-31),
+#    and the scheduler reads GitHub through it (HOMELAB-30).
 #    key-holder.nix's build fails if a placeholder is left in the script,
 #    but a darwin build can't run here.
 on="$(nix eval --no-update-lock-file --json "$config" --apply '
@@ -201,21 +202,20 @@ if [ "$on" = '{"enabled":true,"folder":true,"request":true,"user":true}' ]; then
 else
   fail "the key holder with Cut as the only entry: $on"
 fi
-if jq -e '[.[] | select(.Label | startswith("dev.kylejs.ci-runner-")) | .EnvironmentVariables.CI_KEY_HOLDER]
-    | length == 2 and all(. == "/run/current-system/sw/bin/ci-key-holder")' "$tmp/agents.raw.json" >/dev/null &&
-  jq -e '[.[] | select(.Label | startswith("dev.kylejs.ci-runner-") | not) | .EnvironmentVariables | has("CI_KEY_HOLDER")] | any | not' \
+if jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables.CI_KEY_HOLDER]
+    | length == 3 and all(. == "/run/current-system/sw/bin/ci-key-holder")' "$tmp/agents.raw.json" >/dev/null &&
+  jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler" | not) | .EnvironmentVariables | has("CI_KEY_HOLDER")] | any | not' \
     "$tmp/agents.raw.json" >/dev/null; then
-  pass "both slots, and only they, name the key holder in CI_KEY_HOLDER, with Cut as the only entry"
+  pass "both slots and the scheduler, and only they, name the key holder in CI_KEY_HOLDER, with Cut as the only entry"
 else
   fail "the agents' CI_KEY_HOLDER: $(jq -c '[.[] | {(.Label): .EnvironmentVariables.CI_KEY_HOLDER}]' "$tmp/agents.raw.json")"
 fi
-# No slot or heartbeat is given a path under ~/.config/ci: the slots hold
-# no App key. The scheduler's CI_CONFIG_DIR is the one left, until
-# HOMELAB-30 moves its reads to the key holder.
+# No agent is given a path under ~/.config/ci: the slots and the
+# scheduler hold no App key, and the heartbeat checks no App's files.
 config_paths="$(jq -c '[.[] | .Label as $l | .EnvironmentVariables | to_entries[]
   | select(.value | tostring | contains("/.config/ci")) | "\($l) \(.key)"]' "$tmp/agents.raw.json")"
-if [ "$config_paths" = '["dev.kylejs.ci-scheduler CI_CONFIG_DIR"]' ]; then
-  pass "no slot or heartbeat names a path under ~/.config/ci; the scheduler only CI_CONFIG_DIR"
+if [ "$config_paths" = '[]' ]; then
+  pass "no agent names a path under ~/.config/ci"
 else
   fail "the agents' paths under ~/.config/ci: $config_paths"
 fi
@@ -260,7 +260,8 @@ else
   fail "the key holder's allowlist: $(cat "$allowlist" 2>/dev/null)"
 fi
 # homelab.ci.keyHolder.enable = false leaves it all out, and is refused
-# while the config has an entry: Cut's registers through it too.
+# while the config has an entry: every entry registers through it, and
+# the scheduler reads GitHub through it.
 nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
   --apply 'c: let
     off = settings: (c.extendModules { modules = [ ({ options, ... }: {

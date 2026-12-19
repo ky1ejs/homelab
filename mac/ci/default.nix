@@ -51,7 +51,10 @@
 # - Make the GitHub App, ci-der, its key, or the runner group. They are
 #   GitHub settings, made once by hand. The key is never in worker's home:
 #   ./key-holder.nix gives it a user and folder of its own, and the key
-#   goes in by hand (docs/mac-studio.md, "The key holder").
+#   goes in by hand (docs/mac-studio.md, "The key holder"). The slots
+#   register and the scheduler reads GitHub only through it, so until that
+#   key is there no runner registers, the scheduler polls nothing and the
+#   heartbeat sends Cut's jobs to GitHub's runners.
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
@@ -127,6 +130,11 @@ let
 
   logFile = name: "${home}/Library/Logs/ci-${name}.log";
 
+  # worker's command for the key holder (./key-holder.nix), which the
+  # scheduler asks for every read and deletion, and every slot for its
+  # runner's registration and removal.
+  keyHolderCommand = "/run/current-system/sw/bin/ci-key-holder";
+
   # What every slot shares. No entry's own values: each slot waits in
   # phase `idle` for the scheduler's assignment and reads the entry it names
   # from CI_REPOSITORIES (./runner, DESIGN.md section 7), so no one entry
@@ -146,7 +154,7 @@ let
     # worker's command for the key holder (./key-holder.nix), which
     # registers and removes every entry's runners at the entry's scope: the
     # slots hold no App key and read nothing in ~/.config/ci.
-    CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
+    CI_KEY_HOLDER = keyHolderCommand;
   };
 
   runnerAgent = slot: {
@@ -193,11 +201,11 @@ let
   scheduler = pkgs.callPackage ./scheduler/package.nix { };
 
   # One agent in worker's session. It reads the slots' JSON file, the one
-  # ./repositories.nix writes from ./settings.nix, and each entry's App
-  # files under ~/.config/ci/<app> (cut-mac-runners' for Cut) until
-  # HOMELAB-30 moves its reads to the key holder: the one path under
-  # ~/.config/ci an agent still names. It boots no VM and registers no
-  # runner. It has no drain
+  # ./repositories.nix writes from ./settings.nix, and asks the key holder,
+  # through CI_KEY_HOLDER, for every read of GitHub and every runner
+  # deletion (DESIGN.md sections 1 and 7): it holds no App key and no
+  # token, and reads nothing in ~/.config/ci. It boots no VM and registers
+  # no runner. It has no drain
   # command: an apply that restarts it kills no job, since a start keeps
   # every assignment a runner has taken and withdraws only untaken ones.
   # Kept alive whatever its exit: while it is down no slot gets a job, and
@@ -209,7 +217,7 @@ let
       PATH = path;
       CI_REPOSITORIES = "${checked.file}";
       CI_STATE = "${home}/Library/Caches/ci";
-      CI_CONFIG_DIR = "${home}/.config/ci";
+      CI_KEY_HOLDER = keyHolderCommand;
       TART_HOME = "${home}/.tart";
     };
     StandardOutPath = logFile "scheduler";

@@ -7,7 +7,8 @@
 //
 // GitHub, the slots' files and the clock are passed in, so every rule here
 // is tested against fakes without the network or a sleep. The real ones
-// are beside it: client.go talks to GitHub, files.go is the slots' file
+// are beside it: keyholder.go asks the key holder, which alone talks to
+// GitHub (DESIGN.md section 1), files.go is the slots' file
 // protocol, vms.go the start's cleanup of VMs no slot owns, and run.go the
 // loop. cmd/ci-scheduler is the program, which mac/ci/default.nix runs as
 // worker's launchd agent dev.kylejs.ci-scheduler, the only way a slot
@@ -16,7 +17,7 @@
 //
 // What it never does: boot a VM, register a runner (the slot's runner does
 // that, from the assignment), remove a runner or a VM a slot owns, or hold
-// the repository-scope App's key (section 1: the key holder, HOMELAB-18).
+// the App's key or a token (section 1: the key holder, Orca HOMELAB-D9).
 package scheduler
 
 import (

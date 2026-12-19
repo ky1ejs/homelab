@@ -59,29 +59,31 @@ func TestNeverMoreThanTwoSlots(t *testing.T) {
 // One queued job is provisioned for once: a second poll that still sees it
 // queued assigns nothing more.
 func TestOneQueuedJobOneAssignment(t *testing.T) {
-	e := newEnv(t, config(cutEntry()))
-	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+	bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+		e := newEnv(t, config(cutEntry()))
+		e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
 
-	if got := len(e.pass().Assigned); got != 1 {
-		t.Fatalf("first poll: %d assignments, want 1", got)
-	}
-	e.clock.advance(15 * time.Second)
-	if got := len(e.pass().Assigned); got != 0 {
-		t.Fatalf("second poll, assignment not yet taken: %d more, want 0", got)
-	}
-	e.slots.take(0, "mac-studio-0-20261217120015")
-	for i := range 3 {
+		if got := len(e.pass().Assigned); got != 1 {
+			t.Fatalf("first poll: %d assignments, want 1", got)
+		}
 		e.clock.advance(15 * time.Second)
 		if got := len(e.pass().Assigned); got != 0 {
-			t.Fatalf("poll %d with the runner registered and the job still queued: %d more, want 0", i+3, got)
+			t.Fatalf("second poll, assignment not yet taken: %d more, want 0", got)
 		}
-	}
-	if len(e.slots.assigns) != 1 || len(e.slots.releases) != 0 || len(e.slots.withdrawn) != 0 {
-		t.Fatalf("assigns %d, releases %v, withdrawn %v", len(e.slots.assigns), e.slots.releases, e.slots.withdrawn)
-	}
-	if e.gh.notModRuns == 0 || e.gh.notModJobs == 0 {
-		t.Fatalf("runs lists answered 304: %d, jobs lists: %d; an ETag was not sent back", e.gh.notModRuns, e.gh.notModJobs)
-	}
+		e.slots.take(0, "mac-studio-0-20261217120015")
+		for i := range 3 {
+			e.clock.advance(15 * time.Second)
+			if got := len(e.pass().Assigned); got != 0 {
+				t.Fatalf("poll %d with the runner registered and the job still queued: %d more, want 0", i+3, got)
+			}
+		}
+		if len(e.slots.assigns) != 1 || len(e.slots.releases) != 0 || len(e.slots.withdrawn) != 0 {
+			t.Fatalf("assigns %d, releases %v, withdrawn %v", len(e.slots.assigns), e.slots.releases, e.slots.withdrawn)
+		}
+		if e.gh.notModRuns == 0 || e.gh.notModJobs == 0 {
+			t.Fatalf("runs lists answered 304: %d, jobs lists: %d; an ETag was not sent back", e.gh.notModRuns, e.gh.notModJobs)
+		}
+	})
 }
 
 // Only jobs from configured, enabled repositories whose labels match the
@@ -405,44 +407,95 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 		}
 	})
 	t.Run("an orphaned runner in the list is deleted", func(t *testing.T) {
-		e := newEnv(t, config(cutEntry()))
-		target := cutEntry().target()
-		// Every stamp comes from the fake clock in the machine's zone, as
-		// mac/ci/runner's `date` writes them, so the test holds in any TZ.
-		old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
-		inUse := "mac-studio-1-" + e.clock.Now().In(time.Local).Add(-2*time.Hour).Format(runnerTimeFmt)
-		recent := e.clock.Now().In(time.Local).Add(-5 * time.Minute).Format(runnerTimeFmt)
-		e.gh.runners[target] = []Runner{
-			{ID: 1, Name: "mac-studio-0-" + old},               // orphan
-			{ID: 2, Name: "mac-studio-1-" + old, Online: true}, // online
-			{ID: 3, Name: "mac-studio-1-" + old, Busy: true},   // busy
-			{ID: 4, Name: "mac-studio-0-" + recent},            // mid-registration, maybe
-			{ID: 5, Name: "someone-elses-runner"},              // not the Studio's
-			{ID: 6, Name: "mac-studio-1-" + old + "x"},         // a name it cannot read
-			{ID: 7, Name: inUse},                               // named in an assignment
-		}
-		e.slots.set(1, func(v *SlotView) {
-			v.Phase, v.Taken = "registered", true
-			v.Assignment = &Assignment{ID: "cut-0", Entry: "cut", RunnerName: inUse, Written: t0}
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			e := newEnv(t, config(cutEntry()))
+			target := cutEntry().target()
+			// Every stamp comes from the fake clock in the machine's zone, as
+			// mac/ci/runner's `date` writes them, so the test holds in any TZ.
+			old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+			inUse := "mac-studio-1-" + e.clock.Now().In(time.Local).Add(-2*time.Hour).Format(runnerTimeFmt)
+			recent := e.clock.Now().In(time.Local).Add(-5 * time.Minute).Format(runnerTimeFmt)
+			e.gh.runners[target] = []Runner{
+				{ID: 1, Name: "mac-studio-0-" + old},               // orphan
+				{ID: 2, Name: "mac-studio-1-" + old, Online: true}, // online
+				{ID: 3, Name: "mac-studio-1-" + old, Busy: true},   // busy
+				{ID: 4, Name: "mac-studio-0-" + recent},            // mid-registration, maybe
+				{ID: 5, Name: "someone-elses-runner"},              // not the Studio's
+				{ID: 6, Name: "mac-studio-1-" + old + "x"},         // a name it cannot read
+				{ID: 7, Name: inUse},                               // named in an assignment
+			}
+			e.slots.set(1, func(v *SlotView) {
+				v.Phase, v.Taken = "registered", true
+				v.Assignment = &Assignment{ID: "cut-0", Entry: "cut", RunnerName: inUse, Written: t0}
+			})
+			e.pass()
+			if got := strings.Join(e.gh.deleted, ","); got != "mac-studio-0-"+old {
+				t.Fatalf("deleted %q, want only the orphan", got)
+			}
+			// Not again until ten minutes have passed.
+			e.gh.runners[target] = append(e.gh.runners[target], Runner{ID: 8, Name: "mac-studio-0-" + old})
+			e.clock.advance(5 * time.Minute)
+			e.pass()
+			if len(e.gh.deleted) != 1 {
+				t.Fatalf("cleaned up again after 5 minutes: %v", e.gh.deleted)
+			}
+			// Ten minutes on: the new orphan goes, and so does the runner that
+			// was 5 minutes old and is now 15.
+			e.clock.advance(5 * time.Minute)
+			e.pass()
+			if len(e.gh.deleted) != 3 || e.gh.deleted[1] != "mac-studio-0-"+recent {
+				t.Fatalf("after 10 minutes: deleted %v", e.gh.deleted)
+			}
 		})
-		e.pass()
-		if got := strings.Join(e.gh.deleted, ","); got != "mac-studio-0-"+old {
-			t.Fatalf("deleted %q, want only the orphan", got)
-		}
-		// Not again until ten minutes have passed.
-		e.gh.runners[target] = append(e.gh.runners[target], Runner{ID: 8, Name: "mac-studio-0-" + old})
-		e.clock.advance(5 * time.Minute)
-		e.pass()
-		if len(e.gh.deleted) != 1 {
-			t.Fatalf("cleaned up again after 5 minutes: %v", e.gh.deleted)
-		}
-		// Ten minutes on: the new orphan goes, and so does the runner that
-		// was 5 minutes old and is now 15.
-		e.clock.advance(5 * time.Minute)
-		e.pass()
-		if len(e.gh.deleted) != 3 || e.gh.deleted[1] != "mac-studio-0-"+recent {
-			t.Fatalf("after 10 minutes: deleted %v", e.gh.deleted)
-		}
+	})
+	// At organisation scope the runner list is the whole organisation's,
+	// every group's, so one group's cleanup deletes another's orphans,
+	// and the other's then finds none: each orphan is deleted once.
+	t.Run("two groups of one organisation", func(t *testing.T) {
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			docs := Entry{
+				Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners",
+				Scope: ScopeOrganization, Group: "cut-docs", Label: "cut-docs", Profile: "ios", Priority: 5, MaxSlots: 1,
+			}
+			e := newEnv(t, config(cutEntry(), docs))
+			old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+			e.gh.runners[cutEntry().target()] = []Runner{{ID: 1, Name: "mac-studio-1-" + old}}
+			e.gh.runners[docs.target()] = []Runner{{ID: 2, Name: "mac-studio-2-" + old}}
+			res := e.pass()
+			if len(res.Errors) != 0 {
+				t.Fatalf("errors %v", res.Errors)
+			}
+			if got := strings.Join(slices.Sorted(slices.Values(e.gh.deleted)), ","); got != "mac-studio-1-"+old+",mac-studio-2-"+old {
+				t.Fatalf("deleted %q, want both orphans once", got)
+			}
+			if e.gh.deleteCalls != 2 || e.gh.runnersCalls != 2 {
+				t.Fatalf("%d deletes and %d lists, want 2 of each", e.gh.deleteCalls, e.gh.runnersCalls)
+			}
+			if at := e.gh.deletedAt; at[0] != at[1] {
+				t.Fatalf("deleted through %v: want both by the first group's cleanup", at)
+			}
+		})
+	})
+	// A runner that became busy after the list is left, an error for the
+	// next cleanup; one deleted by someone else after the list is gone,
+	// which is removed and no error.
+	t.Run("busy and gone between the list and the delete", func(t *testing.T) {
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			e := newEnv(t, config(cutEntry()))
+			target := cutEntry().target()
+			old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+			e.gh.runners[target] = []Runner{{ID: 1, Name: "mac-studio-1-" + old}, {ID: 2, Name: "mac-studio-2-" + old}}
+			e.gh.afterList = func(rs map[Target][]Runner) {
+				rs[target] = []Runner{{ID: 1, Name: "mac-studio-1-" + old, Busy: true}}
+			}
+			res := e.pass()
+			if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "busy") {
+				t.Fatalf("errors %v, want one, for the busy runner", res.Errors)
+			}
+			if e.gh.deleteCalls != 2 || len(e.gh.deleted) != 0 || len(e.gh.runners[target]) != 1 {
+				t.Fatalf("%d deletes, deleted %v, left %v", e.gh.deleteCalls, e.gh.deleted, e.gh.runners[target])
+			}
+		})
 	})
 }
 
@@ -1019,23 +1072,25 @@ func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
 		}
 	})
 	t.Run("cleanup", func(t *testing.T) {
-		e := newEnv(t, config(cutEntry()))
-		reset := t0.Add(20 * time.Minute)
-		e.gh.runnersErr = &RateLimitError{Until: reset}
-		e.pass() // polls, then cleanup meets the limit
-		e.gh.runnersErr = nil
-		for e.clock.Now().Before(reset.Add(-15 * time.Second)) {
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			e := newEnv(t, config(cutEntry()))
+			reset := t0.Add(20 * time.Minute)
+			e.gh.runnersErr = &RateLimitError{Until: reset}
+			e.pass() // polls, then cleanup meets the limit
+			e.gh.runnersErr = nil
+			for e.clock.Now().Before(reset.Add(-15 * time.Second)) {
+				e.clock.advance(15 * time.Second)
+				e.pass()
+			}
+			if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 1 {
+				t.Fatalf("polled %d times before the reset a cleanup call met, want 1", n)
+			}
 			e.clock.advance(15 * time.Second)
 			e.pass()
-		}
-		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 1 {
-			t.Fatalf("polled %d times before the reset a cleanup call met, want 1", n)
-		}
-		e.clock.advance(15 * time.Second)
-		e.pass()
-		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
-			t.Fatalf("not polled at the reset: %d", n)
-		}
+			if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+				t.Fatalf("not polled at the reset: %d", n)
+			}
+		})
 	})
 	orphans := func(e *env, n int) {
 		old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
@@ -1070,19 +1125,21 @@ func TestRateLimitInTrustAndCleanupWaitsUntilReset(t *testing.T) {
 		}
 	})
 	t.Run("a delete that fails otherwise goes on to the next", func(t *testing.T) {
-		e := newEnv(t, config(cutEntry()))
-		orphans(e, 3)
-		e.gh.deleteErr = errors.New("502")
-		res := e.pass()
-		if e.gh.deleteCalls != 3 || len(res.Errors) != 3 {
-			t.Fatalf("%d delete requests and errors %v, want 3 of each", e.gh.deleteCalls, res.Errors)
-		}
-		e.gh.deleteErr = nil
-		e.clock.advance(15 * time.Second)
-		e.pass()
-		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
-			t.Fatalf("a failed delete stopped the polls: %d", n)
-		}
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			e := newEnv(t, config(cutEntry()))
+			orphans(e, 3)
+			e.gh.deleteErr = errors.New("502")
+			res := e.pass()
+			if e.gh.deleteCalls != 3 || len(res.Errors) != 3 {
+				t.Fatalf("%d delete requests and errors %v, want 3 of each", e.gh.deleteCalls, res.Errors)
+			}
+			e.gh.deleteErr = nil
+			e.clock.advance(15 * time.Second)
+			e.pass()
+			if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+				t.Fatalf("a failed delete stopped the polls: %d", n)
+			}
+		})
 	})
 }
 
@@ -1642,113 +1699,119 @@ func TestFailedWithdrawOrReleaseKeepsTheRunner(t *testing.T) {
 }
 
 func TestCleanupDetails(t *testing.T) {
-	t.Run("a target shared by two entries is listed once", func(t *testing.T) {
-		sibling := cutEntry()
-		sibling.Name, sibling.Repo, sibling.Label = "cut-web", "cut-web", "cut-web"
-		e := newEnv(t, config(cutEntry(), sibling))
-		e.pass()
-		if e.gh.runnersCalls != 1 {
-			t.Fatalf("listed the runner group %d times", e.gh.runnersCalls)
-		}
-	})
-	t.Run("a runner exactly 10 minutes old is kept", func(t *testing.T) {
-		e := newEnv(t, config(cutEntry()))
-		stamp := e.clock.Now().In(time.Local).Add(-orphanMinAge).Format(runnerTimeFmt)
-		e.gh.runners[cutEntry().target()] = []Runner{{ID: 1, Name: "mac-studio-0-" + stamp}}
-		e.pass()
-		if len(e.gh.deleted) != 0 {
-			t.Fatalf("deleted %v: not over 10 minutes old", e.gh.deleted)
-		}
+	bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+		t.Run("a target shared by two entries is listed once", func(t *testing.T) {
+			sibling := cutEntry()
+			sibling.Name, sibling.Repo, sibling.Label = "cut-web", "cut-web", "cut-web"
+			e := newEnv(t, config(cutEntry(), sibling))
+			e.pass()
+			if e.gh.runnersCalls != 1 {
+				t.Fatalf("listed the runner group %d times", e.gh.runnersCalls)
+			}
+		})
+		t.Run("a runner exactly 10 minutes old is kept", func(t *testing.T) {
+			e := newEnv(t, config(cutEntry()))
+			stamp := e.clock.Now().In(time.Local).Add(-orphanMinAge).Format(runnerTimeFmt)
+			e.gh.runners[cutEntry().target()] = []Runner{{ID: 1, Name: "mac-studio-0-" + stamp}}
+			e.pass()
+			if len(e.gh.deleted) != 0 {
+				t.Fatalf("deleted %v: not over 10 minutes old", e.gh.deleted)
+			}
+		})
 	})
 }
 
 func TestRateDetails(t *testing.T) {
-	t.Run("a page without rate headers keeps the known rate", func(t *testing.T) {
-		e := newEnv(t, config(cutEntry()))
-		e.gh.rate = Rate{Remaining: 1000, Limit: 5000}
-		if got := e.pass().Interval; got != 30*time.Second {
-			t.Fatalf("interval %v, want 30s, doubled", got)
-		}
-		e.gh.rate = Rate{}
-		e.clock.advance(30 * time.Second)
-		if got := e.pass().Interval; got != 30*time.Second {
-			t.Fatalf("interval %v after a page with no rate: the known rate was lost", got)
-		}
-	})
-	t.Run("a short rate-limit wait is not stretched by the poll backoff", func(t *testing.T) {
-		e := newEnv(t, config(cutEntry()))
-		e.gh.failNext("cut-watch/cut", &RateLimitError{Until: t0.Add(5 * time.Second)})
-		e.pass()
-		e.clock.advance(15 * time.Second)
-		e.pass()
-		if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
-			t.Fatalf("polled %d times; the reset had passed", n)
-		}
-		if st := e.load().Entries["cut"]; st.PollFailures != 0 {
-			t.Fatalf("a rate limit counted as a poll failure: %+v", st)
-		}
-	})
-	t.Run("a rate limit on the fork-approval read stops the installation", func(t *testing.T) {
-		public := repoEntry("pr-bar", 0)
-		public.Public, public.AllowPublicRepositories = true, true
-		e := newEnv(t, config(public, repoEntry("orca", 0)))
-		e.gh.forkErr = &RateLimitError{Until: t0.Add(time.Hour)}
-		e.gh.queue("ky1ejs/pr-bar", Run{}, 1, "pr-bar")
-		e.pass()
-		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 || e.gh.trustCalls != 1 {
-			t.Fatalf("after a rate-limited fork read: orca polled %d times, %d trust reads", n, e.gh.trustCalls)
-		}
-	})
-	t.Run("a rate limit on the membership read stops the installation", func(t *testing.T) {
-		public := repoEntry("pr-bar", 0)
-		public.Public, public.AllowPublicRepositories = true, true
-		e := newEnv(t, config(public, repoEntry("orca", 0)))
-		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
-		e.gh.memberErr = &RateLimitError{Until: t0.Add(time.Hour)}
-		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "outsider", TriggeringActor: "outsider"}, 1, "pr-bar")
-		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "other", TriggeringActor: "other"}, 1, "pr-bar")
-		e.pass()
-		if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 || e.gh.trustCalls != 3 {
-			t.Fatalf("after a rate-limited membership read: orca polled %d times, %d trust reads, want 0 and 3", n, e.gh.trustCalls)
-		}
+	bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+		t.Run("a page without rate headers keeps the known rate", func(t *testing.T) {
+			e := newEnv(t, config(cutEntry()))
+			e.gh.rate = Rate{Remaining: 1000, Limit: 5000}
+			if got := e.pass().Interval; got != 30*time.Second {
+				t.Fatalf("interval %v, want 30s, doubled", got)
+			}
+			e.gh.rate = Rate{}
+			e.clock.advance(30 * time.Second)
+			if got := e.pass().Interval; got != 30*time.Second {
+				t.Fatalf("interval %v after a page with no rate: the known rate was lost", got)
+			}
+		})
+		t.Run("a short rate-limit wait is not stretched by the poll backoff", func(t *testing.T) {
+			e := newEnv(t, config(cutEntry()))
+			e.gh.failNext("cut-watch/cut", &RateLimitError{Until: t0.Add(5 * time.Second)})
+			e.pass()
+			e.clock.advance(15 * time.Second)
+			e.pass()
+			if n := len(e.gh.queuedCalls("cut-watch/cut")); n != 2 {
+				t.Fatalf("polled %d times; the reset had passed", n)
+			}
+			if st := e.load().Entries["cut"]; st.PollFailures != 0 {
+				t.Fatalf("a rate limit counted as a poll failure: %+v", st)
+			}
+		})
+		t.Run("a rate limit on the fork-approval read stops the installation", func(t *testing.T) {
+			public := repoEntry("pr-bar", 0)
+			public.Public, public.AllowPublicRepositories = true, true
+			e := newEnv(t, config(public, repoEntry("orca", 0)))
+			e.gh.forkErr = &RateLimitError{Until: t0.Add(time.Hour)}
+			e.gh.queue("ky1ejs/pr-bar", Run{}, 1, "pr-bar")
+			e.pass()
+			if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 || e.gh.trustCalls != 1 {
+				t.Fatalf("after a rate-limited fork read: orca polled %d times, %d trust reads", n, e.gh.trustCalls)
+			}
+		})
+		t.Run("a rate limit on the membership read stops the installation", func(t *testing.T) {
+			public := repoEntry("pr-bar", 0)
+			public.Public, public.AllowPublicRepositories = true, true
+			e := newEnv(t, config(public, repoEntry("orca", 0)))
+			e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+			e.gh.memberErr = &RateLimitError{Until: t0.Add(time.Hour)}
+			e.gh.queue("ky1ejs/pr-bar", Run{Actor: "outsider", TriggeringActor: "outsider"}, 1, "pr-bar")
+			e.gh.queue("ky1ejs/pr-bar", Run{Actor: "other", TriggeringActor: "other"}, 1, "pr-bar")
+			e.pass()
+			if n := len(e.gh.queuedCalls("ky1ejs/orca")); n != 0 || e.gh.trustCalls != 3 {
+				t.Fatalf("after a rate-limited membership read: orca polled %d times, %d trust reads, want 0 and 3", n, e.gh.trustCalls)
+			}
+		})
 	})
 }
 
 func TestPollDetails(t *testing.T) {
-	t.Run("a run in both lists counts once", func(t *testing.T) {
-		e := newEnv(t, config(repoEntry("orca", 0)))
-		e.gh.dupRuns = true
-		e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
-		if got := e.pass().Assigned; len(got) != 1 {
-			t.Fatalf("assigned %v for one job", got)
-		}
-	})
-	t.Run("an actor is read once a pass, whatever the case of the login", func(t *testing.T) {
-		public := repoEntry("pr-bar", 0)
-		public.Public, public.AllowPublicRepositories = true, true
-		e := newEnv(t, config(public))
-		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
-		e.gh.perms["ky1ejs/pr-bar\x00kyle"] = "admin"
-		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "kyle", TriggeringActor: "kyle"}, 1, "pr-bar")
-		e.gh.queue("ky1ejs/pr-bar", Run{Actor: "Kyle", TriggeringActor: "KYLE"}, 1, "pr-bar")
-		if got := e.pass().Assigned; len(got) != 2 || e.gh.trustCalls != 2 {
-			t.Fatalf("assigned %v with %d trust reads, want 2 and 2", got, e.gh.trustCalls)
-		}
-	})
-	t.Run("membership reads count in R", func(t *testing.T) {
-		public := repoEntry("pr-bar", 0)
-		public.Public, public.AllowPublicRepositories = true, true
-		e := newEnv(t, config(public))
-		e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
-		for i := range 10 {
-			user := fmt.Sprintf("member%d", i)
-			e.gh.members["ky1ejs\x00"+user] = true
-			e.gh.queue("ky1ejs/pr-bar", Run{Actor: user, TriggeringActor: user}, 1, "pr-bar")
-		}
-		// R = 10 jobs lists + 1 fork-approval read + 10 permission reads +
-		// 10 membership reads.
-		if got := e.pass().Interval; got != 50*time.Second {
-			t.Fatalf("interval %v, want 50s: ceil(1.5 * (2 + 31))", got)
-		}
+	bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+		t.Run("a run in both lists counts once", func(t *testing.T) {
+			e := newEnv(t, config(repoEntry("orca", 0)))
+			e.gh.dupRuns = true
+			e.gh.queue("ky1ejs/orca", Run{Private: true}, 1, "orca")
+			if got := e.pass().Assigned; len(got) != 1 {
+				t.Fatalf("assigned %v for one job", got)
+			}
+		})
+		t.Run("an actor is read once a pass, whatever the case of the login", func(t *testing.T) {
+			public := repoEntry("pr-bar", 0)
+			public.Public, public.AllowPublicRepositories = true, true
+			e := newEnv(t, config(public))
+			e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+			e.gh.perms["ky1ejs/pr-bar\x00kyle"] = "admin"
+			e.gh.queue("ky1ejs/pr-bar", Run{Actor: "kyle", TriggeringActor: "kyle"}, 1, "pr-bar")
+			e.gh.queue("ky1ejs/pr-bar", Run{Actor: "Kyle", TriggeringActor: "KYLE"}, 1, "pr-bar")
+			if got := e.pass().Assigned; len(got) != 2 || e.gh.trustCalls != 2 {
+				t.Fatalf("assigned %v with %d trust reads, want 2 and 2", got, e.gh.trustCalls)
+			}
+		})
+		t.Run("membership reads count in R", func(t *testing.T) {
+			public := repoEntry("pr-bar", 0)
+			public.Public, public.AllowPublicRepositories = true, true
+			e := newEnv(t, config(public))
+			e.gh.forkPolicy["ky1ejs/pr-bar"] = requiredForkApproval
+			for i := range 10 {
+				user := fmt.Sprintf("member%d", i)
+				e.gh.members["ky1ejs\x00"+user] = true
+				e.gh.queue("ky1ejs/pr-bar", Run{Actor: user, TriggeringActor: user}, 1, "pr-bar")
+			}
+			// R = 10 jobs lists + 1 fork-approval read + 10 permission reads +
+			// 10 membership reads.
+			if got := e.pass().Interval; got != 50*time.Second {
+				t.Fatalf("interval %v, want 50s: ceil(1.5 * (2 + 31))", got)
+			}
+		})
 	})
 }

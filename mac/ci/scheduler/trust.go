@@ -110,8 +110,9 @@ func (t *trustChecks) forkApprovalOK(ctx context.Context, gh GitHub, e Entry) bo
 // actorOK passes a user with admin or write on the repository, or a member
 // of the owning organisation. Anything else fails, an error or a rate limit
 // included. For a personal account the membership check answers no, with
-// no call (Client.IsOrgMember), so only the permission counts there; which
-// accounts are organisations is GitHub's to say, not the config's.
+// no membership read (the key holder's member request), so only the
+// permission counts there; which accounts are organisations is GitHub's to
+// say, not the config's.
 //
 // trusted never calls it once the installation is rate limited, and a
 // limit met in the permission read stops the membership read here.
@@ -132,7 +133,7 @@ func (t *trustChecks) actorOK(ctx context.Context, gh GitHub, e Entry, login str
 	ok := err == nil && (perm == "admin" || perm == "write")
 	if _, limited := t.limited[in]; !ok && !limited {
 		t.calls++
-		member, err := gh.IsOrgMember(ctx, in, e.Owner, login)
+		member, err := gh.IsOrgMember(ctx, in, e.repo(), login)
 		if err != nil {
 			t.failed(in, err)
 		}

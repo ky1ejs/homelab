@@ -9,8 +9,9 @@
 //   - CI_STATE, ~/Library/Caches/ci, where the slots' files are and where
 //     it keeps scheduler.json and writes scheduler.health, which
 //     mac/ci/heartbeat reads, and scheduler.queue, which hl ci queue reads;
-//   - CI_CONFIG_DIR, ~/.config/ci, each App's client ID and key, the same
-//     files mac/ci/runner reads for the entry an assignment names;
+//   - CI_KEY_HOLDER, worker's command for the key holder
+//     (mac/ci/key-holder.nix), which it asks for every read of GitHub and
+//     every runner deletion: it holds no App key and no token itself;
 //   - TART_HOME, for the start's cleanup of VMs no slot owns.
 package main
 
@@ -37,7 +38,7 @@ func main() {
 
 func run(log *slog.Logger) error {
 	env := map[string]string{}
-	for _, k := range []string{"CI_REPOSITORIES", "CI_STATE", "CI_CONFIG_DIR", "TART_HOME"} {
+	for _, k := range []string{"CI_REPOSITORIES", "CI_STATE", "CI_KEY_HOLDER", "TART_HOME"} {
 		env[k] = os.Getenv(k)
 		if env[k] == "" {
 			return fmt.Errorf("%s is not set", k)
@@ -52,10 +53,13 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	client := scheduler.NewClient(cfg, env["CI_CONFIG_DIR"], time.Now)
+	keyHolder, err := scheduler.NewKeyHolder(env["CI_KEY_HOLDER"], cfg, log)
+	if err != nil {
+		return err
+	}
 	deps := scheduler.Deps{
-		GitHub:  client,
-		Remover: client,
+		GitHub:  keyHolder,
+		Remover: keyHolder,
 		Slots:   scheduler.FileSlots{Dir: env["CI_STATE"], Now: time.Now},
 		Store:   scheduler.FileStore{Path: filepath.Join(env["CI_STATE"], "scheduler.json")},
 		Now:     time.Now,

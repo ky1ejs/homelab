@@ -14,19 +14,19 @@
 #   missing; when its pass is older than 3 of its intervals and at least
 #   5 minutes, as when the scheduler is not running or is stuck; or when
 #   Cut's last successful poll is over 10 minutes old or never happened, as
-#   when it cannot reach GitHub or mint a token; or when, for over 10
+#   when the key holder fails or refuses its reads of GitHub
+#   (mac/ci/scheduler/keyholder.go); or when, for over 10
 #   minutes, Cut has had more queued jobs than runners waiting, or a hold
 #   (its `want` line), while a slot sat `idle` waiting for an assignment,
 #   as when the scheduler polls but stops assigning, Cut's registrations
 #   keep failing and back it off, or an untrusted run holds Cut. The
 #   file's last error goes in the body;
-# - Cut's image (its profile's) is missing, or Cut's App's files are,
-#   which the scheduler polls Cut's queue with until HOMELAB-30;
+# - Cut's image (its profile's) is missing;
 # - the disk has under CI_MIN_FREE_GB free;
 # - no slot is healthy. A slot is healthy when its launchd job is running, it
 #   has logged no error in the last 15 minutes, and it is not parked by a
 #   drain request, an apply's or build-image's (./runner, ./drain).
-# A missing image or App file of any other entry is a note, not a failure:
+# A missing image of any other entry is a note, not a failure:
 # Cut is still served. One bad slot of two still pings success, with the
 # problem in the body, which Healthchecks.io keeps in the check's log.
 #
@@ -68,7 +68,6 @@ set -euo pipefail
 ping_file="$HOME/.config/ci/ping-url"
 sched_ping_file="$HOME/.config/ci/scheduler-ping-url"
 sched_plist="$HOME/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
-conf="$HOME/.config/ci"
 state="$CI_STATE"
 tart_home="${TART_HOME:-$HOME/.tart}"
 health_file="$state/scheduler.health"
@@ -94,29 +93,24 @@ sched_fatal=""
 sched_notes=""
 add_sched_fatal() { sched_fatal="${sched_fatal}$1"$'\n'; }
 
-# Each entry's name, image, App and scope, one entry a line; Cut's first.
+# Each entry's name and image, one entry a line; Cut's first. No App's
+# files are checked: the runner (HOMELAB-31) and the scheduler
+# (HOMELAB-30) reach GitHub only through the key holder, whose key worker
+# can't read, so nothing reads an App's files in ~/.config/ci.
 entries="$(jq -r '.profiles as $p | .repositories | to_entries
   | sort_by(if .key == "cut" then 0 else 1 end) | .[]
-  | "\(.key) \($p[.value.profile].image // "-") \(.value.app // "-") \(.value.scope // "-")"' \
+  | "\(.key) \($p[.value.profile].image // "-")"' \
   "$CI_REPOSITORIES" 2>/dev/null)" || entries=""
 case "$entries" in
   cut\ *) ;;
   *) add_fatal "no cut entry in $CI_REPOSITORIES" ;;
 esac
-while read -r name image app scope; do
+while read -r name image; do
   [ -n "$name" ] || continue
   if [ "$name" = cut ]; then report=add_fatal; else report=add_note; fi
   # A folder test, not `tart list`, which fails while a VM runs.
   if [ ! -f "$tart_home/vms/$image/config.json" ]; then
     "$report" "no $image image for $name: run build-image in worker-shell"
-  fi
-  # The scheduler signs in with an organisation-scope entry's App's files
-  # until HOMELAB-30 moves its reads to the key holder; the runner reads
-  # none since HOMELAB-31.
-  if [ "$scope" = organization ]; then
-    for f in "$app/client-id" "$app/$app.pem"; do
-      [ -s "$conf/$f" ] || "$report" "no $conf/$f for $name"
-    done
   fi
 done <<<"$entries"
 
