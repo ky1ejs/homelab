@@ -10,8 +10,9 @@
 #               build wrappers' defaults read (DESIGN.md section 7, "Health,
 #               and Cut's fallback")
 #   profiles    each image profile with its defaults filled in
-#   file        the slots' JSON file in the Nix store: the slot count, the image of each profile an entry uses, and every
-#               entry. The slots', heartbeat's and scheduler's agents name it in
+#   file        the slots' JSON file in the Nix store: the slot count, the
+#               image of each profile an entry uses, and every entry. The
+#               slots', heartbeat's and scheduler's agents name it in
 #               CI_REPOSITORIES, so a change to it changes their plists and
 #               the apply drains and restarts both slots. So it holds only
 #               what a slot reads: never a profile's xcode, source or tools,

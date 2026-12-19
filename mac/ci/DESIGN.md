@@ -393,8 +393,11 @@ What this means for the scheduler:
   slot to release its runner (section 7), which removes it only once it
   is not busy (section 7, step 4), as a drain does today.
 - **A runner no job takes** is released the same way, and in any case by
-  the runner's own idle limit (`maxIdleSeconds`), lowered in scheduler mode
-  to 15 minutes, since a runner is registered only against demand.
+  the runner's own idle limit (`maxIdleSeconds`). This record planned to
+  lower it to 15 minutes once the scheduler ran, since a runner is
+  registered only against demand. HOMELAB-8 keeps it at 2 hours, so the
+  cutover changes no limit a Cut job has (section 11); lowering it is a
+  change to `mac/ci/settings.nix` of its own.
 - **Labels are unique per repository entry**: a consumer's workflow names
   exactly its entry's label, so no two entries count the same job as
   demand. That does not keep every job apart. A job with no labels can go
@@ -708,7 +711,11 @@ loop. Successes reset both.
 deletes those named `mac-studio-` that are offline, not busy, named in no
 `assign-` or `assigned-` file, and whose name's timestamp is over 10
 minutes old. The runner already deletes its slot's VMs left by an earlier
-run when it starts; the scheduler deletes no VM.
+run when it starts. The scheduler's start (HOMELAB-8) also deletes the VMs
+no live slot owns: a slot's `<image>-<n>` and `<entry>-services-<n>` while
+that slot is `idle` with no assignment, or numbered past `slots`. It never
+touches an image, its `-new`, `-prev` or `-rollback`, or a VM a slot in
+any other phase, or holding an assignment, owns.
 
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
 when the *Mac CI* check is down, and today's heartbeat counts any running
@@ -786,7 +793,7 @@ today's.
       maxSlots = 1;            # while another entry has demand (section 7)
       public = false;
       allowPublicRepositories = false;  # only Kyle sets it (section 6)
-      # maxJobSeconds = ...;   # optional, its own job limit; refused while the scheduler is off
+      # maxJobSeconds = ...;   # optional, its own job limit
       caches = [ "swiftpm" ];
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
     };
@@ -796,18 +803,17 @@ today's.
 
 Not an option yet: `enabled`. The assertions refuse an entry or profile
 attribute they do not know, so `enabled` on an entry fails the apply. They
-do not check the top-level set: an unknown attribute beside `scheduler` or
-`slots`, such as `enabled = false`, passes and does nothing. Adding it
+refuse an unknown top-level attribute too, such as `enabled = false`
+beside `slots`, or the removed `scheduler` (section 11). Adding it
 changes `repositories.nix` and this record.
 
 An entry's own job limit is an option since PR 181 (HOMELAB-5):
 `maxJobSeconds`, optional and with no default, so an entry without it
 writes the same JSON as before. `./runner` reads it only for a run that
-names the entry, in place of the slots' `maxJobSeconds`; a run that names
-none, as every run does while the scheduler is off, uses the slots'. So
-an assertion refuses it on any entry while the scheduler is off, and
-since another refuses the scheduler on until HOMELAB-8, no entry can set
-it yet.
+names the entry, in place of the slots' `maxJobSeconds`. Until HOMELAB-8
+removed the switch (section 11), a run that named none used the slots',
+so an assertion refused it while the scheduler was off. Every run now
+serves the entry its assignment names, so any entry may set it.
 
 No assertion checks the values of `cpu`, `memoryMB`, `minFreeGB`, the
 slots' `maxJobSeconds` or `maxIdleSeconds`. They reach the runner's `CI_*`
@@ -816,10 +822,10 @@ variables through `toString`, and `cpu` and `memoryMB` reach
 fails the apply; one it converts, such as `"six"`, fails, if at all, only
 when a script reads it; and a wrong but valid number need not fail.
 
-Assertions, all 31 of `repositories.nix`'s: `slots` 1 or 2; `scheduler`
-false until HOMELAB-8 builds the scheduler; with the scheduler off,
-exactly one entry, whose values feed today's `CI_*` variables, and which
-sets `services`; `allowRepositoryScope` false until HOMELAB-18 has built
+Assertions, all 29 of `repositories.nix`'s: `slots` 1 or 2; an entry
+named `cut` for `cut-watch/cut`, whose health the heartbeat reports
+(section 7); no top-level setting it does not know, `scheduler` included
+(section 11); `allowRepositoryScope` false until HOMELAB-18 has built
 the key holder. Per entry: no attribute the checks do not know; none of
 the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
 `priority`) missing or empty; `owner`, `repo` and `app` plain names, of
@@ -835,8 +841,8 @@ through the key holder (section 1, HOMELAB-18); `profile` a key of
 `profiles`; `public` equal to `allowPublicRepositories` (D2, section 6), so
 the two cannot disagree, the flag being a per-entry attribute, false by
 default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
-`slots`; `maxJobSeconds`, where set, a whole number over 0, and set on no
-entry while the scheduler is off; `caches` only `swiftpm`; `services` set on the Cut entry alone,
+`slots`; `maxJobSeconds`, where set, a whole number over 0; `caches` only
+`swiftpm`; `services` set on the Cut entry alone,
 as `{ ports; composeFile; }` with at least one port and a non-empty
 Compose file, each port under 10000. Per profile: a set; no attribute the
 checks do not know; an `image` of its own, a Tart name ending in none of
