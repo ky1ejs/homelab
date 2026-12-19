@@ -26,7 +26,8 @@
 # runner slots, the most macOS VMs Apple's licence allows at once, each a
 # launchd agent that loops: clone the image, boot it on Softnet, take one job
 # as a just-in-time runner for the entry assigned, Cut's in cut-watch's
-# `cut-mac` runner group, delete the VM (./runner). A heartbeat pings
+# `cut-mac` runner group, which the key holder registers and removes
+# (./key-holder.nix), delete the VM (./runner). A heartbeat pings
 # Healthchecks.io's "Mac CI" check, which Cut's workflows read to send iOS
 # jobs here or to GitHub's runners (./heartbeat).
 #
@@ -47,13 +48,13 @@
 # so the restart kills no job (./drain). `mac/apply --no-wait` skips that.
 #
 # What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
-# - Make the GitHub App, its key, or the runner group. They are GitHub
-#   settings, made once by hand. The runner's org App key is a file in
-#   worker's home until HOMELAB-31. The key holder's is not:
-#   ./key-holder.nix gives it a user and folder of its own, the key goes in
-#   by hand, and the scheduler reads GitHub only through it, so until that
-#   key is there the scheduler polls nothing and the heartbeat sends Cut's
-#   jobs to GitHub's runners.
+# - Make the GitHub App, ci-der, its key, or the runner group. They are
+#   GitHub settings, made once by hand. The key is never in worker's home:
+#   ./key-holder.nix gives it a user and folder of its own, and the key
+#   goes in by hand (docs/mac-studio.md, "The key holder"). The slots
+#   register and the scheduler reads GitHub only through it, so until that
+#   key is there no runner registers, the scheduler polls nothing and the
+#   heartbeat sends Cut's jobs to GitHub's runners.
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
@@ -130,8 +131,8 @@ let
   logFile = name: "${home}/Library/Logs/ci-${name}.log";
 
   # worker's command for the key holder (./key-holder.nix), which the
-  # scheduler asks for every read and deletion, and a slot for its runner
-  # at repository scope.
+  # scheduler asks for every read and deletion, and every slot for its
+  # runner's registration and removal.
   keyHolderCommand = "/run/current-system/sw/bin/ci-key-holder";
 
   # What every slot shares. No entry's own values: each slot waits in
@@ -150,11 +151,9 @@ let
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     # Every entry (./repositories.nix).
     CI_REPOSITORIES = "${checked.file}";
-  } // lib.optionalAttrs (lib.any (e: e.scope == "repository") checked.entries) {
-    # worker's command for the key holder (./key-holder.nix). The key
-    # holder is installed whenever the config has an entry, but a slot asks
-    # it for nothing until an entry registers at repository scope, so only
-    # then is it named, and Cut's plists stay as they are.
+    # worker's command for the key holder (./key-holder.nix), which
+    # registers and removes every entry's runners at the entry's scope: the
+    # slots hold no App key and read nothing in ~/.config/ci.
     CI_KEY_HOLDER = keyHolderCommand;
   };
 
@@ -170,7 +169,7 @@ let
     ThrottleInterval = 10;
     # Stopping a slot stops its VM; give it time to delete the VM and the
     # runner registration. ./runner's remove_runner adds up the cleanup it
-    # must fit, the key holder's exit-path limit included.
+    # must fit, at either scope, the key holder's exit-path limit included.
     ExitTimeOut = 60;
     ProcessType = "Interactive";
     LimitLoadToSessionType = "Aqua";
@@ -296,12 +295,8 @@ in
       minutes = 45;
     };
 
-    # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8),
-    # and the key holder, which the scheduler can't run without.
-    assertions = checked.assertions ++ [ {
-      assertion = config.homelab.ci.keyHolder.enable;
-      message = "mac/ci: homelab.ci.keyHolder.enable = false, but the scheduler asks the key holder for every read of GitHub (DESIGN.md sections 1 and 7)";
-    } ];
+    # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
+    inherit (checked) assertions;
 
     # socat runs the runner's forwarders between a job's two VMs.
     environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];

@@ -209,8 +209,9 @@ in
     }
     (each (e: lib.any (k: e.${k} == null || e.${k} == "") required)
       "each entry needs owner, repo, app, scope, label, profile and priority, none empty")
-    # They go into GitHub URLs, the key holder's requests and the App's
-    # folder, ~/.config/ci/<app>, so "." and ".." would name another path
+    # They go into GitHub URLs and the key holder's requests, and `app`
+    # named a folder, ~/.config/ci/<app>, before HOMELAB-30, so "." and
+    # ".." would name another path
     # and a leading "-" an option. GitHub allows none of them as a name.
     # ./runner refuses the same (plain_name).
     (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" "app" ])

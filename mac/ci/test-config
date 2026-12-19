@@ -33,11 +33,12 @@
 #    whatever the assertions say.
 # 5. The key holder's user, its sudo rule, worker's command for it and its
 #    allowlist file, as the mac studio's config evaluates them: installed
-#    with Cut as the only entry, its allowlist holding Cut's entry, the
-#    scheduler naming it and no slot; left out with
-#    homelab.ci.keyHolder.enable = false, which is refused, since the
-#    scheduler reads through it, and again while an entry has repository
-#    scope.
+#    with Cut as the only entry, its allowlist holding Cut's entry, and
+#    every slot and the scheduler naming it in CI_KEY_HOLDER, since every
+#    entry registers through it and the scheduler reads GitHub through it;
+#    no agent naming a path under ~/.config/ci; left out with
+#    homelab.ci.keyHolder.enable = false, which is refused while the
+#    config has an entry.
 #
 # A deliberate change to the agents or the file updates the testdata by
 # hand, in the same commit, so the review sees the difference.
@@ -184,8 +185,9 @@ cases="$(jq length "$tmp/cases.json")"
 #    and nothing else; worker's command running exactly that path through
 #    sudo; and its allowlist, a file in the Nix store from the config,
 #    holding every entry. The mac studio's config installs all of it with
-#    Cut as its only entry, and the scheduler names it in CI_KEY_HOLDER,
-#    while no slot does: Cut's slots register with their own App.
+#    Cut as its only entry, and every slot and the scheduler name it:
+#    Cut's slots register through it, at organisation scope (HOMELAB-31),
+#    and the scheduler reads GitHub through it (HOMELAB-30).
 #    key-holder.nix's build fails if a placeholder is left in the script,
 #    but a darwin build can't run here.
 on="$(nix eval --no-update-lock-file --json "$config" --apply '
@@ -200,16 +202,22 @@ if [ "$on" = '{"enabled":true,"folder":true,"request":true,"user":true}' ]; then
 else
   fail "the key holder with Cut as the only entry: $on"
 fi
-if jq -e '[.[] | select(.Label != "dev.kylejs.ci-scheduler") | .EnvironmentVariables | has("CI_KEY_HOLDER")] | any | not' "$tmp/agents.raw.json" >/dev/null; then
-  pass "no slot or heartbeat names CI_KEY_HOLDER while no entry has repository scope"
+if jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables.CI_KEY_HOLDER]
+    | length == 3 and all(. == "/run/current-system/sw/bin/ci-key-holder")' "$tmp/agents.raw.json" >/dev/null &&
+  jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler" | not) | .EnvironmentVariables | has("CI_KEY_HOLDER")] | any | not' \
+    "$tmp/agents.raw.json" >/dev/null; then
+  pass "both slots and the scheduler, and only they, name the key holder in CI_KEY_HOLDER, with Cut as the only entry"
 else
-  fail "a slot or the heartbeat names CI_KEY_HOLDER with Cut as the only entry"
+  fail "the agents' CI_KEY_HOLDER: $(jq -c '[.[] | {(.Label): .EnvironmentVariables.CI_KEY_HOLDER}]' "$tmp/agents.raw.json")"
 fi
-if jq -e '[.[] | select(.Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables] == [.[] | select(.Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables | select(.CI_KEY_HOLDER == "/run/current-system/sw/bin/ci-key-holder" and (has("CI_CONFIG_DIR") | not))]' "$tmp/agents.raw.json" >/dev/null &&
-  [ "$(jq '[.[] | select(.Label == "dev.kylejs.ci-scheduler")] | length' "$tmp/agents.raw.json")" = 1 ]; then
-  pass "the scheduler names worker's ci-key-holder in CI_KEY_HOLDER, and no key folder"
+# No agent is given a path under ~/.config/ci: the slots and the
+# scheduler hold no App key, and the heartbeat checks no App's files.
+config_paths="$(jq -c '[.[] | .Label as $l | .EnvironmentVariables | to_entries[]
+  | select(.value | tostring | contains("/.config/ci")) | "\($l) \(.key)"]' "$tmp/agents.raw.json")"
+if [ "$config_paths" = '[]' ]; then
+  pass "no agent names a path under ~/.config/ci"
 else
-  fail "the scheduler's environment: $(jq -c '.[] | select(.Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables' "$tmp/agents.raw.json")"
+  fail "the agents' paths under ~/.config/ci: $config_paths"
 fi
 nix eval --no-update-lock-file --json "$config" --apply '
   c: {
@@ -251,9 +259,9 @@ if [ "$(jq -cS . "$allowlist" 2>/dev/null)" = '{"repositories":[{"group":"cut-ma
 else
   fail "the key holder's allowlist: $(cat "$allowlist" 2>/dev/null)"
 fi
-# homelab.ci.keyHolder.enable = false leaves it all out, and is refused:
-# the scheduler reads through it, and an entry at repository scope
-# registers through it.
+# homelab.ci.keyHolder.enable = false leaves it all out, and is refused
+# while the config has an entry: every entry registers through it, and
+# the scheduler reads GitHub through it.
 nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
   --apply 'c: let
     off = settings: (c.extendModules { modules = [ ({ options, ... }: {
@@ -271,15 +279,15 @@ nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
     cutOnly = builtins.filter (m: builtins.match ".*keyHolder.*" m != null) (failed cutOnly);
     withRepo = builtins.filter (m: builtins.match ".*keyHolder.*" m != null) (failed withRepo);
   }' > "$tmp/keyholder-off.json"
-if jq -e '.user == false and .request == false and (.cutOnly | length == 1 and (.[0] | contains("the scheduler asks the key holder")))' "$tmp/keyholder-off.json" >/dev/null; then
-  pass "homelab.ci.keyHolder.enable = false leaves out the key holder, its user and command, and is refused: the scheduler reads through it"
+if jq -e '.user == false and .request == false' "$tmp/keyholder-off.json" >/dev/null; then
+  pass "homelab.ci.keyHolder.enable = false leaves out the key holder, its user and command"
 else
   fail "the key holder turned off: $(jq -c . "$tmp/keyholder-off.json")"
 fi
-if jq -e '.withRepo | length == 2 and any(.[]; contains("an entry has repository scope"))' "$tmp/keyholder-off.json" >/dev/null; then
-  pass "homelab.ci.keyHolder.enable = false is refused while an entry has repository scope"
+if jq -e '[.cutOnly, .withRepo] | all(length == 1 and (.[0] | contains("the config has an entry")))' "$tmp/keyholder-off.json" >/dev/null; then
+  pass "homelab.ci.keyHolder.enable = false is refused with Cut's entry alone, and with a repository-scope entry"
 else
-  fail "the key holder turned off with a repository-scope entry: $(jq -c .withRepo "$tmp/keyholder-off.json")"
+  fail "the key holder turned off: $(jq -c '{cutOnly, withRepo}' "$tmp/keyholder-off.json")"
 fi
 
 if [ "$failures" -ne 0 ]; then

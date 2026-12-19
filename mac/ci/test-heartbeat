@@ -6,12 +6,12 @@
 # slot waiting for one looks healthy, so most cases here are the
 # scheduler's: not running (no health file, or one whose pass is old, with
 # both slots idle), unable to poll Cut because the key holder fails or
-# refuses its reads (Cut's poll old or never), not assigning (Cut wanting a runner while a slot idles), and
-# the rules' edges. Then Cut's image and App files, and
-# another entry's, which only notes. Last, the scheduler's own check: the
-# same rules for every entry, pinged only while the scheduler is installed,
-# a missing URL file only a note, and neither URL ever on curl's command
-# line.
+# refuses its reads (Cut's poll old or never), not assigning (Cut wanting
+# a runner while a slot idles), and the rules' edges. Then Cut's image,
+# and another entry's, which only notes, and that no App's files in
+# ~/.config/ci are needed. Last, the scheduler's own check: the same rules
+# for every entry, pinged only while the scheduler is installed, a missing
+# URL file only a note, and neither URL ever on curl's command line.
 #
 # Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
 # shellcheck disable=SC2016 # The stand-ins expand when they run.
@@ -86,19 +86,15 @@ cat >"$CI_REPOSITORIES" <<'EOF'
 }
 EOF
 
-# A Studio that can serve Cut: both images, both Apps' files, 500 GB free,
-# both slots idle, a ping URL, and a scheduler that passed and polled Cut a
-# minute ago.
+# A Studio that can serve Cut: both images, 500 GB free, both slots idle,
+# the two ping URLs and no App's files, and a scheduler that passed and
+# polled Cut a minute ago.
 reset() {
   rm -rf "$T"
   mkdir -p "$state" "$home/.tart/vms/cut-ci" "$home/.tart/vms/ci-macos"
   echo "{}" >"$home/.tart/vms/cut-ci/config.json"
   echo "{}" >"$home/.tart/vms/ci-macos/config.json"
-  for app in cut-mac-runners ky1ejs-ci-runners; do
-    mkdir -p "$home/.config/ci/$app"
-    echo Iv23liTEST >"$home/.config/ci/$app/client-id"
-    echo "not a real key" >"$home/.config/ci/$app/$app.pem"
-  done
+  mkdir -p "$home/.config/ci"
   echo https://hc-ping.example/uuid >"$home/.config/ci/ping-url"
   echo https://hc-ping.example/sched-uuid >"$home/.config/ci/scheduler-ping-url"
   mkdir -p "$home/Library/LaunchAgents"
@@ -221,19 +217,31 @@ for s in 1 2; do echo "idle $((now - 1200))" >"$state/runner-$s.phase"; done
 echo "want app $((now - 1200))" >>"$state/scheduler.health"
 ok "another entry wanting a runner for 20 minutes, both slots idle"
 
-# Cut's files fail the check; another entry's are a note.
+# Cut's image fails the check; another entry's is a note.
 reset
 rm -r "$home/.tart/vms/cut-ci"
 down "no cut-ci image" "no cut-ci image for cut"
 reset
-: >"$home/.config/ci/cut-mac-runners/cut-mac-runners.pem"
-down "Cut's App key empty" "no $home/.config/ci/cut-mac-runners/cut-mac-runners.pem for cut"
+rm -r "$home/.tart/vms/ci-macos"
+ok "another entry with no image"
+grep -qF "no ci-macos image for app" "$T/curl" || fail "the other entry's missing image is not noted: $(cat "$T/curl")"
+
+# No App's files are read: the runner and the scheduler reach GitHub only
+# through the key holder. reset leaves none in ~/.config/ci, as after
+# docs/mac-studio.md's "Retiring cut-mac-runners"; old ones left there
+# change nothing either.
 reset
-rm -r "$home/.tart/vms/ci-macos" "$home/.config/ci/ky1ejs-ci-runners"
-ok "another entry with no image and no App files"
-for want in "no ci-macos image for app" "no $home/.config/ci/ky1ejs-ci-runners/client-id for app"; do
-  grep -qF "$want" "$T/curl" || fail "the other entry's problem is not noted, $want: $(cat "$T/curl")"
+[ "$(ls "$home/.config/ci")" = "$(printf 'ping-url\nscheduler-ping-url')" ] ||
+  fail "the fixture's ~/.config/ci: $(ls "$home/.config/ci")"
+ok "no App's files in ~/.config/ci"
+[ "$(sed -n 2p "$T/curl")" = ok ] || fail "no App's files: the body: $(cat "$T/curl")"
+reset
+for app in cut-mac-runners ky1ejs-ci-runners; do
+  mkdir -p "$home/.config/ci/$app"
+  : >"$home/.config/ci/$app/client-id"
 done
+ok "empty App folders left in ~/.config/ci"
+[ "$(sed -n 2p "$T/curl")" = ok ] || fail "old App folders: the body: $(cat "$T/curl")"
 
 # The rules from before the scheduler.
 reset

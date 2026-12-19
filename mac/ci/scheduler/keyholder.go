@@ -263,8 +263,10 @@ func entryArg(owner, repo string) string { return owner + "/" + repo }
 // target is the entry a Target's requests name: its repository, or at
 // organisation scope the first entry, in the config's order, in that
 // organisation and group. The key holder lists and deletes at the
-// organisation's own paths, so any entry of the group's gets the same
-// answer.
+// organisation's own paths. A delete mints from the organisation's
+// installation whatever entry it names; a list finds its installation
+// from the entry's repository, so it answers not_installed when that one
+// repository is not in the installation (DESIGN.md section 1, HOMELAB-66).
 func (k *KeyHolder) target(t Target) (string, error) {
 	if t.Repo != "" {
 		return entryArg(t.Owner, t.Repo), nil
