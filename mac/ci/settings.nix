@@ -143,7 +143,8 @@
     # whose edited runs-on never reads the variable: the scheduler's trust
     # test, the hold and Pillar's fork-approval setting do (section 6).
     # A fork run waiting for approval holds nothing; an approved one holds
-    # Pillar until it is cancelled.
+    # Pillar until the run ends: cancelled, or failed by GitHub when its
+    # queued job reaches 24 hours.
     pillar = {
       owner = "ky1ejs";
       repo = "pillar";

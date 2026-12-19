@@ -1057,7 +1057,8 @@ passes when either holds:
   installation token gets is **unverified** (section 12, item 13), so
   anything but 204 fails. A personal account has no members, so for a
   `ky1ejs` repository only the first test applies: the key holder answers
-  `false` there without asking GitHub, which Pillar showed on 2026-12-19
+  `false` there after only its installation lookup, with no token and no
+  membership call (section 1), which Pillar showed on 2026-12-19
   (below).
 
 Anything else fails, including an error or a rate limit, and holds the
@@ -1176,9 +1177,13 @@ account, with its fork-approval policy `all_external_contributors`, with
   `"permission":"none"`, and `permission ky1ejs/pillar kylejsp`
   `"permission":"read"`: both fail the actor check.
 - `member ky1ejs/pillar kylejsp` answered `"member":false` with an empty
-  ETag and a rate of 0 of 0: for a personal account's entry the key
-  holder answers without a GitHub call (`mac/ci/key-holder`'s `member`,
-  and `actorOK` in `scheduler/trust.go`). The scheduler takes only the
+  ETag and a rate of 0 of 0. For a personal account's entry the key
+  holder makes only the `GET /repos/{owner}/{repo}/installation` lookup,
+  with the App's JWT, that every request makes; its account type `User`
+  ends the request there, with no token and no membership call
+  (`mint()` and `no_member()` in `mac/ci/key-holder`, section 1's
+  table, and `actorOK` in `scheduler/trust.go`). That lookup's rate is
+  not reported, so the answer carries 0 of 0. The scheduler takes only the
   member answer's value (`IsOrgMember` in `scheduler/keyholder.go`), and
   uses a rate only when its limit is above 0 (`noteRate` and
   `pollInterval` in `scheduler/scheduler.go`), so 0 of 0 slows nothing
@@ -1772,7 +1777,8 @@ For Kyle, after the tasks merge:
 13. Before the first public entry an organisation owns: what an
     installation token gets from `GET /orgs/{org}/members/{username}` for a
     non-member (section 6). Pillar could not answer this: for a personal
-    account the key holder answers `false` without asking GitHub. The
+    account the key holder answers `false` after its installation lookup
+    alone, with no membership call. The
     rest of this item was checked on Pillar on 2026-12-19 (section 6,
     "Checked on Pillar"): the permission endpoint answers `none` for
     `dependabot[bot]`, and an approved fork run's `actor` is the fork's
@@ -1944,7 +1950,8 @@ its fork-approval policy is `all_external_contributors`, and
 Noted 2026-12-19 (HOMELAB-75): items 13 and 14 were checked on Pillar,
 and the answers match this record (section 6, "Checked on Pillar"). A
 fork run waiting for approval holds nothing; an approved one holds Pillar
-until it is cancelled. Item 13's organisation part stays open, and Pillar
+until the run ends: cancelled, or failed by GitHub when its queued job
+reaches 24 hours. Item 13's organisation part stays open, and Pillar
 does not need it. So those two items no longer keep `MAC_CI_RUNNER` at
 `github`; deleting it is Kyle's call, and until item 17 is answered the
 trust test may still hold Pillar's public runs rather than serve them.

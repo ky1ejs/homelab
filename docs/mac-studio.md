@@ -2415,7 +2415,8 @@ its own runs on GitHub's runners once its workflows get the template's
 fork-approval policy and actors, each refusing on an error), the hold and
 Pillar's fork-approval setting do ([Trust model](#trust-model)). A fork
 run waiting for approval holds nothing; once approved, it holds Pillar
-until it is cancelled ([Trust model](#trust-model) says how to clear it).
+until the run ends: cancelled, or failed by GitHub when its queued job
+reaches 24 hours ([Trust model](#trust-model) says how to clear it).
 
 An image profile, in `profiles` beside the entries
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 9), is an image the slots
@@ -3132,11 +3133,18 @@ left over is under [Accepted risks](#accepted-risks).
 | A repository with no entry | No: no runner is ever registered for it |
 
 **Clearing a hold.** `hl ci status` and `hl ci queue` list holds, and
-`~/Library/Caches/ci/hold-<owner>--<repo>` is the marker; the
-scheduler's log (`ci-scheduler.log`) says which run caused it, as
-`entry on hold ... why="run <id>: ..."`. Cancel that run, in the
-repository's Actions tab or with `gh run cancel <id> --repo
-<owner>/<repo>`. The hold and its file go at the entry's next poll that
+the marker is `hold-<owner>--<repo>` in worker's cache folder; the
+scheduler's log says which run caused it, as
+`entry on hold ... why="run <id>: ..."`. Both are worker's, so as
+kylejs:
+
+```sh
+sudo ls ~worker/Library/Caches/ci/                                   # hold-<owner>--<repo>
+sudo grep 'entry on hold' ~worker/Library/Logs/ci-scheduler.log | tail -n 5
+```
+
+Cancel that run, in the repository's Actions tab or with `gh run cancel
+<id> --repo <owner>/<repo>`. The hold and its file go at the entry's next poll that
 succeeds, which finds no untrusted queued job; a poll that fails leaves
 them. Never delete the file by hand: that does not end the hold, which
 the scheduler keeps in memory and writes to the file only when the hold
@@ -4125,10 +4133,12 @@ give the commands for those they name:
     Pillar on 2026-12-19: `dependabot[bot]`'s permission is `none`, an
     approved fork run's actor is its author and its triggering actor the
     approver, and a personal account's membership answer is `false`
-    with no GitHub call.
+    after the key holder's installation lookup alone, with no
+    membership call.
 14. Checked on Pillar on 2026-12-19: a fork run waiting for approval
-    holds nothing, and an approved one holds Pillar until it is
-    cancelled ([Trust model](#trust-model)). No longer open.
+    holds nothing, and an approved one holds Pillar until the run
+    ends: cancelled, or failed by GitHub at 24 hours
+    ([Trust model](#trust-model)). No longer open.
 15. `ci-der`'s ownership, installations and permissions are as Orca
     HOMELAB-D10 asked, and the key holder finds each installation.
 16. An organisation-scope registration and delete through the key holder,
