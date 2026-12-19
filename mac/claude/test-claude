@@ -675,10 +675,33 @@ ping - https://host "- cut server is not running"$'\n' ""
 pings 1; expect "https://host|"
 ping - - "- cut server is not running"$'\n' ""
 pings 0
-ping $'https://rc"x' - "" ""
-pings 0
+# A URL with a quote or a backslash is refused, not missing: the log says so in
+# the form hl status warns on, and the notes stay.
+out() { cat "$tmp/hb/out"; }
+logs() { out | grep -qxF "$1" || fail "heartbeat: no log line '$1' in: $(out)"; }
+bad_rc=$'https://rc"x'
+ping "$bad_rc" - "" ""
+pings 0; logs "T remote control: ok (not pinged: $tmp/hb/.config/claude-rc/ping-url holds a quote or a backslash)"
+logs "T host: ok (not pinged: $tmp/hb/.config/claude-rc/ping-url holds a quote or a backslash)"
 ping 'https://rc\x' - "" ""
+pings 0; logs "T host: ok (not pinged: $tmp/hb/.config/claude-rc/ping-url holds a quote or a backslash)"
+ping "$bad_rc" - "" "- swap over 8 GB"$'\n' "2026-11-17 06:00 stopped bun (pid 1)"
 pings 0
+logs "T host: problems (not pinged: $tmp/hb/.config/claude-rc/ping-url holds a quote or a backslash):"
+grep -q "stopped bun" "$tmp/hb/state/stopped-processes.reading" 2>/dev/null \
+  || fail "heartbeat: notes dropped after a refused URL"
+# A refused host URL sends nothing to the first check on the host's behalf.
+ping https://rc $'https://host"x' "" "- swap over 8 GB"$'\n' "2026-11-17 06:00 stopped bun (pid 1)"
+pings 1; expect "https://rc|"
+logs "T remote control: ok"
+logs "T host: problems (not pinged: $tmp/hb/.config/claude-rc/host-ping-url holds a quote or a backslash):"
+grep -q "stopped bun" "$tmp/hb/state/stopped-processes.reading" 2>/dev/null \
+  || fail "heartbeat: notes dropped after a refused host URL"
+# A refused first URL leaves the host's own check pinged, with its notes.
+ping $'https://rc"x' https://host "" "" "2026-11-17 06:00 stopped bun (pid 1)"
+pings 1; expect "https://host|2026-11-17 06:00 stopped bun (pid 1)"
+logs "T remote control: ok (not pinged: $tmp/hb/.config/claude-rc/ping-url holds a quote or a backslash)"
+[ -e "$tmp/hb/state/stopped-processes.reading" ] && fail "heartbeat: notes kept after the host check carried them"
 echo "ok   heartbeat pings each check that has a URL"
 
 ping https://rc https://host "" "" "2026-11-17 06:00 stopped bun (pid 1)"

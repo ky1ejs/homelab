@@ -1378,6 +1378,12 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
 
    The log has a `remote control:` line and a `host:` line, each ending in
    `ok` or listing what is wrong, and both checks show up on Healthchecks.io.
+   A ping URL holding a quote or a backslash is refused, not skipped: curl
+   gets the URL as a config line, which either character would end early. The
+   log line then ends `(not pinged: <file> holds a quote or a backslash)`,
+   `hl status` shows a warning, the host's notes stay unsent until a ping
+   carries them, and a refused `host-ping-url` does not fall back to the
+   first check the way a missing one does.
    Without `host-ping-url`, both groups ping the first check (see [The
    heartbeat](#the-heartbeat)). The URLs stay on the mac studio, outside the
    repo. The third check, for whether worker is logged in at all, is root's:

@@ -11,7 +11,9 @@
 # checks pass, and /fail with its problems as the body when one does not.
 # Without host-ping-url, both groups ping the first check, and the body's first
 # line says which group failed, so a memory warning does not read as the
-# servers being down. A group whose file is missing only logs. Healthchecks.io notices
+# servers being down. A group whose file is missing only logs. A file holding a
+# quote or a backslash is refused, which logs "(not pinged: ...)", keeps the notes
+# and never falls back to the first check. Healthchecks.io notices
 # the silence when the mac studio is off, locked, or worker is not logged in;
 # mac/console-heartbeat, which runs as root, says when it is the last.
 #
@@ -648,19 +650,6 @@ stamp="$(date '+%Y-%m-%d %H:%M:%S')"
 # and processes the sweep stopped, ride along as the host's notes, with a
 # success ping when nothing else is wrong.
 notes="${disk_note}${lasting_notes}${stopped_notes}"
-if [ -z "$rc_problems" ]; then
-  echo "$stamp remote control: ok"
-else
-  printf '%s remote control: problems:\n%s' "$stamp" "$rc_problems"
-fi
-if [ -n "$problems" ]; then
-  printf '%s host: problems:\n%s%s' "$stamp" "$problems" "$notes"
-elif [ -n "$notes" ]; then
-  printf '%s host: ok, with notes:\n%s' "$stamp" "$notes"
-else
-  echo "$stamp host: ok"
-fi
-
 # send_ping <url> <problems> <notes>: /fail with both as the body when there are
 # problems, otherwise success with the notes. Fails when the ping does. The URL
 # goes to curl on its standard input, as a config line, never as an argument,
@@ -675,26 +664,52 @@ send_ping() {
   echo "$stamp ping failed"
   return 1
 }
-# read_url <file>: the file's URL with its whitespace dropped, or nothing when
-# there is none or it holds a quote or a backslash.
+# read_url <file>: sets read_url_value to the file's URL with its whitespace
+# dropped, or nothing when there is none. A URL holding a quote or a backslash
+# is refused, not missing: read_url_why then says so in the " (not pinged: ...)"
+# form hl status warns on, so the log names it, no check is skipped for it and
+# the notes stay unsent.
 read_url() {
   local u=""
+  read_url_value="" read_url_why=""
   [ ! -s "$1" ] || u="$(tr -d '[:space:]' <"$1")"
-  case "$u" in *'"'* | *\\*) u="" ;; esac
-  printf '%s' "$u"
+  case "$u" in
+    *'"'* | *\\*) read_url_why=" (not pinged: $1 holds a quote or a backslash)" ;;
+    *) read_url_value="$u" ;;
+  esac
 }
 
-url=""
-host_url=""
-url="$(read_url "$ping_file")"
-host_url="$(read_url "$host_ping_file")"
+read_url "$ping_file"; url="$read_url_value"; url_why="$read_url_why"
+read_url "$host_ping_file"; host_url="$read_url_value"; host_why="$read_url_why"
+# What each result line says about its ping. A refused host URL does not send
+# the host's problems to the first check instead, as a missing one does.
+rc_unsent="$url_why"
+host_unsent="$host_why"
+if [ -z "$host_url" ] && [ -z "$host_why" ]; then host_unsent="$url_why"; fi
+
+if [ -z "$rc_problems" ]; then
+  echo "$stamp remote control: ok$rc_unsent"
+else
+  printf '%s remote control: problems%s:\n%s' "$stamp" "$rc_unsent" "$rc_problems"
+fi
+if [ -n "$problems" ]; then
+  printf '%s host: problems%s:\n%s%s' "$stamp" "$host_unsent" "$problems" "$notes"
+elif [ -n "$notes" ]; then
+  printf '%s host: ok, with notes%s:\n%s' "$stamp" "$host_unsent" "$notes"
+else
+  echo "$stamp host: ok$host_unsent"
+fi
+
 # The notes went out, or there is no check to send them to.
 sent=1
 if [ -n "$host_url" ]; then
   if [ -n "$url" ]; then send_ping "$url" "$rc_problems" "" || true; fi
   send_ping "$host_url" "$problems" "$notes" || sent=0
+elif [ -n "$host_why" ]; then
+  if [ -n "$url" ]; then send_ping "$url" "$rc_problems" "" || true; fi
+  sent=0
 elif [ -z "$url" ]; then
-  :
+  [ -z "$url_why" ] || sent=0
 elif [ -n "$rc_problems" ]; then
   # One check for both: the first line says which group failed.
   send_ping "$url" "Remote Control has problems:"$'\n'"$rc_problems${problems:+Host problems too:$'\n'$problems}" "$notes" || sent=0
