@@ -76,6 +76,8 @@
 # name GitHub gives is not this Studio's, and a jitconfig at organisation
 # scope when the organisation has no runner group of the entry's name. A
 # failure exits 1. Either way it prints nothing on stdout.
+# No message, on stdout or stderr, names a path in the key's folder, the
+# folder's own included: each says in words what is wrong (HOMELAB-65).
 #
 # Worker reaches it through sudo, as _cikeys, with one rule for this
 # file's store path and nothing else (mac/ci/key-holder.nix). Every input
@@ -462,8 +464,8 @@ exposed() {
   [ "$rc" -eq 0 ] || [ "$gone" != $'\n' ] || return 1
   printf '%s' "${found%$'\n'}"
 }
-# What exposed() found, for the log, a space between each: no path to a
-# token, cached or a request's, is named.
+# What exposed() found, for the log, a space between each, in words: no
+# path in the key's folder is named.
 exposed_shown() {
   local f out=""
   while IFS= read -r f; do
@@ -471,25 +473,30 @@ exposed_shown() {
       "$TOKENS") out="$out the token cache" ;;
       "$TOKENS"/*) out="$out a cached token" ;;
       "$KEY_DIR"/req.*) out="$out a request's file" ;;
-      *) out="$out $f" ;;
+      "$KEY_DIR") out="$out the key folder" ;;
+      "$key_file") out="$out the key" ;;
+      "$KEY_DIR"/client-id) out="$out the client ID" ;;
+      *) out="$out another file in the key folder" ;;
     esac
   done <<<"$1"
   printf '%s' "${out# }"
 }
 
-[ -d "$KEY_DIR" ] && [ ! -L "$KEY_DIR" ] || die "no key folder $KEY_DIR (docs/mac-studio.md, \"The key holder\")"
-bad="$(exposed)" || die "could not check the key's files: find failed in $KEY_DIR"
-[ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(exposed_shown "$bad"))"
 key_file="$KEY_DIR/app.pem"
+[ -d "$KEY_DIR" ] && [ ! -L "$KEY_DIR" ] || die "the key folder is missing, or is not a folder (docs/mac-studio.md, \"The key holder\")"
+bad="$(exposed)" || die "could not check the key's files: find failed in the key folder"
+[ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(exposed_shown "$bad"))"
 [ -f "$key_file" ] && [ -s "$key_file" ] || die "no key installed: the App's key is not in its folder (docs/mac-studio.md, \"The key holder\")"
-[ -f "$KEY_DIR/client-id" ] || die "no client ID at $KEY_DIR/client-id"
-client_id="$(tr -d '[:space:]' <"$KEY_DIR/client-id")"
-case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-id" ;; esac
+[ -f "$KEY_DIR/client-id" ] || die "no client ID in the key folder"
+# 2>/dev/null first, as for every file in the folder: bash's message for a
+# failed open names the file's path.
+client_id="$(tr -d '[:space:]' 2>/dev/null <"$KEY_DIR/client-id")" || die "could not read the client ID in the key folder"
+case "$client_id" in '' | *[!A-Za-z0-9.]*) die "the client ID in the key folder is not one" ;; esac
 
 # This request's files: the token, the answers. Folders an earlier request
 # could not remove, being killed, go after 10 minutes.
 find "$KEY_DIR" -mindepth 1 -maxdepth 1 -type d -name 'req.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
-work="$(mktemp -d "$KEY_DIR/req.XXXXXX")"
+work="$(mktemp -d "$KEY_DIR/req.XXXXXX" 2>/dev/null)" || die "could not make the request's folder in the key folder"
 # Every write to a file in it puts 2>/dev/null before its redirection, as
 # the token cache does (below): bash reports a failed open, which names the
 # file's path, on the stderr it has then (PR 205's review). A write whose
@@ -551,7 +558,18 @@ headers() {
       x-ratelimit-reset) h_reset="$value" ;;
       retry-after) h_retry="$value" ;;
     esac
-  done <"$work/headers"
+  done 2>/dev/null <"$work/headers" || return 1
+}
+
+# bytes <file>: sets size to the file's length in bytes, or fails when it
+# can't be read. A wc that can't open its file prints nothing, so a bare
+# size test would fail it as too big, the wrong reason; the 2>/dev/null
+# keeps the failed open from naming its path (HOMELAB-65).
+size=0
+bytes() {
+  size="$(wc -c 2>/dev/null <"$1")" || return 1
+  size="${size//[!0-9]/}"
+  [ -n "$size" ]
 }
 
 # call <most bytes> <ETag or ""> <method> <path> [<body file>]: sets code
@@ -568,7 +586,7 @@ call() {
     -H 'X-GitHub-Api-Version: 2022-11-28')
   [ -z "$tag" ] || args+=(-H "If-None-Match: $tag")
   [ -z "${5:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary @"$5")
-  rm -f "$work/answer" "$work/headers"
+  rm -f "$work/answer" "$work/headers" 2>/dev/null
   # The first 2>/dev/null takes a failed open of code or curl.err, which
   # would name its path; then curl's own stderr goes to curl.err. A group
   # would need no second stderr, but can put a shell between this one's
@@ -580,16 +598,34 @@ call() {
     printf 'key-holder: could not reach GitHub for %s %s (curl %s)\n' "$method" "$path" "$status" >&2
     return 1
   fi
-  [ ! -f "$work/answer" ] || [ "$(wc -c <"$work/answer")" -le "$most" ] || {
-    printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$most" >&2
+  if [ -f "$work/answer" ]; then
+    bytes "$work/answer" || {
+      printf 'key-holder: could not read the answer GitHub gave %s %s\n' "$method" "$path" >&2
+      return 1
+    }
+    [ "$size" -le "$most" ] || {
+      printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$most" >&2
+      return 1
+    }
+  fi
+  if [ -f "$work/headers" ]; then
+    bytes "$work/headers" || {
+      printf 'key-holder: could not read the headers GitHub gave %s %s\n' "$method" "$path" >&2
+      return 1
+    }
+    [ "$size" -le "$MAX_BYTES" ] || {
+      printf 'key-holder: GitHub answered %s %s with over %s bytes of headers\n' "$method" "$path" "$MAX_BYTES" >&2
+      return 1
+    }
+  fi
+  code="$(cat "$work/code" 2>/dev/null)" || {
+    printf 'key-holder: could not read the status GitHub gave %s %s\n' "$method" "$path" >&2
     return 1
   }
-  [ ! -f "$work/headers" ] || [ "$(wc -c <"$work/headers")" -le "$MAX_BYTES" ] || {
-    printf 'key-holder: GitHub answered %s %s with over %s bytes of headers\n' "$method" "$path" "$MAX_BYTES" >&2
+  headers || {
+    printf 'key-holder: could not read the headers GitHub gave %s %s\n' "$method" "$path" >&2
     return 1
   }
-  code="$(cat "$work/code")"
-  headers
 }
 # api <method> <path> [<body file>]: a call with no ETag and MAX_BYTES.
 api() { call "$MAX_BYTES" "" "$@"; }
@@ -842,7 +878,7 @@ esac
 if [ "$to" = organization ]; then cache="$TOKENS/$owner+$token_set"; else cache="$TOKENS/$owner+$repo+$token_set"; fi
 
 mkdir -m 700 "$TOKENS" 2>/dev/null || true
-[ -d "$TOKENS" ] && [ ! -L "$TOKENS" ] || die "no token cache in $KEY_DIR"
+[ -d "$TOKENS" ] && [ ! -L "$TOKENS" ] || die "no token cache in the key folder"
 # A token's temporary file a killed request left.
 find "$TOKENS" -mindepth 1 -maxdepth 1 -type f -name '.new.*' -mmin +10 -exec rm -f {} + 2>/dev/null || true
 
@@ -886,8 +922,9 @@ ok() {
     --argjson remaining "$remaining" --argjson limit "$limit" \
     '{answer: "ok"} + $f[0] + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' 2>/dev/null >"$work/out" ||
     die "could not build the answer for the $request of $owner/$repo"
-  [ "$(wc -c <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
-  cat "$work/out"
+  bytes "$work/out" || die "could not read back the answer for the $request of $owner/$repo"
+  [ "$size" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
+  cat "$work/out" 2>/dev/null || die "could not read back the answer for the $request of $owner/$repo"
   exit 0
 }
 
@@ -988,5 +1025,6 @@ esac
   + (if $request == "runs" then {runs: [.workflow_runs[] | run]} else {jobs: [.jobs[] | job]} end)
   + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' "$work/answer" 2>/dev/null >"$work/out" ||
   die "GitHub's answer for the $request of $owner/$repo is not a list of them"
-[ "$(wc -c <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
-cat "$work/out"
+bytes "$work/out" || die "could not read back the answer for the $request of $owner/$repo"
+[ "$size" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
+cat "$work/out" 2>/dev/null || die "could not read back the answer for the $request of $owner/$repo"

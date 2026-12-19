@@ -235,7 +235,9 @@ header comments carry the rationale, not just the mechanics:
   `delete` mint their own write token every time, Administration: write
   for the repository or organisation Self-hosted runners: write and no
   repository, and never use a cached one. No answer or log line carries a
-  token or a path to one. Its GitHub host, its curl, jq and openssl and
+  token or any path in its key folder, the folder's own included, and each
+  failure, a read of its own files included, says in words what is wrong.
+  Its GitHub host, its curl, jq and openssl and
   its key folder and allowlist are fixed lines, never read from the
   environment or the request. It unsets every variable the caller exported
   before anything else, and its header names what each tool it runs reads

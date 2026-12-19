@@ -3311,8 +3311,9 @@ organisation's `runners`). It is cached in `/var/db/ci-key-holder/tokens`,
 one file per repository, or organisation, and permission set, `_cikeys`'s and mode 600, under the key's rule above, until
 5 minutes before it expires, or until GitHub answers 401 to it. One it
 can't write there serves its own read alone, logged as `could not cache the
-token for <owner>/<repo>`. No answer or log line carries a token or a path
-to one. Each request calls
+token for <owner>/<repo>`. No answer or log line carries a token, or any
+path in `/var/db/ci-key-holder`, the folder's own included: each says in
+words what is wrong. Each request calls
 `api.github.com` only, at most four times (`runners` six, for its pages),
 10 seconds each.
 [`mac/ci/test-key-holder`](../mac/ci/test-key-holder) tests each request
