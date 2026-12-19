@@ -3215,9 +3215,9 @@ the Studio before it went down. To move a repository's jobs:
 
 [`mac/ci/test-workflow-template`](../mac/ci/test-workflow-template) runs
 the template's script as written, with stand-ins that record any curl or
-wget call, and checks each rule above and that the script makes no call. Run it, and actionlint on the template, by
-hand after changing either: `check-mac` runs neither yet (HOMELAB-68 adds
-both).
+wget call, and checks each rule above and that the script makes no call.
+`check-mac` runs it, and actionlint on the template, on every pull request
+that changes `mac/`.
 
 ### Onboarding a repository
 
@@ -4080,8 +4080,7 @@ after this change leaves both slots running (their plists are main's).
 Not yet tested: the workflow template and the onboarding runbook (added
 2026-12-19, HOMELAB-12). `mac/ci/test-workflow-template` runs the
 template's script with stand-ins that record any network call, and actionlint
-passes on the template, both run by hand (`check-mac` runs neither yet;
-HOMELAB-68 adds both). `test-config`, which CI runs, evaluates
+checks the template; `check-mac` runs both. `test-config`, which CI runs, evaluates
 step 4's entry and what it writes. Not tried anywhere: steps 1 to 3 and
 5 to 7 of [Onboarding a repository](#onboarding-a-repository), which need
 GitHub and the Studio; [Removing a

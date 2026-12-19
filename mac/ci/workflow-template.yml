@@ -1,9 +1,8 @@
 # A workflow for a repository the Mac Studio's CI slots serve: copy it to
 # .github/workflows/ in that repository and change what the comments
 # marked EDIT say. docs/mac-studio.md, "Workflow template", explains it,
-# and "Onboarding a repository" has the steps around it. Run actionlint
-# on this file by hand after changing it: check-mac does not run it yet
-# (HOMELAB-68 adds it).
+# and "Onboarding a repository" has the steps around it. check-mac runs
+# actionlint on this file and mac/ci/test-workflow-template on its script.
 #
 # The first job picks a runner and the jobs after it use its answer:
 #
