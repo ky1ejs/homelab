@@ -234,6 +234,13 @@ jobs:
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.ci-scheduler
 
+      # The mac studio's Beszel agent, built from source with mac/beszel's
+      # patches: checks its two hashes, that the patches still apply, and
+      # runs the agent's CPU tests, the patched ones included.
+      - name: build the Beszel agent with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.beszel-agent
+
   # Lint and the tests that run against stand-ins: no Nix needed.
   scripts:
     name: scripts and their tests

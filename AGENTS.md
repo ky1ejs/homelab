@@ -444,7 +444,11 @@ header comments carry the rationale, not just the mechanics:
   It listens on the LAN address alone and runs as `nobody`; a change that
   widens either is a change to the trust boundary in `monitoring/README.md`
   too. `mac/keys/beszel-hub.pub` holds the hub's public key, and nothing is
-  installed while it holds none
+  installed while it holds none. `package.nix` builds the agent from the
+  tag's source with `patches/` applied, so a version bump moves
+  `release.nix`'s `hash` and `vendorHash` too, and each patch is dropped
+  or checked as `package.nix`'s header says. `check-mac`'s `nix-build` job
+  builds it on Linux and runs its CPU tests
 - `mac/simslim/` — simslim, which slims worker's simulators, its watch
   agent and `sim-full`. `release.nix` pins the release by hand. `sim-full`
   reads the agent's events file and gets its wait from the agent's scan
