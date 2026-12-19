@@ -61,9 +61,10 @@ jobs:
           # EDIT: the entry's runner group at organisation scope, or '' at
           # repository scope, which every personal account's entry is.
           STUDIO_GROUP: ''
-          # The repository's own fallback: a label of GitHub's, such as a
-          # larger runner's, in the variable MAC_CI_HOSTED_RUNNER.
-          HOSTED_RUNNER: ${{ vars.MAC_CI_HOSTED_RUNNER || 'macos-latest' }}
+          # EDIT: GitHub's runner, the repository's own fallback: the label
+          # its macOS jobs ran on before the Studio, such as a larger
+          # runner's (ky1ejs/pillar's is xcode-27), or macos-latest.
+          HOSTED_RUNNER: macos-latest
           OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
           # The Studio's checks. Mac CI is down when no slot can take a
           # job; Mac CI scheduler when the scheduler can't serve any entry.
