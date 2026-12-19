@@ -183,8 +183,8 @@ header comments carry the rationale, not just the mechanics:
   agents alone. A taken assignment file that is not one is moved aside,
   never read twice.
   At repository scope it never reads a key or mints a token, and asks the
-  key holder (`CI_KEY_HOLDER`) only for the two requests
-  `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
+  key holder (`CI_KEY_HOLDER`) only for the two runner requests of
+  `mac/ci/DESIGN.md` section 1, `jitconfig` and `delete`, answered as decision
   HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
   delete unless busy, answered deleted, busy or gone. It gets no read,
   takes nothing but deleted or gone for removed. Each request runs in its
