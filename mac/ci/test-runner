@@ -1144,7 +1144,7 @@ grep -qx '      sleep 0.1' "$here/runner" || fail "head's drain no longer waits 
 printf '%s\n' "$tally" | grep -qE "key_holder_exit_seconds +$exit_seconds\$" || fail "the tally's key holder limit is not key_holder_exit_seconds, $exit_seconds"
 printf '%s\n' "$tally" | grep -qE "key_holder_grace before its KILL +$grace\$" || fail "the tally's grace is not key_holder_grace, $grace"
 grep -qE '^ +tart stop --timeout 2 ' "$here/runner" || fail "stop_services' tart stop no longer has the tally's 2 seconds"
-pass "the exit path's waits at repository scope, $sum seconds with the key holder's $exit_seconds, $grace and $((drain / 10)), fit ExitTimeOut $exit_timeout"
+pass "the exit path's waits at either scope, $sum seconds with the key holder's $exit_seconds, $grace and $((drain / 10)), fit ExitTimeOut $exit_timeout"
 
 # Registration: the run fails, and its VM is stopped and deleted.
 reset
