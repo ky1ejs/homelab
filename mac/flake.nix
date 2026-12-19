@@ -43,7 +43,8 @@
       nixpkgs.legacyPackages.x86_64-linux.callPackage ./diag-mcp/package.nix { };
 
     # The CI scheduler (mac/ci/scheduler), for the same check. The mac
-    # studio builds it only while the scheduler is on (mac/ci/default.nix).
+    # studio builds the same package.nix for its dev.kylejs.ci-scheduler
+    # agent, which every apply installs (mac/ci/default.nix).
     packages.x86_64-linux.ci-scheduler =
       nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci/scheduler/package.nix { };
 

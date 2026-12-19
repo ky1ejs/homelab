@@ -407,7 +407,8 @@ What this means for the scheduler:
   entry it was registered for: at organisation scope, any runner in the
   group. Such a job is never demand, but when its run is untrusted it
   holds the entry whose repository queued it (section 6). What that leaves
-  open in a shared group is D7, below.
+  open in a shared group is the record's D7, below, which is not Orca
+  decision HOMELAB-D7 (discovery, under D3).
 
 **Builds:** HOMELAB-7 (the demand count and its tests: cancellation,
 surplus, unique labels).
@@ -665,7 +666,8 @@ never removes a runner a slot owns.
 **Handing a job to a slot.** Through files in `~/Library/Caches/ci`, each
 written to a temporary name and renamed:
 
-1. A run starts in phase `idle`: no VM, no runner. Every
+1. A run starts in phase `idle`: no VM, no runner. It first deletes any
+   `assigned-<slot>.json` and `release-<slot>` an earlier run left, then every
    5 seconds it checks for a drain request (then parks, as today) or an
    assignment.
 2. The scheduler writes `assign-<slot>.json` only to a slot whose phase is
@@ -718,9 +720,9 @@ touches an image, its `-new`, `-prev` or `-rollback`, or a VM a slot in
 any other phase, or holding an assignment, owns.
 
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
-when the *Mac CI* check is down, and today's heartbeat counts any running
-slot that is not parked and has no recent error as healthy, which an `idle`
-slot is. So a dead scheduler must take the check down, or Cut's jobs wait
+when the *Mac CI* check is down, and the heartbeat before HOMELAB-8 counted
+any running slot that is not parked and has no recent error as healthy,
+which an `idle` slot is. So a dead scheduler must take the check down, or Cut's jobs wait
 on the Studio until GitHub fails them after 24 hours. After each pass of
 its poll loop, whatever each entry returned or however long another entry
 is backed off, the scheduler writes `scheduler.health`: the epoch the pass
@@ -741,9 +743,10 @@ files of Cut's App (section 2). A missing image or key of any other entry
 is a note, not a failure, since it leaves Cut served.
 
 **Draining** is unchanged: a slot parks on a drain request in every phase
-it has today, and `idle` holds no VM and no runner, so `ci-drain` counts it
+it had before the scheduler, and `idle` holds no VM and no runner, so `ci-drain` counts it
 safe to restart alongside `parked` and `failed`. A parked slot gets no
-assignment. `build-image` borrows the last slot as today.
+assignment, and a run that took one as the request came gives it back by
+ending, before it boots a VM, so its next run parks. `build-image` borrows the last slot as today.
 
 **Builds:** HOMELAB-7 (the core, against fakes for GitHub and the slots);
 HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
@@ -868,7 +871,8 @@ rebuild and disk cost, about 5 GB each by the 2026-12-17 diagnostics) is
 still a decision for when one needs it, and changes this record.
 
 **Builds:** HOMELAB-4, with a test that the switch-off environment and
-GitHub calls match today's.
+GitHub calls matched the runner's before it. HOMELAB-8 removed that path
+with the switch (section 11), and its test with it.
 
 ## 9. Image profiles
 
@@ -923,8 +927,8 @@ guest's macOS must not be newer than the host's.
 
 ## 10. Caches
 
-Today: one SwiftPM cache per slot, `swiftpm-<slot>`, copied into the VM
-before the job and back after. New namespace:
+Before HOMELAB-8: one SwiftPM cache per slot, `swiftpm-<slot>`, copied into
+the VM before the job and back after. New namespace:
 
 ```
 ~/Library/Caches/ci/cache/<owner>/<repo>/<profile>-xcode<version>/<kind>/slot-<n>
@@ -1073,13 +1077,15 @@ For Kyle, after the tasks merge:
     already holds its repository (section 6). On a public test repository
     set to "Require approval for all external contributors", with an
     entry for it, open a pull request from a fork, by an
-    account with no write access, whose workflow names the Studio's label.
+    account with no write access, whose workflow names the Studio's label,
+    or only `self-hosted`, `macOS` or `ARM64`, or no label: the trust test
+    reads each of those as reaching the entry's runners (section 6).
     Before approving it, record whether
     `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` lists a `queued`
     job, and whether the scheduler writes `hold-<owner>--<repo>` in
     `~/Library/Caches/ci`. If it does, every fork pull request that edits
-    `runs-on` to name the label holds the repository before anyone has
-    looked at it.
+    `runs-on` to name the label, the default labels alone or no label holds
+    the repository before anyone has looked at it.
 
 ## Open decisions for Kyle
 
@@ -1159,7 +1165,8 @@ gone (section 11), the first apply after HOMELAB-8 merges needs it: without
 it the scheduler sees no queue and the heartbeat takes the check down.
 
 Not yet answered (Orca HOMELAB-D6): Kyle asked how discovery should work,
-and that question is now Orca decision HOMELAB-D7. D3 waits on its answer;
+and that question is now Orca decision HOMELAB-D7, which is not the
+record's D7 below. D3 waits on its answer;
 until then section 3's polling and this permission are as proposed, not
 decided.
 
@@ -1230,10 +1237,17 @@ how the runner's exit path treats a "busy" answer: it logs it and leaves
 the runner registered. What removes that runner is HOMELAB-18's (section
 1).
 
-**D7. Untrusted jobs a runner group shares.** Not asked yet. A job with no
+**D7 (the record's own, not Orca HOMELAB-D7). Untrusted jobs a runner
+group shares.** Not asked yet. A job with no
 labels, or default labels alone if a JIT runner has them (section 12, item
 3), can go to any runner in the group (section 4). A hold releases only the
 held entry's runners; the group's other entries keep registering for their
 own demand, and any of their runners can be given the held job. A
 repository the group allows that no entry names is polled by nothing, so
 such a job there starts no hold unless the group is limited (section 5).
+Nor does a job there that names an entry's own label: at organisation
+scope it reaches that entry's runners as a job of the entry's repository
+does, the scheduler counts it neither as demand nor in the trust test,
+since it polls only the entries' repositories, and no hold or release
+keeps it off them. Limiting the group to the entries' repositories
+would close both cases.

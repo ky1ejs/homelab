@@ -9,9 +9,8 @@
 #
 # A profile is a key of `profiles` in mac/ci/settings.nix: the image it
 # makes, its Xcode version, its source and the tools it bakes in. With no
-# profile it builds the default one, the profile of the entry that feeds
-# the runners while the scheduler is off: Cut's `ios`, whose image is
-# cut-ci. The source is the profile's, or with none, Cirrus Labs' Xcode
+# profile it builds the default one, Cut's `ios`, whose image is cut-ci:
+# the profile mac/ci/default.nix passes as CI_DEFAULT_PROFILE. The source is the profile's, or with none, Cirrus Labs' Xcode
 # image for this Mac's macOS and the profile's Xcode; --source names
 # another.
 #
