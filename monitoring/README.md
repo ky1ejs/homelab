@@ -586,7 +586,10 @@ reasons:
 - the mac studio's agent is pinned in
   [`mac/beszel/release.nix`](../mac/beszel/release.nix), and `check-mac`
   fails until it matches the hub's tag. Bump both in one PR, deploy the
-  hub, then apply on the mac studio.
+  hub, then apply on the mac studio. It is built from source with two CPU
+  patches: the new tag needs `release.nix`'s two hashes, and
+  [`mac/beszel/package.nix`](../mac/beszel/package.nix) says when each
+  patch goes (0.21.1 and later already carry the first).
 
 The e2e workflow runs setup and the trust-boundary checks against whatever the
 compose file pins, so a PR that bumps the digests tests the upgrade before it

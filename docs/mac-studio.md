@@ -4840,6 +4840,14 @@ it at `192.168.40.2:45876`, and it answers only the hub's key, which
 `mac/keys/beszel-hub.pub` holds. Until that file holds a key, an apply warns
 and installs nothing.
 
+The agent is built from Beszel's source with two patches for its CPU
+reading. macOS's all-core idle counter is 32-bit and, on 18 cores, wraps
+about every 28 days; 0.21.0 then reported 0% CPU until the counter passed
+its old value, which froze the chart from about 2026-12-14. The patches
+total the per-core counters instead, and recover after one sample if a
+total still runs backwards. [`mac/beszel/package.nix`](../mac/beszel/package.nix)
+says which patch is upstream's and when each can go.
+
 ### Turning it on
 
 Four steps, in this order, so the hub's Status alert does not fire while the
