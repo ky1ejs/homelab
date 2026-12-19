@@ -204,12 +204,21 @@ header comments carry the rationale, not just the mechanics:
   entry reads its App's key from `~/.config/ci/<app>/` only.
   The key holder (`mac/ci/key-holder`, installed by `key-holder.nix`) runs
   as its own hidden user, `_cikeys`, through one sudo rule, and holds the
-  repository-scope App's key in a folder worker can't enter. It is
-  installed only while an entry has repository scope, or
-  `homelab.ci.keyHolder.enable` is set, and the apply that first installs
-  it creates a user. It answers those two requests alone, for its
-  allowlist (the repository-scope entries, never this repo or
-  kylejs-macOS-bootstrap), and refuses everything else. Its GitHub host,
+  CI App's key in a folder worker can't enter. It is installed whenever
+  the config has an entry, so always on the Studio, and the apply that
+  first installs it creates a user, so it must come from a desktop
+  session; `CI_KEY_HOLDER` is set in the slots only while an entry has
+  repository scope. It answers the requests of `mac/ci/DESIGN.md`
+  section 1's interface that are built, for its allowlist (every entry,
+  with its scope and group, never this repo or kylejs-macOS-bootstrap),
+  and refuses everything else: `jitconfig` and `delete` at repository
+  scope, and the reads `runs` and `jobs` at either. A read prints only
+  the fields the scheduler's `Run` and `Job` hold, built by jq from
+  named fields, and its token, narrowed to the one repository and
+  Actions: read and Metadata: read, is cached in the key's folder under
+  the key's rule; `jitconfig` and `delete` mint their own Administration:
+  write token every time and never use a cached one. No answer or log
+  line carries a token or a path to one. Its GitHub host,
   its curl, jq and openssl and its key folder and allowlist are fixed
   lines, never read from the environment or the request. It unsets every
   variable the caller exported before anything else, and its header names
@@ -217,8 +226,11 @@ header comments carry the rationale, not just the mechanics:
   new tool there is a new line in that list; its sudo rule keeps no
   variable either. `mac/ci/test-key-holder`, under bash 3.2 too, checks
   each fixed line, rewrites exactly the ones that are paths and fails if
-  one changes, tests each refusal, and runs every case with a hostile
-  HOME (a `.jq`, a `.curlrc`), PATH, proxies and openssl config.
+  one changes, tests each refusal, counts token mints across requests,
+  runs reads in parallel against one cache, and runs every case with a
+  hostile HOME (a `.jq`, a `.curlrc`), PATH, proxies and openssl config.
+  A new request is a new set of those cases, and a new token permission
+  set a new cache file name.
   `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
   Studio can't serve them: it fails the *Mac CI* check on the scheduler's
   `scheduler.health` (missing, an old pass, Cut not polled for 10
