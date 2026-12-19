@@ -263,7 +263,11 @@ header comments carry the rationale, not just the mechanics:
   `package.nix` and installs it as worker's agent
   `dev.kylejs.ci-scheduler`, the only way a slot gets a job: there is no
   switch (DESIGN.md section 11). It writes `scheduler.health` after every
-  pass, which `mac/ci/heartbeat` and `hl ci` read. It has no drain: a restart must keep every
+  pass, which `mac/ci/heartbeat` and `hl ci` read, and `scheduler.queue`
+  (`queue.go`), each entry's queued job count and oldest job's creation
+  time, which `hl ci queue` reads. A change to either file's lines is a
+  change to their readers and to `test-homelab`'s or `test-heartbeat`'s
+  fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s
@@ -304,7 +308,7 @@ header comments carry the rationale, not just the mechanics:
   `mac/ci/drain` and both heartbeats write, so a change to one of those
   formats is a change to `status_ci()` or `status_heartbeats()` and to
   `test-homelab`'s fixtures, which copy them. `hl ci` reads the
-  scheduler's files too (`scheduler.health`, `assign-`/`assigned-<n>.json`,
+  scheduler's files too (`scheduler.health`, `scheduler.queue`, `assign-`/`assigned-<n>.json`,
   `hold-<owner>--<repo>`) and the slots' JSON file, so a change to any of
   those is a change to its `ci_*` functions and those fixtures. With no
   entry or no `scheduler.health` it says so and exits 0, and drain and

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"time"
 )
 
@@ -29,6 +30,10 @@ const errorWait = 30 * time.Second
 // that keeps failing writes nothing, so the file ages and the heartbeat
 // takes the Mac CI check down.
 //
+// It then writes d.Queue (queue.go): each entry's queued jobs at its last
+// successful poll, for `hl ci queue`. A pass that ends on an error writes
+// it too, with the polls that pass made.
+//
 // Serve returns New's error at the start, so launchd's restart shows it;
 // later failures are logged and retried.
 func Serve(ctx context.Context, cfg Config, d Deps, vms VMs, sleep func(context.Context, time.Duration) error) error {
@@ -41,12 +46,14 @@ func Serve(ctx context.Context, cfg Config, d Deps, vms VMs, sleep func(context.
 		log.Warn("the start's VM cleanup failed", "err", err)
 	}
 	polls, wants := map[string]time.Time{}, map[string]time.Time{}
+	queues := Queues{}
 	for {
 		res, err := s.Pass(ctx)
 		for _, e := range res.Errors {
 			log.Warn("pass", "err", e)
 		}
 		writeHealth(s.d, log, res, err, polls, wants)
+		writeQueues(s.d, log, res, queues)
 		if err == nil {
 			if sleep(ctx, res.Interval) != nil {
 				return nil
@@ -111,5 +118,19 @@ func writeHealth(d Deps, log *slog.Logger, res Result, err error, polls, wants m
 	}
 	if werr := d.Health.Write(h); werr != nil {
 		log.Warn("writing the health file failed", "err", werr)
+	}
+}
+
+// writeQueues records the pass's polls in d.Queue, if set. queues is
+// Serve's, kept across its rebuilds with New, so an entry whose poll
+// failed keeps the line of its last successful one. A failed write is
+// logged: the file is for a person to read, and nothing waits on it.
+func writeQueues(d Deps, log *slog.Logger, res Result, queues Queues) {
+	if d.Queue == nil {
+		return
+	}
+	maps.Copy(queues, res.Queues)
+	if err := d.Queue.Write(queues); err != nil {
+		log.Warn("writing the queue file failed", "err", err)
 	}
 }

@@ -64,6 +64,9 @@ type Deps struct {
 	// Health, if set, is where Serve writes scheduler.health after each
 	// pass (health.go).
 	Health HealthWriter
+	// Queue, if set, is where Serve writes scheduler.queue after each
+	// pass (queue.go).
+	Queue QueueWriter
 }
 
 // Scheduler is not safe for concurrent use: one loop calls Pass.
@@ -112,6 +115,9 @@ type Result struct {
 	// whether or not a backoff or another entry kept a slot from them.
 	// Serve times how long each stays here (health.go).
 	Wanting []string
+	// Queues are the polled entries' queued jobs: the count and the
+	// oldest's creation time of those the demand count counts (queue.go).
+	Queues map[string]Queue
 	// Errors are what failed this pass without ending it: polls, hold,
 	// withdraw, release and slot writes, and cleanup's reads and
 	// deletions, each naming its entry or slot. Pass says what follows
@@ -289,6 +295,14 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 		es.PollFailures, es.PollRetryAt = 0, time.Time{}
 		s.st.Entries[e.Name] = es
 		res.Polled = append(res.Polled, e.Name)
+		q := Queue{Polled: now, Jobs: len(p.queued)}
+		if len(p.queued) > 0 {
+			q.Oldest = p.queued[0].CreatedAt
+		}
+		if res.Queues == nil {
+			res.Queues = map[string]Queue{}
+		}
+		res.Queues[e.Name] = q
 		calls[in] += p.calls
 		polls[e.Name] = p
 	}
