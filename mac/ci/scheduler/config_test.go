@@ -17,10 +17,9 @@ func TestLoadConfigReadsTheNixRepositoriesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{
-		Scheduler: false,
-		Slots:     2,
-		Profiles:  map[string]bool{"ios": true},
-		Images:    map[string]string{"ios": "cut-ci"},
+		Slots:    2,
+		Profiles: map[string]bool{"ios": true},
+		Images:   map[string]string{"ios": "cut-ci"},
 		Entries: []Entry{{
 			Name: "cut", Owner: "cut-watch", Repo: "cut", App: "cut-mac-runners",
 			Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac",
@@ -37,7 +36,7 @@ func TestParseConfigRefusesWhatTheFileDoesNotHave(t *testing.T) {
 		"label": "orca", "profile": "ios", "priority": 0, "maxSlots": 1, "public": false,
 		"allowPublicRepositories": false, "caches": [], "services": null`
 	file := func(e string) string {
-		return `{"scheduler": false, "slots": 2, "profiles": {"ios": {"image": "cut-ci"}},
+		return `{"slots": 2, "profiles": {"ios": {"image": "cut-ci"}},
 			"repositories": {"orca": {` + e + `}}}`
 	}
 	sprintf := func(scope, group string) string {
@@ -47,7 +46,7 @@ func TestParseConfigRefusesWhatTheFileDoesNotHave(t *testing.T) {
 		name, json, want string
 	}{
 		{"a key the file never carries", file(sprintf(`"organization"`, `"g"`) + `, "disabled": true`), `unknown field "disabled"`},
-		{"allowRepositoryScope, which the file leaves out", `{"scheduler": false, "slots": 2, "profiles": {}, "repositories": {}, "allowRepositoryScope": true}`, `unknown field "allowRepositoryScope"`},
+		{"allowRepositoryScope, which the file leaves out", `{"slots": 2, "profiles": {}, "repositories": {}, "allowRepositoryScope": true}`, `unknown field "allowRepositoryScope"`},
 		{"a repository-scope entry", file(sprintf(`"repository"`, `null`)), "needs allowRepositoryScope"},
 		{"a profile not in profiles", strings.Replace(file(sprintf(`"organization"`, `"g"`)), `"profile": "ios"`, `"profile": "macos"`, 1), `profile "macos" is not in profiles`},
 	}

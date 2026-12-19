@@ -1,0 +1,205 @@
+#!/bin/bash
+# mac/ci/test-heartbeat - checks ./heartbeat on Linux in CI, run unchanged
+# against stand-ins for launchctl, df and curl: that it takes the Mac CI
+# check down, so Cut's jobs go to GitHub's runners, whenever the Studio
+# cannot serve Cut. A slot gets a job only through the scheduler, and a
+# slot waiting for one looks healthy, so most cases here are the
+# scheduler's: not running (no health file, or one whose pass is old, with
+# both slots idle), unable to reach GitHub or mint a token (Cut's poll old
+# or never), and the rules' edges. Then Cut's image and App files, and
+# another entry's, which only notes.
+#
+# Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
+# shellcheck disable=SC2016 # The stand-ins expand when they run.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+fake="$tmp/bin"
+T="$tmp/case"
+home="$T/home"
+state="$home/Library/Caches/ci"
+mkdir -p "$fake"
+
+stub() {
+  printf '#!/bin/bash\nT=%q\n%s\n' "$T" "$2" >"$fake/$1"
+  chmod +x "$fake/$1"
+}
+# launchctl print: a slot's job runs unless $T/stopped-<slot> exists.
+stub launchctl '
+slot="${2##*ci-runner-}"
+[ ! -e "$T/stopped-$slot" ] && echo "	state = running"
+exit 0'
+stub df 'printf "Filesystem 1G-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1800 900 %s 50%% /System/Volumes/Data\n" "$(cat "$T/free-gb")"'
+# curl: the URL it was given, then the body.
+stub curl '
+for a; do last="$a"; done
+body=""
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --data-raw ] && body="$2"
+  shift
+done
+printf "%s\n%s\n" "$last" "$body" >"$T/curl"'
+
+# Cut's entry and another at organisation scope, as ./repositories.nix
+# writes them.
+export CI_REPOSITORIES="$tmp/repositories.json"
+cat >"$CI_REPOSITORIES" <<'EOF'
+{
+  "slots": 2,
+  "profiles": { "ios": { "image": "cut-ci" }, "macos": { "image": "ci-macos" } },
+  "repositories": {
+    "app": {
+      "allowPublicRepositories": false, "app": "ky1ejs-ci-runners", "caches": [ ],
+      "group": "app-mac", "label": "app-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
+      "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
+      "services": null
+    },
+    "cut": {
+      "allowPublicRepositories": false, "app": "cut-mac-runners", "caches": [ "swiftpm" ],
+      "group": "cut-mac", "label": "cut-mac", "maxSlots": 1, "owner": "cut-watch",
+      "priority": 10, "profile": "ios", "public": false, "repo": "cut", "scope": "organization",
+      "services": { "composeFile": "backend/docker-compose.yaml", "ports": [ 2375, 5432, 6379, 9000 ] }
+    }
+  }
+}
+EOF
+
+# A Studio that can serve Cut: both images, both Apps' files, 500 GB free,
+# both slots idle, a ping URL, and a scheduler that passed and polled Cut a
+# minute ago.
+reset() {
+  rm -rf "$T"
+  mkdir -p "$state" "$home/.tart/vms/cut-ci" "$home/.tart/vms/ci-macos"
+  echo "{}" >"$home/.tart/vms/cut-ci/config.json"
+  echo "{}" >"$home/.tart/vms/ci-macos/config.json"
+  for app in cut-mac-runners ky1ejs-ci-runners; do
+    mkdir -p "$home/.config/ci/$app"
+    echo Iv23liTEST >"$home/.config/ci/$app/client-id"
+    echo "not a real key" >"$home/.config/ci/$app/$app.pem"
+  done
+  echo https://hc-ping.example/uuid >"$home/.config/ci/ping-url"
+  echo 500 >"$T/free-gb"
+  now="$(date +%s)"
+  for s in 1 2; do echo "idle $now" >"$state/runner-$s.phase"; done
+  health "$((now - 5))" 15 "$((now - 60))"
+}
+
+# health <pass epoch> <interval> [<cut's poll epoch> [<error>]]
+health() {
+  {
+    echo "pass $1 $2"
+    [ -z "${3:-}" ] || echo "poll cut $3"
+    echo "poll app $1"
+    [ -z "${4:-}" ] || echo "error $4"
+  } >"$state/scheduler.health"
+}
+
+# Runs the heartbeat; its log line in $T/out, the ping's URL and body in
+# $T/curl.
+beat() {
+  env -i HOME="$home" PATH="$fake:$PATH" CI_SLOTS=2 CI_MIN_FREE_GB=50 \
+    CI_REPOSITORIES="$CI_REPOSITORIES" CI_STATE="$state" TART_HOME="$home/.tart" \
+    timeout 30 bash "$here/heartbeat" >"$T/out" 2>&1 || fail "the heartbeat exited $?: $(cat "$T/out")"
+}
+
+# ok <case>: the check went up.
+ok() {
+  beat
+  [ "$(sed -n 1p "$T/curl")" = https://hc-ping.example/uuid ] || fail "$1: pinged $(cat "$T/curl")"
+  grep -q '^[0-9TZ:-]* ok, 2 of 2 slots healthy' "$T/out" || fail "$1: $(cat "$T/out")"
+  pass "$1: the check stays up"
+}
+
+# down <case> <text>: the check went down, saying text.
+down() {
+  beat
+  [ "$(sed -n 1p "$T/curl")" = https://hc-ping.example/uuid/fail ] || fail "$1: pinged $(cat "$T/curl")"
+  grep -qF -- "$2" "$T/curl" || fail "$1: the body: $(cat "$T/curl")"
+  grep -q '^[0-9TZ:-]* fail: ' "$T/out" || fail "$1: $(cat "$T/out")"
+  grep -qF -- "$2" "$T/out" || fail "$1: the log: $(cat "$T/out")"
+  pass "$1: the check goes down"
+}
+
+reset
+ok "a scheduler that passed and polled Cut a minute ago"
+[ "$(sed -n 2p "$T/curl")" = ok ] || fail "the healthy body: $(cat "$T/curl")"
+
+# The scheduler not running: never started, or stopped some time ago, while
+# both slots sit idle and so count healthy.
+reset
+rm "$state/scheduler.health"
+down "no health file" "the scheduler has written no $state/scheduler.health"
+reset
+health "$((now - 301))" 15 "$((now - 301))"
+down "both slots idle, the last pass 5 minutes ago at an interval of 15 seconds" \
+  "the scheduler's last pass was"
+reset
+health "$((now - 295))" 15 "$((now - 295))"
+ok "the last pass under 5 minutes ago"
+reset
+health "$((now - 500))" 180 "$((now - 500))"
+ok "the last pass within 3 of its intervals, over 5 minutes ago"
+reset
+health "$((now - 545))" 180 "$((now - 545))"
+down "the last pass over 3 of its intervals ago" "the scheduler's last pass was"
+reset
+echo "garbage" >"$state/scheduler.health"
+down "a health file with no pass line" "has no pass line"
+
+# The scheduler running but not reaching Cut's queue: GitHub unreachable, or
+# no token (Actions: read not granted, a bad key).
+reset
+health "$((now - 5))" 30 "$((now - 601))" "cut: minting a token: 403 Resource not accessible by integration"
+down "Cut's last poll over 10 minutes ago, with the scheduler's error" \
+  "the scheduler last polled Cut's queue 60"
+grep -qF "last error: cut: minting a token: 403 Resource not accessible by integration" "$T/curl" ||
+  fail "the error is not in the body: $(cat "$T/curl")"
+reset
+health "$((now - 5))" 30 "" "cut: Get https://api.github.com/app/installations: dial tcp: no such host"
+down "Cut never polled since the start" "the scheduler has not polled Cut's queue since it started: last error: cut: Get"
+reset
+health "$((now - 5))" 30 "$((now - 590))" "app: a 502"
+ok "Cut polled under 10 minutes ago, another entry failing"
+grep -qF "the scheduler's last error: app: a 502" "$T/curl" || fail "the error is not noted: $(cat "$T/curl")"
+
+# Cut's files fail the check; another entry's are a note.
+reset
+rm -r "$home/.tart/vms/cut-ci"
+down "no cut-ci image" "no cut-ci image for cut"
+reset
+: >"$home/.config/ci/cut-mac-runners/cut-mac-runners.pem"
+down "Cut's App key empty" "no $home/.config/ci/cut-mac-runners/cut-mac-runners.pem for cut"
+reset
+rm -r "$home/.tart/vms/ci-macos" "$home/.config/ci/ky1ejs-ci-runners"
+ok "another entry with no image and no App files"
+for want in "no ci-macos image for app" "no $home/.config/ci/ky1ejs-ci-runners/client-id for app"; do
+  grep -qF "$want" "$T/curl" || fail "the other entry's problem is not noted, $want: $(cat "$T/curl")"
+done
+
+# The rules from before the scheduler.
+reset
+echo 49 >"$T/free-gb"
+down "disk under the minimum" "only 49 GB free, under 50 GB"
+reset
+touch "$T/stopped-1" "$T/stopped-2"
+down "neither slot running" "no runner slot is healthy"
+reset
+echo "parked $now" >"$state/runner-1.phase"
+beat
+grep -q '^[0-9TZ:-]* ok, 1 of 2 slots healthy: slot 1: parked by a drain request' "$T/out" || fail "one slot parked: $(cat "$T/out")"
+pass "one slot parked: the check stays up, with a note"
+reset
+rm "$home/.config/ci/ping-url"
+rm "$state/scheduler.health"
+beat
+[ ! -e "$T/curl" ] || fail "pinged with no ping URL: $(cat "$T/curl")"
+grep -q "fail: .*(not pinged: no $home/.config/ci/ping-url)$" "$T/out" || fail "no ping URL: $(cat "$T/out")"
+pass "no ping URL: the line says so and nothing is sent"
+
+echo "all heartbeat checks passed"

@@ -347,7 +347,8 @@ read 2026-12-17), whose source is `actions/scaleset` (read at `v0.5.0` and
   section 4's count, section 6's hold. **Keeps:** the slots and their file
   protocol, VMs, drain, fairness across entries (each set acquires on its
   own, so the scheduler still decides which set gets a free slot), caches,
-  health, the switch, and Actions: read (D3) for the fork test.
+  health, the switch (removed 2026-12-17, section 11), and Actions: read
+  (D3) for the fork test.
 
 Decision: **keep polling**. The client's gain is a cleaner trust gate,
 which matters for public repositories. When this was written D2 was open
@@ -652,7 +653,8 @@ as a `tool` in its `go.mod`. That is a new Go dependency, a build tool only,
 never linked into the scheduler, and Kyle approved it (D4, A).
 
 **Shape.** One launchd agent in worker's session,
-`dev.kylejs.ci-scheduler`, installed only when the switch is on. The slots
+`dev.kylejs.ci-scheduler`, installed by every apply (section 11: there is
+no switch). The slots
 stay `./runner` under launchd, so the drain contract, the phase file, the
 heartbeat and `hl status` keep working. The scheduler never boots a VM and
 never removes a runner a slot owns.
@@ -660,7 +662,7 @@ never removes a runner a slot owns.
 **Handing a job to a slot.** Through files in `~/Library/Caches/ci`, each
 written to a temporary name and renamed:
 
-1. In scheduler mode a run starts in phase `idle`: no VM, no runner. Every
+1. A run starts in phase `idle`: no VM, no runner. Every
    5 seconds it checks for a drain request (then parks, as today) or an
    assignment.
 2. The scheduler writes `assign-<slot>.json` only to a slot whose phase is
@@ -711,11 +713,11 @@ run when it starts; the scheduler deletes no VM.
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners
 only when the *Mac CI* check is down, and today's heartbeat counts any
 running slot that is not parked and has no recent error as healthy, which
-an `idle` slot is. So with the switch on, a dead scheduler must take the
+an `idle` slot is. So a dead scheduler must take the
 check down, or Cut's jobs wait on the Studio until GitHub fails them after
 24 hours. After each pass of its poll loop, whatever each entry returned or however long another entry is backed off, the scheduler writes
 `scheduler.health`: the epoch the pass ended, the interval it chose, the epoch of the Cut entry's last successful poll, and the last error.
-In scheduler mode the heartbeat pings `/fail` when that file is missing, when its pass is older than 3 of its own intervals and at least 5
+The heartbeat pings `/fail` when that file is missing, when its pass is older than 3 of its own intervals and at least 5
 minutes, or when Cut's last successful poll is over 10 minutes old; another entry's backoff never ages the file. An `idle` slot counts as healthy only
 while the scheduler is. Its other fatal checks read the Cut entry's files:
 the image of Cut's profile (`cut-ci`, section 9) and the key files of Cut's
@@ -729,20 +731,21 @@ assignment. `build-image` borrows the last slot as today.
 
 **Builds:** HOMELAB-7 (the core, against fakes for GitHub and the slots);
 HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
-`ci-drain`'s `idle`); HOMELAB-10 (`hl ci`, `hl status` for the new phases
-and files, and the heartbeat's scheduler-mode rules above, with a test that
-a stale `scheduler.health` pings `/fail` while both slots are `idle`).
+`ci-drain`'s `idle`, and, since the switch went (section 11), the
+heartbeat's rules above, with a test that a stale `scheduler.health` pings
+`/fail` while both slots are `idle`); HOMELAB-10 (`hl ci`, `hl status` for
+the new phases and files). Until 2026-12-17 the heartbeat's rules were
+HOMELAB-10's, since nothing needed them while the switch was off.
 
 ## 8. The repositories, in `mac/ci/settings.nix`
 
 A plain attribute set in its own file, `mac/ci/settings.nix`, which
 `mac/ci/default.nix` imports and `mac/ci/repositories.nix` checks with
 assertions; `mac/ci/test-config` tests each assertion. Cut's values are
-today's, so with the switch off the runner's environment is unchanged.
+today's.
 
 ```nix
 {
-  scheduler = false;          # section 11's switch
   slots = 2;                  # Apple's licence: two macOS VMs
   cpu = 6;                    # per VM, for every slot
   memoryMB = 8 * 1024;
@@ -865,8 +868,8 @@ what every job of the profile needs, and `ios` keeps Cut's because Cut is
 its only user.
 
 **Naming.** Each profile names its image in the config. The `ios`
-profile's image is `cut-ci`, today's, in both modes: turning the switch on
-neither renames nor rebuilds it, so the switch-off path always finds it.
+profile's image is `cut-ci`, today's: the cutover neither renames nor
+rebuilds it, so a revert (section 11) finds it.
 New profiles are `ci-<profile>`. While building, an image is `<image>-new`;
 after, the one it replaced is `<image>-prev`.
 
@@ -877,7 +880,7 @@ renames reversed. Jobs already running keep their clones. The swap goes
 through a third name, `<image>-rollback`, so a failed rename leaves both
 images on disk; `./repositories.nix` refuses an image name ending in any
 suffix the scripts add (`-new`, `-prev`, `-rollback`, `-<slot>`). With no
-profile, `build-image` builds the switch-off entry's (Cut's `ios`). A
+profile, `build-image` builds Cut's (`ios`). A
 rollback cut off part way is finished by the next one. One `build-image`
 runs at a time, a rollback included, under a lock, since two would share
 the slot it borrows. A failed build deletes its `-new` and the pulled
@@ -914,10 +917,12 @@ Per repository, so one repository's job never reads another's; per
 profile and Xcode version, so a toolchain change starts a fresh cache; per
 slot, so two jobs of one repository never write one folder at once.
 `<kind>` is from the entry's `caches` (`swiftpm` only for now). On the
-first scheduler-mode run, Cut's `swiftpm-<n>` is copied, not moved, into
-its namespace rather than rebuilt. The switch-off path keeps using
-`swiftpm-<n>`, so after a rollback Cut's cache is as it was when the switch
-went on: older, never missing, and `Package.resolved` pins what is built.
+first run after the cutover, Cut's `swiftpm-<n>` is copied, not moved, into
+its namespace rather than rebuilt. A revert (section 11) goes back to
+`swiftpm-<n>`, so Cut's cache is as it was at the cutover: older, never
+missing, and `Package.resolved` pins what is built. Until HOMELAB-6, the
+runner keeps `swiftpm-<entry>-<n>` per entry and slot, and Cut's starts
+empty.
 
 **Not copied back** when:
 
@@ -930,49 +935,82 @@ went on: older, never missing, and `Package.resolved` pins what is built.
   `job-<slot>.json`; no record means no copy back;
 - for a public repository, the job was not a `push` to its default branch.
 
-With the switch off, Cut keeps today's behaviour: always copied back after
-a finished job, an accepted risk because only Cut's private branches run.
+Until HOMELAB-6, Cut keeps the behaviour from before the scheduler: always
+copied back after a finished job, an accepted risk because only Cut's
+private branches run. A public entry's is never copied back.
 
 **Builds:** HOMELAB-6, with the runner's test showing separate paths per
 repository and toolchain.
 
-## 11. The switch and the rollback to Cut-only
+## 11. No switch: the cutover and the rollback
 
-`ci.scheduler = false` is the default. Off: no scheduler agent, one entry
-(Cut), and the runner runs exactly today's path: a warm VM per slot, a JIT
-runner in `cut-mac` waiting for any `cut-mac` job. On: the scheduler agent
-is installed and the runner starts in `idle`. Cut's workflows name
-`{ group: cut-mac, labels: cut-mac }` in both modes, so they need no change
-either way.
+**Reversed 2026-12-17.** This section first recorded a switch,
+`ci.scheduler`, off by default, that kept today's path beside scheduler
+mode so the rollback to Cut alone was a setting. Kyle, on 2026-12-17: "We
+don't need to build with a cutover switch". Asked how to drop it, he chose
+to remove it in HOMELAB-8's pull request. What that changes:
 
-Rollback to Cut-only: set `ci.scheduler = false` (and remove the other
-entries, which the assertion requires), then `hl apply`. The plists change,
-so the apply drains each slot before restarting it; no running job is
-killed. Other repositories' jobs would then queue until GitHub fails them
-after 24 hours, so set each one's runner override (the workflow template's
-equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to `github` first. The second
-App can stay installed: with no entry with `scope = "repository"` (Cut's is
-organisation scope), the key holder's allowlist
-is empty and it refuses every request (section 1). To withdraw it fully,
-uninstall it on `ky1ejs`.
+- **The scheduler is the only path.** Every apply installs its agent, and
+  every slot run waits in `idle` for an assignment; nothing reads one
+  entry's values into the slots' environment (the review of HOMELAB-8 found
+  that path could stop both slots when another entry sorted first). Cut's
+  workflows still name `{ group: cut-mac, labels: cut-mac }` and need no
+  change.
+- **The first `hl apply` after HOMELAB-8 merges is the cutover.** Before it,
+  Kyle grants `cut-mac-runners` Actions: read with its installation's
+  repository access set to `cut` (D3) and copies Cut's App files into
+  `~/.config/ci/cut-mac-runners/` (section 2), as docs/mac-studio.md,
+  "Before the first apply", says.
+- **A failed cutover falls back to GitHub.** The heartbeat's rules in
+  section 7 ("Health, and Cut's fallback") take the *Mac CI* check down when
+  the scheduler is not running, is stuck, or cannot poll Cut's queue, so
+  Cut's jobs run on GitHub's runners until a fix or a revert. They moved
+  from HOMELAB-10 into HOMELAB-8 for this.
+- **Rolling back is a revert** of HOMELAB-8's merge commit and an
+  `hl apply`, which drains each slot before restarting it, as any apply
+  does. The reasoning below for why nothing on disk needs restoring still
+  holds: `cut-ci` is never renamed and `swiftpm-<n>` is never moved.
+  `mac/ci/repositories.nix` refuses a `scheduler` setting, so a leftover
+  one cannot read as a way back.
 
-What the switch-off path needs is untouched by scheduler mode, so the
-rollback restores nothing by hand: the image is still `cut-ci` (section 9,
-never renamed), its `cut-ci-prev` too if a rebuild ran, and the SwiftPM
-cache is still `swiftpm-<n>` (section 10, copied, never moved). If
-`build-image --rollback ios` ran while the switch was on, `cut-ci` is the
-older image, which is what that rollback asked for. Other profiles' images
-and caches stay on disk until deleted; they do not stop Cut's path.
+The record as it stood before, kept for its reasoning:
 
-**Builds:** HOMELAB-8 (the switch), HOMELAB-12 (the rollback in
-docs/mac-studio.md).
+> `ci.scheduler = false` is the default. Off: no scheduler agent, one entry
+> (Cut), and the runner runs exactly today's path: a warm VM per slot, a JIT
+> runner in `cut-mac` waiting for any `cut-mac` job. On: the scheduler agent
+> is installed and the runner starts in `idle`. Cut's workflows name
+> `{ group: cut-mac, labels: cut-mac }` in both modes, so they need no change
+> either way.
+>
+> Rollback to Cut-only: set `ci.scheduler = false` (and remove the other
+> entries, which the assertion requires), then `hl apply`. The plists change,
+> so the apply drains each slot before restarting it; no running job is
+> killed. Other repositories' jobs would then queue until GitHub fails them
+> after 24 hours, so set each one's runner override (the workflow template's
+> equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to `github` first. The second
+> App can stay installed: with no entry with `scope = "repository"` (Cut's is
+> organisation scope), the key holder's allowlist
+> is empty and it refuses every request (section 1). To withdraw it fully,
+> uninstall it on `ky1ejs`.
+>
+> What the switch-off path needs is untouched by scheduler mode, so the
+> rollback restores nothing by hand: the image is still `cut-ci` (section 9,
+> never renamed), its `cut-ci-prev` too if a rebuild ran, and the SwiftPM
+> cache is still `swiftpm-<n>` (section 10, copied, never moved). If
+> `build-image --rollback ios` ran while the switch was on, `cut-ci` is the
+> older image, which is what that rollback asked for. Other profiles' images
+> and caches stay on disk until deleted; they do not stop Cut's path.
+>
+> **Builds:** HOMELAB-8 (the switch), HOMELAB-12 (the rollback in
+> docs/mac-studio.md).
 
 ## 12. What only the Studio can test
 
 For Kyle, after the tasks merge:
 
-1. With the switch off, after `hl apply`: a Cut PR's iOS jobs pass and the
-   runner logs read as before (HOMELAB-1's done-when 6).
+1. After the first `hl apply` (the cutover, section 11): a Cut PR's iOS
+   jobs pass through the scheduler and the runner logs show `cut-ci`
+   (HOMELAB-1's done-when 6).
 2. `DELETE` of a busy runner: refused or not (`./runner` assumes refused at
    organisation scope; at repository scope the key holder's "delete unless
    busy" decides, section 1).
@@ -986,7 +1024,7 @@ For Kyle, after the tasks merge:
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
    counted.
-5. With the switch on: one queued job gives one assignment and one runner;
+5. One queued job gives one assignment and one runner;
    cancelling the run releases the runner within two polls; two repositories'
    jobs take turns at the slots.
 6. A scheduler restart mid-job: the slot's job finishes, no duplicate runner
@@ -999,22 +1037,22 @@ For Kyle, after the tasks merge:
    run (a test fork PR, on a test repository) is not copied back.
 10. Softnet's checks from docs/mac-studio.md, step 7, pass in a `macos`
     profile VM too.
-11. With the switch on, stopping the scheduler (`launchctl bootout` of
+11. Stopping the scheduler (`launchctl bootout` of
     `dev.kylejs.ci-scheduler`) takes the *Mac CI* check down within 15
     minutes while both slots are `idle`, and the next Cut push runs on
     GitHub's runner. Removing another entry's image or key leaves the check
     up, with a note.
-12. The round trip: switch on, a Cut job passes; switch off and `hl apply`,
-    the runner logs show `cut-ci` and `swiftpm-<n>` in use and a Cut job
-    passes.
+12. The round trip, if a revert is ever needed: after the revert and
+    `hl apply`, the runner logs show `cut-ci` and `swiftpm-<n>` in use and
+    a Cut job passes.
 13. Before the first public entry, on a public test repository: what the
     permission endpoint answers for `dependabot[bot]`; who the `actor` and
     `triggering_actor` of an approved fork run are; and what an installation
     token gets from the membership check for a non-member (section 6).
 14. Before the first public entry, whether a fork run waiting for approval
     already holds its repository (section 6). On a public test repository
-    set to "Require approval for all external contributors", with the
-    switch on and an entry for it, open a pull request from a fork, by an
+    set to "Require approval for all external contributors", with an
+    entry for it, open a pull request from a fork, by an
     account with no write access, whose workflow names the Studio's label.
     Before approving it, record whether
     `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` lists a `queued`
@@ -1096,8 +1134,9 @@ follows from a fork run on default labels alone, or on none (section 6).
 Needed for the scheduler to see Cut's queue (section 3), together with
 setting the installation's repository access to `cut` only (it is *No
 repositories* now). It reads Cut's workflow runs, logs and artifacts, which
-worker's `cut-watch` token already can. Recommend **yes**, approved before
-the switch is turned on; with the switch off nothing uses it.
+worker's `cut-watch` token already can. Recommend **yes**. With the switch
+gone (section 11), the first apply after HOMELAB-8 merges needs it: without
+it the scheduler sees no queue and the heartbeat takes the check down.
 
 Not yet answered (Orca HOMELAB-D6): Kyle asked how discovery should work,
 and that question is now Orca decision HOMELAB-D7. D3 waits on its answer;

@@ -1,19 +1,17 @@
 // Command ci-scheduler hands the Mac Studio's CI slots their jobs
 // (mac/ci/DESIGN.md section 7). launchd runs it in worker's session as the
-// agent dev.kylejs.ci-scheduler, which mac/ci/default.nix installs only
-// when the switch, `scheduler` in mac/ci/settings.nix, is on.
+// agent dev.kylejs.ci-scheduler, which mac/ci/default.nix installs. It is
+// the only way a slot gets a job.
 //
 // It reads, all from the environment its plist sets:
 //   - CI_REPOSITORIES, the slots' JSON file mac/ci/repositories.nix writes
 //     from mac/ci/settings.nix, which config.go reads key for key;
 //   - CI_STATE, ~/Library/Caches/ci, where the slots' files are and where
-//     it keeps scheduler.json;
+//     it keeps scheduler.json and writes scheduler.health, which
+//     mac/ci/heartbeat reads;
 //   - CI_CONFIG_DIR, ~/.config/ci, each App's client ID and key, the same
-//     files mac/ci/runner reads for a named entry;
+//     files mac/ci/runner reads for the entry an assignment names;
 //   - TART_HOME, for the start's cleanup of VMs no slot owns.
-//
-// A file that says the switch is off makes it exit 0 at once: launchd
-// restarts it only after a failure, so it stays down.
 package main
 
 import (
@@ -49,10 +47,6 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if !cfg.Scheduler {
-		log.Info("the switch is off in the repositories file: nothing to do", "file", env["CI_REPOSITORIES"])
-		return nil
-	}
 	if err := os.MkdirAll(env["CI_STATE"], 0o700); err != nil {
 		return err
 	}
@@ -66,6 +60,7 @@ func run(log *slog.Logger) error {
 		Store:   scheduler.FileStore{Path: filepath.Join(env["CI_STATE"], "scheduler.json")},
 		Now:     time.Now,
 		Log:     log,
+		Health:  scheduler.HealthFile{Path: filepath.Join(env["CI_STATE"], "scheduler.health")},
 	}
 	log.Info("ci-scheduler starting", "entries", len(cfg.Entries), "slots", cfg.Slots)
 	return scheduler.Serve(ctx, cfg, deps, scheduler.TartVMs{Home: env["TART_HOME"]}, scheduler.Sleep)

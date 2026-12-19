@@ -10,8 +10,9 @@
 // are beside it: client.go talks to GitHub, files.go is the slots' file
 // protocol, vms.go the start's cleanup of VMs no slot owns, and run.go the
 // loop. cmd/ci-scheduler is the program, which mac/ci/default.nix runs as
-// worker's launchd agent dev.kylejs.ci-scheduler when the switch,
-// `scheduler` in mac/ci/settings.nix, is on (DESIGN.md section 11).
+// worker's launchd agent dev.kylejs.ci-scheduler, the only way a slot
+// gets a job (DESIGN.md section 11). health.go is what it tells
+// mac/ci/heartbeat after each pass.
 //
 // What it never does: boot a VM, register a runner (the slot's runner does
 // that, from the assignment), remove a runner or a VM a slot owns, or hold
@@ -60,6 +61,9 @@ type Deps struct {
 	Store   Store
 	Now     func() time.Time
 	Log     *slog.Logger
+	// Health, if set, is where Serve writes scheduler.health after each
+	// pass (health.go).
+	Health HealthWriter
 }
 
 // Scheduler is not safe for concurrent use: one loop calls Pass.
@@ -101,6 +105,8 @@ type Result struct {
 	// Interval is how long to wait before the next pass (section 3).
 	Interval time.Duration
 	Assigned []Assignment
+	// Polled are the entries whose poll succeeded this pass.
+	Polled []string
 	// Errors are what failed this pass without ending it: polls, hold,
 	// withdraw, release and slot writes, and cleanup's reads and
 	// deletions, each naming its entry or slot. Pass says what follows
@@ -277,6 +283,7 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 		}
 		es.PollFailures, es.PollRetryAt = 0, time.Time{}
 		s.st.Entries[e.Name] = es
+		res.Polled = append(res.Polled, e.Name)
 		calls[in] += p.calls
 		polls[e.Name] = p
 	}

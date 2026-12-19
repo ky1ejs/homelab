@@ -3,7 +3,11 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -149,6 +153,83 @@ func TestServeReturnsTheStartsError(t *testing.T) {
 	d := Deps{GitHub: e.gh, Remover: e.gh, Slots: e.slots, Store: FileStore{Path: e.path}, Now: e.clock.Now}
 	if err := Serve(context.Background(), bad, d, &fakeVMs{}, (&fakeSleep{clock: e.clock}).sleep); err == nil {
 		t.Fatal("three slots started")
+	}
+}
+
+// healthLog keeps every health file Serve writes.
+type healthLog struct{ written []Health }
+
+func (h *healthLog) Write(x Health) error {
+	x.Polls = maps.Clone(x.Polls)
+	h.written = append(h.written, x)
+	return nil
+}
+
+// Serve writes scheduler.health after every pass: an entry's poll time
+// moves only when its poll succeeds, another entry's failure leaves it,
+// and a pass that ends on an error is written with that error and the
+// error's wait. A rebuild that keeps failing writes nothing, so the file
+// ages (mac/ci/heartbeat fails on that).
+func TestServeWritesHealthAfterEveryPass(t *testing.T) {
+	e := newEnv(t, config(cutEntry(), repoEntry("orca", 5)))
+	start := e.clock.Now()
+	sl := &fakeSleep{clock: e.clock, n: 4, onSleep: func(i int) {
+		switch i {
+		case 0:
+			// Cut cannot be polled, as without a token: orca still is.
+			e.gh.failNext("cut-watch/cut", errors.New("minting a token: 403"))
+		case 1:
+			e.slots.readErr, e.slots.readFails = errors.New("unreadable"), true
+		}
+	}}
+	h := &healthLog{}
+	d := Deps{GitHub: e.gh, Remover: e.gh, Slots: e.slots, Store: FileStore{Path: e.path}, Now: e.clock.Now, Health: h}
+	if err := Serve(context.Background(), e.cfg, d, &fakeVMs{}, sl.sleep); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.written) != 3 {
+		t.Fatalf("written %d times, want each of 3 passes, none in the failing rebuilds: %+v", len(h.written), h.written)
+	}
+	first, second, third := h.written[0], h.written[1], h.written[2]
+	if !first.Pass.Equal(start) || first.Interval != 15*time.Second || first.Err != "" ||
+		!first.Polls["cut"].Equal(start) || !first.Polls["orca"].Equal(start) {
+		t.Fatalf("first pass: %+v", first)
+	}
+	if !second.Pass.After(start) || !second.Polls["cut"].Equal(start) || !second.Polls["orca"].Equal(second.Pass) ||
+		!strings.Contains(second.Err, "minting a token: 403") {
+		t.Fatalf("second pass, Cut's poll failing: %+v", second)
+	}
+	if third.Interval != errorWait || !strings.Contains(third.Err, "unreadable") {
+		t.Fatalf("a pass that ended on an error: %+v", third)
+	}
+}
+
+// The file as mac/ci/heartbeat reads it: one line a fact, the error on
+// one line and bounded.
+func TestHealthFormat(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	h := Health{
+		Pass: at, Interval: 15 * time.Second,
+		Polls: map[string]time.Time{"orca": at.Add(-time.Minute), "cut": at},
+		Err:   "cut: a\nbroken\n\tanswer " + strings.Repeat("x", 400),
+	}
+	got := string(h.Format())
+	want := "pass 1800000000 15\npoll cut 1800000000\npoll orca 1799999940\nerror cut: a broken answer " +
+		strings.Repeat("x", maxHealthErr-len("cut: a broken answer ")) + "\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := string(Health{Pass: at}.Format()); got != "pass 1800000000 0\n" {
+		t.Fatalf("no polls, no error: %q", got)
+	}
+
+	path := filepath.Join(t.TempDir(), "scheduler.health")
+	if err := (HealthFile{Path: path}).Write(h); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != want {
+		t.Fatalf("the file holds %q %v", b, err)
 	}
 }
 

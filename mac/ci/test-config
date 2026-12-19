@@ -5,22 +5,20 @@
 # anywhere: mac/ci/test-config.
 #
 # 1. The CI agents nix-darwin evaluates for the mac studio match
-#    testdata/agents.json. That file was taken from main before Cut became
-#    an entry of ci.repositories, so a change to what a slot gets shows here.
-#    Nix store hashes and versions are replaced by the package's name, so a
-#    flake update that moves Softnet does not fail it. With the switch off,
-#    no scheduler agent and no CI_SCHEDULER exist.
-#    1b. With the switch on, set through the internal option
-#    homelab.ci.settings, they match testdata/agents-scheduler.json: the
-#    same agents, each slot with CI_SCHEDULER=1 and no entry's own CI_*,
-#    plus the scheduler's. An entry that sorts first by name and has no
-#    services leaves the slots' agents as they were.
+#    testdata/agents.json: both slots, the heartbeat and the scheduler, so a
+#    change to what a slot gets shows here. Nix store hashes and versions
+#    are replaced by the package's name, so a flake update that moves
+#    Softnet does not fail it. An apply drains both slots and not the
+#    scheduler. An entry that sorts before cut by name and has no services,
+#    set through the internal option homelab.ci.settings, leaves the slots'
+#    agents as they were but for the repositories file: a slot carries no
+#    entry's own values.
 # 2. The slots' JSON file, which the agents name in CI_REPOSITORIES, matches
 #    testdata/repositories.json, byte for byte once formatted, and holds
-#    nothing that looks like a secret. That file is main's from before image
-#    profiles: the store path is named by the contents, so the same contents
-#    are the same path and the same plists, and an apply restarts no slot.
-#    agents.json can't show this, since it replaces store hashes.
+#    nothing that looks like a secret. The store path is named by the
+#    contents, so the same contents are the same path and the same plists,
+#    and an apply restarts no slot. agents.json can't show this, since it
+#    replaces store hashes.
 # 3. The builders' JSON file, which both build wrappers name in
 #    CI_BUILD_CONFIG, matches testdata/builds.json, which
 #    test-build-image builds from. Its profiles carry each one's Xcode
@@ -57,7 +55,7 @@ normalize() {
   sed -E 's#/nix/store/[0-9a-z]{32}-([A-Za-z][A-Za-z0-9_+.]*(-[A-Za-z][A-Za-z0-9_+.]*)*)(-[0-9][^/":]*)?#/nix/store/@\1@#g'
 }
 
-# 1. The agents, with the switch off.
+# 1. The agents.
 nix eval --no-update-lock-file --json "$config.homelab.worker.agents" \
   --apply 'as: builtins.filter (a: builtins.substring 0 13 a.Label == "dev.kylejs.ci") as' \
   > "$tmp/agents.raw.json"
@@ -67,77 +65,37 @@ if diff -u "$here/testdata/agents.json" "$tmp/agents.json"; then
 else
   fail "the CI agents differ from testdata/agents.json (diff above)"
 fi
-if jq -e 'any(.[]; .Label == "dev.kylejs.ci-scheduler" or (.EnvironmentVariables | has("CI_SCHEDULER")))' \
-  "$tmp/agents.raw.json" > /dev/null; then
-  fail "with the switch off, a scheduler agent or CI_SCHEDULER exists"
+# An apply drains each slot before restarting it, and gives the scheduler
+# no drain: restarting it kills no job.
+nix eval --no-update-lock-file --json "$config.homelab.worker.drain.commands" \
+  --apply builtins.attrNames >"$tmp/drained.json"
+if [ "$(jq -c . "$tmp/drained.json")" = '["dev.kylejs.ci-runner-1","dev.kylejs.ci-runner-2"]' ]; then
+  pass "an apply drains both slots, and only them"
 else
-  pass "with the switch off, no scheduler agent and no CI_SCHEDULER"
-fi
-
-# 1b. The agents with the switch on, through the internal option
-# homelab.ci.settings, which only this test sets. They must match
-# testdata/agents-scheduler.json: the same two slots and heartbeat, each
-# slot with CI_SCHEDULER=1, and the scheduler's agent.
-nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
-  --apply 'c: builtins.filter (a: builtins.substring 0 13 a.Label == "dev.kylejs.ci")
-    ((c.extendModules { modules = [ ({ options, ... }: {
-      homelab.ci.settings = options.homelab.ci.settings.default // { scheduler = true; };
-    }) ]; }).config.homelab.worker.agents)' \
-  > "$tmp/agents-on.raw.json"
-jq -S . "$tmp/agents-on.raw.json" | normalize > "$tmp/agents-on.json"
-if diff -u "$here/testdata/agents-scheduler.json" "$tmp/agents-on.json"; then
-  pass "with the switch on, the CI agents match testdata/agents-scheduler.json"
-else
-  fail "with the switch on, the CI agents differ from testdata/agents-scheduler.json (diff above)"
-fi
-if [ "$(jq '[.[] | select(.Label == "dev.kylejs.ci-scheduler")] | length' "$tmp/agents-on.raw.json")" = 1 ] &&
-  jq -e '[.[] | select(.Label | startswith("dev.kylejs.ci-runner-")) | .EnvironmentVariables.CI_SCHEDULER == "1"] | length > 0 and all' \
-    "$tmp/agents-on.raw.json" > /dev/null; then
-  pass "with the switch on, one scheduler agent and every slot waits for it"
-else
-  fail "with the switch on, the scheduler agent or a slot's CI_SCHEDULER is missing"
-fi
-# An apply drains each slot before restarting it, with the switch on too,
-# and gives the scheduler no drain: restarting it kills no job.
-nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
-  --apply 'c: builtins.attrNames
-    ((c.extendModules { modules = [ ({ options, ... }: {
-      homelab.ci.settings = options.homelab.ci.settings.default // { scheduler = true; };
-    }) ]; }).config.homelab.worker.drain.commands)' >"$tmp/drained-on.json"
-if [ "$(jq -c . "$tmp/drained-on.json")" = '["dev.kylejs.ci-runner-1","dev.kylejs.ci-runner-2"]' ]; then
-  pass "with the switch on, an apply drains both slots, and only them"
-else
-  fail "with the switch on, the drained agents are $(jq -c . "$tmp/drained-on.json")"
+  fail "the drained agents are $(jq -c . "$tmp/drained.json")"
 fi
 # A slot serves the entry its assignment names, so no one entry may decide
-# what it starts with: an entry that sorts before cut and has no services,
-# which would be the first by name, leaves the slots' agents as they were
-# but for the repositories file (review 6400647445: it gave them
-# CI_SERVICES_PORTS="", and the runner stopped at once).
+# what it starts with: an entry that sorts before cut and has no services
+# leaves the slots' agents as they were but for the repositories file
+# (review 6400647445: with the switch this replaced, the first entry by
+# name fed every slot's CI_* variables, and gave them CI_SERVICES_PORTS="",
+# which stopped the runner at once).
 nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
   --apply 'c: builtins.filter (a: builtins.substring 0 21 a.Label == "dev.kylejs.ci-runner-")
     ((c.extendModules { modules = [ ({ options, ... }: {
       homelab.ci.settings = let s = options.homelab.ci.settings.default; in s // {
-        scheduler = true;
         repositories = s.repositories // { app = {
           owner = "ky1ejs-ci"; repo = "app"; app = "ky1ejs-ci-runners"; scope = "organization";
           group = "app-mac"; label = "app-mac"; profile = "ios"; priority = 5; }; };
       };
     }) ]; }).config.homelab.worker.agents)' >"$tmp/slots-app.raw.json"
 slot_env='[.[] | select(.Label | startswith("dev.kylejs.ci-runner-")) | .EnvironmentVariables | del(.CI_REPOSITORIES)]'
-if [ "$(jq -cS "$slot_env" "$tmp/slots-app.raw.json")" = "$(jq -cS "$slot_env" "$tmp/agents-on.raw.json")" ] &&
+if [ "$(jq -cS "$slot_env" "$tmp/slots-app.raw.json")" = "$(jq -cS "$slot_env" "$tmp/agents.raw.json")" ] &&
   [ "$(jq "$slot_env | length" "$tmp/slots-app.raw.json")" = 2 ]; then
-  pass "with the switch on, an entry first by name with no services leaves the slots' agents as they were"
+  pass "an entry first by name with no services leaves the slots' agents as they were"
 else
-  diff -u <(jq -S "$slot_env" "$tmp/agents-on.raw.json") <(jq -S "$slot_env" "$tmp/slots-app.raw.json") || true
-  fail "with the switch on, an entry first by name changes the slots' agents (diff above)"
-fi
-on_paths="$(jq -r '[.[].EnvironmentVariables.CI_REPOSITORIES] | unique | .[]' "$tmp/agents-on.raw.json")"
-if [ "$(printf '%s\n' "$on_paths" | wc -l)" -eq 1 ] && [ -f "$on_paths" ] &&
-  [ "$(jq .scheduler "$on_paths")" = true ]; then
-  pass "with the switch on, every agent names one repositories file, which says so"
-else
-  fail "with the switch on, the agents' repositories file is not one file saying scheduler true: $on_paths"
+  diff -u <(jq -S "$slot_env" "$tmp/agents.raw.json") <(jq -S "$slot_env" "$tmp/slots-app.raw.json") || true
+  fail "an entry first by name changes the slots' agents (diff above)"
 fi
 
 # 2. The repositories file. Every agent names the same one.

@@ -108,9 +108,8 @@ jobs:
         run: |
           nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#tmux -c mac/claude/test-worker-tmux
 
-      # mac/ci's config: the CI agents match the ones main made before Cut
-      # became an entry of ci.repositories, and with the scheduler switch
-      # on gain only the scheduler's agent and the slots' CI_SCHEDULER, the
+      # mac/ci's config: the CI agents (both slots, the heartbeat and the
+      # scheduler) match testdata, no entry's values reach a slot, the
       # repositories file holds no secret, and each of
       # mac/ci/repositories.nix's assertions refuses what it should.
       - name: test mac/ci's config
@@ -230,7 +229,7 @@ jobs:
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-diag-mcp
 
       # The CI scheduler through Nix, the same way and for the same reason:
-      # the apply builds mac/ci/scheduler/package.nix once the switch is on.
+      # the apply builds mac/ci/scheduler/package.nix.
       - name: build the CI scheduler with Nix
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.ci-scheduler
@@ -249,7 +248,7 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
             mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
 
       # The usage collector's parsers and cost model (mac/usage). Python's
       # standard library only, as on the Mac.
@@ -299,8 +298,8 @@ jobs:
 
       # The CI runner (mac/ci/runner), unchanged, against stand-ins for
       # tart, curl, openssl, socat and macOS's df, route and ifconfig: one
-      # full job with Cut's settings, the runs that stop early or go
-      # without Docker, and the scheduler's assignments.
+      # full job for Cut's assignment, the runs that stop early or go
+      # without Docker, other entries, and the scheduler's side.
       - name: test the CI runner
         run: |
           mac/ci/test-runner
@@ -310,6 +309,15 @@ jobs:
       - name: test ci-drain
         run: |
           mac/ci/test-drain
+
+      # The CI heartbeat, unchanged, against stand-ins for launchctl, df
+      # and curl: it takes the Mac CI check down, sending Cut's jobs to
+      # GitHub's runners, when the scheduler is not running, is stuck, or
+      # has not polled Cut's queue, and when Cut's image or App files are
+      # missing.
+      - name: test the CI heartbeat
+        run: |
+          mac/ci/test-heartbeat
 
       # The CI image builders (mac/ci/build-image, build-services-image),
       # unchanged, against a stand-in tart, with mac/ci/image-setup run for
@@ -367,7 +375,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -417,6 +425,12 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-drain'
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test the CI heartbeat under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-heartbeat'
 
       # Again under bash 3.2, which the mac studio runs build-image with and
       # the VM runs image-setup with.

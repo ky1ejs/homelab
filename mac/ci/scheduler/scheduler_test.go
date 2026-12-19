@@ -86,7 +86,7 @@ func TestOneQueuedJobOneAssignment(t *testing.T) {
 // Only jobs from configured, enabled repositories whose labels match the
 // entry's are eligible. The config has no per-entry switch (mac/ci/
 // settings.nix): an entry is enabled by being listed, and removed to stop
-// it. Whether the scheduler runs at all is section 11's switch, launchd's.
+// it.
 func TestOnlyConfiguredEnabledMatchingJobsEligible(t *testing.T) {
 	e := newEnv(t, config(cutEntry()))
 	e.gh.queue("ky1ejs/unlisted", Run{Private: true}, 1, "unlisted")   // not configured

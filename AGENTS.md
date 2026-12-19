@@ -167,20 +167,27 @@ header comments carry the rationale, not just the mechanics:
   unchanged against stand-ins and records what one slot's run does: its
   GitHub calls, its tart calls in order, the cache copies and the cleanup.
   A change to what the runner calls or when is a change to that test.
-  A run serves the entry its caller names; with none named and
-  `CI_SCHEDULER=1`, which only the scheduler switch sets, the entry its
-  assignment names, after waiting in phase `idle`, which `mac/ci/drain`
-  counts safe to restart (`mac/ci/test-drain`); otherwise the CI_* one. A
-  taken assignment file that is not one is moved aside, never read twice.
+  A run serves only the entry its scheduler assignment names, after
+  waiting in phase `idle`, which `mac/ci/drain` counts safe to restart
+  (`mac/ci/test-drain`); no slot's environment carries one entry's values,
+  and `test-config` checks an entry sorting before `cut` leaves the slots'
+  agents alone. A taken assignment file that is not one is moved aside,
+  never read twice.
   At repository scope it never reads a key or mints a token, and asks the
   key holder (`CI_KEY_HOLDER`) only for the two requests
   `mac/ci/DESIGN.md` section 1 gives worker, answered as decision
   HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
   delete unless busy, answered deleted, busy or gone. It gets no read,
   takes nothing but deleted or gone for removed, and gives each request a
-  time limit, so a key holder that hangs can't hold a run. A named entry
-  reads its App's key from `~/.config/ci/<app>/` only, never the shared
-  files.
+  time limit, so a key holder that hangs can't hold a run. An entry
+  reads its App's key from `~/.config/ci/<app>/` only.
+  `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
+  Studio can't serve them: it fails the *Mac CI* check on the scheduler's
+  `scheduler.health` (missing, an old pass, or Cut not polled for 10
+  minutes) and on Cut's image and App files, by the rules in DESIGN.md
+  section 7. A change to that file's lines (`mac/ci/scheduler/health.go`)
+  is a change to the heartbeat and to `mac/ci/test-heartbeat`, which runs
+  under bash 3.2 too. Its log line is what `hl status` reads.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
@@ -196,7 +203,8 @@ header comments carry the rationale, not just the mechanics:
   build-only edit moves the slots' file.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
-  caches, the trust model and the switch. A change that departs from one of
+  caches, the trust model, and section 11's removal of the switch, which
+  makes rolling back a revert. A change that departs from one of
   its decisions changes the record in the same commit, and every GitHub
   claim in it keeps its docs link and read date
 - `mac/ci/scheduler/` — the scheduler `mac/ci/DESIGN.md` section 7
@@ -205,9 +213,9 @@ header comments carry the rationale, not just the mechanics:
   and `client.go` its real slot files, VMs and GitHub, and
   `cmd/ci-scheduler` the program. `mac/ci/default.nix` builds it from
   `package.nix` and installs it as worker's agent
-  `dev.kylejs.ci-scheduler` only while `scheduler` in
-  `mac/ci/settings.nix` is on; off, the agents must equal main's, which
-  `mac/ci/test-config` checks. It has no drain: a restart must keep every
+  `dev.kylejs.ci-scheduler`, the only way a slot gets a job: there is no
+  switch (DESIGN.md section 11). It writes `scheduler.health` after every
+  pass, which `mac/ci/heartbeat` reads. It has no drain: a restart must keep every
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s

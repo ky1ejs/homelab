@@ -2,20 +2,13 @@
   {
     "EnvironmentVariables": {
       "CI_CPU": "6",
-      "CI_GROUP": "cut-mac",
-      "CI_IMAGE": "cut-ci",
-      "CI_LABEL": "cut-mac",
       "CI_MAX_IDLE_SECONDS": "7200",
       "CI_MAX_JOB_SECONDS": "7200",
       "CI_MEMORY_MB": "8192",
       "CI_MIN_FREE_GB": "50",
-      "CI_ORG": "cut-watch",
       "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
       "CI_SERVICES_CPU": "2",
-      "CI_SERVICES_IMAGE": "cut-services",
       "CI_SERVICES_MEMORY_MB": "2048",
-      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
-      "CI_SLOTS": "2",
       "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     },
     "ExitTimeOut": 60,
@@ -35,20 +28,13 @@
   {
     "EnvironmentVariables": {
       "CI_CPU": "6",
-      "CI_GROUP": "cut-mac",
-      "CI_IMAGE": "cut-ci",
-      "CI_LABEL": "cut-mac",
       "CI_MAX_IDLE_SECONDS": "7200",
       "CI_MAX_JOB_SECONDS": "7200",
       "CI_MEMORY_MB": "8192",
       "CI_MIN_FREE_GB": "50",
-      "CI_ORG": "cut-watch",
       "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
       "CI_SERVICES_CPU": "2",
-      "CI_SERVICES_IMAGE": "cut-services",
       "CI_SERVICES_MEMORY_MB": "2048",
-      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
-      "CI_SLOTS": "2",
       "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     },
     "ExitTimeOut": 60,
@@ -67,22 +53,12 @@
   },
   {
     "EnvironmentVariables": {
-      "CI_CPU": "6",
-      "CI_GROUP": "cut-mac",
-      "CI_IMAGE": "cut-ci",
-      "CI_LABEL": "cut-mac",
-      "CI_MAX_IDLE_SECONDS": "7200",
-      "CI_MAX_JOB_SECONDS": "7200",
-      "CI_MEMORY_MB": "8192",
       "CI_MIN_FREE_GB": "50",
-      "CI_ORG": "cut-watch",
       "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
-      "CI_SERVICES_CPU": "2",
-      "CI_SERVICES_IMAGE": "cut-services",
-      "CI_SERVICES_MEMORY_MB": "2048",
-      "CI_SERVICES_PORTS": "2375 5432 6379 9000",
       "CI_SLOTS": "2",
-      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      "CI_STATE": "/Users/worker/Library/Caches/ci",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "TART_HOME": "/Users/worker/.tart"
     },
     "Label": "dev.kylejs.ci-heartbeat",
     "LimitLoadToSessionType": "Aqua",
@@ -93,5 +69,24 @@
     "StandardErrorPath": "/Users/worker/Library/Logs/ci-heartbeat.log",
     "StandardOutPath": "/Users/worker/Library/Logs/ci-heartbeat.log",
     "StartInterval": 300
+  },
+  {
+    "EnvironmentVariables": {
+      "CI_CONFIG_DIR": "/Users/worker/.config/ci",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_STATE": "/Users/worker/Library/Caches/ci",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "TART_HOME": "/Users/worker/.tart"
+    },
+    "KeepAlive": true,
+    "Label": "dev.kylejs.ci-scheduler",
+    "LimitLoadToSessionType": "Aqua",
+    "ProgramArguments": [
+      "/nix/store/@ci-scheduler@/bin/ci-scheduler"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-scheduler.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-scheduler.log",
+    "ThrottleInterval": 30
   }
 ]
