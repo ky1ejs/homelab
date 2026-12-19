@@ -8,7 +8,8 @@
 # section 1 and HOMELAB-18 name, one case each, with no call to GitHub;
 # the refusal of key files anyone else can read, write or enter, or that
 # are a symlink or someone else's, and that no failure's message names a
-# path in the key's folder; exactly which GitHub calls each request
+# path in the key's folder; that a file in the request's folder it can't
+# read fails with its own reason; exactly which GitHub calls each request
 # makes and what each carries, at repository and at organisation scope,
 # the organisation's registration body against mac/ci/runner's and its
 # runner group looked up by name; the deleted, busy and gone answers; the
@@ -101,9 +102,17 @@ env | sort >>"$T/openssl.env"
 exec "$REAL_OPENSSL" "$@"
 '
 
-# jq: logs its environment, then is the real one.
+# jq: logs its environment, then is the real one. With $T/unreadable
+# holding "out", it then makes the request's out file, its stdout, one
+# this user can't read.
 stub jq '
 env | sort >>"$T/jq.env"
+if [ "$(cat "$T/unreadable" 2>/dev/null)" = out ]; then
+  o="$(readlink "/proc/$$/fd/1")"
+  case "$o" in
+    */out) rc=0; "$REAL_JQ" "$@" || rc=$?; chmod 000 "$o"; exit "$rc" ;;
+  esac
+fi
 exec "$REAL_JQ" "$@"
 '
 
@@ -120,7 +129,8 @@ exec "$REAL_JQ" "$@"
 # wait until it is killed; $T/huge makes the answer 70000 bytes, and
 # $T/huge-<...> that call's over 4 MB. $T/block names a file in the
 # request's folder that each call then makes a folder, so the key holder's
-# next write to it fails.
+# next write to it fails; $T/unreadable names "answer" or "headers", which
+# each call leaves unreadable to this user.
 stub curl '
 env | sort >>"$T/curl.env"
 printf "%s\n" "$*" >>"$T/curl.args"
@@ -209,6 +219,10 @@ if [ -n "$dump" ]; then
     printf "content-type: application/json\r\n\r\n"
   } >"$dump"
 fi
+case "$(cat "$T/unreadable" 2>/dev/null)" in
+  answer) chmod 000 "$out" ;;
+  headers) chmod 000 "$dump" ;;
+esac
 if [ -e "$T/block" ]; then
   blocked="$(dirname "$out")/$(cat "$T/block")"
   [ -d "$blocked" ] || { rm -f "$blocked"; mkdir "$blocked"; }
@@ -365,7 +379,9 @@ run() {
   ! grep -qF "$keydir" "$T/out" "$T/err" || fail "a path in the key's folder was printed for $*: $(cat "$T/out" "$T/err")"
 }
 # invoke <stdout file> <stderr file> <args...>: the key holder in that
-# environment, its status returned.
+# environment, its status returned. Its stdin is /dev/null, never the
+# test's: a case run inside a loop that reads its table from stdin could
+# otherwise eat the table's later rows.
 invoke() {
   local out="$1" err="$2"
   shift 2
@@ -376,7 +392,7 @@ invoke() {
     ALL_PROXY=http://elsewhere.test:8080 CURL_CA_BUNDLE="$hostile/openssl.cnf" \
     JQ_COLORS=1 POSIXLY_CORRECT=1 CDPATH="$hostile" GLOBIGNORE='*' \
     PATH="$hostile/bin:$fake:$PATH" \
-    timeout 30 "$script" "$@" >"$out" 2>"$err"
+    timeout 30 "$script" "$@" </dev/null >"$out" 2>"$err"
 }
 
 # refused <check> <message> <args...>: exit 2, the message, nothing on
@@ -502,33 +518,9 @@ spoil() {
     *) fail "no such case: $1" ;;
   esac
 }
-cases=0
-while IFS='|' read -r check message; do
-  case "$check" in
-    "a key file someone else owns")
-      [ "$as_root" != none ] || { echo "skipped: $check (needs root or passwordless sudo to chown)"; continue; } ;;
-    "a client ID it can't read" | "a key folder it can't write")
-      [ "$(id -u)" != 0 ] || { echo "skipped: $check (root can read and write any file)"; continue; } ;;
-  esac
-  reset
-  spoil "$check"
-  case "$check" in
-    "a token cache that is a file") run runs ky1ejs/pr-bar queued ;;
-    *) run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac ;;
-  esac
-  # run() checks this too; here it is the check.
-  ! grep -qF "$keydir" "$T/out" "$T/err" || fail "$check: named a path in the key's folder: $(cat "$T/out" "$T/err")"
-  [ "$rc" -eq 1 ] || fail "$check: exited $rc, not 1: $(cat "$T/err")"
-  grep -qxF "key-holder: $message" "$T/err" || fail "$check: said $(cat "$T/err"), not key-holder: $message"
-  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
-  [ ! -e "$T/curl.calls" ] || fail "$check: called GitHub: $(cat "$T/curl.calls")"
-  case "$check" in
-    "a key that can't sign") ;;
-    *) [ ! -e "$T/openssl.log" ] || fail "$check: signed something: $(cat "$T/openssl.log")" ;;
-  esac
-  rm -rf "$tmp/keys-moved" "$tmp/app-moved.pem"
-  cases=$((cases + 1))
-done <<EOF
+# The cases: what each says, as <case>|<message>. read -d '' ends at
+# the end of input, so returns 1; it strips the last newline.
+read -r -d '' table <<EOF || true
 no key folder|the key folder is missing, or is not a folder (docs/mac-studio.md, "The key holder")
 a key folder that is a symlink|the key folder is missing, or is not a folder (docs/mac-studio.md, "The key holder")
 a name find prints on two lines|could not check the key's files: find failed in the key folder
@@ -550,6 +542,37 @@ a client ID it can't read|could not read the client ID in the key folder
 a key folder it can't write|could not make the request's folder in the key folder
 a token cache that is a file|no token cache in the key folder
 EOF
+cases=0
+skipped=0
+while IFS='|' read -r check message; do
+  case "$check" in
+    "a key file someone else owns")
+      [ "$as_root" != none ] || { echo "skipped: $check (needs root or passwordless sudo to chown)"; skipped=$((skipped + 1)); continue; } ;;
+    "a client ID it can't read" | "a key folder it can't write")
+      [ "$(id -u)" != 0 ] || { echo "skipped: $check (root can read and write any file)"; skipped=$((skipped + 1)); continue; } ;;
+  esac
+  reset
+  spoil "$check"
+  case "$check" in
+    "a token cache that is a file") run runs ky1ejs/pr-bar queued ;;
+    *) run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac ;;
+  esac
+  # run() checks this too; here it is the check.
+  ! grep -qF "$keydir" "$T/out" "$T/err" || fail "$check: named a path in the key's folder: $(cat "$T/out" "$T/err")"
+  [ "$rc" -eq 1 ] || fail "$check: exited $rc, not 1: $(cat "$T/err")"
+  grep -qxF "key-holder: $message" "$T/err" || fail "$check: said $(cat "$T/err"), not key-holder: $message"
+  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
+  [ ! -e "$T/curl.calls" ] || fail "$check: called GitHub: $(cat "$T/curl.calls")"
+  case "$check" in
+    "a key that can't sign") ;;
+    *) [ ! -e "$T/openssl.log" ] || fail "$check: signed something: $(cat "$T/openssl.log")" ;;
+  esac
+  rm -rf "$tmp/keys-moved" "$tmp/app-moved.pem"
+  cases=$((cases + 1))
+done <<<"$table"
+# Every row ran or said why it was skipped: none was lost.
+[ $((cases + skipped)) -eq "$(printf '%s\n' "$table" | wc -l)" ] ||
+  fail "the key folder's failures: $cases run and $skipped skipped of $(printf '%s\n' "$table" | wc -l) rows"
 pass "every failure of the key's folder, $cases cases: each gives its reason, and none names a path in the folder"
 
 # --- a runner config -----------------------------------------------------------------
@@ -1604,6 +1627,34 @@ for c in "code runs ky1ejs/pr-bar queued" "auth runs ky1ejs/pr-bar queued" "auth
   ! grep -qF "$keydir" "$T/err" || fail "a failed write to $file, ${c#* }: named the key's folder: $(cat "$T/err")"
 done
 pass "a write in the request's folder that fails: the request fails and names no path"
+
+# --- a file in the request's folder it can't read ---------------------------------------
+
+# A read of a file in the request's folder that fails gives its own reason
+# and names no path, never a size test's: wc prints nothing for a file it
+# can't open (PR 207's review). Each case leaves one file unreadable to
+# this user, so they need a user who is not root: CI's. Not reached here:
+# the headers' open in headers(), which comes after their size was read,
+# so fails only if the file changes between the two.
+if [ "$(id -u)" = 0 ]; then
+  echo "skipped: a file in the request's folder it can't read (root can read any file)"
+else
+  for c in "answer|could not read the answer GitHub gave GET /repos/ky1ejs/pr-bar/installation|runs ky1ejs/pr-bar queued" \
+    "headers|could not read the headers GitHub gave GET /repos/ky1ejs/pr-bar/installation|runs ky1ejs/pr-bar queued" \
+    "out|could not read back the answer for the runs of ky1ejs/pr-bar|runs ky1ejs/pr-bar queued" \
+    "out|could not read back the answer for the fork-approval of ky1ejs/pr-bar|fork-approval ky1ejs/pr-bar"; do
+    reset
+    file="${c%%|*}" rest="${c#*|}"
+    message="${rest%%|*}" args="${rest#*|}"
+    printf '%s\n' "$file" >"$T/unreadable"
+    # shellcheck disable=SC2086
+    run $args
+    [ "$rc" -eq 1 ] || fail "an unreadable $file, $args: exited $rc, not 1: $(cat "$T/out" "$T/err")"
+    [ ! -s "$T/out" ] || fail "an unreadable $file, $args: printed $(cat "$T/out")"
+    grep -qxF "key-holder: $message" "$T/err" || fail "an unreadable $file, $args: said $(cat "$T/err"), not key-holder: $message"
+  done
+  pass "a file in the request's folder it can't read: the request fails saying which, and names no path"
+fi
 
 # --- no key -----------------------------------------------------------------------------
 

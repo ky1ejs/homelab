@@ -558,7 +558,18 @@ headers() {
       x-ratelimit-reset) h_reset="$value" ;;
       retry-after) h_retry="$value" ;;
     esac
-  done 2>/dev/null <"$work/headers"
+  done 2>/dev/null <"$work/headers" || return 1
+}
+
+# bytes <file>: sets size to the file's length in bytes, or fails when it
+# can't be read. A wc that can't open its file prints nothing, so a bare
+# size test would fail it as too big, the wrong reason; the 2>/dev/null
+# keeps the failed open from naming its path (HOMELAB-65).
+size=0
+bytes() {
+  size="$(wc -c 2>/dev/null <"$1")" || return 1
+  size="${size//[!0-9]/}"
+  [ -n "$size" ]
 }
 
 # call <most bytes> <ETag or ""> <method> <path> [<body file>]: sets code
@@ -587,19 +598,34 @@ call() {
     printf 'key-holder: could not reach GitHub for %s %s (curl %s)\n' "$method" "$path" "$status" >&2
     return 1
   fi
-  [ ! -f "$work/answer" ] || [ "$(wc -c 2>/dev/null <"$work/answer")" -le "$most" ] || {
-    printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$most" >&2
-    return 1
-  }
-  [ ! -f "$work/headers" ] || [ "$(wc -c 2>/dev/null <"$work/headers")" -le "$MAX_BYTES" ] || {
-    printf 'key-holder: GitHub answered %s %s with over %s bytes of headers\n' "$method" "$path" "$MAX_BYTES" >&2
-    return 1
-  }
+  if [ -f "$work/answer" ]; then
+    bytes "$work/answer" || {
+      printf 'key-holder: could not read the answer GitHub gave %s %s\n' "$method" "$path" >&2
+      return 1
+    }
+    [ "$size" -le "$most" ] || {
+      printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$most" >&2
+      return 1
+    }
+  fi
+  if [ -f "$work/headers" ]; then
+    bytes "$work/headers" || {
+      printf 'key-holder: could not read the headers GitHub gave %s %s\n' "$method" "$path" >&2
+      return 1
+    }
+    [ "$size" -le "$MAX_BYTES" ] || {
+      printf 'key-holder: GitHub answered %s %s with over %s bytes of headers\n' "$method" "$path" "$MAX_BYTES" >&2
+      return 1
+    }
+  fi
   code="$(cat "$work/code" 2>/dev/null)" || {
     printf 'key-holder: could not read the status GitHub gave %s %s\n' "$method" "$path" >&2
     return 1
   }
-  headers
+  headers || {
+    printf 'key-holder: could not read the headers GitHub gave %s %s\n' "$method" "$path" >&2
+    return 1
+  }
 }
 # api <method> <path> [<body file>]: a call with no ETag and MAX_BYTES.
 api() { call "$MAX_BYTES" "" "$@"; }
@@ -896,7 +922,8 @@ ok() {
     --argjson remaining "$remaining" --argjson limit "$limit" \
     '{answer: "ok"} + $f[0] + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' 2>/dev/null >"$work/out" ||
     die "could not build the answer for the $request of $owner/$repo"
-  [ "$(wc -c 2>/dev/null <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
+  bytes "$work/out" || die "could not read back the answer for the $request of $owner/$repo"
+  [ "$size" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
   cat "$work/out" 2>/dev/null || die "could not read back the answer for the $request of $owner/$repo"
   exit 0
 }
@@ -998,5 +1025,6 @@ esac
   + (if $request == "runs" then {runs: [.workflow_runs[] | run]} else {jobs: [.jobs[] | job]} end)
   + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' "$work/answer" 2>/dev/null >"$work/out" ||
   die "GitHub's answer for the $request of $owner/$repo is not a list of them"
-[ "$(wc -c 2>/dev/null <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
+bytes "$work/out" || die "could not read back the answer for the $request of $owner/$repo"
+[ "$size" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
 cat "$work/out" 2>/dev/null || die "could not read back the answer for the $request of $owner/$repo"
