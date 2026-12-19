@@ -8,8 +8,15 @@
 # section 1 and HOMELAB-18 name, one case each, with no call to GitHub;
 # the refusal of key files anyone else can read, write or enter, or that
 # are a symlink or someone else's; exactly which GitHub calls each request
-# makes and what each carries; the deleted, busy and gone answers; and
-# that a TERM ends it at once with no child left.
+# makes and what each carries; the deleted, busy and gone answers; the
+# reads' answers (ok, a 304, a rate limit, no installation), that they
+# print only the named fields, and their failures; the token cache:
+# mints counted across requests, an expired token, a 401, a cache file
+# refused as the key is, and requests run in parallel; that a request
+# beside others moving their files checks the folder whole and never
+# names their files; that no request
+# without a key changes anything; and that a TERM ends a request at once
+# with no child left. Every case runs in a hostile environment.
 #
 # None of it can check that GitHub still answers as the stand-in does, that
 # sudo on macOS passes the arguments and the TERM on as Linux's would, or
@@ -17,8 +24,8 @@
 # untested on the mac studio.
 #
 # Usage: mac/ci/test-key-holder. Exits 1 on the first failed check. Run as
-# root, or with passwordless sudo, it also checks a key file owned by
-# someone else; otherwise it says it skipped that one.
+# root, or with passwordless sudo, it also checks a key file and a cached
+# token owned by someone else; otherwise it says it skipped those.
 #
 # The stand-ins are scripts written in single quotes, to expand when they
 # run.
@@ -80,7 +87,7 @@ pass "the tools, API host, key folder and allowlist are fixed lines, and only th
 
 # Stand-ins know this test's folder without the environment: curl runs with
 # none.
-stub() { printf '#!/bin/bash\nT=%q\nREAL_OPENSSL=%q\nREAL_SLEEP=%q\nREAL_JQ=%q\n%s\n' "$T" "$real_openssl" "$real_sleep" "$real_jq" "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
+stub() { printf '#!/bin/bash\nT=%q\nFIX=%q\nREAL_OPENSSL=%q\nREAL_SLEEP=%q\nREAL_JQ=%q\n%s\n' "$T" "$tmp/fixtures" "$real_openssl" "$real_sleep" "$real_jq" "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
 
 # --- stand-ins -----------------------------------------------------------------------
 
@@ -98,25 +105,32 @@ exec "$REAL_JQ" "$@"
 '
 
 # curl: logs its environment, each call's arguments, method, path, the
-# header file's contents and mode, and its body; answers as GitHub would,
-# into -o's file, with the code on stdout. A case changes an answer by
-# writing $T/answer-<METHOD>-<last path part>: its first line the code,
-# the rest the body. $T/hang makes every call wait until it is killed;
-# $T/huge makes the answer 70000 bytes.
+# header file's contents and mode, its If-None-Match and its body; answers
+# as GitHub would, into -o's file, with its headers into -D's and the code
+# on stdout. Each installation token it mints is ghs_SECRETTOKEN<n>, the
+# nth this case, expiring in an hour or at $T/expires's time. A case
+# changes an answer by writing $T/answer-<METHOD>-<last path part, no
+# query>, or $T/once-<...> for the next call alone: its first line the
+# code, the rest the body; and its headers with $T/headers-<...>, which
+# replace the default ETag and rate-limit lines. $T/hang makes every call
+# wait until it is killed; $T/huge makes the answer 70000 bytes, and
+# $T/huge-<...> that call's over 4 MB.
 stub curl '
 env | sort >>"$T/curl.env"
 printf "%s\n" "$*" >>"$T/curl.args"
-method=GET; url=""; out=""; auth=""; body=""
+method=GET; url=""; out=""; auth=""; body=""; dump=""; inm=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) method="$2"; shift 2 ;;
     -H)
       case "$2" in
         @*) auth="$(cat "${2#@}") $(stat -c %a "${2#@}")" ;;
+        "If-None-Match: "*) inm="${2#If-None-Match: }" ;;
       esac
       shift 2 ;;
     --data-binary) body="$(cat "${2#@}")"; shift 2 ;;
     -o) out="$2"; shift 2 ;;
+    -D) dump="$2"; shift 2 ;;
     -w|--max-time|--connect-timeout|--max-redirs|--max-filesize|--proto) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
@@ -126,47 +140,121 @@ path="${url#https://api.github.com}"
 printf "%s %s\n" "$method" "$path" >>"$T/curl.calls"
 printf "%s %s %s\n" "$method" "$path" "$auth" >>"$T/curl.auth"
 [ -z "$body" ] || printf "%s %s %s\n" "$method" "$path" "$body" >>"$T/curl.bodies"
+[ -z "$inm" ] || printf "%s %s\n" "$path" "$inm" >>"$T/curl.etags"
 if [ -e "$T/hang" ]; then
   echo $$ >"$T/curl.pid"
   exec "$REAL_SLEEP" 60
 fi
-key="$method-${path##*/}"
-if [ -e "$T/answer-$key" ]; then
-  code="$(head -n 1 "$T/answer-$key")"
-  tail -n +2 "$T/answer-$key" >"$out"
+bare="${path%%\?*}"
+key="$method-${bare##*/}"
+file=""
+if [ -e "$T/once-$key" ]; then file="$T/once-$key"; elif [ -e "$T/answer-$key" ]; then file="$T/answer-$key"; fi
+if [ -n "$file" ]; then
+  code="$(head -n 1 "$file")"
+  tail -n +2 "$file" >"$out"
+  [ "$file" != "$T/once-$key" ] || rm -f "$file"
 else
-  case "$method $path" in
+  case "$method $bare" in
     "GET /repos/ky1ejs/pr-bar/installation") code=200; echo "{\"id\": 9, \"account\": {\"login\": \"ky1ejs\"}}" >"$out" ;;
-    "POST /app/installations/9/access_tokens") code=201; echo "{\"token\": \"ghs_SECRETTOKEN\", \"expires_at\": \"2026-12-17T22:00:00Z\"}" >"$out" ;;
+    "GET /repos/cut-watch/cut/installation") code=200; echo "{\"id\": 8, \"account\": {\"login\": \"cut-watch\"}}" >"$out" ;;
+    "POST /app/installations/"*"/access_tokens")
+      code=201
+      n=$(($(cat "$T/minted" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/minted"
+      if [ -e "$T/expires" ]; then expires="$(cat "$T/expires")"; else expires="$(date -u -d "@$(($(date +%s) + 3600))" +%Y-%m-%dT%H:%M:%SZ)"; fi
+      echo "{\"token\": \"ghs_SECRETTOKEN$n\", \"expires_at\": \"$expires\"}" >"$out" ;;
     "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig")
       code=201
       name="$(printf "%s" "$body" | jq -r .name)"
       echo "{\"runner\": {\"id\": 777, \"name\": \"$name\", \"os\": \"macOS\", \"labels\": [{\"name\": \"pr-bar-mac\"}]}, \"encoded_jit_config\": \"REPOJITSECRET\"}" >"$out" ;;
     "GET /repos/ky1ejs/pr-bar/actions/runners/777") code=200; echo "{\"id\": 777, \"name\": \"mac-studio-2-20261217204500\", \"busy\": false, \"status\": \"online\"}" >"$out" ;;
     "DELETE /repos/ky1ejs/pr-bar/actions/runners/777") code=204; : >"$out" ;;
+    "GET /repos/"*"/actions/runs") code=200; cat "$FIX/runs.json" >"$out" ;;
+    "GET /repos/"*"/actions/runs/29679449/jobs") code=200; cat "$FIX/jobs.json" >"$out" ;;
     *) code=404; echo "{\"message\": \"Not Found\"}" >"$out" ;;
   esac
 fi
 [ ! -e "$T/huge" ] || head -c 70000 /dev/zero | tr "\0" x >"$out"
+[ ! -e "$T/huge-$key" ] || head -c 4194400 /dev/zero | tr "\0" x >"$out"
+if [ -n "$dump" ]; then
+  {
+    printf "HTTP/2 %s\r\n" "$code"
+    if [ -e "$T/headers-$key" ]; then
+      while IFS= read -r line; do printf "%s\r\n" "$line"; done <"$T/headers-$key"
+    else
+      printf "etag: W/\"abc123\"\r\nx-ratelimit-remaining: 4999\r\nx-ratelimit-limit: 5000\r\n"
+    fi
+    printf "content-type: application/json\r\n\r\n"
+  } >"$dump"
+fi
 printf "%s" "$code"
 '
 
 # --- runs ----------------------------------------------------------------------------
 
-# The allowlist key-holder.nix would write for two slots and one
-# repository-scope entry. It also lists ky1ejs/homelab, which the config
-# never would, so the script's own refusal is what refuses it.
+# The allowlist key-holder.nix would write for two slots, a
+# repository-scope entry and Cut's organisation-scope one. It also lists
+# ky1ejs/homelab, which the config never would, so the script's own
+# refusal is what refuses it.
 cat >"$allowlist" <<'EOF'
 {
   "slots": 2,
   "repositories": [
-    { "owner": "ky1ejs", "repo": "pr-bar", "label": "pr-bar-mac" },
-    { "owner": "ky1ejs", "repo": "homelab", "label": "homelab-mac" },
-    { "owner": "ky1ejs", "repo": "kylejs-macOS-bootstrap", "label": "bootstrap-mac" }
+    { "owner": "cut-watch", "repo": "cut", "label": "cut-mac", "scope": "organization", "group": "cut-mac" },
+    { "owner": "ky1ejs", "repo": "pr-bar", "label": "pr-bar-mac", "scope": "repository", "group": null },
+    { "owner": "ky1ejs", "repo": "homelab", "label": "homelab-mac", "scope": "repository", "group": null },
+    { "owner": "ky1ejs", "repo": "kylejs-macOS-bootstrap", "label": "bootstrap-mac", "scope": "repository", "group": null }
   ]
 }
 EOF
 chmod 644 "$allowlist"
+
+# GitHub's answers to the reads, with fields beyond the ones the key
+# holder prints: a run's repository object, name and commit; a job's
+# steps, runner group and URLs. None of them may reach its answer, and
+# SECRETSTEP is in none of the fields it prints.
+mkdir -p "$tmp/fixtures"
+cat >"$tmp/fixtures/runs.json" <<'EOF'
+{
+  "total_count": 2,
+  "workflow_runs": [
+    {
+      "id": 30433642, "name": "CI SECRETSTEP", "event": "push", "status": "queued",
+      "head_sha": "acb5820ced9479c074f688cc328bf03f341a511d",
+      "actor": { "login": "ky1ejs", "id": 1, "avatar_url": "https://example.test/a" },
+      "triggering_actor": { "login": "ky1ejs", "id": 1 },
+      "head_repository": { "full_name": "ky1ejs/pr-bar", "private": true, "owner": { "login": "ky1ejs" } },
+      "repository": { "full_name": "ky1ejs/pr-bar", "private": true, "description": "SECRETSTEP" },
+      "head_commit": { "message": "SECRETSTEP" }
+    },
+    {
+      "id": 30433643, "event": "pull_request", "status": "queued",
+      "actor": { "login": "someone" },
+      "triggering_actor": { "login": "dependabot[bot]" },
+      "head_repository": null,
+      "repository": { "full_name": "ky1ejs/pr-bar" }
+    }
+  ]
+}
+EOF
+cat >"$tmp/fixtures/jobs.json" <<'EOF'
+{
+  "total_count": 2,
+  "jobs": [
+    {
+      "id": 399444496, "run_id": 29679449, "status": "queued", "conclusion": null,
+      "labels": ["cut-mac"], "created_at": "2026-12-19T10:00:00Z", "runner_name": null,
+      "runner_group_name": "cut-mac", "html_url": "https://github.com/cut-watch/cut/actions/runs/29679449/job/399444496",
+      "steps": [ { "name": "SECRETSTEP", "status": "queued", "number": 1 } ]
+    },
+    {
+      "id": 399444497, "run_id": 29679449, "status": "in_progress",
+      "labels": ["self-hosted", "cut-mac"], "created_at": "2026-12-19T10:00:01Z",
+      "runner_name": "mac-studio-1-20261219100002", "runner_id": 12,
+      "steps": [ { "name": "SECRETSTEP", "status": "in_progress", "number": 1 } ]
+    }
+  ]
+}
+EOF
 
 # A throwaway RSA key, as GitHub's App keys are, and the client ID.
 openssl genrsa -out "$tmp/app.pem" 2048 2>/dev/null
@@ -197,11 +285,13 @@ mkdir -p "$hostile/bin" "$hostile/.config"
 cat >"$hostile/.jq" <<'EOF'
 def tostring: if type == "boolean" then "false" elif type == "string" then "mac-studio-1-20261217204500" else tojson end;
 def ascii_downcase: "ky1ejs/pr-bar";
+def fromdateiso8601: 99999999999;
+def map(f): [.[] | tostring];
 EOF
 printf 'url = "https://elsewhere.test/"\nproxy = "http://elsewhere.test:8080"\n' >"$hostile/.curlrc"
 cp "$hostile/.curlrc" "$hostile/.config/.curlrc"
 printf 'this is not an openssl config [\n' >"$hostile/openssl.cnf"
-for tool in tr cut find id date mktemp wc cat rm head sort env stat; do
+for tool in tr cut find id date mktemp mkdir mv wc cat rm head sort env stat; do
   real="$(command -v "$tool")"
   printf '#!/bin/sh\n: >%q\nexec %q "$@"\n' "$tmp/hostile-ran-$tool" "$real" >"$hostile/bin/$tool"
   chmod +x "$hostile/bin/$tool"
@@ -212,6 +302,18 @@ done
 # must ignore.
 run() {
   rc=0
+  invoke "$T/out" "$T/err" "$@" || rc=$?
+  [ "$rc" -ne 124 ] || fail "the key holder was still running after 30 seconds: $*"
+  # No token, ever, in what it prints or logs, nor a path to one.
+  ! grep -q 'ghs_SECRETTOKEN' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
+  ! grep -qF "$keydir/tokens/" "$T/out" "$T/err" || fail "a cached token's path was printed for $*: $(cat "$T/out" "$T/err")"
+  ! grep -qF "$keydir/req." "$T/out" "$T/err" || fail "a path in a request's folder was printed for $*: $(cat "$T/out" "$T/err")"
+}
+# invoke <stdout file> <stderr file> <args...>: the key holder in that
+# environment, its status returned.
+invoke() {
+  local out="$1" err="$2"
+  shift 2
   env HOME="$hostile" CURL_HOME="$hostile" XDG_CONFIG_HOME="$hostile/.config" \
     TMPDIR="$hostile" CI_KEY_DIR="$hostile" OPENSSL_CONF="$hostile/openssl.cnf" \
     OPENSSL_ENGINES="$hostile" OPENSSL_MODULES="$hostile" SSL_CERT_FILE="$hostile/openssl.cnf" \
@@ -219,10 +321,7 @@ run() {
     ALL_PROXY=http://elsewhere.test:8080 CURL_CA_BUNDLE="$hostile/openssl.cnf" \
     JQ_COLORS=1 POSIXLY_CORRECT=1 CDPATH="$hostile" GLOBIGNORE='*' \
     PATH="$hostile/bin:$fake:$PATH" \
-    timeout 30 "$script" "$@" >"$T/out" 2>"$T/err" || rc=$?
-  [ "$rc" -ne 124 ] || fail "the key holder was still running after 30 seconds: $*"
-  # No token, ever, in what it prints or logs.
-  ! grep -q 'ghs_SECRETTOKEN' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
+    timeout 30 "$script" "$@" >"$out" 2>"$err"
 }
 
 # refused <check> <message> <args...>: exit 2, the message, nothing on
@@ -243,11 +342,11 @@ refused() {
 # --- the requests: every refusal ----------------------------------------------------
 
 name=mac-studio-1-20261217204500
-refused "no request" "no request: jitconfig or delete"
-refused "another request: the key" "unknown request 'key': only jitconfig and delete" key ky1ejs/pr-bar
-refused "another request: a token" "unknown request 'token': only jitconfig and delete" token ky1ejs/pr-bar
-refused "another request: a read" "unknown request 'list': only jitconfig and delete" list ky1ejs/pr-bar
-refused "another endpoint, as a path" "unknown request '/repos/ky1ejs/pr-bar/collaborators': only jitconfig and delete" /repos/ky1ejs/pr-bar/collaborators
+refused "no request" "no request: jitconfig, delete, runs or jobs"
+refused "another request: the key" "unknown request 'key': only jitconfig, delete, runs and jobs" key ky1ejs/pr-bar
+refused "another request: a token" "unknown request 'token': only jitconfig, delete, runs and jobs" token ky1ejs/pr-bar
+refused "another request: a read" "unknown request 'list': only jitconfig, delete, runs and jobs" list ky1ejs/pr-bar
+refused "another endpoint, as a path" "unknown request '/repos/ky1ejs/pr-bar/collaborators': only jitconfig, delete, runs and jobs" /repos/ky1ejs/pr-bar/collaborators
 refused "jitconfig with too few arguments" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig ky1ejs/pr-bar "$name"
 refused "jitconfig with a second label" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig ky1ejs/pr-bar "$name" pr-bar-mac self-hosted
 refused "delete with no ID" "delete takes <owner>/<repo> <runner ID>" delete ky1ejs/pr-bar
@@ -271,6 +370,35 @@ refused "a runner name with more after it" "not one of this Studio's runner name
 refused "a runner ID that is not a number" "not a runner ID: '77a'" delete ky1ejs/pr-bar 77a
 refused "a runner ID of 0" "not a runner ID: '0'" delete ky1ejs/pr-bar 0
 refused "a runner ID with a path after it" "not a runner ID: '777/..'" delete ky1ejs/pr-bar 777/..
+refused "a runner ID of 20 digits" "not a runner ID: '12345678901234567890'" delete ky1ejs/pr-bar 12345678901234567890
+# jitconfig and delete serve repository scope alone, for now (HOMELAB-29
+# builds organisation scope), though the allowlist holds Cut's entry.
+refused "a runner config for an organisation-scope entry" "cut-watch/cut registers at organisation scope: jitconfig serves repository scope only, for now" jitconfig cut-watch/cut "$name" cut-mac
+refused "a delete for an organisation-scope entry" "cut-watch/cut registers at organisation scope: delete serves repository scope only, for now" delete Cut-Watch/cut 777
+# The reads: a status from the fixed list, a run ID, an ETag in its
+# pattern, and nothing more.
+refused "runs with no status" "runs takes <owner>/<repo> queued|in_progress [<ETag>]" runs ky1ejs/pr-bar
+refused "runs with an ETag and more" "runs takes <owner>/<repo> queued|in_progress [<ETag>]" runs ky1ejs/pr-bar queued '"abc"' x
+refused "a status not on the list" "not a run status: 'completed': queued or in_progress" runs ky1ejs/pr-bar completed
+refused "a status in another case" "not a run status: 'QUEUED': queued or in_progress" runs ky1ejs/pr-bar QUEUED
+refused "a status with a query after it" "not a run status: 'queued?per_page?1': queued or in_progress" runs ky1ejs/pr-bar 'queued&per_page=1'
+refused "jobs with no run ID" "jobs takes <owner>/<repo> <run ID> [<ETag>]" jobs cut-watch/cut
+refused "a run ID that is not a number" "not a run ID: '12a'" jobs cut-watch/cut 12a
+refused "a run ID of 0" "not a run ID: '0'" jobs cut-watch/cut 0
+refused "a run ID with a leading zero" "not a run ID: '029679449'" jobs cut-watch/cut 029679449
+refused "a run ID of 20 digits" "not a run ID: '12345678901234567890'" jobs cut-watch/cut 12345678901234567890
+refused "a run ID with a path after it" "not a run ID: '29679449/..'" jobs cut-watch/cut 29679449/..
+refused "an ETag with no quotes" "not an ETag: 'abc123'" runs ky1ejs/pr-bar queued abc123
+refused "an empty ETag" "not an ETag: ''" jobs cut-watch/cut 29679449 ''
+refused "an ETag of empty quotes" "not an ETag: '??'" runs ky1ejs/pr-bar queued '""'
+refused "an ETag with a hyphen" "not an ETag: 'W/?a-b?'" runs ky1ejs/pr-bar queued 'W/"a-b"'
+refused "an ETag with more after it" "not an ETag: '?abc?x'" runs ky1ejs/pr-bar queued '"abc"x'
+refused "an ETag with a header after it" "not an ETag: '?abc??Authorization??x'" runs ky1ejs/pr-bar queued "$(printf '"abc"\nAuthorization: x')"
+refused "an ETag of 129 characters" "not an ETag: '?$(printf 'a%.0s' $(seq 1 79))" runs ky1ejs/pr-bar queued "\"$(printf 'a%.0s' $(seq 1 129))\""
+refused "a weak ETag in lower case" "not an ETag: 'w/?abc?'" runs ky1ejs/pr-bar queued 'w/"abc"'
+refused "a read of a repository off the allowlist" "ky1ejs/orca is not on the allowlist" runs ky1ejs/orca queued
+refused "a read of ky1ejs/homelab, though the allowlist names it" "ky1ejs/homelab is deployed as root by the Studio and the NAS: never served" runs ky1ejs/homelab queued
+refused "a read of kylejs-macOS-bootstrap" "ky1ejs/kylejs-macos-bootstrap is deployed as root by the Studio and the NAS: never served" jobs ky1ejs/kylejs-macOS-bootstrap 29679449
 
 # --- the key's files -----------------------------------------------------------------
 
@@ -325,7 +453,7 @@ sed -n 1p "$T/curl.auth" | grep -q '^GET /repos/ky1ejs/pr-bar/installation Autho
   fail "the installation lookup's header: $(sed -n 1p "$T/curl.auth")"
 sed -n 2p "$T/curl.auth" | grep -q '^POST /app/installations/9/access_tokens Authorization: Bearer [A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]* 600$' ||
   fail "the token request's header: $(sed -n 2p "$T/curl.auth")"
-[ "$(sed -n 3p "$T/curl.auth")" = "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig Authorization: Bearer ghs_SECRETTOKEN 600" ] ||
+[ "$(sed -n 3p "$T/curl.auth")" = "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig Authorization: Bearer ghs_SECRETTOKEN1 600" ] ||
   fail "the registration's header: $(sed -n 3p "$T/curl.auth")"
 # The App's JWT: its issuer the client ID, 9 minutes, signed with the key.
 jwt="$(sed -n '1s/^.* Authorization: Bearer \([^ ]*\) 600$/\1/p' "$T/curl.auth")"
@@ -453,40 +581,484 @@ fails "a redirect, not followed" "GitHub said 302 to GET /repos/ky1ejs/pr-bar/in
 reset; touch "$T/huge"
 fails "an answer over 64 KB" "GitHub answered GET /repos/ky1ejs/pr-bar/installation with over 65536 bytes" delete ky1ejs/pr-bar 777
 
+# --- reads ------------------------------------------------------------------------------
+
+runs_ok='{"answer":"ok","runs":[{"id":30433642,"event":"push","head_repository":"ky1ejs/pr-bar","actor":"ky1ejs","triggering_actor":"ky1ejs","private":true},{"id":30433643,"event":"pull_request","head_repository":"","actor":"someone","triggering_actor":"dependabot[bot]","private":false}],"etag":"W/\"abc123\"","rate":{"remaining":4999,"limit":5000}}'
+jobs_ok='{"answer":"ok","jobs":[{"id":399444496,"run_id":29679449,"status":"queued","labels":["cut-mac"],"created_at":"2026-12-19T10:00:00Z","runner_name":""},{"id":399444497,"run_id":29679449,"status":"in_progress","labels":["self-hosted","cut-mac"],"created_at":"2026-12-19T10:00:01Z","runner_name":"mac-studio-1-20261219100002"}],"etag":"W/\"abc123\"","rate":{"remaining":4999,"limit":5000}}'
+read_token='{"repositories":["pr-bar"],"permissions":{"actions":"read","metadata":"read"}}'
+cache="$keydir/tokens/ky1ejs+pr-bar+actions-read"
+mints() { grep -c '/access_tokens$' "$T/curl.calls" || true; }
+# answered <check> <want> <request...>: exit 0, exactly that line, nothing
+# logged.
+answered() {
+  local check="$1" want="$2"
+  shift 2
+  run "$@"
+  [ "$rc" -eq 0 ] || fail "$check: exited $rc: $(cat "$T/err")"
+  [ "$(cat "$T/out")" = "$want" ] || fail "$check: printed $(cat "$T/out")"
+  [ ! -s "$T/err" ] || fail "$check: logged $(cat "$T/err")"
+}
+
+# runs: the lookup, a read token, the read; only the named fields.
+reset
+answered "runs" "$runs_ok" runs KY1EJS/PR-Bar queued
+printf '%s\n' \
+  "GET /repos/ky1ejs/pr-bar/installation" \
+  "POST /app/installations/9/access_tokens" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100" >"$tmp/want"
+diff "$tmp/want" "$T/curl.calls" >&2 || fail "runs' calls, above"
+jq -e --argjson want "$read_token" '. == $want' >/dev/null \
+  <<<"$(sed -n 's|^POST /app/installations/9/access_tokens ||p' "$T/curl.bodies")" ||
+  fail "the read token's request: $(cat "$T/curl.bodies")"
+[ "$(sed -n 3p "$T/curl.auth")" = "GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100 Authorization: Bearer ghs_SECRETTOKEN1 600" ] ||
+  fail "the read's header: $(sed -n 3p "$T/curl.auth")"
+[ ! -e "$T/curl.etags" ] || fail "an If-None-Match with no ETag asked for: $(cat "$T/curl.etags")"
+grep -q -- '--max-filesize 4194304 ' <<<"$(sed -n 3p "$T/curl.args")" || fail "the read's limit: $(sed -n 3p "$T/curl.args")"
+[ "$(sed -n 1,2p "$T/curl.args" | grep -c -- '--max-filesize 65536 ')" = 2 ] || fail "the token calls' limit: $(cat "$T/curl.args")"
+! grep -q SECRETSTEP "$T/out" || fail "runs printed a field beyond the list"
+pass "runs: the lookup, a token for the one repository with Actions: read and Metadata: read, the read, and only the named fields"
+
+# The token is cached, _cikeys's and mode 600, in a folder of mode 700,
+# and serves the next read with no mint; jobs share its permission set.
+[ -f "$cache" ] && [ ! -L "$cache" ] || fail "no cached token at $cache: $(ls -la "$keydir/tokens" 2>&1)"
+[ "$(stat -c '%a %u' "$cache")" = "600 $(id -u)" ] || fail "the cached token's mode and owner: $(stat -c '%a %u' "$cache")"
+[ "$(stat -c '%a %u' "$keydir/tokens")" = "700 $(id -u)" ] || fail "the token cache's mode and owner: $(stat -c '%a %u' "$keydir/tokens")"
+[ "$(sed -n 2p "$cache")" = ghs_SECRETTOKEN1 ] || fail "the cache holds $(sed -n 2p "$cache")"
+until_saved="$(sed -n 1p "$cache")"
+now="$(date +%s)"
+[ "$until_saved" -gt $((now + 3500)) ] && [ "$until_saved" -le $((now + 3600)) ] || fail "the cached token's expiry: $until_saved, now $now"
+[ -z "$(find "$keydir/tokens" -name '.new.*')" ] || fail "a temporary token file was left: $(ls -A "$keydir/tokens")"
+: >"$T/curl.calls"; : >"$T/curl.auth"
+answered "runs from the cache" "$runs_ok" runs ky1ejs/pr-bar in_progress
+[ "$(cat "$T/curl.calls")" = "GET /repos/ky1ejs/pr-bar/actions/runs?status=in_progress&per_page=100" ] ||
+  fail "a read with a cached token: $(cat "$T/curl.calls")"
+[ "$(cat "$T/curl.auth")" = "GET /repos/ky1ejs/pr-bar/actions/runs?status=in_progress&per_page=100 Authorization: Bearer ghs_SECRETTOKEN1 600" ] ||
+  fail "the cached token's header: $(cat "$T/curl.auth")"
+pass "a read token is cached, 600 and this user's in a 700 folder, for up to an hour, and the next read mints none"
+
+# jitconfig and delete never use it: each mints its own Administration:
+# write token, which is never cached.
+: >"$T/curl.calls"; : >"$T/curl.auth"; : >"$T/curl.bodies"
+run delete ky1ejs/pr-bar 777
+[ "$rc" -eq 0 ] && [ "$(cat "$T/out")" = deleted ] || fail "a delete after a read: exited $rc, $(cat "$T/out" "$T/err")"
+[ "$(mints)" = 1 ] || fail "the delete minted $(mints) tokens"
+jq -e '. == {repositories: ["pr-bar"], permissions: {administration: "write"}}' >/dev/null \
+  <<<"$(sed -n 's|^POST /app/installations/9/access_tokens ||p' "$T/curl.bodies")" || fail "the delete's token request: $(cat "$T/curl.bodies")"
+grep -q '^DELETE /repos/ky1ejs/pr-bar/actions/runners/777 Authorization: Bearer ghs_SECRETTOKEN2 600$' "$T/curl.auth" ||
+  fail "the delete's header: $(cat "$T/curl.auth")"
+run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$rc" -eq 0 ] || fail "a config after a read: exited $rc: $(cat "$T/err")"
+[ "$(mints)" = 2 ] || fail "the delete and the config minted $(mints) tokens"
+grep -q '^POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig Authorization: Bearer ghs_SECRETTOKEN3 600$' "$T/curl.auth" ||
+  fail "the config's header: $(cat "$T/curl.auth")"
+[ "$(sed -n 2p "$cache")" = ghs_SECRETTOKEN1 ] || fail "a write token reached the cache: $(sed -n 2p "$cache")"
+[ "$(ls -A "$keydir/tokens")" = "$(basename "$cache")" ] || fail "the token cache holds $(ls -A "$keydir/tokens")"
+pass "jitconfig and delete mint their own Administration: write token, uncached, and never use the read token"
+
+# jobs, at organisation scope: Cut's entry, its own lookup and token.
+reset
+answered "jobs" "$jobs_ok" jobs cut-watch/cut 29679449
+printf '%s\n' \
+  "GET /repos/cut-watch/cut/installation" \
+  "POST /app/installations/8/access_tokens" \
+  "GET /repos/cut-watch/cut/actions/runs/29679449/jobs?filter=latest&per_page=100" >"$tmp/want"
+diff "$tmp/want" "$T/curl.calls" >&2 || fail "jobs' calls, above"
+jq -e '. == {repositories: ["cut"], permissions: {actions: "read", metadata: "read"}}' >/dev/null \
+  <<<"$(sed -n 's|^POST /app/installations/8/access_tokens ||p' "$T/curl.bodies")" || fail "jobs' token request: $(cat "$T/curl.bodies")"
+! grep -q 'SECRETSTEP\|steps\|runner_group\|html_url' "$T/out" || fail "jobs printed a field beyond the list: $(cat "$T/out")"
+[ -f "$keydir/tokens/cut-watch+cut+actions-read" ] || fail "no cached token for Cut: $(ls -A "$keydir/tokens")"
+pass "jobs at organisation scope: a token for the one repository, and no step, group or URL printed"
+
+# The hostile environment, for the reads: jq and openssl got only the key
+# holder's own, and no tool came from the caller's PATH.
+bad="$(cat "$T/jq.env" "$T/openssl.env" | grep -vx -e 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' -e 'HOME=/var/empty' -e 'LC_ALL=C' |
+  grep -Ev '^(PWD|OLDPWD|SHLVL|_)=' || true)"
+[ -z "$bad" ] || fail "jq or openssl ran with more than the key holder's own environment for a read: $bad"
+! grep -q 'elsewhere\|^HOME=\|^CURL_HOME=\|^TMPDIR=\|^CI_' "$T/curl.env" || fail "curl ran with the caller's environment: $(cat "$T/curl.env")"
+ran="$(cd "$tmp" && ls hostile-ran-* 2>/dev/null || true)"
+[ -z "$ran" ] || fail "the key holder ran tools from the caller's PATH: $ran"
+pass "the reads: jq, openssl and curl get only the key holder's environment, and no tool comes from the caller's PATH"
+
+# An ETag: sent as If-None-Match; a 304 answers not_modified with the
+# ETag and rate GitHub gave, and nothing else.
+reset
+printf '304\n' >"$T/answer-GET-runs"
+printf 'etag: "def456"\nx-ratelimit-remaining: 4990\nx-ratelimit-limit: 5000\n' >"$T/headers-GET-runs"
+answered "a 304" '{"answer":"not_modified","etag":"\"def456\"","rate":{"remaining":4990,"limit":5000}}' runs ky1ejs/pr-bar queued 'W/"abc123"'
+[ "$(cat "$T/curl.etags")" = '/repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100 W/"abc123"' ] ||
+  fail "the If-None-Match sent: $(cat "$T/curl.etags")"
+pass "an ETag goes as If-None-Match, and a 304 answers not_modified with GitHub's ETag and rate"
+long="\"$(printf 'a%.0s' $(seq 1 128))\""
+reset
+answered "an ETag of 128 characters" "$runs_ok" runs ky1ejs/pr-bar queued "$long"
+reset
+rm -f "$T/answer-GET-runs"
+printf '304\n' >"$T/answer-GET-jobs"
+fails_read() {
+  run "$@"
+  [ "$rc" -eq 1 ] || fail "$check: exited $rc, not 1: $(cat "$T/out" "$T/err")"
+  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
+  grep -qF "$message" "$T/err" || fail "$check: $(cat "$T/err")"
+  pass "fails: $check"
+}
+check="a 304 to no ETag" message="GitHub answered GET /repos/cut-watch/cut/actions/runs/29679449/jobs?filter=latest&per_page=100 with 304, though no ETag was sent"
+fails_read jobs cut-watch/cut 29679449
+# GitHub's ETag outside the pattern is not passed on.
+reset
+printf 'etag: "abc\\nx"\nx-ratelimit-remaining: many\n' >"$T/headers-GET-runs"
+run runs ky1ejs/pr-bar queued
+[ "$rc" -eq 0 ] || fail "an odd ETag from GitHub: exited $rc: $(cat "$T/err")"
+jq -e '.etag == "" and .rate == {remaining: 0, limit: 0}' "$T/out" >/dev/null || fail "an odd ETag and rate from GitHub: $(cat "$T/out")"
+pass "an ETag or rate from GitHub outside its pattern is passed on as empty or 0"
+
+# Rate limits, to the read or to the token's mint: a distinct answer with
+# the time to wait until, as the scheduler's client reads them.
+rate_case() {
+  local check="$1" key="$2" code="$3" headers="$4" low="$5" high="$6" until
+  reset
+  printf '%s\n{"message": "API rate limit exceeded"}\n' "$code" >"$T/answer-$key"
+  printf '%b' "$headers" >"$T/headers-$key"
+  run runs ky1ejs/pr-bar queued
+  [ "$rc" -eq 0 ] || fail "$check: exited $rc: $(cat "$T/err")"
+  until="$(jq -r 'select(keys == ["answer", "until"] and .answer == "rate_limited") | .until' "$T/out")"
+  [ -n "$until" ] && [ "$until" -ge "$low" ] && [ "$until" -le "$high" ] || fail "$check: printed $(cat "$T/out"), not until $low to $high"
+  pass "a rate limit: $check"
+}
+now="$(date +%s)"
+rate_case "a 403 with no requests left waits for the reset" GET-runs 403 'x-ratelimit-remaining: 0\nx-ratelimit-reset: 1798000000\n' 1798000000 1798000000
+rate_case "a 429 waits for retry-after" GET-runs 429 'retry-after: 120\n' $((now + 120)) $(($(date +%s) + 125))
+rate_case "a 403 with retry-after waits for it" GET-runs 403 'retry-after: 30\nx-ratelimit-remaining: 10\n' $((now + 30)) $(($(date +%s) + 35))
+rate_case "a 429 with neither waits a minute" GET-runs 429 'x-ratelimit-remaining: 10\n' $((now + 60)) $(($(date +%s) + 65))
+rate_case "a rate limit to the token's mint" POST-access_tokens 403 'x-ratelimit-remaining: 0\nx-ratelimit-reset: 1798000001\n' 1798000001 1798000001
+reset
+printf '403\n{"message": "Resource not accessible by integration"}\n' >"$T/answer-GET-runs"
+printf 'x-ratelimit-remaining: 4000\n' >"$T/headers-GET-runs"
+check="a 403 that is not a rate limit" message="GitHub said 403 to GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100: Resource not accessible by integration"
+fails_read runs ky1ejs/pr-bar queued
+# A write counts a rate limit as a failure, as before.
+reset
+printf '429\n{"message": "slow down"}\n' >"$T/answer-GET-777"
+printf 'retry-after: 60\n' >"$T/headers-GET-777"
+check="a rate limit to a delete" message="could not read runner 777 of ky1ejs/pr-bar"
+fails_read delete ky1ejs/pr-bar 777
+
+# No installation: a distinct answer for a read, a failure for a write.
+reset
+printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-installation"
+answered "no installation" '{"answer":"not_installed"}' runs ky1ejs/pr-bar queued
+[ "$(cat "$T/curl.calls")" = "GET /repos/ky1ejs/pr-bar/installation" ] || fail "calls after no installation: $(cat "$T/curl.calls")"
+[ -z "$(ls -A "$keydir/tokens")" ] || fail "no installation, yet the cache holds $(ls -A "$keydir/tokens")"
+pass "a read with no installation answers not_installed"
+
+# GitHub's answers a read can't use: an error, nothing printed.
+reset; touch "$T/huge-GET-runs"
+check="a read's answer over 4 MB" message="GitHub answered GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100 with over 4194304 bytes"
+fails_read runs ky1ejs/pr-bar queued
+reset
+jq -c '.jobs[0].labels = [range(0; 6000) | "label-\(.)"]' "$tmp/fixtures/jobs.json" | sed '1s/^/200\n/' >"$T/answer-GET-jobs"
+check="an answer of its own over 64 KB" message="the jobs of cut-watch/cut come to over 65536 bytes"
+fails_read jobs cut-watch/cut 29679449
+for body in '{"total_count": 0}' '{"workflow_runs": [{"id": "1", "event": "push"}]}' '{"workflow_runs": [{"id": 1, "event": 7}]}' 'not JSON'; do
+  reset
+  printf '200\n%s\n' "$body" >"$T/answer-GET-runs"
+  check="runs answered $body" message="GitHub's answer for the runs of ky1ejs/pr-bar is not a list of them"
+  fails_read runs ky1ejs/pr-bar queued
+done
+for body in '{"jobs": [{"id": 1, "run_id": 2, "status": "queued", "labels": "cut-mac", "created_at": "x"}]}' '{"jobs": [{"id": 1, "run_id": 2, "status": "queued", "labels": [7], "created_at": "x"}]}'; do
+  reset
+  printf '200\n%s\n' "$body" >"$T/answer-GET-jobs"
+  check="jobs answered $body" message="GitHub's answer for the jobs of cut-watch/cut is not a list of them"
+  fails_read jobs cut-watch/cut 29679449
+done
+reset
+printf '500\n{"message": "Server Error"}\n' >"$T/answer-GET-jobs"
+check="GitHub failing a read" message="could not read the jobs of cut-watch/cut"
+fails_read jobs cut-watch/cut 29679449
+
+# --- the token cache ------------------------------------------------------------------
+
+# A cached token within 5 minutes of its expiry, or past it, is replaced.
+for left in 200 -60; do
+  reset
+  answered "a first read" "$runs_ok" runs ky1ejs/pr-bar queued
+  printf '%s\nghs_SECRETTOKEN1\n' $(($(date +%s) + left)) >"$cache"
+  answered "a read with $left seconds left" "$runs_ok" runs ky1ejs/pr-bar queued
+  [ "$(mints)" = 2 ] || fail "a token with $left seconds left: $(mints) mints"
+  [ "$(sed -n 2p "$cache")" = ghs_SECRETTOKEN2 ] || fail "a token with $left seconds left was not replaced: $(sed -n 2p "$cache")"
+  grep -q 'Bearer ghs_SECRETTOKEN2 600$' <<<"$(tail -n 1 "$T/curl.auth")" || fail "the read after a replaced token: $(tail -n 1 "$T/curl.auth")"
+done
+pass "a cached token within 5 minutes of its expiry, or past it, is replaced"
+# An expiry GitHub gives past the hour is held to the hour; none that
+# parses, and the token is used once, not cached.
+reset
+date -u -d "@$(($(date +%s) + 7200))" +%Y-%m-%dT%H:%M:%SZ >"$T/expires"
+answered "a token for two hours" "$runs_ok" runs ky1ejs/pr-bar queued
+[ "$(sed -n 1p "$cache")" -le $(($(date +%s) + 3600)) ] || fail "a two-hour token cached until $(sed -n 1p "$cache")"
+reset
+echo "tomorrow" >"$T/expires"
+answered "a token with no expiry" "$runs_ok" runs ky1ejs/pr-bar queued
+[ ! -e "$cache" ] || fail "a token with no expiry was cached"
+pass "a cached token's expiry is at most an hour on, and one with none is not cached"
+
+# A 401 to a cached token: dropped, a new one minted, the read sent once
+# more. A 401 to a new one is a failure, with no second try.
+reset
+answered "a first read" "$runs_ok" runs ky1ejs/pr-bar queued
+: >"$T/curl.calls"; : >"$T/curl.auth"
+printf '401\n{"message": "Bad credentials"}\n' >"$T/once-GET-runs"
+answered "a read after a 401" "$runs_ok" runs ky1ejs/pr-bar queued
+printf '%s\n' \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/installation" \
+  "POST /app/installations/9/access_tokens" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100" >"$tmp/want"
+diff "$tmp/want" "$T/curl.calls" >&2 || fail "the calls after a 401, above"
+grep -q 'Bearer ghs_SECRETTOKEN1 600$' <<<"$(sed -n 1p "$T/curl.auth")" || fail "the first try's token: $(sed -n 1p "$T/curl.auth")"
+grep -q 'Bearer ghs_SECRETTOKEN2 600$' <<<"$(sed -n 4p "$T/curl.auth")" || fail "the second try's token: $(sed -n 4p "$T/curl.auth")"
+[ "$(sed -n 2p "$cache")" = ghs_SECRETTOKEN2 ] || fail "the cache after a 401: $(sed -n 2p "$cache")"
+pass "a 401 to a cached token: replaced, and the read sent once more"
+reset
+printf '401\n{"message": "Bad credentials"}\n' >"$T/answer-GET-runs"
+check="a 401 to a new token" message="GitHub said 401 to GET /repos/ky1ejs/pr-bar/actions/runs?status=queued&per_page=100: Bad credentials"
+fails_read runs ky1ejs/pr-bar queued
+[ "$(mints)" = 1 ] || fail "a 401 to a new token: $(mints) mints"
+
+# A cache file or folder anyone else can read or enter, a symlink, or
+# someone else's: refused as the key is, naming no cached token.
+# cache_refused <check> <found>: after the case's change, every request
+# exits 1 naming what it found, with no call to GitHub.
+cache_refused() {
+  local args
+  for args in "runs ky1ejs/pr-bar queued" "jitconfig ky1ejs/pr-bar $name pr-bar-mac"; do
+    : >"$T/curl.calls"
+    # shellcheck disable=SC2086
+    run $args
+    [ "$rc" -eq 1 ] || fail "$1, $args: exited $rc, not 1: $(cat "$T/out" "$T/err")"
+    grep -qF "$exposed (found: $2)" "$T/err" || fail "$1, $args: $(cat "$T/err")"
+    [ ! -s "$T/curl.calls" ] || fail "$1, $args: called GitHub: $(cat "$T/curl.calls")"
+    [ ! -s "$T/out" ] || fail "$1, $args: printed $(cat "$T/out")"
+  done
+  pass "refused to run: $1"
+}
+cached_read() { reset; answered "a first read" "$runs_ok" runs ky1ejs/pr-bar queued; }
+cached_read; chmod 640 "$cache"; cache_refused "a cached token its group can read" "a cached token"
+cached_read; chmod 604 "$cache"; cache_refused "a cached token anyone can read" "a cached token"
+cached_read; chmod 750 "$keydir/tokens"; cache_refused "a token cache its group can enter" "the token cache"
+cached_read; mv "$cache" "$tmp/token-moved"; ln -s "$tmp/token-moved" "$cache"
+cache_refused "a cached token that is a symlink" "a cached token"
+rm -f "$tmp/token-moved"
+cached_read; rm -rf "$keydir/tokens"; ln -s "$tmp" "$keydir/tokens"
+cache_refused "a token cache that is a symlink" "the token cache"
+if [ "$as_root" != none ]; then
+  cached_read; $as_root chown 65534 "$cache"
+  cache_refused "a cached token someone else owns" "a cached token"
+else
+  echo "skipped: a cached token someone else owns (needs root or passwordless sudo to chown)"
+fi
+
+# A cached token that goes between a check and an open: another request's
+# drop() or store() can remove or replace it there, and no message about it
+# may name a token's path. The cache's functions, taken from the script with
+# their file checks left out, as if the file went just after them, run
+# against a cache file that is gone, a cache folder that is gone, a
+# temporary file that cannot be written and a rename that cannot happen.
+race="$tmp/race"
+mkdir -p "$race/tokens"
+cache_fn() { awk -v n="$1() {" '$0 == n { p = 1 } p { print } p && $0 == "}" { exit }' "$here/key-holder"; }
+{ cache_fn digits; cache_fn cached; cache_fn store; cache_fn drop; } >"$race/all"
+grep -v '^  \[ -f "\$cache" \] && \[ ! -L "\$cache" \] || return [01]$' "$race/all" >"$race/fns" || true
+[ "$(($(wc -l <"$race/all") - $(wc -l <"$race/fns")))" = 2 ] ||
+  fail "cached() and drop() no longer start with the file check this test takes out"
+# race_case <what> <commands>: the commands after the functions, with a
+# token and a cache in $race/tokens; their stderr in $race/err.
+race_case() {
+  "$BASH" -c '. "$1"; TOKENS="$2/tokens"; owner=ky1ejs; repo=pr-bar
+    token=ghs_SECRETTOKEN; expires=99999999999; pending=""; '"$2" _ "$race/fns" "$race" \
+    >/dev/null 2>"$race/err" || true
+  ! grep -qF "$race/" "$race/err" || fail "a token's path was printed when $1: $(cat "$race/err")"
+  ! grep -q ghs_SECRETTOKEN "$race/err" || fail "the token was printed when $1"
+}
+race_case "a cached token went before the read" 'cache="$TOKENS/gone"; ! cached || exit 1'
+[ ! -s "$race/err" ] || fail "a cached token that went logged $(cat "$race/err")"
+race_case "a cached token went before the drop" 'cache="$TOKENS/gone"; drop'
+[ ! -s "$race/err" ] || fail "a dropped token that went logged $(cat "$race/err")"
+stored='key-holder: could not cache the token for ky1ejs/pr-bar: used for this read alone'
+race_case "the cache folder went before the store" 'TOKENS="$TOKENS/gone"; cache="$TOKENS/x"; store'
+[ "$(cat "$race/err")" = "$stored" ] || fail "a store with no cache folder logged $(cat "$race/err")"
+race_case "a token's temporary file could not be written" \
+  'mktemp() { echo "$TOKENS/gone/.new.x"; }; cache="$TOKENS/x"; store'
+[ "$(cat "$race/err")" = "$stored" ] || fail "a store that could not write logged $(cat "$race/err")"
+race_case "a token could not be renamed into the cache" 'cache="$TOKENS/gone/x"; store; [ -z "$pending" ]'
+[ "$(cat "$race/err")" = "$stored" ] || fail "a store that could not rename logged $(cat "$race/err")"
+[ -z "$(ls -A "$race/tokens")" ] || fail "a store that could not rename left $(ls -A "$race/tokens")"
+pass "a cached token that goes between a check and an open: no path printed, and a store that fails says so"
+
+# Requests at once: eight reads with an empty cache, then eight with the
+# cache, each a whole answer, the cache whole after, and nothing left over.
+reset
+minted=0
+for round in empty cached; do
+  [ "$round" = empty ] || minted="$(mints)"
+  pids=""
+  for i in 1 2 3 4 5 6 7 8; do
+    if [ $((i % 2)) = 0 ]; then req="runs ky1ejs/pr-bar queued"; else req="jobs ky1ejs/pr-bar 29679449"; fi
+    # shellcheck disable=SC2086
+    invoke "$T/out.$i" "$T/err.$i" $req &
+    pids="$pids $!"
+  done
+  i=0
+  for pid in $pids; do
+    i=$((i + 1))
+    rc=0; wait "$pid" || rc=$?
+    [ "$rc" -eq 0 ] || fail "parallel read $i ($round cache) exited $rc: $(cat "$T/err.$i")"
+    if [ $((i % 2)) = 0 ]; then want="$runs_ok"; else want="${jobs_ok}"; fi
+    [ "$(cat "$T/out.$i")" = "$want" ] || fail "parallel read $i ($round cache) printed $(cat "$T/out.$i")"
+    ! grep -q 'ghs_SECRETTOKEN' "$T/out.$i" "$T/err.$i" || fail "parallel read $i printed a token"
+  done
+  [ "$(wc -l <"$cache")" -eq 2 ] || fail "the cache after parallel reads: $(cat "$cache")"
+  grep -qx 'ghs_SECRETTOKEN[0-9]*' "$cache" || fail "the cache after parallel reads holds no token"
+  [ "$(ls -A "$keydir/tokens")" = "$(basename "$cache")" ] || fail "the token cache after parallel reads holds $(ls -A "$keydir/tokens")"
+  [ -z "$(find "$keydir" -mindepth 1 -maxdepth 1 -name 'req.*')" ] || fail "parallel reads left a request folder: $(ls -A "$keydir")"
+done
+[ "$minted" -ge 1 ] && [ "$minted" -le 8 ] || fail "eight parallel reads with an empty cache minted $minted tokens"
+[ "$(mints)" = "$minted" ] || fail "eight parallel reads with a cached token minted $(($(mints) - minted)) more"
+pass "eight reads at once, with an empty cache and with a cached token: each answer whole, the cache whole, nothing left over"
+
+# Requests beside others that move their files as each checks the key's
+# folder (PR 199's review): a sibling request's folder made, filled and
+# removed, and a cached token written under a temporary name, renamed and
+# dropped, over and over, all with the modes the key holder gives them.
+# With no key, each request checks the folder and stops: every one must
+# fail "no key", never exit 1 saying nothing. Before the walk skipped
+# those files and let entries go, about one in a hundred did here.
+# churn <request|token> <n>
+churn() {
+  local f i
+  while [ ! -e "$T/stop" ]; do
+    case "$1" in
+      request)
+        mkdir "$keydir/req.churn$2"
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12; do : >"$keydir/req.churn$2/f$i"; done
+        rm -rf "$keydir/req.churn$2" ;;
+      token)
+        f="$(mktemp "$keydir/tokens/.new.XXXXXX")"
+        printf '1\nghs_SECRETTOKEN0\n' >"$f"
+        mv -f "$f" "$keydir/tokens/ky1ejs+pr-bar+actions-read$2"
+        rm -f "$keydir/tokens/ky1ejs+pr-bar+actions-read$2" ;;
+    esac
+  done
+}
+reset
+rm "$keydir/app.pem"
+mkdir -m 700 "$keydir/tokens"
+churners=""
+for kind in request:1 request:2 token:1 token:2; do
+  (umask 077; churn "${kind%:*}" "${kind#*:}") &
+  churners="$churners $!"
+done
+# Stops the churners and waits for them.
+unchurn() {
+  local pid
+  touch "$T/stop"
+  for pid in $churners; do wait "$pid" || true; done
+}
+silent=0
+for i in $(seq 1 100); do
+  pids=""
+  for j in 1 2 3 4; do
+    invoke "$T/out.$j" "$T/err.$j" runs ky1ejs/pr-bar queued &
+    pids="$pids $!"
+  done
+  j=0
+  for pid in $pids; do
+    j=$((j + 1))
+    rc=0; wait "$pid" || rc=$?
+    if [ "$rc" -eq 1 ] && [ ! -s "$T/err.$j" ]; then silent=$((silent + 1)); continue; fi
+    if [ "$rc" -ne 1 ] || ! grep -qF "key-holder: no key at $keydir/app.pem" "$T/err.$j"; then
+      unchurn
+      fail "a request beside others moving their files exited $rc: $(cat "$T/out.$j" "$T/err.$j")"
+    fi
+    ! grep -qF -e "$keydir/tokens/" -e "$keydir/req." "$T/out.$j" "$T/err.$j" || { unchurn; fail "a token's path was printed: $(cat "$T/err.$j")"; }
+  done
+done
+unchurn
+[ "$silent" -eq 0 ] || fail "$silent of 400 requests beside others moving their files exited 1 saying nothing"
+pass "400 requests beside others moving their files: each checks the folder whole, and none exits saying nothing"
+
+# A request's own files are skipped, and none is ever named: a token file
+# with loose modes in another request's folder neither stops this one nor
+# appears in what it prints.
+reset
+mkdir -m 700 "$keydir/req.loose"
+printf 'ghs_SECRETTOKEN0\n' >"$keydir/req.loose/auth"
+chmod 644 "$keydir/req.loose/auth"
+run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$rc" -eq 0 ] || fail "a request beside another's loose token file exited $rc: $(cat "$T/err")"
+! grep -qF "$keydir/req." "$T/out" "$T/err" || fail "a request's file was named: $(cat "$T/out" "$T/err")"
+pass "another request's files are skipped and never named, a loose token file among them"
+
+# --- no key -----------------------------------------------------------------------------
+
+# Before Kyle installs the key, as after the first apply: each request
+# fails "no key" and leaves the folder as it was: no token cache, no
+# request folder, no call.
+for args in "runs ky1ejs/pr-bar queued" "jobs cut-watch/cut 29679449" "delete ky1ejs/pr-bar 777" "jitconfig ky1ejs/pr-bar $name pr-bar-mac"; do
+  reset
+  rm "$keydir/app.pem" "$keydir/client-id"
+  # shellcheck disable=SC2086
+  run $args
+  [ "$rc" -eq 1 ] || fail "no key, $args: exited $rc, not 1: $(cat "$T/out" "$T/err")"
+  grep -qF "key-holder: no key at $keydir/app.pem: the App's key is not installed" "$T/err" || fail "no key, $args: $(cat "$T/err")"
+  [ ! -s "$T/out" ] || fail "no key, $args: printed $(cat "$T/out")"
+  [ ! -e "$T/curl.calls" ] && [ ! -e "$T/openssl.log" ] || fail "no key, $args: called GitHub or signed"
+  [ -z "$(ls -A "$keydir")" ] || fail "no key, $args: left $(ls -A "$keydir")"
+done
+pass "no key: every request fails saying so, and changes nothing"
+
 # --- a TERM ----------------------------------------------------------------------------
 
 # sudo passes the runner's TERM on: the key holder kills its call to GitHub
-# and exits at once, leaving no child and no request folder.
-reset
-touch "$T/hang"
-env PATH="$fake:$PATH" "$script" delete ky1ejs/pr-bar 777 >"$T/out" 2>"$T/err" &
-pid=$!
-i=0
-until [ -s "$T/curl.pid" ]; do
-  i=$((i + 1)); [ "$i" -lt 100 ] || fail "the key holder never called GitHub"
-  "$real_sleep" 0.1
-done
-kill -TERM "$pid"
-started="$(date +%s)"
-rc=0; wait "$pid" || rc=$?
-[ "$rc" -eq 143 ] || fail "the key holder TERMed mid-call exited $rc: $(cat "$T/err")"
-[ $(($(date +%s) - started)) -le 2 ] || fail "the key holder took over 2 seconds to exit on TERM"
-# The call was sent TERM as the key holder exited; on a loaded machine it
-# can take a moment to die, and once orphaned it is a zombie until reaped,
-# which counts as gone.
-call="$(cat "$T/curl.pid")"
-call_gone() {
-  kill -0 "$call" 2>/dev/null || return 0
-  [ -r "/proc/$call/stat" ] && [ "$(cut -d ' ' -f 3 "/proc/$call/stat" 2>/dev/null)" = Z ]
+# and exits at once, leaving no child, no request folder and no token's
+# temporary file. A read with a cached token is TERMed at its read.
+# term_case <check> <request...>
+term_case() {
+  local check="$1" call i pid started
+  shift
+  touch "$T/hang"
+  env PATH="$fake:$PATH" "$script" "$@" >"$T/out" 2>"$T/err" &
+  pid=$!
+  i=0
+  until [ -s "$T/curl.pid" ]; do
+    i=$((i + 1)); [ "$i" -lt 100 ] || fail "the key holder never called GitHub"
+    "$real_sleep" 0.1
+  done
+  kill -TERM "$pid"
+  started="$(date +%s)"
+  rc=0; wait "$pid" || rc=$?
+  [ "$rc" -eq 143 ] || fail "the key holder TERMed mid-call exited $rc: $(cat "$T/err")"
+  [ $(($(date +%s) - started)) -le 2 ] || fail "the key holder took over 2 seconds to exit on TERM"
+  # The call was sent TERM as the key holder exited; on a loaded machine it
+  # can take a moment to die, and once orphaned it is a zombie until reaped,
+  # which counts as gone.
+  call="$(cat "$T/curl.pid")"
+  call_gone() {
+    kill -0 "$call" 2>/dev/null || return 0
+    [ -r "/proc/$call/stat" ] && [ "$(cut -d ' ' -f 3 "/proc/$call/stat" 2>/dev/null)" = Z ]
+  }
+  i=0
+  until call_gone || [ "$i" -ge 20 ]; do
+    i=$((i + 1))
+    "$real_sleep" 0.1
+  done
+  call_gone || fail "the key holder left its call to GitHub running"
+  [ ! -s "$T/out" ] || fail "the TERMed key holder printed $(cat "$T/out")"
+  [ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the TERMed key holder left its request folder: $(ls "$keydir")"
+  [ -z "$(find "$keydir" -mindepth 1 -name '.new.*')" ] || fail "the TERMed key holder left a token's temporary file: $(ls -A "$keydir/tokens")"
+  pass "a TERM mid-call, $check: exits 143 at once, its call killed, nothing printed or left"
 }
-i=0
-until call_gone || [ "$i" -ge 20 ]; do
-  i=$((i + 1))
-  "$real_sleep" 0.1
-done
-call_gone || fail "the key holder left its call to GitHub running"
-[ ! -s "$T/out" ] || fail "the TERMed key holder printed $(cat "$T/out")"
-[ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the TERMed key holder left its request folder: $(ls "$keydir")"
-pass "a TERM mid-call: exits 143 at once, its call killed, nothing printed or left"
+reset; term_case "a delete" delete ky1ejs/pr-bar 777
+reset; term_case "runs, minting its token" runs ky1ejs/pr-bar queued
+reset; answered "a first read" "$runs_ok" runs ky1ejs/pr-bar queued
+rm -f "$T/curl.pid"; term_case "jobs, with its token cached" jobs ky1ejs/pr-bar 29679449 'W/"abc123"'
 
 echo "all key holder checks passed"

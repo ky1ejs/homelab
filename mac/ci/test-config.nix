@@ -249,23 +249,29 @@ let
   before = check settings;
 
   # The key holder's allowlist (./repositories.nix's keyHolder), which it
-  # reads from the store: the repository-scope entries alone, and never the
-  # two deployed repositories, whatever the assertions say. `want` is the
-  # allowlist the change must give.
+  # reads from the store: every entry, organisation scope included, with
+  # its scope and group, and never the two deployed repositories, whatever
+  # the assertions say. `want` is the allowlist the change must give.
   repoEntry = removeAttrs other [ "group" ] // { owner = "ky1ejs"; repo = "pr-bar"; scope = "repository"; app = "ky1ejs-repo-runners"; };
+  cutAllowed = { owner = "cut-watch"; repo = "cut"; label = "cut-mac"; scope = "organization"; group = "cut-mac"; };
+  prBarAllowed = { owner = "ky1ejs"; repo = "pr-bar"; label = "pr-bar-mac"; scope = "repository"; group = null; };
   allowlistCases = {
-    "the key holder's allowlist is empty with Cut alone" = {
+    "the key holder's allowlist holds Cut's entry, at organisation scope, with Cut alone" = {
       change = s: s;
-      want = { slots = 2; repositories = [ ]; };
+      want = { slots = 2; repositories = [ cutAllowed ]; };
     };
-    "the key holder's allowlist holds a repository-scope entry, and no organisation one" = {
+    "the key holder's allowlist holds a repository-scope entry and an organisation one" = {
       change = withEntry "prbar" repoEntry;
-      want = { slots = 2; repositories = [ { owner = "ky1ejs"; repo = "pr-bar"; label = "pr-bar-mac"; } ]; };
+      want = { slots = 2; repositories = [ cutAllowed prBarAllowed ]; };
     };
     "the key holder's allowlist leaves out ky1ejs/homelab and kylejs-macOS-bootstrap" = {
       change = s: withEntry "prbar" repoEntry (withEntry "homelab" (repoEntry // { repo = "homelab"; label = "homelab"; })
         (withEntry "bootstrap" (repoEntry // { owner = "KY1EJS"; repo = "kylejs-macOS-bootstrap"; label = "bootstrap"; }) s));
-      want = { slots = 2; repositories = [ { owner = "ky1ejs"; repo = "pr-bar"; label = "pr-bar-mac"; } ]; };
+      want = { slots = 2; repositories = [ cutAllowed prBarAllowed ]; };
+    };
+    "the key holder's allowlist leaves out ky1ejs/homelab at organisation scope too" = {
+      change = withEntry "homelab" (other // { owner = "ky1ejs"; repo = "homelab"; label = "homelab"; });
+      want = { slots = 2; repositories = [ cutAllowed ]; };
     };
   };
 in
