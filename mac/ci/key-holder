@@ -96,7 +96,9 @@
 #   client ID and private key, and tokens/, its cache of read tokens.
 #   Every file in it, and the folder itself, must be _cikeys's and nobody
 #   else's to read, write or enter, with no symlink, or it refuses to run
-#   (exposed() below), naming no file in tokens/. Root makes the folder
+#   (exposed() below), naming no file in tokens/. It skips other
+#   requests' folders and tokens being written, which move as it walks
+#   and hold tokens. Root makes the folder
 #   and never touches what is in it. Until Kyle puts the key there, every
 #   request that is not refused fails, "no key", and changes nothing.
 #
@@ -336,19 +338,54 @@ fi
 
 # Anything in KEY_DIR, the folder and the token cache included, that is
 # not this user's, that anyone else can read, write or enter, or that is a
-# symlink.
+# symlink. Other requests run beside this one and move their own files as
+# it walks (PR 199's review). It skips their folders (req.*) and the
+# tokens being written (tokens/.new.*): only this user can make them,
+# inside folders the walk checks, and they hold tokens, whose paths are
+# never shown. An entry that goes between find reading its folder and
+# looking at it, such as a cached token dropped, is not there to expose:
+# find says "No such file or directory" and fails, and GNU find goes on to
+# print the entry it could not look at, so each entry it said that of is
+# left out, and that failure alone is none. Any other error from find is:
+# it returns 1, and shows nothing find said, which names paths.
 exposed() {
-  find "$KEY_DIR" \( ! -user "$(id -u)" -o -type l -o -perm -040 -o -perm -020 -o -perm -010 \
-    -o -perm -004 -o -perm -002 -o -perm -001 \) -print 2>/dev/null
+  local out line name rc=0 gone=$'\n' found=""
+  out="$(find "$KEY_DIR" \( -path "$KEY_DIR/req.*" -o -path "$TOKENS/.new.*" \) -prune -o \
+    \( ! -user "$(id -u)" -o -type l -o -perm -040 -o -perm -020 -o -perm -010 \
+    -o -perm -004 -o -perm -002 -o -perm -001 \) -print 2>&1)" || rc=$?
+  # The entries that went: GNU find quotes the name, BSD find does not.
+  while IFS= read -r line; do
+    case "$line" in
+      "find: "*": No such file or directory")
+        name="${line#find: }"
+        name="${name%: No such file or directory}"
+        name="${name#\'}"
+        gone="$gone${name%\'}"$'\n' ;;
+    esac
+  done <<<"$out"
+  while IFS= read -r line; do
+    case "$line" in
+      '' | "find: "*": No such file or directory") ;;
+      "$KEY_DIR"/req.* | "$TOKENS"/.new.*) ;;
+      "$KEY_DIR"*)
+        case "$gone" in *$'\n'"$line"$'\n'*) ;; *) found="$found$line"$'\n' ;; esac ;;
+      *) return 1 ;;
+    esac
+  done <<<"$out"
+  # A failure that said only that entries went is a whole walk; one that
+  # said nothing is not.
+  [ "$rc" -eq 0 ] || [ "$gone" != $'\n' ] || return 1
+  printf '%s' "${found%$'\n'}"
 }
-# What exposed() found, for the log, a space between each: no cached
-# token is named.
+# What exposed() found, for the log, a space between each: no path to a
+# token, cached or a request's, is named.
 exposed_shown() {
   local f out=""
   while IFS= read -r f; do
     case "$f" in
       "$TOKENS") out="$out the token cache" ;;
       "$TOKENS"/*) out="$out a cached token" ;;
+      "$KEY_DIR"/req.*) out="$out a request's file" ;;
       *) out="$out $f" ;;
     esac
   done <<<"$1"
@@ -356,7 +393,7 @@ exposed_shown() {
 }
 
 [ -d "$KEY_DIR" ] && [ ! -L "$KEY_DIR" ] || die "no key folder $KEY_DIR (docs/mac-studio.md, \"The key holder\")"
-bad="$(exposed)"
+bad="$(exposed)" || die "could not check the key's files: find failed in $KEY_DIR"
 [ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(exposed_shown "$bad"))"
 key_file="$KEY_DIR/app.pem"
 [ -f "$key_file" ] && [ -s "$key_file" ] || die "no key at $key_file: the App's key is not installed (docs/mac-studio.md, \"The key holder\")"

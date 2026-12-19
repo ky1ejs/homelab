@@ -128,9 +128,9 @@ session (docs/mac-studio.md, "The key holder"). Setting
 refuses that while an entry has repository scope. `CI_KEY_HOLDER` goes
 into the slots' environment only while an entry has repository scope:
 Cut's slots register with their own App, and ask the key holder nothing,
-until HOMELAB-31 moves them, so their plists stay as they were. (This
-record had HOMELAB-27 install `CI_KEY_HOLDER` with the rest; HOMELAB-27
-left it with repository scope, so the key holder's arrival changes
+until HOMELAB-31 moves them, so their plists stay as they were. (Changed
+2026-12-19: this record had HOMELAB-27 install `CI_KEY_HOLDER` with the
+rest; HOMELAB-27 left it with repository scope, so the key holder's arrival changes
 nothing Cut's slots run.) With no key in its folder, every request that
 is not refused fails, "no key", and changes nothing. A launchd daemon
 behind a socket was the alternative: a second program to write, bound and

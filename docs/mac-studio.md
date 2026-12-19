@@ -3105,7 +3105,10 @@ not 1 to 19 digits, an ETag outside `(W/)?"<letters and digits>"`, and a
 delete of a runner GitHub names as not this Studio's. The allowlist is
 every entry of `repositories`, with its scope and group, written to the
 Nix store by the apply. It also refuses to run if anything in its folder
-can be read, written or entered by anyone but `_cikeys`, or is a symlink.
+can be read, written or entered by anyone but `_cikeys`, or is a symlink,
+leaving out other requests' folders and tokens being written, which move
+as it looks and hold tokens; and fails, `could not check the key's
+files`, if it can't look.
 
 Each `jitconfig` and `delete` mints a token for that one repository and
 Administration: write alone, and keeps it only for that request. A read's
@@ -3133,7 +3136,9 @@ the checks for the Studio's side (the user, the folder, the sudo rule and
 that it keeps none of worker's variables, the TERM relay, the token
 cache). Setting it up, in this order:
 
-1. **Make the App**, on GitHub as Kyle: in `ky1ejs`'s settings, Developer
+1. **Make the App**, on GitHub as Kyle. These steps make the earlier
+   second App, not `ci-der` (DESIGN.md section 2), whose setup comes with
+   HOMELAB-31. In `ky1ejs`'s settings, Developer
    settings, GitHub Apps, New GitHub App. Any homepage URL, webhook off,
    *Only on this account*, and the permissions DESIGN.md section 2 names:
    *Repository: Administration: Read and write* and *Actions: Read-only*.

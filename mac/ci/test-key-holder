@@ -12,7 +12,9 @@
 # reads' answers (ok, a 304, a rate limit, no installation), that they
 # print only the named fields, and their failures; the token cache:
 # mints counted across requests, an expired token, a 401, a cache file
-# refused as the key is, and requests run in parallel; that no request
+# refused as the key is, and requests run in parallel; that a request
+# beside others moving their files checks the folder whole and never
+# names their files; that no request
 # without a key changes anything; and that a TERM ends a request at once
 # with no child left. Every case runs in a hostile environment.
 #
@@ -305,6 +307,7 @@ run() {
   # No token, ever, in what it prints or logs, nor a path to one.
   ! grep -q 'ghs_SECRETTOKEN' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
   ! grep -qF "$keydir/tokens/" "$T/out" "$T/err" || fail "a cached token's path was printed for $*: $(cat "$T/out" "$T/err")"
+  ! grep -qF "$keydir/req." "$T/out" "$T/err" || fail "a path in a request's folder was printed for $*: $(cat "$T/out" "$T/err")"
 }
 # invoke <stdout file> <stderr file> <args...>: the key holder in that
 # environment, its status returned.
@@ -883,6 +886,79 @@ done
 [ "$minted" -ge 1 ] && [ "$minted" -le 8 ] || fail "eight parallel reads with an empty cache minted $minted tokens"
 [ "$(mints)" = "$minted" ] || fail "eight parallel reads with a cached token minted $(($(mints) - minted)) more"
 pass "eight reads at once, with an empty cache and with a cached token: each answer whole, the cache whole, nothing left over"
+
+# Requests beside others that move their files as each checks the key's
+# folder (PR 199's review): a sibling request's folder made, filled and
+# removed, and a cached token written under a temporary name, renamed and
+# dropped, over and over, all with the modes the key holder gives them.
+# With no key, each request checks the folder and stops: every one must
+# fail "no key", never exit 1 saying nothing. Before the walk skipped
+# those files and let entries go, about one in a hundred did here.
+# churn <request|token> <n>
+churn() {
+  local f i
+  while [ ! -e "$T/stop" ]; do
+    case "$1" in
+      request)
+        mkdir "$keydir/req.churn$2"
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12; do : >"$keydir/req.churn$2/f$i"; done
+        rm -rf "$keydir/req.churn$2" ;;
+      token)
+        f="$(mktemp "$keydir/tokens/.new.XXXXXX")"
+        printf '1\nghs_SECRETTOKEN0\n' >"$f"
+        mv -f "$f" "$keydir/tokens/ky1ejs+pr-bar+actions-read$2"
+        rm -f "$keydir/tokens/ky1ejs+pr-bar+actions-read$2" ;;
+    esac
+  done
+}
+reset
+rm "$keydir/app.pem"
+mkdir -m 700 "$keydir/tokens"
+churners=""
+for kind in request:1 request:2 token:1 token:2; do
+  (umask 077; churn "${kind%:*}" "${kind#*:}") &
+  churners="$churners $!"
+done
+# Stops the churners and waits for them.
+unchurn() {
+  local pid
+  touch "$T/stop"
+  for pid in $churners; do wait "$pid" || true; done
+}
+silent=0
+for i in $(seq 1 100); do
+  pids=""
+  for j in 1 2 3 4; do
+    invoke "$T/out.$j" "$T/err.$j" runs ky1ejs/pr-bar queued &
+    pids="$pids $!"
+  done
+  j=0
+  for pid in $pids; do
+    j=$((j + 1))
+    rc=0; wait "$pid" || rc=$?
+    if [ "$rc" -eq 1 ] && [ ! -s "$T/err.$j" ]; then silent=$((silent + 1)); continue; fi
+    if [ "$rc" -ne 1 ] || ! grep -qF "key-holder: no key at $keydir/app.pem" "$T/err.$j"; then
+      unchurn
+      fail "a request beside others moving their files exited $rc: $(cat "$T/out.$j" "$T/err.$j")"
+    fi
+    ! grep -qF -e "$keydir/tokens/" -e "$keydir/req." "$T/out.$j" "$T/err.$j" || { unchurn; fail "a token's path was printed: $(cat "$T/err.$j")"; }
+  done
+done
+unchurn
+[ "$silent" -eq 0 ] || fail "$silent of 400 requests beside others moving their files exited 1 saying nothing"
+pass "400 requests beside others moving their files: each checks the folder whole, and none exits saying nothing"
+
+# A request's own files are skipped, and none is ever named: a token file
+# with loose modes in another request's folder neither stops this one nor
+# appears in what it prints.
+reset
+mkdir -m 700 "$keydir/req.loose"
+printf 'ghs_SECRETTOKEN0\n' >"$keydir/req.loose/auth"
+chmod 644 "$keydir/req.loose/auth"
+run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$rc" -eq 0 ] || fail "a request beside another's loose token file exited $rc: $(cat "$T/err")"
+! grep -qF "$keydir/req." "$T/out" "$T/err" || fail "a request's file was named: $(cat "$T/out" "$T/err")"
+pass "another request's files are skipped and never named, a loose token file among them"
 
 # --- no key -----------------------------------------------------------------------------
 
