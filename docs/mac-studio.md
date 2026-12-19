@@ -49,6 +49,7 @@ ssh -t ms hl status
 | `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
 | `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
+| `hl ci usage [--since <date>] [--json]` | `mac-usage ci`: CI minutes and the GitHub-hosted cost of them, by repository. See [Usage and cost](#usage-and-cost). More `hl ci` commands will sit beside it | either |
 | `hl apply [args]` | `~/homelab/mac/apply --pull [args]`, which pulls both checkouts, then applies. `--no-pull` applies them as they stand. The rest go to `mac/apply`: `build`, `--no-wait`, `--wait-minutes <n>`. `--pull` is still taken | kylejs |
 | `hl update` | `git pull --ff-only` in `~/homelab` and the dotfiles checkout, with no apply | kylejs |
 | `hl git <args>` | `git` in `~/homelab` | kylejs |
@@ -3533,6 +3534,7 @@ What it records:
 | | Where from | Kept in | Runs |
 |---|---|---|---|
 | CI jobs, minutes, queue wait, runner | GitHub's Actions API for every cut-watch repo, with worker's `cut-watch` token (Actions: read) | `/Users/Shared/mac-usage/state.json` | worker agent `dev.kylejs.mac-usage`, every 15 minutes while worker is logged in |
+| CI jobs by repository: repository, slot, start and end, provisioning seconds and job seconds, from each slot's run | `~worker/Library/Caches/ci/usage.jsonl`, one line a job, which [`mac/ci/runner`](../mac/ci/runner) appends as the run ends; collect copies it into the same file. Never a job's name, a branch or a command: the runner doesn't read them, and the parser drops any field but those six | `/Users/Shared/mac-usage/state.json` | the runner, then the same agent |
 | Agent sessions: active and open hours, prompts, tool calls, and how many ran xcodebuild, Cut's build scripts or a simulator command | Worker's `~/.claude/projects/*/*.jsonl`: timestamps, the worktree, and the name of each tool call and whether a command runs Xcode or a simulator | the same file | the same agent |
 | Each session's Xcode builds and test runs: when, how long, failed or not | Xcode's `LogStoreManifest.plist` index in the session's DerivedData (Cut's `ios/.derivedData`), or Xcode's own DerivedData for its project | the same file | the same agent |
 | Load, CPU, memory, swap and swap writes, memory pressure and free memory percentage, free disk, booted simulators, and the CPU and memory footprint of the VMs, Claude, Xcode and the simulators | `top`, `vm_stat`, `sysctl`, `ps` | `/var/log/mac-usage/host-<day>.jsonl` | root daemon `mac-usage`, every minute |
@@ -3555,6 +3557,19 @@ How it prices them, all constants at the top of `mac/usage/mac-usage`:
   runs, so one outlier can't set the price. A job with no such history,
   or cancelled, is priced at its own minutes. The CI section shows the
   median, mean and count behind each job's price.
+- **CI by repository at GitHub's standard macOS rate**, $0.062 a minute
+  (`macos-latest`, the `actions_macos` SKU), each job rounded up to a whole
+  minute as GitHub bills it. The rate is from
+  [docs.github.com's runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing),
+  read 2026-12-19 from the page's source in github/docs, as the rendered
+  page was not reachable. It is the low end: the 12-core is $0.077 and the
+  M2 Pro $0.102. A job's minutes are the runner's own, from its "Running
+  job:" line to its exit, so provisioning is shown beside them (its mean)
+  but not priced, and the savings are an estimate: the job's length here,
+  not on GitHub's hardware. `hl ci usage` prints this section alone, and
+  `mac-usage report` includes it. This covers every repository the slots
+  serve, from the runner's clock, where the CI section above is Cut's alone,
+  from GitHub, priced at `xcode-27`'s rate: the two don't add.
 - **Cut's agent sessions that used Xcode or a simulator at hosted Macs'
   price, as a range**: one Mac whenever any of them is active at the low
   end, one per session at the high end. A session that never built, ran

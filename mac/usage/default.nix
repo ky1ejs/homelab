@@ -12,6 +12,8 @@
 #   worker's Claude Code transcripts, and Xcode's build and test logs. It runs only while worker is logged in,
 #   and catches up from its last run when worker logs in again.
 # - `mac-usage report` prints the summary, for anyone.
+# - `mac-usage ci` prints CI minutes and hosted-runner savings by repository, from
+#   the usage record each CI run appends (mac/ci/runner); `hl ci usage` runs it.
 { config, lib, pkgs, ... }:
 
 let

@@ -99,6 +99,8 @@ homelab and hl are the same command.
   $PROG status                       config, worker, CI slots, heartbeats, disk
   $PROG logs [name] [-f] [-n <lines>] a log, -f to follow; no name lists them
   $PROG usage [args]                 mac-usage report: CI minutes, agent hours, payback
+  $PROG ci usage [--since YYYY-MM-DD] [--json]
+                                     CI minutes and hosted-runner savings by repository
 
   $PROG apply [args]                 pull both checkouts, then apply (mac/apply --pull)
   $PROG apply --no-pull              apply the checkouts as they stand
@@ -127,7 +129,7 @@ Run as worker in its session:  ssh -t ms $PROG shell, then $PROG image build
 
 kylejs only: apply, update, git, shell, relogin.
 worker only: image build, image services.
-Either: status, logs, usage, drain (kylejs's goes through sudo).
+Either: status, logs, usage, ci usage, drain (kylejs's goes through sudo).
 
 drain wait stops the slot taking a new job for up to <minutes> plus 5, and
 returns once the slot's current job, if any, has ended. The hold stays until
@@ -887,6 +889,18 @@ cmd_usage() {
 
 # --- CI ----------------------------------------------------------------------------
 
+# The CI commands about the slots' work, apart from image and drain. Only
+# usage so far: mac-usage ci, which reads the summary state worker's collect
+# agent writes, so it needs no user.
+cmd_ci() {
+  local sub="${1:-}"
+  if [ "$#" -gt 0 ]; then shift; fi
+  case "$sub" in
+    usage) exec "$SW/mac-usage" ci "$@" ;;
+    *) die "usage: $PROG ci usage [--since YYYY-MM-DD] [--json]" ;;
+  esac
+}
+
 cmd_image() {
   local sub="${1:-}"
   if [ "$#" -gt 0 ]; then shift; fi
@@ -975,6 +989,7 @@ main() {
     git) cmd_git "$@" ;;
     shell) cmd_shell "$@" ;;
     relogin) cmd_relogin "$@" ;;
+    ci) cmd_ci "$@" ;;
     image) cmd_image "$@" ;;
     drain) cmd_drain "$@" ;;
     -h | --help | help | "") usage ;;
