@@ -3175,7 +3175,7 @@ files`, if it can't look.
 
 Each `jitconfig` and `delete` mints a token for that one repository and
 Administration: write alone, and keeps it only for that request. A read's
-token has the one read permission its endpoint needs and no write: the
+token has only the read permissions its endpoint needs and no write: the
 one repository with Actions: read and Metadata: read (`runs`, `jobs`),
 Administration: read (`fork-approval`, a repository's `runners`) or
 Metadata: read (`permission`); or the organisation, with no repository,

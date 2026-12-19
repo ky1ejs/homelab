@@ -102,9 +102,11 @@
 #   variables (https_proxy, ALL_PROXY, NO_PROXY), CURL_CA_BUNDLE and
 #   SSL_CERT_*. It runs under env -i, with nothing, and -q, which reads no
 #   .curlrc.
-# - date, find, id, mktemp, mkdir, mv, tr, cut, wc, cat, rm: LC_* and LANG
-#   (C here), TZ (date +%s does not use it), TMPDIR (mktemp gets a full
-#   template), POSIXLY_CORRECT (unset). All are found on the fixed PATH.
+# - date, find, id, mktemp, mkdir, mv, tr, cut, wc, cat, rm, sed: LC_* and
+#   LANG (C here), TZ (date +%s does not use it), TMPDIR (mktemp gets a
+#   full template), POSIXLY_CORRECT (unset), and COLUMNS or COLS, which
+#   sed reads only for its l command, unused here (unset too). All are
+#   found on the fixed PATH.
 # - bash itself: IFS, GLOBIGNORE and CDPATH are set or unset here. BASH_ENV,
 #   ENV, SHELLOPTS, BASHOPTS, PS4 and exported functions act before the
 #   first line, so no script can undo them: sudo removes them whatever its
@@ -616,10 +618,10 @@ mint() {
     exit 0
   fi
   [ "$code" = 200 ] || { said "$code" GET "/repos/$owner/$repo/installation"; die "the App has no installation on $owner/$repo"; }
-  installation="$("$JQ" -r '.id | if type == "number" and . >= 1 and floor == . then tostring else "" end' "$work/answer")" || installation=""
+  installation="$("$JQ" -r '.id | if type == "number" and . >= 1 and floor == . then tostring else "" end' "$work/answer" 2>/dev/null)" || installation=""
   whole_number "$installation" || die "GitHub gave no installation ID for $owner/$repo"
   if [ "$org" = 1 ]; then
-    account="$("$JQ" -r '.account.type | if type == "string" then . else "" end' "$work/answer")" || account=""
+    account="$("$JQ" -r '.account.type | if type == "string" then . else "" end' "$work/answer" 2>/dev/null)" || account=""
     case "$account" in
       Organization) ;;
       User) [ "$request" != member ] || no_member ;;
@@ -632,7 +634,7 @@ mint() {
   api POST "/app/installations/$installation/access_tokens" "$work/body" || exit 1
   rate_limited
   [ "$code" = 201 ] || { said "$code" POST "/app/installations/$installation/access_tokens"; die "GitHub refused an installation token for $owner/$repo"; }
-  token="$("$JQ" -r '.token // ""' "$work/answer")" || token=""
+  token="$("$JQ" -r '.token // ""' "$work/answer" 2>/dev/null)" || token=""
   case "$token" in '' | *[!A-Za-z0-9_]*) die "GitHub's installation token for $owner/$repo is not one" ;; esac
   expires="$("$JQ" -r '.expires_at | fromdateiso8601 | floor | tostring' "$work/answer" 2>/dev/null)" || expires=""
   printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
@@ -715,7 +717,7 @@ if [ "$kind" = write ]; then
       select(.runner.name == $name
         and (.runner.id | type == "number" and . >= 1 and floor == .)
         and (.encoded_jit_config | type == "string" and length > 0)) |
-      {runner_id: .runner.id, encoded_jit_config: .encoded_jit_config}' "$work/answer" ||
+      {runner_id: .runner.id, encoded_jit_config: .encoded_jit_config}' "$work/answer" 2>/dev/null ||
       die "GitHub's runner config for $owner/$repo is not one for $name"
     exit 0
   fi
@@ -728,7 +730,7 @@ if [ "$kind" = write ]; then
     200) ;;
     *) said "$code" GET "$runners/$runner_id"; die "could not read runner $runner_id of $owner/$repo" ;;
   esac
-  found="$("$JQ" -r '(.name // "" | tostring), (.busy | tostring)' "$work/answer")" || die "GitHub's runner $runner_id of $owner/$repo is not one"
+  found="$("$JQ" -r '(.name // "" | tostring), (.busy | tostring)' "$work/answer" 2>/dev/null)" || die "GitHub's runner $runner_id of $owner/$repo is not one"
   { read -r found_name; read -r busy; } <<<"$found"
   studio_runner "$found_name" || refuse "runner $runner_id of $owner/$repo is not one of this Studio's: '$(shown "$found_name")'"
   case "$busy" in
@@ -870,8 +872,9 @@ case "$request" in
           busy: (.busy | if type == "boolean" then . else error("not a boolean") end)
         })' "$work/answer" >"$work/page" 2>/dev/null ||
         die "GitHub's answer for the runners of $owner/$repo is not a list of them"
-      count="$(sed -n 1p "$work/page")"
-      sed 1d "$work/page" >>"$work/runners"
+      count="$(sed -n 1p "$work/page" 2>/dev/null)" || count=""
+      sed 1d "$work/page" >>"$work/runners" 2>/dev/null ||
+        die "could not build the answer for the runners of $owner/$repo"
       digits "$count" 3 || die "GitHub's answer for the runners of $owner/$repo is not a list of them"
       [ "$count" -ge 100 ] || break
     done
