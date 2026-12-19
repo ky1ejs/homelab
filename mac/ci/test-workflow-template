@@ -1,0 +1,172 @@
+#!/bin/bash
+# mac/ci/test-workflow-template - runs the runner choice in
+# ./workflow-template.yml, its `run:` block as written, against a stand-in
+# curl for Healthchecks.io, and checks its answer for each rule its header
+# gives: the events the Studio may take (mac/ci/DESIGN.md section 6), bots,
+# the override variable, the per-repository fallback, a missing read key,
+# and the checks' statuses. Run it, and actionlint on the template, by
+# hand: check-mac does not run either yet (HOMELAB-68 adds both). This
+# checks what the script decides, which actionlint can't.
+#
+# Usage: mac/ci/test-workflow-template. Exits 1 on the first failed check.
+# Needs jq, as GitHub's Ubuntu runner has.
+# shellcheck disable=SC2016 # The stand-in expands when it runs.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# The step's script: the lines under the only `run: |` at its indent, with
+# that indent taken off.
+awk '
+  /^        run: \|$/ { on = 1; next }
+  on && /^[^ ]/ { exit }
+  on && /^ {0,9}[^ ]/ { exit }
+  on { sub(/^          /, ""); print }
+' "$here/workflow-template.yml" >"$tmp/choose.sh"
+grep -q 'HEALTHCHECKS_READ_KEY' "$tmp/choose.sh" || fail "could not find the runner choice's script in workflow-template.yml"
+grep -q 'STUDIO_LABEL: example-mac' "$here/workflow-template.yml" || fail "the template's example label is not example-mac"
+
+# The stand-in curl answers each check from $T/<slug>: a status, `fail`
+# for a refused request, or nothing for no such check. It records the
+# config it read on standard input and its arguments.
+fake="$tmp/bin"
+T="$tmp/case"
+mkdir -p "$fake"
+cat >"$fake/curl" <<EOF
+#!/bin/bash
+T=$(printf %q "$T")
+EOF
+cat >>"$fake/curl" <<'EOF'
+printf '%s\n' "$*" >>"$T/curl.args"
+cat >>"$T/curl.stdin"
+url="${*: -1}"
+slug="${url##*slug=}"
+[ -f "$T/$slug" ] || { echo '{"checks":[]}'; exit 0; }
+status="$(cat "$T/$slug")"
+[ "$status" != fail ] || exit 22
+printf '{"checks":[{"name":"x","slug":"%s","status":"%s"}]}\n' "$slug" "$status"
+EOF
+chmod +x "$fake/curl"
+
+# Runs the script as the step would, with the step's environment and the
+# overrides given as NAME=value arguments. Sets $out, its output file.
+choose() {
+  rm -rf "$T"
+  mkdir -p "$T"
+  echo up >"$T/mac-ci"
+  echo up >"$T/mac-ci-scheduler"
+  local name
+  for name in "$@"; do
+    case "$name" in
+      check:*=*) name="${name#check:}"; printf '%s\n' "${name#*=}" >"$T/${name%%=*}" ;;
+    esac
+  done
+  local vars=()
+  for name in "$@"; do
+    case "$name" in check:*) ;; *) vars+=("$name") ;; esac
+  done
+  : >"$T/output"
+  env -i PATH="$fake:$PATH" GITHUB_OUTPUT="$T/output" \
+    STUDIO_LABEL=example-mac STUDIO_GROUP= HOSTED_RUNNER=macos-latest OVERRIDE= \
+    HEALTH_CHECKS='mac-ci mac-ci-scheduler' HEALTHCHECKS_API=https://hc.test/api/v3 \
+    HEALTHCHECKS_READ_KEY=read-key EVENT=push REPOSITORY=ky1ejs/example \
+    HEAD_REPOSITORY= ACTOR=ky1ejs TRIGGERING_ACTOR=ky1ejs \
+    ${vars[@]+"${vars[@]}"} \
+    bash -eo pipefail "$tmp/choose.sh" >"$T/log" 2>&1 || fail "the script failed: $(cat "$T/log")"
+  out="$T/output"
+}
+
+# expect <runs-on JSON> <studio> <what>
+expect() {
+  local got_on got_studio
+  got_on="$(sed -n 's/^runs-on=//p' "$out")"
+  got_studio="$(sed -n 's/^studio=//p' "$out")"
+  [ "$(wc -l <"$out")" -eq 2 ] || fail "$3: the output is not two lines: $(cat "$out")"
+  [ "$got_on" = "$1" ] || fail "$3: runs-on is $got_on, not $1 ($(cat "$T/log"))"
+  [ "$got_studio" = "$2" ] || fail "$3: studio is $got_studio, not $2"
+  jq -e . >/dev/null <<<"$got_on" || fail "$3: runs-on is not JSON: $got_on"
+  pass "$3"
+}
+studio='"example-mac"'
+hosted='"macos-latest"'
+asked() { [ -f "$T/curl.args" ] && wc -l <"$T/curl.args" | tr -d ' ' || echo 0; }
+
+# Health: both checks up is the Studio, anything else GitHub's runner.
+choose
+expect "$studio" true "a push with both checks up goes to the Studio"
+[ "$(asked)" = 2 ] || fail "it asked Healthchecks.io $(asked) times, not twice"
+if ! grep -q 'slug=mac-ci$' "$T/curl.args" || ! grep -q 'slug=mac-ci-scheduler$' "$T/curl.args"; then
+  fail "it did not ask for both checks: $(cat "$T/curl.args")"
+fi
+if grep -q read-key "$T/curl.args"; then fail "the read key is on curl's command line"; fi
+grep -qx 'header = "X-Api-Key: read-key"' "$T/curl.stdin" || fail "the read key did not reach curl on standard input"
+pass "the read key goes to curl on standard input, never its command line"
+for status in down grace paused new started; do
+  choose "check:mac-ci=$status"
+  expect "$hosted" false "Mac CI $status goes to GitHub's runner"
+done
+choose "check:mac-ci-scheduler=down"
+expect "$hosted" false "Mac CI scheduler down goes to GitHub's runner"
+choose "check:mac-ci=fail"
+expect "$hosted" false "a refused or failed request to Healthchecks.io goes to GitHub's runner"
+grep -q 'the mac-ci check is unreadable' "$T/log" || fail "the log does not say the check was unreadable: $(cat "$T/log")"
+choose "HEALTH_CHECKS=mac-ci-missing"
+expect "$hosted" false "a check that does not exist goes to GitHub's runner"
+choose HEALTH_CHECKS=mac-ci-scheduler
+expect "$studio" true "HEALTH_CHECKS names the checks read"
+[ "$(asked)" = 1 ] || fail "it asked $(asked) times for one check"
+
+# The key.
+choose HEALTHCHECKS_READ_KEY=
+expect "$hosted" false "no read key goes to GitHub's runner"
+[ "$(asked)" = 0 ] || fail "it asked Healthchecks.io with no key"
+
+# The per-repository fallback, and an organisation-scope entry's group.
+choose check:mac-ci=down HOSTED_RUNNER=xcode-27
+expect '"xcode-27"' false "the fallback is the repository's own runner"
+choose STUDIO_GROUP=cut-mac STUDIO_LABEL=cut-mac
+expect '{"group":"cut-mac","labels":"cut-mac"}' true "an organisation-scope entry names its group and label"
+
+# The override: github always, mac without asking, anything else GitHub's.
+choose OVERRIDE=github
+expect "$hosted" false "MAC_CI_RUNNER=github goes to GitHub's runner with both checks up"
+choose OVERRIDE=mac check:mac-ci=down HEALTHCHECKS_READ_KEY=
+expect "$studio" true "MAC_CI_RUNNER=mac goes to the Studio with a check down and no key"
+[ "$(asked)" = 0 ] || fail "MAC_CI_RUNNER=mac still asked Healthchecks.io"
+choose OVERRIDE=Mac
+expect "$hosted" false "an unknown MAC_CI_RUNNER goes to GitHub's runner"
+grep -q '::warning::MAC_CI_RUNNER' "$T/log" || fail "an unknown MAC_CI_RUNNER gives no warning"
+
+# The events (DESIGN.md section 6). The members' four go on to the checks.
+for event in workflow_dispatch schedule; do
+  choose EVENT=$event
+  expect "$studio" true "a $event run goes to the Studio"
+done
+choose EVENT=pull_request HEAD_REPOSITORY=ky1ejs/example
+expect "$studio" true "a pull request from the repository's own branch goes to the Studio"
+choose EVENT=pull_request HEAD_REPOSITORY=Ky1ejs/Example
+expect "$studio" true "the head repository is compared without case"
+choose EVENT=pull_request HEAD_REPOSITORY=someone/example
+expect "$hosted" false "a fork's pull request goes to GitHub's runner"
+choose EVENT=pull_request HEAD_REPOSITORY=someone/example OVERRIDE=mac
+expect "$hosted" false "a fork's pull request goes to GitHub's runner with MAC_CI_RUNNER=mac"
+choose EVENT=pull_request HEAD_REPOSITORY=
+expect "$hosted" false "a pull request whose fork is gone goes to GitHub's runner"
+for event in pull_request_target issue_comment issues release workflow_run merge_group repository_dispatch check_run deployment fork watch; do
+  choose EVENT=$event OVERRIDE=mac
+  expect "$hosted" false "a $event run goes to GitHub's runner, MAC_CI_RUNNER=mac too"
+  [ "$(asked)" = 0 ] || fail "a $event run asked Healthchecks.io"
+done
+
+# Bots, as actor or as the one who re-ran it.
+choose 'ACTOR=dependabot[bot]' 'TRIGGERING_ACTOR=dependabot[bot]' OVERRIDE=mac
+expect "$hosted" false "Dependabot's run goes to GitHub's runner, MAC_CI_RUNNER=mac too"
+choose 'TRIGGERING_ACTOR=github-actions[bot]'
+expect "$hosted" false "a run a bot started goes to GitHub's runner"
+
+echo "all passed"

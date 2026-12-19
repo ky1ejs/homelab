@@ -1,7 +1,7 @@
 #!/bin/bash
 # mac/ci/build-services-image - build the Linux VM image a repository's CI
 # jobs clone their paired Linux VM from. It runs Docker for the job, because
-# a macOS guest can't (docs/mac-studio.md, "iOS CI"). Run it as worker, in
+# a macOS guest can't (docs/mac-studio.md, "Shared CI"). Run it as worker, in
 # `worker-shell`, the first time and then monthly with the Xcode chore.
 #
 # Usage: build-services-image [<repository>] [--source <oci image>]

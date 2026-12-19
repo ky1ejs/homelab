@@ -1,0 +1,161 @@
+# A workflow for a repository the Mac Studio's CI slots serve: copy it to
+# .github/workflows/ in that repository and change what the comments
+# marked EDIT say. docs/mac-studio.md, "Workflow template", explains it,
+# and "Onboarding a repository" has the steps around it. Run actionlint
+# on this file by hand after changing it: check-mac does not run it yet
+# (HOMELAB-68 adds it).
+#
+# The first job picks a runner and the jobs after it use its answer:
+#
+# - Only the events mac/ci/DESIGN.md section 6 trusts go to the Studio:
+#   push, workflow_dispatch, schedule, and pull_request from a branch of
+#   the repository itself. Every other event, a fork's pull request and a
+#   bot's run go to GitHub's runner. The Studio's scheduler holds the whole
+#   repository, registering nothing for it, while a job it can't trust is
+#   queued on its label, on `self-hosted`, `macOS` or `ARM64` alone, or on
+#   no label, so a job of an untrusted event must never name any of them.
+#   This job's answer for those is GitHub's runner whatever else is set.
+# - The repository variable MAC_CI_RUNNER overrides the health check:
+#   `github` sends every job to GitHub's runner, `mac` every trusted one to
+#   the Studio. Unset, the checks decide. Any other value is GitHub's.
+# - With no HEALTHCHECKS_READ_KEY secret the answer is GitHub's runner: a
+#   fork's and Dependabot's runs get no secret, and a repository that has
+#   not stored it is not set up for the Studio.
+# - Otherwise every Healthchecks.io check in HEALTH_CHECKS must be up. Late
+#   (grace), down, paused, new, missing or unreadable is GitHub's runner.
+#
+# What it can't do: the choice is made once, before the job queues. A job
+# already queued for the Studio stays queued for it when the Studio goes
+# down, until GitHub fails it 24 hours later; it never moves to GitHub's
+# runner. Cancel the run and use "Re-run all jobs", which asks again; "Re-run
+# failed jobs" keeps this job's old answer.
+#
+# It needs no token with write access and no secret but the Healthchecks.io
+# read-only key, which can read check statuses and nothing else.
+name: macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    name: choose a runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      runs-on: ${{ steps.choose.outputs.runs-on }}
+      studio: ${{ steps.choose.outputs.studio }}
+    steps:
+      - name: the Mac Studio or GitHub's runner
+        id: choose
+        shell: bash
+        env:
+          # EDIT: the entry's label in mac/ci/settings.nix in ky1ejs/homelab.
+          STUDIO_LABEL: example-mac
+          # EDIT: the entry's runner group at organisation scope, or '' at
+          # repository scope, which every personal account's entry is.
+          STUDIO_GROUP: ''
+          # The repository's own fallback: a label of GitHub's, such as a
+          # larger runner's, in the variable MAC_CI_HOSTED_RUNNER.
+          HOSTED_RUNNER: ${{ vars.MAC_CI_HOSTED_RUNNER || 'macos-latest' }}
+          OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
+          # The Studio's checks. Mac CI is down when no slot can take a
+          # job; Mac CI scheduler when the scheduler can't serve any entry.
+          HEALTH_CHECKS: mac-ci mac-ci-scheduler
+          HEALTHCHECKS_API: https://healthchecks.io/api/v3
+          HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          hosted() {
+            echo "GitHub's runner, $HOSTED_RUNNER: $1"
+            printf 'runs-on=%s\n' "$(jq -cn --arg l "$HOSTED_RUNNER" '$l')" >>"$GITHUB_OUTPUT"
+            echo 'studio=false' >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          studio() {
+            echo "the Mac Studio, $STUDIO_LABEL: $1"
+            if [ -n "$STUDIO_GROUP" ]; then
+              on="$(jq -cn --arg g "$STUDIO_GROUP" --arg l "$STUDIO_LABEL" '{group: $g, labels: $l}')"
+            else
+              on="$(jq -cn --arg l "$STUDIO_LABEL" '$l')"
+            fi
+            printf 'runs-on=%s\n' "$on" >>"$GITHUB_OUTPUT"
+            echo 'studio=true' >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+          # 1. The event. These hold for the override too.
+          case "$EVENT" in
+            push | workflow_dispatch | schedule) ;;
+            pull_request)
+              if [ "$(lower "$HEAD_REPOSITORY")" != "$(lower "$REPOSITORY")" ]; then
+                hosted "a pull request from ${HEAD_REPOSITORY:-a deleted fork}"
+              fi
+              ;;
+            *) hosted "the Studio takes no $EVENT run" ;;
+          esac
+          case "$ACTOR $TRIGGERING_ACTOR" in
+            *'[bot]'*) hosted "a run by $ACTOR, started by $TRIGGERING_ACTOR" ;;
+          esac
+
+          # 2. The override.
+          case "$OVERRIDE" in
+            github) hosted 'MAC_CI_RUNNER is github' ;;
+            mac) studio 'MAC_CI_RUNNER is mac' ;;
+            '') ;;
+            *)
+              echo "::warning::MAC_CI_RUNNER is '$OVERRIDE', not mac, github or unset"
+              hosted 'MAC_CI_RUNNER is not mac or github'
+              ;;
+          esac
+
+          # 3. The key, then 4. the checks. The key goes to curl on standard
+          # input, not on its command line.
+          if [ -z "$HEALTHCHECKS_READ_KEY" ]; then
+            hosted 'no HEALTHCHECKS_READ_KEY secret in this run'
+          fi
+          for slug in $HEALTH_CHECKS; do
+            status="$(printf 'header = "X-Api-Key: %s"\n' "$HEALTHCHECKS_READ_KEY" |
+              curl -fsS --max-time 10 --retry 2 -K - "$HEALTHCHECKS_API/checks/?slug=$slug" |
+              jq -r '[.checks[].status] | if length == 1 then .[0] else "missing" end')" || status=unreadable
+            if [ "$status" != up ]; then
+              hosted "the $slug check is $status"
+            fi
+          done
+          studio "$HEALTH_CHECKS up"
+
+  # An example job. EDIT: one like it per job that needs macOS. Its
+  # runs-on is the answer above and nothing else: the Studio's label is
+  # written only in the first job, so every job follows its rules.
+  build:
+    name: build and test
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    # Under the entry's maxJobSeconds, or the slots' 2 hours, after which
+    # the slot stops the VM.
+    timeout-minutes: 45
+    env:
+      XCODE: '27.1'
+    steps:
+      # Pinned to a commit, as every action should be. v4.4.0.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # The Studio's image has its profile's Xcode selected already. A step
+      # that differs between the two tests `studio`.
+      - name: select Xcode on GitHub's runner
+        if: needs.runner.outputs.studio != 'true'
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE}.app"
+
+      - name: build
+        run: xcodebuild -version

@@ -1,7 +1,7 @@
 # Shared Mac Studio CI: design record
 
 `mac/ci` runs Cut's iOS jobs, one job per fresh Tart VM, in two slots
-(docs/mac-studio.md, "iOS CI"). This record decides how the same slots serve
+(docs/mac-studio.md, "Shared CI"). This record decides how the same slots serve
 any repository listed in the config, across GitHub owners, without losing
 what Cut's CI has now: the two-VM cap, Softnet's internet-only network, the
 drain contract, the heartbeat and Cut's fallback to GitHub's runners. Every

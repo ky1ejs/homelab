@@ -2,9 +2,16 @@
 # piece of the message the assertion in ./repositories.nix that refuses the
 # change must fail with. `expect = null` means every assertion passes.
 # `fileCases`, at the end, check which of the two JSON files an edit moves.
-{ lib, settings, check }:
+#
+# The cases start from ./settings.nix with Cut as its only entry and
+# allowRepositoryScope false, whatever entries it holds, so onboarding a
+# repository (docs/mac-studio.md, "Onboarding a repository") changes no
+# case here: only the testdata files ./test-config compares the live
+# config with.
+{ lib, live, check }:
 
 let
+  settings = live // { allowRepositoryScope = false; repositories = { inherit (live.repositories) cut; }; };
   cut = settings.repositories.cut;
 
   # A valid second entry, at organisation scope, with no services.
@@ -24,6 +31,26 @@ let
   allowRepositoryScope = s: s // { allowRepositoryScope = true; };
   # A made-up repository-scope entry, for allowRepositoryScope's cases.
   repoEntry = removeAttrs other [ "group" ] // { owner = "ky1ejs"; repo = "pr-bar"; scope = "repository"; };
+  # The worked example in docs/mac-studio.md's "Onboarding a repository",
+  # as its step 5 writes it: a made-up public repository on a personal
+  # account, of ky1ejs/pillar's shape, at repository scope, on Cut's
+  # profile, with no cache and no Docker. Its label is the one
+  # ./workflow-template.yml names. The runbook and these must match.
+  example = {
+    owner = "ky1ejs";
+    repo = "example-app";
+    scope = "repository";
+    label = "example-mac";
+    profile = "ios";
+    priority = 5;
+    maxSlots = 1;
+    public = true;
+    allowPublicRepositories = true;
+    maxJobSeconds = 60 * 60;
+    caches = [ ];
+    services = null;
+  };
+  onboarded = s: withEntry "example" example (allowRepositoryScope s);
 
   cases = {
     "Cut alone passes" = { change = s: s; expect = null; };
@@ -107,6 +134,41 @@ let
     "a repository-scope entry with allowRepositoryScope a string" = {
       change = s: withEntry "prbar" repoEntry (s // { allowRepositoryScope = "true"; });
       expect = ''scope = "repository" needs allowRepositoryScope (DESIGN.md D1) (prbar)'';
+    };
+    # The runbook's walk (docs/mac-studio.md, "Onboarding a repository"):
+    # its step 5 entry passes with allowRepositoryScope and fails without
+    # it, and each public-repository rule it states refuses a slip.
+    "the runbook's example entry, with allowRepositoryScope, passes" = {
+      change = onboarded;
+      expect = null;
+    };
+    "the runbook's example entry, without allowRepositoryScope" = {
+      change = withEntry "example" example;
+      expect = ''scope = "repository" needs allowRepositoryScope (DESIGN.md D1) (example)'';
+    };
+    "the runbook's example entry, public without Kyle's flag" = {
+      change = s: withEntry "example" (example // { allowPublicRepositories = false; }) (allowRepositoryScope s);
+      expect = "public must equal allowPublicRepositories";
+    };
+    "the runbook's example entry, public with a cache" = {
+      change = s: withEntry "example" (example // { caches = [ "swiftpm" ]; }) (allowRepositoryScope s);
+      expect = "a public entry keeps no cache";
+    };
+    "the runbook's example entry, with Docker" = {
+      change = s: withEntry "example" (example // { services = cut.services; }) (allowRepositoryScope s);
+      expect = "only Cut's entry may set services";
+    };
+    "the runbook's example entry, on Cut's label" = {
+      change = s: withEntry "example" (example // { label = "cut-mac"; }) (allowRepositoryScope s);
+      expect = "each entry's label must be unique: cut-mac";
+    };
+    "the runbook's example entry, with a runner group" = {
+      change = s: withEntry "example" (example // { group = "example"; }) (allowRepositoryScope s);
+      expect = "group is set exactly when the scope is organization";
+    };
+    "the runbook's example entry, on a profile no one defined" = {
+      change = s: withEntry "example" (example // { profile = "linux"; }) (allowRepositoryScope s);
+      expect = "unknown image profile";
     };
     # The key holder never serves the two deployed repositories (HOMELAB-18),
     # at repository scope too, whatever allowRepositoryScope says.
@@ -311,6 +373,10 @@ let
         (withEntry "bootstrap" (repoEntry // { owner = "KY1EJS"; repo = "kylejs-macOS-bootstrap"; label = "bootstrap"; }) s));
       want = { slots = 2; repositories = [ cutAllowed prBarAllowed ]; };
     };
+    "the key holder's allowlist holds the runbook's example entry, once onboarded" = {
+      change = onboarded;
+      want = { slots = 2; repositories = [ cutAllowed { owner = "ky1ejs"; repo = "example-app"; label = "example-mac"; scope = "repository"; group = null; } ]; };
+    };
     "the key holder's allowlist leaves out ky1ejs/homelab at organisation scope too" = {
       change = withEntry "homelab" (other // { owner = "ky1ejs"; repo = "homelab"; label = "homelab"; });
       want = { slots = 2; repositories = [ cutAllowed ]; };
@@ -330,6 +396,15 @@ let
       change = s: withEntry "prbar" repoEntry (allowRepositoryScope s);
       want = f: (f.allowRepositoryScope or null) == true && f.repositories.prbar.scope == "repository"
         && f.repositories.prbar.group == null && !(f.repositories.prbar ? app);
+    };
+    # What the runbook's step 7 then reads back: a repository-scope,
+    # public entry with no cache and no Docker, and Cut as it was.
+    "the slots' file holds the runbook's example entry as written, and Cut unchanged" = {
+      change = onboarded;
+      want = f: (f.allowRepositoryScope or null) == true
+        && f.repositories.example == example // { group = null; }
+        && f.repositories.cut == (builtins.fromJSON (builtins.readFile before.file)).repositories.cut
+        && lib.attrNames f.profiles == [ "ios" ];
     };
   };
 in

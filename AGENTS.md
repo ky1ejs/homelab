@@ -168,8 +168,9 @@ header comments carry the rationale, not just the mechanics:
   `disabledAppleAgents`, the Apple agents the apply disables in worker's
   session, and `heartbeat`'s `watched_apple_agents`, which it checks, are
   one list; change both
-- `mac/ci/` — Cut's iOS CI: worker's runner slots, the VM image script and
-  the CI heartbeat. Its agents go in `homelab.worker.agents`, which
+- `mac/ci/` — the Studio's shared CI, Cut's iOS jobs and any repository
+  onboarded since: worker's runner slots, the VM image script, the CI
+  heartbeat and the workflow template consumers copy. Its agents go in `homelab.worker.agents`, which
   `mac/claude`'s activation script installs. A slot's restart drains it
   first through `homelab.worker.drain` (`mac/ci/drain`): a change to the
   runner must keep writing its phase file, or applies wait out their
@@ -290,6 +291,20 @@ header comments carry the rationale, not just the mechanics:
   onboards nothing, and `ky1ejs/homelab` and kylejs-macOS-bootstrap stay
   refused whatever it says, by the assertions, the allowlist, the key
   holder and the scheduler each.
+  `mac/ci/workflow-template.yml` is the workflow a repository copies to
+  use the Studio, and `docs/mac-studio.md`'s "Workflow template" and
+  "Trust model" describe its runner choice: only the four events DESIGN.md
+  section 6 trusts, no fork and no bot reach the Studio's label, whatever
+  the override says. It needs no secret but Healthchecks.io's read-only
+  key and no write token; keep both so. `mac/ci/test-workflow-template`
+  runs its script as written against a stand-in Healthchecks.io, so a
+  change to a rule is a change to that test and to those sections. Run
+  that test and actionlint on the template by hand: `check-mac` runs
+  neither yet (HOMELAB-68 adds both). `test-config.nix`'s cases start from
+  Cut alone, so onboarding a repository changes only the testdata files
+  and `config_test.go`'s `want`; its `example` entry is the one
+  "Onboarding a repository" step 5 shows, and the two change together,
+  as the template's `example-mac` label does with both.
   `mac/ci/DESIGN.md` is the design record for sharing the slots across
   repositories: registration, the scheduler, the config, image profiles,
   caches, the trust model, and section 11's removal of the switch, which
