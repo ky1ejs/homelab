@@ -3322,7 +3322,11 @@ installs `ci-der` and writes `allowRepositoryScope` and
    `STUDIO_LABEL` to the entry's label (`example-mac`), `STUDIO_GROUP`
    to its group, or `''` at repository scope, and `HOSTED_RUNNER` to the
    runner of GitHub's its macOS jobs use, the fallback: `macos-latest`,
-   or the repository's own label (`ky1ejs/pillar` uses `xcode-27`). Give
+   or the repository's own label (`ky1ejs/pillar` uses `xcode-27`). A
+   repository that set the `MAC_CI_HOSTED_RUNNER` variable under the old
+   step 3 deletes it once its workflow writes `HOSTED_RUNNER`: nothing
+   reads it now. `gh variable delete MAC_CI_HOSTED_RUNNER --repo
+   <owner>/<repo>`. Give
    each macOS job `needs: runner` and `runs-on: ${{
    fromJSON(needs.runner.outputs.runs-on) }}`, as the template's `build` job does. Its jobs on Ubuntu stay as
    they are. It worked when actionlint passes on it, and the pull request's
