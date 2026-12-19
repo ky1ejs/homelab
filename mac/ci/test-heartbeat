@@ -303,7 +303,11 @@ echo "idle $((now - 1200))" >"$state/runner-1.phase"
 echo "want app $((now - 1200))" >>"$state/scheduler.health"
 ok "another entry wanting a runner for 20 minutes, slot 1 idle for 20"
 sched_down "another entry wanting a runner for 20 minutes, slot 1 idle for 20" \
-  "app has had a queued job with no runner for 1200 seconds while slot 1 waited idle"
+  "app has had a queued job with no runner for"
+# The heartbeat reads its clock after reset took now, so the wait it reports is
+# 1200 plus however long that took: allow up to 9 seconds, no more.
+grep -qE "app has had a queued job with no runner for 120[0-9] seconds while slot 1 waited idle" "$T/sched-curl" ||
+  fail "the not-assigning body: $(cat "$T/sched-curl")"
 reset
 health "$((now - 5))" 15 "$((now - 60))" "cut: a 502"
 beat
