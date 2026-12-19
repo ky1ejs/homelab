@@ -17,13 +17,19 @@ func TestLoadConfigReadsTheNixRepositoriesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{
-		Slots:    2,
-		Profiles: map[string]bool{"ios": true},
-		Images:   map[string]string{"ios": "cut-ci"},
+		Slots:                2,
+		Profiles:             map[string]bool{"ios": true},
+		Images:               map[string]string{"ios": "cut-ci"},
+		AllowRepositoryScope: true,
 		Entries: []Entry{{
 			Name: "cut", Owner: "cut-watch", Repo: "cut",
 			Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac",
 			Profile: "ios", Priority: 10, MaxSlots: 1, Docker: true,
+		}, {
+			Name: "pillar", Owner: "ky1ejs", Repo: "pillar",
+			Scope: ScopeRepository, Label: "pillar-mac",
+			Profile: "ios", Priority: 5, MaxSlots: 1,
+			Public: true, AllowPublicRepositories: true, Docker: false,
 		}},
 	}
 	if !reflect.DeepEqual(c, want) {

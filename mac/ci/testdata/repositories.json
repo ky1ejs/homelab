@@ -1,5 +1,5 @@
 {
-  "allowRepositoryScope": false,
+  "allowRepositoryScope": true,
   "profiles": {
     "ios": {
       "image": "cut-ci"
@@ -29,6 +29,21 @@
           9000
         ]
       }
+    },
+    "pillar": {
+      "allowPublicRepositories": true,
+      "caches": [],
+      "group": null,
+      "label": "pillar-mac",
+      "maxJobSeconds": 3600,
+      "maxSlots": 1,
+      "owner": "ky1ejs",
+      "priority": 5,
+      "profile": "ios",
+      "public": true,
+      "repo": "pillar",
+      "scope": "repository",
+      "services": null
     }
   },
   "slots": 2

@@ -2379,12 +2379,12 @@ serves.
 | Runners | 2 slots, `dev.kylejs.ci-runner-1` and `-2`: Apple's licence allows two macOS VMs at once |
 | Each VM | 6 CPU cores, 8 GB, cloned from the `cut-ci` image, on Softnet |
 | Docker | For an entry with `services`: a Linux VM beside each CI VM, 2 CPU cores, 2 GB, cloned from the entry's `<entry>-services` image (Cut's `cut-services`), on Softnet, deleted with it |
-| GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered and removed by [the key holder](#the-key-holder) with the one GitHub App, `ci-der`, once the scheduler assigns a slot a queued job |
+| GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, and on `ky1ejs/pillar` at repository scope, label `pillar-mac`, registered and removed by [the key holder](#the-key-holder) with the one GitHub App, `ci-der`, once the scheduler assigns a slot a queued job |
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too, and the *Mac CI scheduler* check, about the scheduler alone |
-| Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
+| Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut's and Pillar's entries |
 
 ### The repositories it serves
 
@@ -2399,9 +2399,16 @@ the repository (`owner`, `repo`), on which `ci-der` is installed, the
 optionally `maxJobSeconds`, its own job limit. It names no App: there is
 one, `ci-der`, and the config refuses an entry that sets `app` (Orca
 HOMELAB-D9).
-Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
-`cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
-services below.
+There are two entries. Cut's: `cut-watch/cut`, organisation scope, group
+and label `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and
+the services below. Pillar's: `ky1ejs/pillar`, public, repository scope,
+label `pillar-mac`, profile `ios`, priority 5, `maxSlots` 1, an hour's job
+limit, no cache and no services. Kyle's go-ahead for Pillar's entry and for
+the two flags it needs, `allowRepositoryScope` and
+`allowPublicRepositories`, is Orca HOMELAB-D18 option B: the entry went in
+while Pillar's `MAC_CI_RUNNER` variable stays `github`, so none of its jobs
+reaches a slot until [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 12
+items 13 and 14 are checked on Pillar.
 
 An image profile, in `profiles` beside the entries
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 9), is an image the slots

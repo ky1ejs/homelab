@@ -38,7 +38,9 @@
   # it, and an entry for ky1ejs/homelab or kylejs-macOS-bootstrap whatever
   # it says. True onboards nothing: a repository-scope entry is Kyle's to
   # add. The slots' file carries it, so flipping it restarts both slots.
-  allowRepositoryScope = false;
+  # Kyle's line, set for Pillar's entry below: his go-ahead is Orca
+  # HOMELAB-D18 option B.
+  allowRepositoryScope = true;
 
   # The images the slots clone (DESIGN.md section 9). An entry names one by
   # its key; `build-image <key>` builds it. Each takes:
@@ -130,6 +132,31 @@
         # copy, from worker's clone of Cut at ~/code/cut (mac/claude).
         composeFile = "backend/docker-compose.yaml";
       };
+    };
+    # ky1ejs/pillar: public, on a personal account, so repository scope.
+    # Orca HOMELAB-D18 option B put the entry in while Pillar's
+    # MAC_CI_RUNNER variable stays `github`, so none of its jobs reaches a
+    # slot until DESIGN.md section 12 items 13 and 14 are checked on it.
+    pillar = {
+      owner = "ky1ejs";
+      repo = "pillar";
+      scope = "repository";
+      label = "pillar-mac";
+      # .xcode-version 27.1, mac/xcode-version's.
+      profile = "ios";
+      priority = 5;
+      maxSlots = 1;
+      public = true;
+      # Kyle's line: his go-ahead is Orca HOMELAB-D18 option B.
+      allowPublicRepositories = true;
+      # Over ci.yml's test-ios, at 45 minutes. dead-code.yml's
+      # dead-code-ios sets no timeout, so GitHub's six hours would apply
+      # and this hour is its limit here. testflight.yml's upload (60
+      # minutes) signs a build and stays on GitHub's runners.
+      maxJobSeconds = 60 * 60;
+      # A public entry keeps none (DESIGN.md section 10).
+      caches = [ ];
+      services = null;
     };
   };
 }
