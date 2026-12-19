@@ -11,9 +11,10 @@ decision here changes this record in the same commit.
 Written 2026-12-17 for HOMELAB-2; Kyle's answers to D1, D2 and D4 recorded
 the same day for HOMELAB-15, and to D6 (Orca HOMELAB-D8) for HOMELAB-17.
 Corrected for HOMELAB-23 to match the runner and config of PR 181 and the
-scheduler's wider hold of PR 183. Kyle's answer to D3, through Orca
-HOMELAB-D7 (option A, 2026-12-17), recorded for HOMELAB-24, which also
-corrected what PR 184's reviews noted and the lines PR 186 left.
+scheduler's wider hold of PR 183. Section 1 records the key holder as
+HOMELAB-18 built it. Kyle's answer to D3, through Orca HOMELAB-D7 (option
+A, 2026-12-17), recorded for HOMELAB-24, which also corrected what PR
+184's reviews noted and the lines PR 186 left.
 Nothing here changes a script, a Nix file or a workflow.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
@@ -94,9 +95,93 @@ It must refuse: a repository not on its allowlist; `ky1ejs/homelab` and
 `kylejs-macOS-bootstrap` whatever the allowlist says; a runner whose name
 is not one of the Studio's (`mac-studio-`, section 7); labels other than
 the entry's; and any other request, including one for the key or for a
-token. Building it is task HOMELAB-18, which designs how it does this; this
-record fixes only the interface and the refusals. `allowRepositoryScope`
-(section 8) may be true only when registration goes through it.
+token. `allowRepositoryScope` (section 8) may be true only when
+registration goes through it.
+
+**How it is built** (HOMELAB-18, `mac/ci/key-holder`,
+`mac/ci/key-holder.nix`). A bash script that runs as its own hidden macOS
+user, `_cikeys` (uid 472, no login shell, no home), declared in Nix as
+`mac/diag-mcp`'s `_macdiag` is. Worker reaches it through one sudo rule,
+`worker ALL = (_cikeys) NOPASSWD: <its store path>`, by the command
+`ci-key-holder`, which the slots' `CI_KEY_HOLDER` names. The user, its
+folder, the rule, the command and `CI_KEY_HOLDER` are installed only once
+an entry registers at repository scope (`homelab.ci.keyHolder.enable`), so
+today's Studio gets none of them and its applies create no user; setting
+`homelab.ci.keyHolder.enable = true` installs them early, with an empty
+allowlist, so the Studio's side can be checked first. A launchd daemon
+behind a socket was the alternative: a second program to write, bound and
+test for two short requests, where sudo passes the runner's TERM on, its
+rule can keep none of worker's environment, and it has the Studio's
+precedent in Softnet's rule.
+
+- **Its environment** is its own. macOS's stock sudoers keeps HOME, and
+  jq loads `$HOME/.jq` into every program, where a definition replaces a
+  builtin: PR 187's review showed a planted one making the delete remove a
+  busy runner that wasn't this Studio's. So the script unsets every
+  exported variable before anything else and sets PATH, `HOME=/var/empty`,
+  `LC_ALL=C` and IFS, and its header names what each tool it runs would
+  otherwise read. The sudo rule's own Defaults keep no variable
+  (`env_reset, !env_keep, !setenv`), which covers what acts before the
+  script's first line, such as `BASH_ENV` (sudo strips those anyway).
+
+- **The key** is `/var/db/ci-key-holder/app.pem`, with `client-id` beside
+  it, in a folder root makes `_cikeys`'s, mode 700, and never looks
+  inside. The script refuses to run while anything there is not
+  `_cikeys`'s, can be read, written or entered by anyone else, or is a
+  symlink. Kyle puts the key in by hand.
+- **The allowlist** is a JSON file in the Nix store, so root's and
+  read-only, that `mac/ci/repositories.nix` writes from the entries with
+  `scope = "repository"`: each one's owner, repository and label, and the
+  slot count. Its path is written into the script at build time; nothing a
+  request says can add to it. It leaves out the two deployed repositories
+  even if an assertion is bypassed, and the script refuses both again.
+- **The request** is data: a fixed grammar of `jitconfig <owner>/<repo>
+  <name> <label>` or `delete <owner>/<repo> <id>`, each name through a
+  strict pattern, a runner name of `mac-studio-<slot>-<14 digits>` with a
+  slot the config has, and an ID of digits. GitHub's paths are built from
+  the allowlist's spelling and the ID. A delete reads the runner first and
+  refuses one whose name GitHub gives is not this Studio's.
+- **GitHub**: the App's JWT, `GET /repos/{owner}/{repo}/installation`, an
+  installation token narrowed to the one repository and Administration:
+  write, then the runner endpoints of the table above and no other. curl
+  and the tools that see the key or a token are fixed paths; curl runs with
+  an empty environment, https only, no redirect, 10 seconds and 64 KB a
+  call. The token goes to curl in a file and is never printed. A config
+  takes 3 calls and a delete 4, so the key holder ends by itself within
+  40 seconds of network, and a TERM kills its call and exits at once,
+  leaving no child.
+- **The runner group** sent with a repository-level registration is 1,
+  the Default group's ID as believed above; still **unverified**.
+
+Each key holder request has 90 seconds (`key_holder_seconds`) while the
+run goes on, and 12 (`key_holder_exit_seconds`) in cleanup, after which the
+runner counts it as failed: no config at registration, which fails the run,
+and not removed on the other paths. The request runs in a process group of
+its own: at the limit the runner sends the group TERM, then KILL 3 seconds
+later (`key_holder_grace`), and once the request ends, in time or not, it
+kills whatever the request left in its group. The answer goes through a
+FIFO to `head`, in a group of its own, capped at 64 KB; a longer one fails
+the request. `head` ends only when every writer has closed the FIFO, so
+once the request has ended it gets one more second
+(`key_holder_drain_steps`); if a writer the runner can't signal still holds
+the FIFO, `head` is killed and the request fails. So a key holder that
+ignores TERM, leaves a child in its group or out of it, or writes without
+end holds a run at most its limit, the grace and that second, and the
+runner waits on nothing it can't kill. At repository scope, cleanup's 12
+seconds keep the whole cleanup inside the slot agents' 60-second
+`ExitTimeOut`; `mac/ci/runner`'s `remove_runner` adds the waits up (54
+seconds). Its organisation-scope cleanup, Cut's, is not counted there: its
+GitHub sign-in and delete go through `api()`'s retried 30-second calls.
+
+The bound the runner can't give: the real key holder's processes are
+`_cikeys`'s, which worker cannot signal. sudo passes the TERM on
+(unverified on macOS, section 12); if it does not, or sudo is KILLed
+first, the key holder runs on by itself and can still register or delete
+after the runner gave up. Its own limits bound that: at most 4 calls of 10
+seconds, so 40 seconds from the request's start. That is under the 90 a
+config gets, so no config arrives after its run gave up, but over
+cleanup's 12, so cleanup's delete can still go through after cleanup
+logged the runner as not removed, which leaves it removed.
 
 What it does not remove: worker can still ask for a JIT config for an
 allowlisted repository, so a compromised worker can register a runner that
@@ -114,9 +199,10 @@ reads: the runner list (Administration: read, the table above), the queue
 section 6) and the actor check (section 6). The key holder answering those
 too, or minting worker an installation token narrowed to read permissions
 on the allowlisted repositories (the narrowing above), are the two ways
-seen; which one is HOMELAB-18's to propose and Kyle's to accept. A narrowed
-token with Administration: read would expose section 2's list of reads to
-worker on those repositories.
+seen. HOMELAB-18 built the key holder without either and put the choice to
+Kyle; it is not decided, and until it is, `allowRepositoryScope` stays
+refused. A narrowed token with Administration: read would expose section
+2's list of reads to worker on those repositories.
 
 **Builds:** HOMELAB-5 registers either way, by the repository entry's
 `scope`, with the label and group from the entry, and deletes the runner
@@ -144,18 +230,8 @@ leaves one too, whose ID the run never learns. Nothing removes such a
 runner yet. Section 7's cleanup, the record's backstop for a runner left
 registered, lists a repository's runners before it deletes one, a read
 that "Open: the reads" leaves open and D6 does not give worker, so it
-waits on HOMELAB-18 settling the scheduler's reads.
-
-Each key holder request has 90 seconds (`key_holder_seconds`), after which
-the runner counts it as failed: no config at registration, which fails the
-run, and not removed on the other paths. What that bounds is narrower than
-it reads. At the limit the runner sends one TERM to the key holder's own
-process, with no KILL and nothing to its children, and the answer it reads
-has no size cap. So a key holder that ignores TERM still holds the run, a
-child it leaves can still register or delete a runner, and an answer
-without end fills the disk. The 90 seconds also exceed the slot agents'
-60-second `ExitTimeOut`, so launchd can stop a run in the middle of
-cleanup's delete. The fix is HOMELAB-18's, with the key holder.
+waits on Kyle deciding the scheduler's reads. That is why
+`allowRepositoryScope` stays refused now the key holder is built.
 
 ## 2. One App or two
 
@@ -240,8 +316,8 @@ keys, branch protection and traffic, none of which D3 gives the App today.
 App's files from its own folder only. The shared `github-app-client-id` and
 `github-app.pem` in `~/.config/ci` are read by nothing. They stay on disk
 for a revert of HOMELAB-8 (docs/mac-studio.md, "Rolling back"). The second
-App's key is never in worker's home: it is the key holder's (section 1),
-and where the key holder keeps it is HOMELAB-18's.
+App's key is never in worker's home: it is the key holder's, in
+`/var/db/ci-key-holder`, which only `_cikeys` can enter (section 1).
 
 **Builds:** HOMELAB-4 names the App per repository entry (`app`);
 HOMELAB-5 picks the key by it, or the key holder for the second App.
@@ -836,8 +912,9 @@ when a script reads it; and a wrong but valid number need not fail.
 Assertions, all 29 of `repositories.nix`'s: `slots` 1 or 2; an entry
 named `cut` for `cut-watch/cut`, whose health the heartbeat reports
 (section 7); no top-level setting it does not know, `scheduler` included
-(section 11); `allowRepositoryScope` false until HOMELAB-18 has built
-the key holder. Per entry: no attribute the checks do not know; none of
+(section 11); `allowRepositoryScope` false until Kyle decides the
+scheduler's reads (section 1: the key holder is built, but nothing yet
+removes a repository-scope runner left registered). Per entry: no attribute the checks do not know; none of
 the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
 `priority`) missing or empty; `owner`, `repo` and `app` plain names, of
 letters, digits, `.`, `_` and `-`, not `.` or `..` and not starting with
@@ -860,8 +937,10 @@ checks do not know; an `image` of its own, a Tart name ending in none of
 the suffixes section 9 lists; an `xcode` of digits and dots; a `source`
 that is an OCI image or null; only `tools` that `mac/ci/image-setup` has.
 Repository names and labels are compared in lower case. Entries with
-`scope = "repository"`, and no others, are the key holder's allowlist; how
-it reads them is HOMELAB-18's.
+`scope = "repository"`, and no others, are the key holder's allowlist,
+which `repositories.nix` writes to a third JSON file in the Nix store,
+`ci-key-holder.json`, whose path is written into the key holder (section
+1); `test-config` checks what it holds.
 
 `repositories.nix` writes two JSON files in the Nix store: the slots'
 (`CI_REPOSITORIES`), with each entry and only the image of each profile an
@@ -1051,7 +1130,17 @@ For Kyle, after the tasks merge:
    runner also carries the default labels; that the key holder refuses
    `ky1ejs/homelab`, a repository off its allowlist and a request for its
    key; and that it answers each request within the runner's 90-second
-   limit (section 1) (HOMELAB-18).
+   limit, and a delete within cleanup's 12 (section 1) (HOMELAB-18). With
+   it: that the apply creates `_cikeys` and `/var/db/ci-key-holder` as
+   `_cikeys`'s, mode 700; that worker cannot read that folder; that
+   `ci-key-holder` runs through the sudo rule without a password and with
+   the arguments as given, and that its Defaults keep none of worker's
+   variables (`sudo -l -U worker` lists them, and a delete run with
+   worker's HOME holding a `.jq` is still refused for a runner not this
+   Studio's); that a TERM worker sends to sudo reaches
+   the key holder and ends it; and that a KILL to sudo leaves a key holder
+   that ends by itself. These can run before any repository-scope entry,
+   with `homelab.ci.keyHolder.enable = true`.
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not
@@ -1124,9 +1213,11 @@ that this Mac Studio CI service could be hooked up to anything we like, as
 long as I authorize it." Repositories keep their owners; none moves into an
 organisation, so C's gain (no Administration anywhere) is given up, and A's
 key in worker's home is not chosen. The separate user is the key holder of
-section 1, and building it is HOMELAB-18. `allowRepositoryScope` stays false
-until that task has built it, and may be true only when registration goes
-through it (section 8).
+section 1, and building it is HOMELAB-18. `allowRepositoryScope` may be
+true only when registration goes through it (section 8). HOMELAB-18 built
+it; the flag stays false until Kyle decides the scheduler's reads, since
+until then nothing removes a repository-scope runner left registered
+(section 1).
 
 **D2. Public repositories on the Studio at all.**
 

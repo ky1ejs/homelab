@@ -24,8 +24,9 @@
 # Usage: mac/ci/test-runner. Exits 1 on the first failed check.
 #
 # The runner's waits go through a stand-in sleep: a wait of 600 seconds or
-# more (the job and idle limits, the copy's timeout), or of 90 (the key
-# holder's time limit), lasts until its caller dies, and any shorter one, a fraction of a second included, takes 0.05
+# more (the job and idle limits, the copy's timeout), or of 90 or 12 (the
+# key holder's time limits, in a run and in cleanup), lasts until its caller
+# dies, and any shorter one, a fraction of a second included, takes 0.05
 # seconds, so the runner's polling loops run but do not spin.
 #
 # Each wait it is asked for goes in $T/sleeps. The stand-ins answer at once,
@@ -286,17 +287,39 @@ esac
 # runner's ID and its config, or $T/keyholder-jit's answer when a case
 # writes one; a delete for runner 777 gets deleted, or $T/keyholder-delete's
 # word, which "fail" makes a failure. With $T/keyholder-refuses it refuses
-# all. A request named in $T/keyholder-hangs never answers. A request named
-# in $T/keyholder-lingers answers, then leaves a child holding its stdout
-# for 4 seconds, which then writes to $T/linger-<request> whether the
-# runner had exited (run_runner touches $T/exited when it does).
+# all. A request named in $T/keyholder-hangs never answers, and with
+# $T/keyholder-ignores-term it ignores TERM too, as does the sleep it
+# becomes. A request named in $T/keyholder-lingers answers, then leaves a
+# child holding its stdout, which a second later writes $T/linger-<request>,
+# as a child that registers or deletes a runner after the answer would. A
+# request named in $T/keyholder-floods answers without end; one named in
+# $T/keyholder-long answers 70000 bytes and exits 0. A request named in
+# $T/keyholder-escapes answers, then leaves a child in a session of its
+# own holding its stdout for 30 seconds, as the real key holder, which runs
+# as _cikeys, does once sudo is gone: out of the runner's reach. Its PID is
+# in $T/escaped.pid, and it lacks TEST_RUNNER_RUN, so no_leftovers leaves
+# it to the case.
 stub key-holder '
 printf "%s\n" "$*" | sed -E "s/mac-studio-1-[0-9]{14}/NAME/" >>"$T/keyholder.calls"
 [ ! -e "$T/keyholder-refuses" ] || exit 1
-! grep -qx "$1" "$T/keyholder-hangs" 2>/dev/null || exec "$REAL_SLEEP" 3600
+if grep -qx "$1" "$T/keyholder-hangs" 2>/dev/null; then
+  [ ! -e "$T/keyholder-ignores-term" ] || trap "" TERM
+  exec "$REAL_SLEEP" 3600
+fi
+! grep -qx "$1" "$T/keyholder-floods" 2>/dev/null || exec yes deleted
+if grep -qx "$1" "$T/keyholder-long" 2>/dev/null; then
+  head -c 70000 /dev/zero | tr "\0" x
+  exit 0
+fi
 if grep -qx "$1" "$T/keyholder-lingers" 2>/dev/null; then
-  ( "$REAL_SLEEP" 4
-    if [ -e "$T/exited" ]; then echo exited; else echo running; fi >"$T/linger-$1" ) &
+  ( "$REAL_SLEEP" 1; echo "a child ran on" >"$T/linger-$1" ) &
+fi
+if grep -qx "$1" "$T/keyholder-escapes" 2>/dev/null; then
+  # The child writes its PID once in its own session, and the answer waits
+  # for that, so the group KILL cannot catch it before it escapes.
+  env -u TEST_RUNNER_RUN setsid sh -c "echo \$\$ >\"\$1.new\"; mv \"\$1.new\" \"\$1\"; exec \"\$2\" 30" sh "$T/escaped.pid" "$REAL_SLEEP" &
+  i=0
+  while [ ! -e "$T/escaped.pid" ] && [ "$i" -lt 100 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 fi
 case "$#:$1:$2" in
   4:jitconfig:ky1ejs/pr-bar)
@@ -336,9 +359,10 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 # sleep: see the header. While $T/end-drain-after holds a count, each 5-second
 # wait (the parked loop's) records the phase and whether tart has run, and
 # the last one removes the drain request. With $T/drain-while-waiting, the
-# drain watcher's 10-second wait makes a drain request, once. A 90-second
-# wait, the key holder's time limit, is a long one, but lasts 0.3 seconds
-# while $T/keyholder-hangs exists, so a key holder that hangs is killed.
+# drain watcher's 10-second wait makes a drain request, once. A 90- or
+# 12-second wait, the key holder's time limits, is a long one, but lasts
+# 0.3 seconds while $T/keyholder-hangs exists, so a key holder that hangs
+# is killed.
 # The scheduler's side, for a slot waiting for an assignment: while
 # $T/assign-after holds a count, each 5-second wait records the phase and
 # whether tart has run in $T/waiting, and the last one renames
@@ -351,7 +375,7 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 stub sleep '
 printf "%s\n" "$1" >>"$T/sleeps"
 ci="$HOME/Library/Caches/ci"
-if [ "$1" = 90 ] && [ -e "$T/keyholder-hangs" ]; then
+if { [ "$1" = 90 ] || [ "$1" = 12 ]; } && [ -e "$T/keyholder-hangs" ]; then
   exec "$REAL_SLEEP" 0.3
 fi
 if [ -e "$T/drain-while-waiting" ] && [ "$1" = 10 ]; then
@@ -388,7 +412,7 @@ if [ -e "$T/end-drain-after" ] && [ "$1" = 5 ]; then
   [ "$n" -gt 0 ] || rm -f "$T/end-drain-after" "$HOME/Library/Caches/ci/drain-1"
 fi
 case "$1" in *[!0-9]*) exec "$REAL_SLEEP" 0.05 ;; esac
-if [ "$1" -ge 600 ] || [ "$1" = 90 ]; then
+if [ "$1" -ge 600 ] || [ "$1" = 90 ] || [ "$1" = 12 ]; then
   # Its caller is gone once it has a new parent, or init was its parent from
   # the start because the caller died first. kill -0 would not do: a dead
   # caller nobody has reaped still answers it.
@@ -964,20 +988,54 @@ pass "a drain while a repository runner waits: the key holder's delete removes i
 
 # A key holder that never answers is killed after its time limit, which
 # fails the request, on every path, so nothing waits on it.
-# The exit path's delete: logged, and cleanup carries on.
-reset
-macos_image
-echo delete >"$T/keyholder-hangs"
-run_runner
-[ "$rc" -eq 0 ] || fail "the prbar run, its exit delete hanging, exited $rc: $(cat "$T/out")"
-printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
-diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests, its exit delete hanging, above"
-grep -qF 'the key holder did not answer delete within 90 seconds' "$T/out" || fail "no time-limit line: $(cat "$T/out")"
-grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
-  fail "the hung exit delete not taken as failed: $(cat "$T/out")"
-[ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the exit delete hanging: $(vms)"
-grep -q '^ok [0-9]* finished' "$state/runner-1.status" || fail "status, the exit delete hanging: $(cat "$state/runner-1.status")"
-pass "a key holder that never answers the exit delete: killed at its time limit, logged, and the run ends with its VMs deleted"
+# The exit path's delete: its own, shorter limit, key_holder_exit_seconds,
+# so cleanup fits launchd's ExitTimeOut; logged, and cleanup carries on.
+# Without and then with TERM ignored, which the KILL after the grace ends.
+for ignores in no yes; do
+  reset
+  macos_image
+  echo delete >"$T/keyholder-hangs"
+  [ "$ignores" = no ] || touch "$T/keyholder-ignores-term"
+  run_runner
+  [ "$rc" -eq 0 ] || fail "the prbar run, its exit delete hanging (TERM ignored: $ignores), exited $rc: $(cat "$T/out")"
+  printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
+  diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests, its exit delete hanging, above"
+  grep -qF 'the key holder did not answer delete within 12 seconds' "$T/out" || fail "no exit-path time-limit line: $(cat "$T/out")"
+  grep -qF 'within 90 seconds' "$T/out" && fail "the exit delete had the run's 90 seconds: $(cat "$T/out")"
+  # The limit, and for a key holder TERM does not end, the grace before the
+  # KILL.
+  grep -qx 12 "$T/sleeps" || fail "the exit delete's waits: $(sort -u "$T/sleeps" | tr '\n' ' ')"
+  [ "$ignores" = no ] || grep -qx 3 "$T/sleeps" || fail "no grace before the KILL: $(sort -u "$T/sleeps" | tr '\n' ' ')"
+  grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
+    fail "the hung exit delete not taken as failed: $(cat "$T/out")"
+  [ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the exit delete hanging: $(vms)"
+  grep -q '^ok [0-9]* finished' "$state/runner-1.status" || fail "status, the exit delete hanging: $(cat "$state/runner-1.status")"
+done
+pass "a key holder that never answers the exit delete, TERM ignored or not: killed at the exit path's 12 seconds and the grace, logged, and the run ends with its VMs deleted and nothing left running"
+
+# The exit path's tally beside remove_runner: its rows add up to its total,
+# the key holder's rows are the runner's own values, and the total is
+# under the slot agents' ExitTimeOut in ./default.nix.
+tally="$(sed -n '/^# at most, side by side:$/,/ total /p' "$here/runner")"
+rows="$(printf '%s\n' "$tally" | sed -n '2,$p' | grep -v ' total ' | sed -E 's/.* ([0-9]+)( seconds)?$/\1/')"
+sum=0
+for n in $rows; do sum=$((sum + n)); done
+total="$(printf '%s\n' "$tally" | sed -nE 's/.* total +([0-9]+), of ExitTimeOut ([0-9]+)$/\1 \2/p')"
+exit_timeout="$(sed -nE 's/^ *ExitTimeOut = ([0-9]+);$/\1/p' "$here/default.nix")"
+exit_seconds="$(sed -n 's/^key_holder_exit_seconds=//p' "$here/runner")"
+grace="$(sed -n 's/^key_holder_grace=//p' "$here/runner")"
+drain="$(sed -n 's/^key_holder_drain_steps=//p' "$here/runner")"
+[ "$(printf '%s\n' "$rows" | wc -l)" -eq 6 ] || fail "the exit path's tally has other than 6 rows: $tally"
+if [ $((drain % 10)) -ne 0 ] || ! printf '%s\n' "$tally" | grep -qE "key_holder_drain_steps tenths +$((drain / 10))\$"; then
+  fail "the tally's drain is not key_holder_drain_steps tenths, $drain"
+fi
+grep -qx '      sleep 0.1' "$here/runner" || fail "head's drain no longer waits tenths of a second"
+[ "$total" = "$sum $exit_timeout" ] || fail "the exit path's tally: rows add up to $sum, ExitTimeOut is $exit_timeout, it says: $total"
+[ "$sum" -lt "$exit_timeout" ] || fail "the exit path's waits, $sum seconds, do not fit ExitTimeOut $exit_timeout"
+printf '%s\n' "$tally" | grep -qE "key_holder_exit_seconds +$exit_seconds\$" || fail "the tally's key holder limit is not key_holder_exit_seconds, $exit_seconds"
+printf '%s\n' "$tally" | grep -qE "key_holder_grace before its KILL +$grace\$" || fail "the tally's grace is not key_holder_grace, $grace"
+grep -qE '^ +tart stop --timeout 2 ' "$here/runner" || fail "stop_services' tart stop no longer has the tally's 2 seconds"
+pass "the exit path's waits at repository scope, $sum seconds with the key holder's $exit_seconds, $grace and $((drain / 10)), fit ExitTimeOut $exit_timeout"
 
 # Registration: the run fails, and its VM is stopped and deleted.
 reset
@@ -1012,8 +1070,10 @@ diff "$T/want" "$T/keyholder.calls" >&2 || fail "the idle prbar run's requests, 
 grep -q 'runner mac-studio-1-[0-9]* still running 60 seconds after it registered: stopping ci-macos-1' "$T/out" ||
   fail "the job limit never stopped the VM: $(cat "$T/out")"
 grep -q 'with no job: removed it' "$T/out" && fail "a hung delete taken for removed: $(cat "$T/out")"
-[ "$(grep -c 'the key holder did not answer delete within 90 seconds' "$T/out")" -eq 2 ] ||
-  fail "not two time-limit lines: $(cat "$T/out")"
+[ "$(grep -c 'the key holder did not answer delete within 90 seconds' "$T/out")" -eq 1 ] ||
+  fail "not one time-limit line for the idle limit's delete: $(cat "$T/out")"
+[ "$(grep -c 'the key holder did not answer delete within 12 seconds' "$T/out")" -eq 1 ] ||
+  fail "not one time-limit line for the exit delete: $(cat "$T/out")"
 CI_MAX_IDLE_SECONDS=7200 CI_MAX_JOB_SECONDS=7200
 pass "a key holder that never answers the idle limit's delete: not removed, and the job limit still stops the VM"
 
@@ -1037,20 +1097,72 @@ CI_MAX_IDLE_SECONDS=7200 CI_MAX_JOB_SECONDS=7200
 pass "a key holder that never answers a drain's delete: each try killed, never taken for removed"
 
 # A key holder that answers, then leaves a child holding its stdout: the
-# run reads the answer and goes on, never waiting for that child.
+# run reads the answer and goes on, and the child is killed with the
+# request's process group as soon as the key holder exits, so it can't
+# register or delete a runner later. run_runner's no_leftovers then finds
+# nothing running.
 reset
 macos_image
 printf '%s\n' jitconfig delete >"$T/keyholder-lingers"
+started="$(date +%s)"
 run_runner
 [ "$rc" -eq 0 ] || fail "the prbar run, its key holder's children lingering, exited $rc: $(cat "$T/out")"
 printf '%s\n' "jitconfig ky1ejs/pr-bar NAME pr-bar-mac" "delete ky1ejs/pr-bar 777" >"$T/want"
 diff "$T/want" "$T/keyholder.calls" >&2 || fail "the prbar run's requests, its key holder's children lingering, above"
 [ "$(cat "$T/jit.seen")" = REPOJITSECRET ] || fail "the lingering prbar job read $(cat "$T/jit.seen")"
+"$real_sleep" 1.5
 for request in jitconfig delete; do
-  [ "$(cat "$T/linger-$request" 2>/dev/null)" = exited ] ||
-    fail "the runner waited for the $request answer's lingering child: $(cat "$T/linger-$request" 2>/dev/null || echo none)"
+  [ ! -e "$T/linger-$request" ] || fail "the $request answer's child ran on after the key holder exited"
 done
-pass "a key holder that leaves a child holding its stdout: the run never waits for it"
+[ $(($(date +%s) - started)) -lt 20 ] || fail "the run waited for its key holder's children"
+pass "a key holder that leaves a child running: the child is killed when the key holder exits, and the run never waits for it"
+
+# A key holder whose answer a process the runner can't signal keeps open
+# (PR 187's review): head gets its moment, is killed, and the request fails,
+# so the exit path doesn't wait the 30 seconds out. Then at registration.
+for request in delete jitconfig; do
+  reset
+  macos_image
+  echo "$request" >"$T/keyholder-escapes"
+  started="$(date +%s)"
+  run_runner
+  took=$(($(date +%s) - started))
+  kill "$(cat "$T/escaped.pid")" 2>/dev/null || true
+  grep -qF "the key holder's answer to $request was still open after it ended, held by a process the runner can't stop" "$T/out" ||
+    fail "no line for the $request answer held open: $(cat "$T/out")"
+  [ "$took" -lt 20 ] || fail "the run waited ${took} seconds on a $request answer held open"
+  if [ "$request" = delete ]; then
+    [ "$rc" -eq 0 ] || fail "the prbar run, its exit delete's answer held open, exited $rc: $(cat "$T/out")"
+    grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
+      fail "the held exit delete not taken as failed: $(cat "$T/out")"
+  else
+    [ "$rc" -eq 1 ] || fail "the prbar run, its config answer held open, exited $rc: $(cat "$T/out")"
+    grep -q '^exec -i ' "$T/tart.log" && fail "the job ran on a config answer held open"
+  fi
+  [ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the $request answer held open: $(vms)"
+done
+pass "a key holder whose answer a process out of reach holds open: head is killed after its moment, the request fails, and the run doesn't wait"
+
+# A key holder that answers without end: what the runner reads stops at
+# key_holder_max_bytes, and the request fails. On the exit path, the run
+# ends as it would have; at registration, an answer over the cap with a
+# good exit is still refused.
+reset
+macos_image
+echo delete >"$T/keyholder-floods"
+run_runner
+[ "$rc" -eq 0 ] || fail "the prbar run, its exit delete answered without end, exited $rc: $(cat "$T/out")"
+grep -qF 'the key holder failed, or answered other than deleted, busy or gone, to removing runner mac-studio-1-' "$T/out" ||
+  fail "an endless answer to the exit delete not taken as failed: $(cat "$T/out")"
+[ "$(vms)" = "ci-macos cut-ci cut-services " ] || fail "VMs left, the exit delete answered without end: $(vms)"
+reset
+macos_image
+echo jitconfig >"$T/keyholder-long"
+run_runner
+[ "$rc" -eq 1 ] || fail "the prbar run, its config answered with 70000 bytes, exited $rc: $(cat "$T/out")"
+grep -qF 'the key holder answered jitconfig with over 65536 bytes' "$T/out" || fail "no line for the long answer: $(cat "$T/out")"
+grep -q '^exec -i ' "$T/tart.log" && fail "the job ran on a 70000-byte answer"
+pass "a key holder that answers without end, or over 64 KB: the answer is cut at the cap and the request fails"
 
 # Answers to the config request with more than the ID and the config, or an
 # ID that is not a number: an error before the job, and nothing to remove.

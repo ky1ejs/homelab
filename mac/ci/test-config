@@ -27,7 +27,12 @@
 # 4. Each case in ./test-config.nix fails the assertion it names, and Cut
 #    alone fails none; and each build-only edit to a profile (an Xcode bump,
 #    a source, tools, a profile no entry uses) changes the builders' file and
-#    leaves the slots' file, so it restarts no slot.
+#    leaves the slots' file, so it restarts no slot; and the key holder's
+#    allowlist holds the repository-scope entries alone, never
+#    ky1ejs/homelab or kylejs-macOS-bootstrap, whatever the assertions say.
+# 5. The key holder's user, its sudo rule, worker's command for it and its
+#    allowlist file, as the mac studio's config evaluates them: absent with
+#    no repository-scope entry, as now, and as set once it is on.
 #
 # A deliberate change to the agents or the file updates the testdata by
 # hand, in the same commit, so the review sees the difference.
@@ -168,6 +173,71 @@ while IFS=$'\t' read -r ok name failed; do
   fi
 done < <(jq -r 'to_entries[] | [(.value.ok | tostring), .key, (.value.failed | join(" | "))] | @tsv' "$tmp/cases.json")
 cases="$(jq length "$tmp/cases.json")"
+
+# 5. The key holder (./key-holder.nix): its own hidden user with no login
+#    shell; one sudo rule letting worker run its store path as that user
+#    and nothing else; worker's command running exactly that path through
+#    sudo; and its allowlist, a file in the Nix store from the config, with
+#    no repository in it yet. With no repository on it, the mac studio's
+#    config installs none of these (its agents above have no
+#    CI_KEY_HOLDER), so this checks that, then evaluates the config with
+#    the key holder turned on. key-holder.nix's build fails if a
+#    placeholder is left in the script, but a darwin build can't run here.
+off="$(nix eval --no-update-lock-file --json "$config" --apply '
+  c: {
+    enabled = c.homelab.ci.keyHolder.enable;
+    user = c.users.users ? _cikeys;
+    request = builtins.any (p: (p.name or "") == "ci-key-holder") c.environment.systemPackages;
+  }')"
+if [ "$off" = '{"enabled":false,"request":false,"user":false}' ]; then
+  pass "with no repository on its allowlist, the mac studio gets no key holder, user or command"
+else
+  fail "the key holder with no repository on its allowlist: $off"
+fi
+nix eval --no-update-lock-file --impure --json --expr "
+  let
+    c = ((builtins.getFlake \"$flake\").darwinConfigurations.mac-studio.extendModules {
+      modules = [ { homelab.ci.keyHolder.enable = true; } ];
+    }).config;
+  in {
+    user = { inherit (c.users.users._cikeys) uid gid shell home isHidden; };
+    known = builtins.elem \"_cikeys\" c.users.knownUsers;
+    sudo = c.security.sudo.extraConfig;
+    request = (builtins.head (builtins.filter (p: (p.name or \"\") == \"ci-key-holder\") c.environment.systemPackages)).text;
+  }" > "$tmp/keyholder.json"
+if jq -e '.user == {uid: 472, gid: 472, shell: "/usr/bin/false", home: "/var/empty", isHidden: true} and .known' "$tmp/keyholder.json" >/dev/null; then
+  pass "the key holder is its own hidden user, _cikeys, with no login shell"
+else
+  fail "the key holder's user: $(jq -c .user "$tmp/keyholder.json")"
+fi
+rule="$(jq -r .sudo "$tmp/keyholder.json" | grep '_cikeys' || true)"
+case "$rule" in
+  "worker ALL = (_cikeys) NOPASSWD: /nix/store/"*"-ci-key-holder/bin/key-holder") pass "worker may run the key holder's store path as _cikeys, and nothing else" ;;
+  *) fail "the key holder's sudo rule: $rule" ;;
+esac
+program="${rule##* }"
+if jq -r .sudo "$tmp/keyholder.json" | grep -qxF "Defaults!$program !use_pty, env_reset, !env_keep, !setenv"; then
+  pass "the key holder's sudo rule keeps none of worker's environment"
+else
+  fail "the key holder's sudo Defaults: $(jq -r .sudo "$tmp/keyholder.json")"
+fi
+if jq -r .request "$tmp/keyholder.json" | grep -qxF "exec /usr/bin/sudo -n -u _cikeys -- $program \"\$@\""; then
+  pass "worker's ci-key-holder runs exactly that path, through sudo"
+else
+  fail "worker's ci-key-holder: $(jq -r .request "$tmp/keyholder.json")"
+fi
+allowlist="$(nix eval --no-update-lock-file --impure --raw --expr "
+  let lib = (builtins.getFlake \"$flake\").inputs.nixpkgs.lib;
+  in (import $here/repositories.nix { inherit lib; } (import $here/settings.nix)).keyHolderFile")"
+case "$allowlist" in
+  /nix/store/*-ci-key-holder.json) ;;
+  *) fail "the key holder's allowlist is not a file in the Nix store: $allowlist" ;;
+esac
+if [ "$(jq -cS . "$allowlist" 2>/dev/null)" = '{"repositories":[],"slots":2}' ]; then
+  pass "the key holder's allowlist is the config's, in the Nix store: no repository yet"
+else
+  fail "the key holder's allowlist: $(cat "$allowlist" 2>/dev/null)"
+fi
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failed"

@@ -120,7 +120,7 @@ type Target struct {
 // and 6).
 // At repository scope who answers those reads, the key holder or a token
 // narrowed to reads, is still open (section 1, "Open: the reads") and
-// HOMELAB-18's to propose: whichever it is sits behind this interface.
+// Kyle's to decide: whichever it is sits behind this interface.
 type GitHub interface {
 	ListRuns(ctx context.Context, in Installation, repo Repo, status, etag string) (Page[Run], error)
 	ListJobs(ctx context.Context, in Installation, repo Repo, runID int64, etag string) (Page[Job], error)
