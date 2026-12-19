@@ -5,9 +5,9 @@
 # gives: the events the Studio may take (mac/ci/DESIGN.md section 6), bots,
 # the override variable and the per-repository fallback. With none of those
 # it picks the Studio, reading no secret and making no call: only Cut's
-# workflow reads a Healthchecks.io check (DESIGN.md, D10). Run it, and actionlint on the template, by
-# hand: check-mac does not run either yet (HOMELAB-68 adds both). This
-# checks what the script decides, which actionlint can't.
+# workflow reads a Healthchecks.io check (DESIGN.md, D10). check-mac runs
+# it, and actionlint on the template. This checks what the script decides,
+# which actionlint can't.
 #
 # Usage: mac/ci/test-workflow-template. Exits 1 on the first failed check.
 # Needs jq, as GitHub's Ubuntu runner has.

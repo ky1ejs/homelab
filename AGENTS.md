@@ -301,9 +301,9 @@ header comments carry the rationale, not just the mechanics:
   (DESIGN.md, D10), and needs no secret and no write token; keep all
   three so. `mac/ci/test-workflow-template` runs its script as written
   with stand-ins that record any network call, so a change to a rule is a
-  change to that test and to those sections. Run
-  that test and actionlint on the template by hand: `check-mac` runs
-  neither yet (HOMELAB-68 adds both). `test-config.nix`'s cases start from
+  change to that test and to those sections. `check-mac` runs that test
+  and actionlint on the template, and its shellcheck and executable-bit
+  lists name the test. `test-config.nix`'s cases start from
   Cut alone, so onboarding a repository changes only the testdata files
   and `config_test.go`'s `want`; its `example` entry is the one
   "Onboarding a repository" step 4 shows, and the two change together,
