@@ -3111,10 +3111,17 @@ the steps are done. No job is killed and nothing else changes. Before
 it:
 
 1. **`ci-der` is installed on cut-watch**, with `cut` among its
-   repositories and the read permissions DESIGN.md section 1's table
-   names (Actions: read, Administration: read, Metadata: read, and the
-   organisation's Members: read and Self-hosted runners: read), as Orca
-   HOMELAB-D10 set up.
+   repositories, the permissions
+   [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 2 lists and nothing
+   else: repository Administration: write, Actions: read and Metadata:
+   read, and organisation Self-hosted runners: **write**, as Orca
+   HOMELAB-D10 set up, with cut-watch's approval of the organisation
+   permission. Not Members: read, which section 2 does not ask for: no
+   entry is a public repository an organisation owns. Self-hosted
+   runners must be write, not read: from this apply on, the scheduler's
+   cleanup deletes Cut's orphaned runners through `ci-der` at the
+   organisation's path, and with read alone every read works, *Mac CI*
+   stays up, and every delete fails.
 2. **Its client ID and key are in the key holder's folder** (Orca
    HOMELAB-D11), as step 3 of [The key holder](#the-key-holder) says,
    with `ci-der`'s ID and key.
@@ -3126,6 +3133,23 @@ it:
 
    It should print one line starting `{"answer":"ok","runs":[`. A line
    on stderr and nothing on stdout is the reason it can't.
+4. **The organisation permission is write**, with a delete that deletes
+   nothing:
+
+   ```sh
+   sudo -u worker /run/current-system/sw/bin/ci-key-holder delete cut-watch/cut 1
+   ```
+
+   The key holder mints a token for the organisation with Self-hosted
+   runners: write before it reads runner 1, and deletes a runner only
+   when its name is this Studio's and it is idle; ID 1 is far older than
+   any runner the Studio registers, so none is deleted. It worked when it
+   prints `gone`, or says on stderr that runner 1 `is not one of this
+   Studio's`. `GitHub
+   refused an installation token for the organisation cut-watch` means
+   `ci-der` lacks Self-hosted runners: write there, or cut-watch hasn't
+   approved it: set it in the App's permissions, approve it in
+   cut-watch's settings, and run it again.
 
 Then `hl apply`, and check as in [Before the first
 apply](#before-the-first-apply)'s "To tell the scheduler is polling". Rolling it back is reverting

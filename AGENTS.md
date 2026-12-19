@@ -243,7 +243,7 @@ header comments carry the rationale, not just the mechanics:
   against one cache, and runs every case with a hostile HOME (a `.jq`, a
   `.curlrc`), PATH, proxies and openssl config. A new request is a new set
   of those cases, and a new token permission set a new cache file name.
-  The reads' answers it checks are the files in
+  The answers it checks, the reads' and the delete's, are the files in
   `mac/ci/testdata/key-holder/`, which the scheduler's `keyholder_test.go`
   parses too, so a change to what the key holder prints is a change to
   those files and to the scheduler's parser, `mac/ci/scheduler/keyholder.go`.

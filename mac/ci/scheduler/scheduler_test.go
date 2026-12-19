@@ -448,6 +448,55 @@ func TestUnusedRegistrationRemoved(t *testing.T) {
 			}
 		})
 	})
+	// At organisation scope the runner list is the whole organisation's,
+	// every group's, so one group's cleanup deletes another's orphans,
+	// and the other's then finds none: each orphan is deleted once.
+	t.Run("two groups of one organisation", func(t *testing.T) {
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			docs := Entry{
+				Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners",
+				Scope: ScopeOrganization, Group: "cut-docs", Label: "cut-docs", Profile: "ios", Priority: 5, MaxSlots: 1,
+			}
+			e := newEnv(t, config(cutEntry(), docs))
+			old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+			e.gh.runners[cutEntry().target()] = []Runner{{ID: 1, Name: "mac-studio-1-" + old}}
+			e.gh.runners[docs.target()] = []Runner{{ID: 2, Name: "mac-studio-2-" + old}}
+			res := e.pass()
+			if len(res.Errors) != 0 {
+				t.Fatalf("errors %v", res.Errors)
+			}
+			if got := strings.Join(slices.Sorted(slices.Values(e.gh.deleted)), ","); got != "mac-studio-1-"+old+",mac-studio-2-"+old {
+				t.Fatalf("deleted %q, want both orphans once", got)
+			}
+			if e.gh.deleteCalls != 2 || e.gh.runnersCalls != 2 {
+				t.Fatalf("%d deletes and %d lists, want 2 of each", e.gh.deleteCalls, e.gh.runnersCalls)
+			}
+			if at := e.gh.deletedAt; at[0] != at[1] {
+				t.Fatalf("deleted through %v: want both by the first group's cleanup", at)
+			}
+		})
+	})
+	// A runner that became busy after the list is left, an error for the
+	// next cleanup; one deleted by someone else after the list is gone,
+	// which is removed and no error.
+	t.Run("busy and gone between the list and the delete", func(t *testing.T) {
+		bothWays(t, func(t *testing.T, newEnv func(*testing.T, Config) *env) {
+			e := newEnv(t, config(cutEntry()))
+			target := cutEntry().target()
+			old := e.clock.Now().In(time.Local).Add(-time.Hour).Format(runnerTimeFmt)
+			e.gh.runners[target] = []Runner{{ID: 1, Name: "mac-studio-1-" + old}, {ID: 2, Name: "mac-studio-2-" + old}}
+			e.gh.afterList = func(rs map[Target][]Runner) {
+				rs[target] = []Runner{{ID: 1, Name: "mac-studio-1-" + old, Busy: true}}
+			}
+			res := e.pass()
+			if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "busy") {
+				t.Fatalf("errors %v, want one, for the busy runner", res.Errors)
+			}
+			if e.gh.deleteCalls != 2 || len(e.gh.deleted) != 0 || len(e.gh.runners[target]) != 1 {
+				t.Fatalf("%d deletes, deleted %v, left %v", e.gh.deleteCalls, e.gh.deleted, e.gh.runners[target])
+			}
+		})
+	})
 }
 
 // Restart: state written before a crash is read back, and an assignment in

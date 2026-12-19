@@ -291,6 +291,14 @@ organisation runner list is the organisation's, not the group's: a runner
 of this Studio's in another group is still this Studio's to clean up, and
 it needs no group lookup. `DeleteRunner` counts `deleted` and `gone` as
 removed and `busy` as not, which leaves the runner for the next cleanup.
+`IsOrgMember` names the entry whose run is being checked, never another
+entry of the same owner's: the key holder finds the installation from the
+entry's repository, so an entry whose repository the App is not
+installed on answers `not_installed` to its own member reads alone, and
+the owner's other entries are unaffected. At organisation scope `runners`
+and `delete` name the first entry, in the config's order, of the target's
+group; they go to the organisation's own paths, so any entry of the group
+gets the same answer once its repository is in the installation.
 
 **Answers.** On stdout, one line of JSON with fixed keys, built by jq from
 the named fields alone, so a field GitHub adds (a job's `steps`, a run's
@@ -759,11 +767,13 @@ seconds, which the stale-pass rule above takes down once it passes
 nothing on stdin, `PATH` its only variable), and what it writes on
 stderr goes to the scheduler's log with paths and anything shaped like a
 token taken out, never into an error, which reaches `scheduler.health`
-and Healthchecks.io. Its answers are parsed strictly: an unknown key, a
-missing one, or a value outside the key holder's pattern fails the call.
+and Healthchecks.io; past 4 KB the rest of stderr is read and dropped,
+so a long stderr never stops the key holder or fails a good answer. Its
+answers are parsed strictly: an unknown key, a missing one, or a value
+outside the key holder's pattern fails the call.
 `mac/ci/test-key-holder` checks the key holder prints the answers in
-`mac/ci/testdata/key-holder/`, and the scheduler's tests parse the same
-files.
+`mac/ci/testdata/key-holder/`, the reads' and delete's `deleted`, `busy`
+and `gone`, and the scheduler's tests parse the same files.
 
 **Not the Runner Scale Set Client.** GitHub documents a third way: the
 Runner Scale Set Client, "a standalone Go-based module" for autoscaling

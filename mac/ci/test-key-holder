@@ -10,10 +10,11 @@
 # are a symlink or someone else's; exactly which GitHub calls each request
 # makes and what each carries, at repository and at organisation scope,
 # the organisation's registration body against mac/ci/runner's and its
-# runner group looked up by name; the deleted, busy and gone answers; the
-# reads' answers (ok, a 304, a rate limit, no installation), each the
-# line recorded in testdata/key-holder/, which the scheduler's parser
-# reads too, that they print only the named fields, and their failures; the token cache:
+# runner group looked up by name; the delete's answers (deleted, busy,
+# gone) and the reads' (ok, a 304, a rate limit, no installation), each
+# the line recorded in testdata/key-holder/, which the scheduler's parser
+# reads too; that the reads print only the named fields, and their
+# failures; the token cache:
 # mints counted across requests, an expired token, a 401, a cache file
 # refused as the key is, and requests run in parallel; that a request
 # beside others moving their files checks the folder whole and never
@@ -595,6 +596,14 @@ pass "GitHub's config for another runner, with no ID or config, or not an object
 
 # --- deletes --------------------------------------------------------------------------
 
+# delete_answer <check> <answer>: what the delete printed is, byte for
+# byte, testdata/key-holder/<answer>.txt, the file mac/ci/scheduler's
+# keyholder_test.go parses, so a change to the key holder's delete answers
+# fails here or there unless both follow.
+delete_answer() {
+  cmp -s "$here/testdata/key-holder/$2.txt" "$T/out" || fail "$1: printed $(cat "$T/out"), not testdata/key-holder/$2.txt"
+}
+
 # delete_case <check> <answer> <calls...>: delete runner 777, with the
 # case's answers already written, prints the answer and makes the calls.
 delete_case() {
@@ -602,7 +611,7 @@ delete_case() {
   shift 2
   run delete ky1ejs/pr-bar 777
   [ "$rc" -eq 0 ] || fail "$check: exited $rc: $(cat "$T/err")"
-  [ "$(cat "$T/out")" = "$answer" ] || fail "$check: printed $(cat "$T/out")"
+  delete_answer "$check" "$answer"
   printf '%s\n' "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" "$@" >"$tmp/want"
   diff "$tmp/want" "$T/curl.calls" >&2 || fail "$check: the calls, above"
   pass "$check: $answer"
@@ -745,7 +754,7 @@ org_delete_case() {
   shift 2
   run delete cut-watch/cut 888
   [ "$rc" -eq 0 ] || fail "$check: exited $rc: $(cat "$T/err")"
-  [ "$(cat "$T/out")" = "$answer" ] || fail "$check: printed $(cat "$T/out")"
+  delete_answer "$check" "$answer"
   printf '%s\n' "GET /orgs/cut-watch/installation" "POST /app/installations/8/access_tokens" "$@" >"$tmp/want"
   diff "$tmp/want" "$T/curl.calls" >&2 || fail "$check: the calls, above"
   jq -e '. == {permissions: {organization_self_hosted_runners: "write"}}' >/dev/null \

@@ -41,7 +41,9 @@ import (
 // sudo passes on, then a KILL killGrace later, and the call fails. What
 // it prints is read up to maxAnswer bytes, the most the key holder prints
 // (its MAX_BYTES); one byte more kills it and fails the call. Its stderr
-// is read up to maxStderr bytes and goes to Log only, with paths and
+// is kept up to maxStderr bytes, and the rest read and dropped, so a long
+// stderr never stops the process or fails a good answer; what is kept
+// goes to Log only, with paths and
 // anything shaped like a token taken out (logged), never into an error:
 // errors reach scheduler.health, which the heartbeat sends to
 // Healthchecks.io, and which carries no text from GitHub (AGENTS.md).
@@ -148,13 +150,17 @@ func (Exec) Run(ctx context.Context, path string, args []string, stdout, stderr 
 }
 
 // limited keeps up to max bytes. Past that it keeps nothing more, notes
-// it, and calls over, if set; Write then fails, so the copy stops.
+// it, and calls over, if set. Write then fails, so the copy stops, unless
+// drain is set: then it takes and drops the rest, so a process that says
+// too much on stderr is neither stopped by a closed pipe nor failed for
+// it, and only stdout's cap ends a call.
 type limited struct {
-	mu   sync.Mutex
-	buf  bytes.Buffer
-	max  int
-	full bool
-	over func()
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	max   int
+	full  bool
+	drain bool
+	over  func()
 }
 
 var errTooLong = errors.New("too long")
@@ -163,6 +169,9 @@ func (l *limited) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.full {
+		if l.drain {
+			return len(p), nil
+		}
 		return 0, errTooLong
 	}
 	if l.buf.Len()+len(p) > l.max {
@@ -170,6 +179,9 @@ func (l *limited) Write(p []byte) (int, error) {
 		l.full = true
 		if l.over != nil {
 			l.over()
+		}
+		if l.drain {
+			return len(p), nil
 		}
 		return 0, errTooLong
 	}
@@ -189,11 +201,11 @@ func (k *KeyHolder) call(ctx context.Context, limit time.Duration, args ...strin
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	out := &limited{max: maxAnswer, over: cancel}
-	errOut := &limited{max: maxStderr}
+	errOut := &limited{max: maxStderr, drain: true}
 	exit, err := k.Run.Run(ctx, k.Path, args, out, errOut)
 	stdout, tooLong := out.result()
-	stderr, _ := errOut.result()
-	k.logStderr(what, exit, stderr)
+	stderr, cut := errOut.result()
+	k.logStderr(what, exit, stderr, cut)
 	switch {
 	case tooLong:
 		return nil, fmt.Errorf("the key holder answered %s with over %d bytes", what, maxAnswer)
@@ -230,7 +242,7 @@ func redact(s string) string {
 	return tokenWord.ReplaceAllString(s, "<token>")
 }
 
-func (k *KeyHolder) logStderr(what string, exit int, stderr []byte) {
+func (k *KeyHolder) logStderr(what string, exit int, stderr []byte, cut bool) {
 	if k.Log == nil {
 		return
 	}
@@ -239,31 +251,30 @@ func (k *KeyHolder) logStderr(what string, exit int, stderr []byte) {
 			k.Log.Warn("the key holder said", "request", what, "exit", exit, "line", redact(line))
 		}
 	}
+	if cut {
+		k.Log.Warn("the key holder said more, dropped", "request", what, "exit", exit, "kept", maxStderr)
+	}
 }
 
 // --- what a request is for -----------------------------------------------------
 
 func entryArg(owner, repo string) string { return owner + "/" + repo }
 
-// orgEntry is the first entry of the owner's, in the config's order,
-// that matches: every entry of one owner gets the same membership answer
-// and, at organisation scope, the same runner list.
-func (k *KeyHolder) orgEntry(owner string, match func(Entry) bool) (string, error) {
-	for _, e := range k.Entries {
-		if strings.EqualFold(e.Owner, owner) && match(e) {
-			return entryArg(e.Owner, e.Repo), nil
-		}
-	}
-	return "", fmt.Errorf("no entry of %s's for the key holder to name", owner)
-}
-
 // target is the entry a Target's requests name: its repository, or at
-// organisation scope an entry in that organisation and group.
+// organisation scope the first entry, in the config's order, in that
+// organisation and group. The key holder lists and deletes at the
+// organisation's own paths, so any entry of the group's gets the same
+// answer.
 func (k *KeyHolder) target(t Target) (string, error) {
 	if t.Repo != "" {
 		return entryArg(t.Owner, t.Repo), nil
 	}
-	return k.orgEntry(t.Owner, func(e Entry) bool { return e.Scope == ScopeOrganization && e.Group == t.Group })
+	for _, e := range k.Entries {
+		if strings.EqualFold(e.Owner, t.Owner) && e.Scope == ScopeOrganization && e.Group == t.Group {
+			return entryArg(e.Owner, e.Repo), nil
+		}
+	}
+	return "", fmt.Errorf("no entry of %s's in group %s for the key holder to name", t.Owner, t.Group)
 }
 
 // keyHolderETag is the pattern the key holder takes and gives: (W/)?"<1
@@ -502,14 +513,13 @@ func (k *KeyHolder) CollaboratorPermission(ctx context.Context, _ Installation, 
 	return *r.a.Permission, nil
 }
 
-// IsOrgMember asks for an entry of the owner's: the key holder answers
+// IsOrgMember asks for the entry whose run is checked, never another of
+// its owner's: the key holder finds the installation from that entry's
+// repository, so one entry whose repository the App is not installed on
+// fails only its own member reads (DESIGN.md section 1). It answers
 // false, with no membership read, when the owner is a personal account.
-func (k *KeyHolder) IsOrgMember(ctx context.Context, _ Installation, org, user string) (bool, error) {
-	entry, err := k.orgEntry(org, func(Entry) bool { return true })
-	if err != nil {
-		return false, err
-	}
-	r, err := k.read(ctx, "member", entry, user)
+func (k *KeyHolder) IsOrgMember(ctx context.Context, _ Installation, repo Repo, user string) (bool, error) {
+	r, err := k.read(ctx, "member", entryArg(repo.Owner, repo.Name), user)
 	if err != nil {
 		return false, err
 	}

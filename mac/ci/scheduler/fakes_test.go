@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,12 @@ type fakeGitHub struct {
 	runners     map[Target][]Runner
 	deleted     []string
 	deleteCalls int
+	// afterList changes the runners after each list, under the lock.
+	afterList func(map[Target][]Runner)
+	// notInstalled are repositories the App is not installed on: a member
+	// read through one fails.
+	notInstalled map[string]bool
+	deletedAt    []Target // the target each delete named
 
 	runsCalls    map[string][]time.Time // repo -> when ListRuns(queued) was called
 	notModRuns   int                    // runs lists answered 304
@@ -79,14 +86,15 @@ type fakeGitHub struct {
 
 func newFakeGitHub(c *fakeClock) *fakeGitHub {
 	return &fakeGitHub{
-		repos:      map[string]*fakeRepo{},
-		listErr:    map[string][]error{},
-		forkPolicy: map[string]string{},
-		perms:      map[string]string{},
-		members:    map[string]bool{},
-		runners:    map[Target][]Runner{},
-		runsCalls:  map[string][]time.Time{},
-		clock:      c,
+		repos:        map[string]*fakeRepo{},
+		listErr:      map[string][]error{},
+		forkPolicy:   map[string]string{},
+		perms:        map[string]string{},
+		members:      map[string]bool{},
+		runners:      map[Target][]Runner{},
+		notInstalled: map[string]bool{},
+		runsCalls:    map[string][]time.Time{},
+		clock:        c,
 	}
 }
 
@@ -292,7 +300,7 @@ func (g *fakeGitHub) CollaboratorPermission(_ context.Context, _ Installation, r
 	return "none", nil
 }
 
-func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, org, user string) (bool, error) {
+func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, repo Repo, user string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.trustCalls++
@@ -302,9 +310,33 @@ func (g *fakeGitHub) IsOrgMember(_ context.Context, _ Installation, org, user st
 	if g.memberErr != nil {
 		return true, g.memberErr
 	}
-	return g.members[org+"\x00"+user], nil
+	if g.notInstalled[strings.ToLower(repo.String())] {
+		return false, errors.New("the App is not installed there")
+	}
+	return g.members[repo.Owner+"\x00"+user], nil
 }
 
+// inScope is every target a Target's runner list and deletes reach, as
+// the key holder has them: a repository's own, or at organisation scope
+// every group's of that organisation, since GitHub's organisation runner
+// list and delete paths have no group.
+func (g *fakeGitHub) inScope(t Target) []Target {
+	if t.Repo != "" {
+		return []Target{t}
+	}
+	var out []Target
+	for at := range g.runners {
+		if at.Repo == "" && strings.EqualFold(at.Owner, t.Owner) {
+			out = append(out, at)
+		}
+	}
+	slices.SortFunc(out, func(a, b Target) int { return strings.Compare(a.Group, b.Group) })
+	return out
+}
+
+// ListRunners is the runners at the target's scope (inScope). afterList,
+// if set, then changes them, as a job or another cleanup would between
+// the list and a delete.
 func (g *fakeGitHub) ListRunners(_ context.Context, _ Installation, t Target) ([]Runner, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -315,27 +347,57 @@ func (g *fakeGitHub) ListRunners(_ context.Context, _ Installation, t Target) ([
 	if g.runnersErr != nil {
 		return nil, g.runnersErr
 	}
-	return g.runners[t], nil
+	var out []Runner
+	for _, at := range g.inScope(t) {
+		out = append(out, g.runners[at]...)
+	}
+	if g.afterList != nil {
+		g.afterList(g.runners)
+	}
+	return out, nil
 }
 
-func (g *fakeGitHub) DeleteRunner(_ context.Context, _ Installation, t Target, id int64) error {
+// deleteAt is the key holder's delete over these runners: gone when the
+// runner is not at the target's scope, busy when it is busy, and
+// otherwise deleted.
+func (g *fakeGitHub) deleteAt(t Target, id int64) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.deleteCalls++
+	g.deletedAt = append(g.deletedAt, t)
 	if g.runnersErr != nil {
-		return g.runnersErr
+		return "", g.runnersErr
 	}
 	if g.deleteErr != nil {
-		return g.deleteErr
+		return "", g.deleteErr
 	}
-	for i, r := range g.runners[t] {
-		if r.ID == id {
+	for _, at := range g.inScope(t) {
+		for i, r := range g.runners[at] {
+			if r.ID != id {
+				continue
+			}
+			if r.Busy {
+				return "busy", nil
+			}
 			g.deleted = append(g.deleted, r.Name)
-			g.runners[t] = append(g.runners[t][:i], g.runners[t][i+1:]...)
-			return nil
+			g.runners[at] = append(g.runners[at][:i:i], g.runners[at][i+1:]...)
+			return "deleted", nil
 		}
 	}
-	return errors.New("no such runner")
+	return "gone", nil
+}
+
+// DeleteRunner is deleteAt as the Remover reads it: deleted and gone are
+// removed, busy an error.
+func (g *fakeGitHub) DeleteRunner(_ context.Context, _ Installation, t Target, id int64) error {
+	answer, err := g.deleteAt(t, id)
+	if err != nil {
+		return err
+	}
+	if answer == "busy" {
+		return fmt.Errorf("runner %d is busy", id)
+	}
+	return nil
 }
 
 // --- the key holder's command -------------------------------------------------
@@ -387,8 +449,11 @@ func (c *scriptedCommand) Run(ctx context.Context, path string, args []string, s
 
 // fakeKeyHolder is mac/ci/key-holder over a fakeGitHub: it takes the
 // requests the key holder takes, for the config's entries, and answers as
-// its header says, a rate limit included. It checks no pattern: the
-// KeyHolder's own tests and mac/ci/test-key-holder do.
+// its header says, a rate limit and not_installed included. At
+// organisation scope it lists the whole organisation's runners, every
+// group's, and deletes at the organisation's path; it lists only runners
+// named as the Studio's; delete answers deleted, busy or gone. It checks
+// no pattern: the KeyHolder's own tests and mac/ci/test-key-holder do.
 type fakeKeyHolder struct {
 	gh    *fakeGitHub
 	cfg   Config
@@ -458,24 +523,32 @@ func (f *fakeKeyHolder) Run(ctx context.Context, _ string, args []string, stdout
 		out = map[string]any{"answer": "ok", "permission": v, "etag": "", "rate": rate(Rate{})}
 	case "member":
 		var v bool
-		v, err = f.gh.IsOrgMember(ctx, in, e.Owner, args[2])
+		v, err = f.gh.IsOrgMember(ctx, in, repo, args[2])
+		if err != nil && f.gh.notInstalled[strings.ToLower(repo.String())] {
+			out, err = map[string]any{"answer": "not_installed"}, nil
+			break
+		}
 		out = map[string]any{"answer": "ok", "member": v, "etag": "", "rate": rate(Rate{})}
 	case "runners":
 		var rs []Runner
 		rs, err = f.gh.ListRunners(ctx, in, e.target())
 		runners := []map[string]any{}
 		for _, r := range rs {
+			if !strings.HasPrefix(r.Name, runnerPrefix) {
+				continue
+			}
 			runners = append(runners, map[string]any{"id": r.ID, "name": r.Name, "online": r.Online, "busy": r.Busy})
 		}
 		out = map[string]any{"answer": "ok", "runners": runners, "etag": "", "rate": rate(Rate{})}
 	case "delete":
 		id, _ := strconv.ParseInt(args[2], 10, 64)
 		// A rate limit to a delete is a failure (key-holder's header).
-		if err := f.gh.DeleteRunner(ctx, in, e.target(), id); err != nil {
+		answer, err := f.gh.deleteAt(e.target(), id)
+		if err != nil {
 			fmt.Fprintf(stderr, "key-holder: GitHub refused to delete runner %d: %v\n", id, err)
 			return 1, nil
 		}
-		io.WriteString(stdout, "deleted\n")
+		io.WriteString(stdout, answer+"\n")
 		return 0, nil
 	default:
 		fmt.Fprintf(stderr, "key-holder: refused: unknown request '%s'\n", args[0])

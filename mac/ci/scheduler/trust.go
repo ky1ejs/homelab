@@ -133,7 +133,7 @@ func (t *trustChecks) actorOK(ctx context.Context, gh GitHub, e Entry, login str
 	ok := err == nil && (perm == "admin" || perm == "write")
 	if _, limited := t.limited[in]; !ok && !limited {
 		t.calls++
-		member, err := gh.IsOrgMember(ctx, in, e.Owner, login)
+		member, err := gh.IsOrgMember(ctx, in, e.repo(), login)
 		if err != nil {
 			t.failed(in, err)
 		}

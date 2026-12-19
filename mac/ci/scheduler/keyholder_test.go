@@ -89,7 +89,7 @@ var khMethods = []khMethod{
 		args: []string{"member", "cut-watch/cut", "someone"},
 		ok:   `{"answer":"ok","member":true,` + okRate + `}`,
 		call: func(ctx context.Context, k *KeyHolder) (any, error) {
-			return k.IsOrgMember(ctx, anyIn, "Cut-Watch", "someone")
+			return k.IsOrgMember(ctx, anyIn, cutRepo, "someone")
 		},
 	},
 	{
@@ -175,7 +175,7 @@ func TestKeyHolderReadsEachAnswer(t *testing.T) {
 	if p, err := answer(`{"answer":"ok","permission":"admin",`+okRate+`}`).CollaboratorPermission(ctx, anyIn, prBar, "kyle"); err != nil || p != "admin" {
 		t.Fatalf("permission: %q, %v", p, err)
 	}
-	if m, err := answer(`{"answer":"ok","member":false,`+okRate+`}`).IsOrgMember(ctx, anyIn, "ky1ejs", "someone"); err != nil || m {
+	if m, err := answer(`{"answer":"ok","member":false,`+okRate+`}`).IsOrgMember(ctx, anyIn, prBar, "someone"); err != nil || m {
 		t.Fatalf("member: %v, %v", m, err)
 	}
 	runners, err := answer(`{"answer":"ok","runners":[{"id":21,"name":"mac-studio-1-20261219100002","online":true,"busy":true},{"id":24,"name":"mac-studio-2-20261219100004","online":false,"busy":false}],`+okRate+`}`).
@@ -291,7 +291,7 @@ func TestKeyHolderRefusesOtherAnswers(t *testing.T) {
 	jobsRead := func(k *KeyHolder) error { _, err := k.ListJobs(ctx, anyIn, prBar, 1, ""); return err }
 	forkRead := func(k *KeyHolder) error { _, err := k.ForkApprovalPolicy(ctx, anyIn, prBar); return err }
 	permRead := func(k *KeyHolder) error { _, err := k.CollaboratorPermission(ctx, anyIn, prBar, "x"); return err }
-	memberRead := func(k *KeyHolder) error { _, err := k.IsOrgMember(ctx, anyIn, "cut-watch", "x"); return err }
+	memberRead := func(k *KeyHolder) error { _, err := k.IsOrgMember(ctx, anyIn, cutRepo, "x"); return err }
 	runnersRead := func(k *KeyHolder) error { _, err := k.ListRunners(ctx, anyIn, cutEntry().target()); return err }
 	run := `{"id":1,"event":"push","head_repository":"ky1ejs/pr-bar","actor":"a","triggering_actor":"a","private":true}`
 	job := `{"id":1,"run_id":1,"status":"queued","labels":[],"created_at":"2026-12-19T10:00:00Z","runner_name":""}`
@@ -339,15 +339,12 @@ func TestKeyHolderRefusesOtherAnswers(t *testing.T) {
 	}
 }
 
-// A request for an organisation no entry is in, or a target no entry
-// serves, names no entry: an error, and the key holder is never run.
+// A target no entry serves names no entry: an error, and the key holder
+// is never run.
 func TestKeyHolderNamesOnlyEntries(t *testing.T) {
 	ctx := context.Background()
 	c := &scriptedCommand{}
 	k := testKeyHolder(c)
-	if _, err := k.IsOrgMember(ctx, anyIn, "someone-else", "x"); err == nil {
-		t.Fatal("a membership read for an owner no entry has")
-	}
 	if _, err := k.ListRunners(ctx, anyIn, Target{Owner: "cut-watch", Group: "other"}); err == nil {
 		t.Fatal("a runner list for a group no entry names")
 	}
@@ -359,6 +356,33 @@ func TestKeyHolderNamesOnlyEntries(t *testing.T) {
 	}
 	if _, err := NewKeyHolder("ci-key-holder", Config{}, nil); err == nil {
 		t.Fatal("a command named by a relative path")
+	}
+}
+
+// A member read names the entry whose run is checked, not the first of
+// its owner's: with two entries of one organisation, and the App not
+// installed on the first's repository, the second's member reads still
+// answer, and only the first's fail.
+func TestKeyHolderMemberNamesTheCheckedEntry(t *testing.T) {
+	ctx := context.Background()
+	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "ci-der", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
+	second := cutEntry()
+	cfg := config(first, second)
+	gh := newFakeGitHub(&fakeClock{t: t0})
+	gh.members["cut-watch\x00someone"] = true
+	gh.notInstalled["cut-watch/cut-docs"] = true
+	fk := &fakeKeyHolder{gh: gh, cfg: cfg}
+	k := &KeyHolder{Path: keyHolderPath, Run: fk, Entries: cfg.Entries, Timeout: keyHolderTimeout, RunnersTimeout: keyHolderRunnersTimeout}
+
+	if m, err := k.IsOrgMember(ctx, anyIn, second.repo(), "someone"); err != nil || !m {
+		t.Fatalf("the second entry's member read: %v, %v", m, err)
+	}
+	_, err := k.IsOrgMember(ctx, anyIn, first.repo(), "someone")
+	if err == nil || !strings.Contains(err.Error(), "member cut-watch/cut-docs: the App is not installed there") {
+		t.Fatalf("the uninstalled entry's member read: %v", err)
+	}
+	if want := []string{"member cut-watch/cut someone", "member cut-watch/cut-docs someone"}; !slices.Equal(fk.calls, want) {
+		t.Fatalf("calls %q, want %q", fk.calls, want)
 	}
 }
 
@@ -439,7 +463,7 @@ func TestKeyHolderLogsStderrRedacted(t *testing.T) {
 }
 
 // The answers mac/ci/test-key-holder checks the key holder prints, from
-// the files both tests read: each is parsed into exactly what the
+// the files both tests read, the reads' and the delete's: each is parsed into exactly what the
 // scheduler should get. A change to the key holder's answers changes a
 // file, and fails here unless the parser follows; a change to the parser
 // fails here unless the key holder follows.
@@ -488,16 +512,26 @@ func TestKeyHolderRecordedAnswers(t *testing.T) {
 			return got, "write", err
 		},
 		"member.json": func(k *KeyHolder) (any, any, error) {
-			got, err := k.IsOrgMember(ctx, anyIn, "cut-watch", "someone")
+			got, err := k.IsOrgMember(ctx, anyIn, cutRepo, "someone")
 			return got, true, err
 		},
 		"member-false.json": func(k *KeyHolder) (any, any, error) {
-			got, err := k.IsOrgMember(ctx, anyIn, "cut-watch", "someone")
+			got, err := k.IsOrgMember(ctx, anyIn, cutRepo, "someone")
 			return got, false, err
 		},
 		"member-personal.json": func(k *KeyHolder) (any, any, error) {
-			got, err := k.IsOrgMember(ctx, anyIn, "ky1ejs", "someone")
+			got, err := k.IsOrgMember(ctx, anyIn, prBar, "someone")
 			return got, false, err
+		},
+		"deleted.txt": func(k *KeyHolder) (any, any, error) {
+			return k.DeleteRunner(ctx, anyIn, cutEntry().target(), 888), nil, nil
+		},
+		"gone.txt": func(k *KeyHolder) (any, any, error) {
+			return k.DeleteRunner(ctx, anyIn, repoEntry("pr-bar", 0).target(), 777), nil, nil
+		},
+		"busy.txt": func(k *KeyHolder) (any, any, error) {
+			err := k.DeleteRunner(ctx, anyIn, cutEntry().target(), 888)
+			return fmt.Sprint(err), "the key holder answered delete cut-watch/cut: runner 888 is busy", nil
 		},
 		"runners.json": func(k *KeyHolder) (any, any, error) {
 			got, err := k.ListRunners(ctx, anyIn, repoEntry("pr-bar", 0).target())
@@ -555,6 +589,17 @@ func TestKeyHolderHelperProcess(t *testing.T) {
 		// Until a TERM, at the call's limit, ends it. This sleep is in the
 		// process the test runs, never in the test.
 		time.Sleep(time.Hour)
+	case "chatty":
+		// Far past maxStderr and a pipe's buffer on stderr, then a good
+		// answer: a write that failed would end it before the answer.
+		line := append(bytes.Repeat([]byte("x"), 99), '\n')
+		for range 1000 {
+			if _, err := os.Stderr.Write(line); err != nil {
+				os.Exit(4)
+			}
+		}
+		fmt.Println("deleted")
+		os.Exit(0)
 	case "flood":
 		chunk := bytes.Repeat([]byte("x"), 4096)
 		for {
@@ -648,5 +693,24 @@ func TestExecEndsTheProcess(t *testing.T) {
 	_, err = helperKeyHolder(t, "flood").ListRuns(ctx, anyIn, prBar, StatusQueued, "")
 	if err == nil || !strings.Contains(err.Error(), "over 65536 bytes") {
 		t.Fatalf("a process that writes without end: %v", err)
+	}
+}
+
+// A key holder that writes far more than maxStderr on stderr and then a
+// good answer is neither stopped nor failed: the rest of its stderr is
+// read and dropped, the first maxStderr bytes logged, and a line says so.
+func TestExecDrainsALongStderr(t *testing.T) {
+	var logged bytes.Buffer
+	k := helperKeyHolder(t, "chatty")
+	k.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	if err := k.DeleteRunner(context.Background(), anyIn, cutEntry().target(), 888); err != nil {
+		t.Fatalf("a good answer after a long stderr: %v", err)
+	}
+	log := logged.String()
+	if n := strings.Count(log, `msg="the key holder said"`); n != 1+maxStderr/100 {
+		t.Fatalf("%d stderr lines logged, want the first %d bytes' %d", n, maxStderr, 1+maxStderr/100)
+	}
+	if !strings.Contains(log, "the key holder said more, dropped") {
+		t.Fatalf("no line saying the rest was dropped: %s", log)
 	}
 }
