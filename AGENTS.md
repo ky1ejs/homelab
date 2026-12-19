@@ -211,13 +211,17 @@ header comments carry the rationale, not just the mechanics:
   repository scope. It answers the requests of `mac/ci/DESIGN.md`
   section 1's interface that are built, for its allowlist (every entry,
   with its scope and group, never this repo or kylejs-macOS-bootstrap),
-  and refuses everything else: `jitconfig` and `delete` at repository
-  scope, and the reads `runs` and `jobs` at either. A read prints only
+  and refuses everything else: `jitconfig` and `delete` at either scope,
+  an organisation's config in the runner group whose ID it looks up itself
+  by the entry's group name, refused when the organisation has none of
+  that name, and the reads `runs` and `jobs` at either. A read prints only
   the fields the scheduler's `Run` and `Job` hold, built by jq from
   named fields, and its token, narrowed to the one repository and
   Actions: read and Metadata: read, is cached in the key's folder under
-  the key's rule; `jitconfig` and `delete` mint their own Administration:
-  write token every time and never use a cached one. No answer or log
+  the key's rule; `jitconfig` and `delete` mint their own write token
+  every time, Administration: write for the repository or organisation
+  Self-hosted runners: write and no repository, and never use a cached
+  one. No answer or log
   line carries a token or a path to one. Its GitHub host,
   its curl, jq and openssl and its key folder and allowlist are fixed
   lines, never read from the environment or the request. It unsets every
