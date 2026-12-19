@@ -2,7 +2,7 @@
 # mac/ci/build-image - build the VM image the CI runners clone for each job,
 # for one image profile (mac/ci/DESIGN.md section 9). Run it as worker, in
 # `worker-shell`, the first time and then monthly with the Xcode chore
-# (docs/mac-studio.md, "iOS CI").
+# (docs/mac-studio.md, "Shared CI").
 #
 # Usage: build-image [<profile>] [--source <oci image>]
 #        build-image --rollback <profile>

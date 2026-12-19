@@ -21,7 +21,7 @@
 # runner must keep it green: it is the record of what a slot does today.
 #
 # None of it can check that Tart, Softnet, macOS or GitHub still answer as the
-# stand-ins do: "Still to test" in docs/mac-studio.md's "iOS CI" lists what
+# stand-ins do: "Still to test" in docs/mac-studio.md's "Shared CI" lists what
 # has and has not run on the mac studio.
 #
 # Usage: mac/ci/test-runner. Exits 1 on the first failed check.

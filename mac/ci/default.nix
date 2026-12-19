@@ -47,7 +47,7 @@
 # An apply that changes a slot's plist drains the slot before restarting it,
 # so the restart kills no job (./drain). `mac/apply --no-wait` skips that.
 #
-# What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
+# What this does NOT do, and why (docs/mac-studio.md, "Shared CI", has the steps):
 # - Make the GitHub App, ci-der, its key, or the runner group. They are
 #   GitHub settings, made once by hand. The key is never in worker's home:
 #   ./key-holder.nix gives it a user and folder of its own, and the key

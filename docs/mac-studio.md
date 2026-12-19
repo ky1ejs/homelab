@@ -22,7 +22,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Remote Claude | `worker`'s Remote Control server for Cut, the `cut` environment. See [Claude Remote Control](#claude-remote-control) |
 | Shipping apps | `app-store`, which signs any app and uploads it to TestFlight with an App Store Connect key in worker's home. See [Building and shipping apps](#building-and-shipping-apps) |
 | Ad hoc builds | `app-store adhoc` builds any iOS app and prints a link that installs it on a registered iPhone, served to the tailnet only. See [Ad hoc builds](#ad-hoc-builds) |
-| iOS CI | Two Tart VM runners for Cut, as `worker`. See [iOS CI](#ios-ci) |
+| Shared CI | Two Tart VM runner slots for GitHub Actions, as `worker`: Cut's iOS jobs, and any repository [onboarded](#onboarding-a-repository) since. See [Shared CI](#shared-ci) |
 | Simulators | simslim slims every simulator `worker` boots, to about 2.3 GB from about 13; `sim-full NAME` makes one full. See [Claude Remote Control](#claude-remote-control) |
 | Docker | Colima, one Linux VM as `worker`, for the sessions' Compose services. See [Linux containers](#linux-containers) |
 | Usage | `mac-usage report`: CI minutes, agent hours, host load and power, and what they would have cost hosted. See [Usage and cost](#usage-and-cost) |
@@ -980,7 +980,7 @@ update.
 one release by version and sha256 in its `.github/workflows/ios-build.yaml`.
 `mac/periphery/release.nix` copies both values, and the package is that
 release's signed binary, unchanged. The CI image gets the same release from
-the same file ([iOS CI](#ios-ci)).
+the same file ([Shared CI](#shared-ci)).
 
 **Simulator tool.** The config puts [idb](https://fbidb.io) on PATH: `idb`,
 Meta's client, and `idb_companion`, the server it starts for a simulator.
@@ -1773,7 +1773,7 @@ written nothing for 10 minutes, WindowServer over 100,000 Mach ports
 or relaunching over 5 times a minute in worker's session
 ([Diagnostics Reporter](#diagnostics-reporter)), and under 150 GB of
 free disk, naming worker's biggest folders from the last sweep. That leaves
-room before the CI runners stop at 50 GB ([iOS CI](#ios-ci)). Low disk pings
+room before the CI runners stop at 50 GB ([Shared CI](#shared-ci)). Low disk pings
 `/fail` only when it first falls under 150 GB, and again under 75 GB; while
 it stays low it goes with the success ping, so a later failure still emails.
 It reports when
@@ -2362,12 +2362,17 @@ the pinned nginx image. None of this has run on the Studio yet:
 - macOS's `/bin/bash` 3.2 runs `builds` and `app-store adhoc`: CI runs
   `test-builds` under 3.2, and `test-app-store` under a newer bash.
 
-## iOS CI
+## Shared CI
 
 Phase 2, built after phase 3, on the `worker` user that
 [Claude Remote Control](#claude-remote-control) sets up. Cut's iOS jobs run
 here instead of on GitHub's billed macOS runners, each in a fresh Tart VM
-that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
+that is deleted when the job ends, and so can any other repository's macOS
+jobs once it is [onboarded](#onboarding-a-repository): a scheduler shares
+the two slots between the repositories in `mac/ci/settings.nix`.
+[`mac/ci`](../mac/ci/) sets it up; [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md)
+is the design record for sharing it. Cut is still the only repository it
+serves.
 
 | | |
 |---|---|
@@ -2428,7 +2433,9 @@ slots.
 There is no switch back to the slots serving Cut alone: that was removed
 on 2026-12-17, before it was ever turned on
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 11). The scheduler is the
-only path, and going back is [reverting the change](#rolling-back).
+only path. Serving Cut alone again is removing the other entries
+([Rollback to Cut-only](#rollback-to-cut-only)); going back to before the
+scheduler is [reverting the change](#rolling-back).
 
 [`mac/ci/repositories.nix`](../mac/ci/repositories.nix) checks the entries,
 and an apply stops on any of these:
@@ -3046,6 +3053,347 @@ What changes for a Cut job from before the scheduler (2026-12-17):
 | Health | Slots, disk, image and the App files | Slots, disk and image, plus the scheduler; no App files since HOMELAB-30 |
 | Unchanged | | The `cut-ci` image, `cut-services-<slot>` with ports 2375, 5432, 6379 and 9000, the 2-hour job limit, Softnet |
 
+### Trust model
+
+Who can get code run on the Studio, and what stops anyone else. The
+reasoning and GitHub's documentation behind each line are in
+[`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) sections 1, 2, 4 and 6; what is
+left over is under [Accepted risks](#accepted-risks).
+
+- **A job runs here only for a repository with an entry** in
+  `mac/ci/settings.nix`. An entry is a reviewed line in this repository,
+  never `ky1ejs/homelab` or `kylejs-macOS-bootstrap`, which the Studio and
+  the NAS deploy as root: the config refuses them and the key holder
+  refuses them whatever its allowlist says. A repository-scope entry needs
+  `allowRepositoryScope = true` and a public one
+  `allowPublicRepositories = true`, and only Kyle writes either line.
+- **One App, `ci-der`, registers every runner and answers every read.** It
+  holds Administration: write on each repository it is installed on, so its
+  key is the key holder's, under `_cikeys`, and never worker's
+  ([The key holder](#the-key-holder)). Worker can ask the key holder for
+  a runner config, a delete unless busy, and the scheduler's reads, for an
+  entry on its allowlist, and nothing else.
+- **A runner takes one job, in a fresh VM deleted after it**, on Softnet,
+  which reaches the internet and the Mac and nothing else of the house. No
+  App key, token or ping URL is in the VM: only the one-use runner config.
+- **The scheduler registers a runner only against a job it trusts**: the
+  run's event is `push`, `pull_request`, `workflow_dispatch` or
+  `schedule`, its head repository is the repository itself, and its
+  `actor` and `triggering_actor` have write access (or, for an
+  organisation's repository, are members). A queued job it can't trust,
+  on the entry's label, on `self-hosted`, `macOS` or `ARM64` alone, or on
+  no label, holds the whole repository: no runner is registered for it,
+  and an idle one is released, until that job is cancelled, taken by
+  another runner or failed by GitHub at 24 hours.
+- **So a consumer's workflow never sends an untrusted job to the Studio**,
+  which is what [the workflow template](#workflow-template) is for. It
+  sends only those four events, a pull request only from a branch of the
+  repository and no bot's run, to the Studio's label, and everything else
+  to GitHub's runner by its own `runs-on`.
+- **A public repository needs three more things.** Its "Approval for
+  running fork pull request workflows from contributors" is "Require
+  approval for all external contributors", which the scheduler reads
+  before serving it at all; its jobs get no cache and no folder shared
+  with the Mac; and its workflows need no secret in a pull request's job.
+  A fork's run only reaches the Studio if the fork edits `runs-on` and a
+  maintainer approves it; the trust test then refuses it and it holds the
+  repository until the maintainer cancels it, so cancelling is part of
+  approving such a run.
+
+| Who | Can run code on the Studio |
+|---|---|
+| Kyle, and anyone with write access to an entry's repository | Yes, in that repository's jobs, with its secrets |
+| An organisation member of an organisation entry, even with read only | Yes, as above (the actor check passes members) |
+| A fork's author, on a public entry | Not without a maintainer's approval, and then the run holds the repository rather than running |
+| Dependabot and other bots | No: the template routes them to GitHub's runner, and the scheduler's actor check may refuse them |
+| Anyone, through `pull_request_target`, `issue_comment` and the other events that run the default branch's workflow | No: the template routes them to GitHub's runner, and the trust test refuses them |
+| A repository with no entry | No: no runner is ever registered for it |
+
+### Workflow template
+
+[`mac/ci/workflow-template.yml`](../mac/ci/workflow-template.yml) is the
+workflow a repository copies to use the Studio. Its first job, *choose a
+runner*, runs on GitHub's Ubuntu runner and answers, for each run, where
+the macOS jobs go; every job after it names `runs-on: ${{
+fromJSON(needs.runner.outputs.runs-on) }}`, and none names the Studio's
+label itself. Its rules, in order:
+
+1. **The event.** `push`, `workflow_dispatch`, `schedule` and a
+   `pull_request` from a branch of the repository itself may go to the
+   Studio. Any other event, a fork's pull request and any run whose
+   `actor` or `triggering_actor` ends in `[bot]` go to GitHub's runner,
+   whatever else is set ([Trust model](#trust-model)).
+2. **The override**, the repository variable `MAC_CI_RUNNER`, Cut's
+   `IOS_RUNNER` for any repository: `github` sends every job to GitHub's
+   runner, `mac` every job rule 1 allows to the Studio without reading the
+   checks. Unset, the checks decide. Any other value is GitHub's runner,
+   with a warning.
+3. **The key.** With no `HEALTHCHECKS_READ_KEY` secret in the run,
+   GitHub's runner. A fork's and Dependabot's runs get no secrets.
+4. **The checks.** Every Healthchecks.io check in `HEALTH_CHECKS` must be
+   `up`: *Mac CI* (`mac-ci`), down when no slot can take a job, the disk is
+   full or the scheduler can't serve Cut, and *Mac CI scheduler*
+   (`mac-ci-scheduler`), down when the scheduler can't poll or serve any
+   entry ([Fallback to GitHub's runners](#fallback-to-githubs-runners)).
+   Late (`grace`), `down`, `paused`, `new`, a check that isn't there or a
+   request that fails is GitHub's runner. So one entry's trouble that
+   takes *Mac CI scheduler* down sends every other entry's jobs to GitHub
+   too, which costs minutes and never a stuck job.
+
+GitHub's runner is `MAC_CI_HOSTED_RUNNER`, a repository variable for the
+repository's own label, such as a larger runner's, or `macos-latest`.
+The Studio is the entry's label, `STUDIO_LABEL` in the template, and at
+organisation scope its group, `STUDIO_GROUP`. The job's second output,
+`studio`, is `true` or `false` for steps that differ, such as selecting
+Xcode, which the Studio's image has done already.
+
+It needs one secret, Healthchecks.io's read-only API key, which can read
+check statuses and can't ping, pause or change a check, and no token with
+write access: `permissions: contents: read`. The key reaches curl on
+standard input, not its command line.
+
+**What choosing before the job can't do.** The answer is given once, when
+the run starts. A job already queued for the Studio stays queued for it
+if the Studio then goes down, until GitHub fails it after 24 hours: it
+never moves to GitHub's runner. And a check stays `up` through its grace
+period, up to 15 minutes after the Studio stops, so runs started in that
+window queue for it too. When jobs sit queued for the Studio:
+
+1. Set `MAC_CI_RUNNER` to `github` (`gh variable set MAC_CI_RUNNER --repo
+   <owner>/<repo> --body github`), so new runs go to GitHub's runner.
+2. Cancel each waiting run, then **Re-run all jobs**, which asks *choose a
+   runner* again. **Re-run failed jobs** keeps that job's old answer and
+   queues for the Studio again.
+3. Once the Studio is back, `gh variable delete MAC_CI_RUNNER --repo
+   <owner>/<repo>`.
+
+[`mac/ci/test-workflow-template`](../mac/ci/test-workflow-template) runs
+the template's script as written against a stand-in for Healthchecks.io
+and checks each rule above, and `check-mac` runs actionlint on the
+template.
+
+### Onboarding a repository
+
+For a repository the Studio has never served, in this order. Each step
+says how to tell it worked; don't go on until it has. The worked example
+is a made-up `ky1ejs/example-app`, of `ky1ejs/pillar`'s shape: a public
+repository on a personal account, whose iOS jobs run on macOS and whose
+other jobs run on Ubuntu. [`mac/ci/test-config`](../mac/ci/test-config)
+checks step 5's entry as written here.
+
+**What the Studio can take today.** Jobs that run on macOS, in a guest of
+one of `profiles`: `ios` (Cut's `cut-ci`, Xcode from
+`mac/xcode-version`, with an iOS simulator) or `macos` (no simulator,
+not yet built). A job that runs on Linux has no profile: it stays on
+GitHub's runners, and so does a job that needs Docker (only Cut's entry
+may have `services`), a job that needs a secret in a pull request's run of
+a public repository, and, for now, a job that signs and uploads a build.
+In the example, the iOS test and dead code jobs move; the TestFlight
+upload and every Ubuntu job stay.
+
+**What it needs from Kyle.** Steps 1, 2 and 5's two flags are his: only he
+installs `ci-der` and writes `allowRepositoryScope` and
+`allowPublicRepositories`.
+
+0. **Check it can be served.** It is not `ky1ejs/homelab` or
+   `kylejs-macOS-bootstrap`. For a public repository, in a clone, nothing
+   under `.github/workflows/` triggered by `pull_request_target`,
+   `issue_comment` or another event that runs the default branch's
+   workflow names the label the entry will take, or `self-hosted`,
+   `macOS` or `ARM64` alone:
+
+   ```sh
+   grep -rnE 'pull_request_target|issue_comment|workflow_run|runs-on:.*(self-hosted|macOS|ARM64)' .github/workflows
+   ```
+
+   Any hit is a job to route to GitHub's runner first. A public
+   repository on an organisation also needs `ci-der` to hold
+   *Organization: Members: read* for the actor check, which it does not
+   hold ([The key holder](#the-key-holder), step 1): ask Kyle before such
+   an entry. Before the
+   **first** public entry, DESIGN.md section 12, items 13 and 14, are
+   checked on a public test repository; see [Still to test](#still-to-test-3).
+1. **Install `ci-der` on it**, as Kyle: the owner's settings (for
+   `ky1ejs`, Settings, Applications, Installed GitHub Apps), `ci-der`,
+   Configure, Repository access, *Only select repositories*, add the
+   repository, Save. Never a separate App or key: the one App serves every
+   entry ([The key holder](#the-key-holder), step 1). An organisation
+   entry also needs a runner group: the organisation's Settings,
+   Actions, Runner groups, one with access to this repository alone and
+   public repositories off. A personal account has no groups, so its
+   entry is at repository scope. It worked when the Configure page lists
+   the repository; step 6 checks the App answers for it.
+2. **Set the repository's Actions settings.** A public repository:
+   *Require approval for all external contributors*, from Settings,
+   Actions, General, "Approval for running fork pull request workflows
+   from contributors", or:
+
+   ```sh
+   gh api -X PUT repos/ky1ejs/example-app/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
+   gh api repos/ky1ejs/example-app/actions/permissions/fork-pr-contributor-approval   # {"approval_policy":"all_external_contributors"}
+   ```
+
+   The scheduler holds a public entry whose policy is anything else. A
+   private repository: under "Fork pull request workflows in private
+   repositories", *Run workflows from fork pull requests* stays off.
+3. **Give it the Healthchecks.io read key.** In Healthchecks.io, the
+   project that holds *Mac CI* and *Mac CI scheduler*, Settings, API
+   Access, create a **read-only** key; one key may serve every consumer.
+   Store it as the repository's Actions secret, which prompts for it:
+
+   ```sh
+   gh secret set HEALTHCHECKS_READ_KEY --repo ky1ejs/example-app
+   ```
+
+   and, if its macOS jobs use a runner of GitHub's other than
+   `macos-latest`, the fallback (`ky1ejs/pillar` uses `xcode-27`):
+
+   ```sh
+   gh variable set MAC_CI_HOSTED_RUNNER --repo ky1ejs/example-app --body xcode-27
+   ```
+
+   It worked when `gh secret list --repo ky1ejs/example-app` lists the
+   secret; step 7 shows the key reads the checks.
+4. **Choose the image.** The repository's Xcode (its `.xcode-version`, or
+   what its workflows select) must be the profile's: `cat mac/xcode-version`
+   for `ios`, `xcode` in `mac/ci/settings.nix` for another. `ky1ejs/pillar`
+   pins 27.1, `ios`'s. If no profile fits, add one to `profiles` in step
+   5's change, and after step 6's apply build it in `ssh -t ms
+   worker-shell`: `build-image <profile>`, which ends with the image in
+   `tart list` ([Day to day](#day-to-day), "The image moves with Xcode").
+   A profile adds about 85 GB, and its `-prev` as much again.
+5. **Add the entry**, in a pull request to this repository. In
+   `mac/ci/settings.nix`, beside Cut's:
+
+   ```nix
+   example = {
+     owner = "ky1ejs";
+     repo = "example-app";
+     scope = "repository";      # a personal account's; an organisation's takes "organization" and group
+     label = "example-mac";     # unique; its workflows name it
+     profile = "ios";
+     priority = 5;
+     maxSlots = 1;              # while Cut has jobs waiting
+     public = true;
+     allowPublicRepositories = true;   # Kyle's line
+     maxJobSeconds = 60 * 60;   # optional: over its longest job's timeout
+     caches = [ ];              # a public entry keeps none; a private one may take [ "swiftpm" ]
+     services = null;           # Cut's alone
+   };
+   ```
+
+   and, for repository scope, `allowRepositoryScope = true;` (Kyle's line).
+   Then bring the tests up to the new entry, in the same pull request:
+
+   ```sh
+   mac/ci/test-config    # prints the new entry in a diff of testdata/repositories.json and testdata/builds.json
+   ```
+
+   Add the diff's `+` lines to `mac/ci/testdata/repositories.json` and
+   `mac/ci/testdata/builds.json`, and the entry, with `Name` and `Docker:
+   false`, to `want` in `TestLoadConfigReadsTheNixRepositoriesFile` in
+   `mac/ci/scheduler/config_test.go`, with `AllowRepositoryScope: true`.
+   No assertion case changes: they start from Cut alone. It worked when
+   `mac/ci/test-config` ends `all passed` and `go test ./...` passes in
+   `mac/ci/scheduler`, and the pull request's `check-mac` passes. Kyle
+   merges it.
+6. **Apply**, as kylejs: `ssh -t ms hl apply`, in tmux if the session may
+   drop. The slots' file changes, so the apply drains each slot before
+   restarting it and kills no job. It worked when `hl ci repositories`
+   lists the entry, and in `ssh -t ms worker-shell`:
+
+   ```sh
+   ci-key-holder runs ky1ejs/example-app queued      # {"answer":"ok","runs":[...
+   ci-key-holder fork-approval ky1ejs/example-app    # a public entry: "approval_policy":"all_external_contributors"
+   ci-key-holder runners ky1ejs/example-app          # {"answer":"ok","runners":[...
+   ```
+
+   `{"answer":"not_installed"}` is step 1. A refusal naming the
+   allowlist means the apply didn't carry the entry. A minute later `hl ci
+   status` shows `poll example` within the last minute and no `hold`
+   for it. A hold names its reason in `ci-scheduler.log`.
+7. **Add the workflow**, in a pull request to the repository. Copy
+   [`mac/ci/workflow-template.yml`](../mac/ci/workflow-template.yml)'s
+   *choose a runner* job into each workflow with a macOS job, set
+   `STUDIO_LABEL` to the entry's label (`example-mac`) and `STUDIO_GROUP`
+   to its group, or `''` at repository scope, and give each macOS job
+   `needs: runner` and `runs-on: ${{ fromJSON(needs.runner.outputs.runs-on)
+   }}`, as the template's `build` job does. Its jobs on Ubuntu stay as
+   they are. It worked when actionlint passes on it, and the pull request's
+   *choose a runner* job logs `the Mac Studio, example-mac: mac-ci
+   mac-ci-scheduler up`, which also shows the read key works. Its log
+   says which rule chose otherwise.
+8. **The first jobs.** On that pull request, from a branch of the
+   repository itself:
+   - each macOS job runs on `mac-studio-<slot>-<time>`, within a minute or
+     so of queuing;
+   - as kylejs, `sudo tail -n 30 ~worker/Library/Logs/ci-runner-<slot>.log`
+     shows `took assignment example-...: entry example`, `booting
+     cut-ci-<slot>`, for a public entry `a public repository's job: no
+     SwiftPM cache, and no folder shared with cut-ci-<slot>`, then `runner
+     mac-studio-<slot>-... waiting for a job` and `runner ... finished`,
+     with no `the key holder refused` or `did not answer` line;
+   - once it ends, `hl ci status` shows the slot `idle`, `tart list` in
+     `worker-shell` has no `cut-ci-<slot>`, and `ci-key-holder runners
+     ky1ejs/example-app` lists no runner, or only one offline that the
+     scheduler's cleanup deletes within 20 minutes;
+   - with `MAC_CI_RUNNER` set to `github`, the next run's jobs run on
+     GitHub's runner; delete the variable after;
+   - a Cut job still runs on the Studio meanwhile, and `hl status` shows
+     both heartbeats `ok`.
+
+   If a job sits queued with both checks up, set `MAC_CI_RUNNER` to
+   `github`, re-run it as [the template](#workflow-template) says, and
+   read `hl ci queue` and `ci-scheduler.log` for the entry.
+
+### Removing a repository
+
+1. **Send its jobs to GitHub first**: `gh variable set MAC_CI_RUNNER
+   --repo <owner>/<repo> --body github`, or merge the repository's change
+   that drops *choose a runner*. A job left on the entry's label after
+   step 3 queues until GitHub fails it at 24 hours.
+2. **Delete its entry** from `mac/ci/settings.nix`, and its lines from
+   `mac/ci/testdata/repositories.json`, `mac/ci/testdata/builds.json` and
+   `config_test.go`'s `want`, as step 5 of onboarding added them. Set
+   `allowRepositoryScope` back to `false` if no repository-scope entry is
+   left, and delete a profile no entry uses if it is not to be rebuilt.
+   Merge it.
+3. **`hl apply`.** The slots' file changes, so each slot drains: a job of
+   the repository that is running finishes first.
+
+What then happens by itself:
+
+- the key holder's allowlist no longer holds the repository, so it refuses
+  every request for it, from a slot or the scheduler;
+- the scheduler restarts with the new file, polls the repository no more,
+  and on start removes its `hold-<owner>--<repo>` file, if any, and
+  withdraws an assignment for it no slot took.
+
+What it leaves, to do by hand:
+
+- **The App's access:** remove the repository from `ci-der`'s
+  installation (Configure, Repository access). The App and its key stay:
+  they serve every other entry.
+- **Its runners on GitHub:** the scheduler's cleanup lists runners only
+  for configured entries, so one the repository was left with, offline,
+  stays in its Settings, Actions, Runners until deleted there.
+- **Its caches:** `swiftpm-<entry>-<slot>`, for a private entry with
+  `caches`:
+  `sudo rm -rf ~worker/Library/Caches/ci/swiftpm-<entry>-1 ~worker/Library/Caches/ci/swiftpm-<entry>-2`.
+- **Its images:** a profile no other entry uses keeps its image and
+  `-prev`: `tart delete <image>` and `tart delete <image>-prev` in
+  `worker-shell`. A slot VM of that image a killed run left behind
+  (`<image>-<slot>` in `tart list`) is no longer the scheduler's to clean
+  up: delete it too.
+- **Its workflows' labels:** drop *choose a runner* and the Studio's
+  label from its workflows, and its `HEALTHCHECKS_READ_KEY` secret and
+  `MAC_CI_RUNNER` and `MAC_CI_HOSTED_RUNNER` variables.
+- **For a public entry:** its fork approval setting may go back to what
+  it was.
+
+The scheduler's `scheduler.json` keeps the entry's backoff and turn,
+which nothing reads again.
+
 ### Before the first apply
 
 **The apply that moves Cut's runner and the scheduler to the key
@@ -3185,10 +3533,28 @@ If a job sits queued and the *Mac CI* check is still up, the heartbeat has
 missed what it can't see: set Cut's `IOS_RUNNER` to `github` and
 [roll back](#rolling-back).
 
+### Rollback to Cut-only
+
+To have the slots serve Cut alone again, keeping the scheduler: [remove
+every other repository](#removing-a-repository) in one change. Set each
+one's `MAC_CI_RUNNER` to `github` first, then delete every entry but
+`cut` from `mac/ci/settings.nix`, set `allowRepositoryScope = false`, put
+the testdata and `config_test.go` back to Cut alone (as on main before the
+first entry), merge and `hl apply`. The apply drains each slot, so a job
+already running finishes; Cut's entry, image, caches and `cut-mac` group
+are untouched, and Cut's jobs keep reaching the Studio throughout, except
+while a slot restarts. The leftovers are those [Removing a
+repository](#removing-a-repository) lists, for each.
+
+There is no setting that does this: the switch that once did was removed
+before it was used ([The repositories it
+serves](#the-repositories-it-serves)). When the scheduler itself is what
+fails Cut, this is not enough: [roll back](#rolling-back) by reverting it.
+
 ### Rolling back
 
-1. For each entry but Cut's, set its repository's runner override (the
-   workflow template's equivalent of Cut's `IOS_RUNNER`, HOMELAB-12) to
+1. For each entry but Cut's, set its repository's runner override,
+   `MAC_CI_RUNNER` in [the workflow template](#workflow-template), to
    `github` first, or its jobs queue until GitHub fails them after 24
    hours. For Cut, set `IOS_RUNNER` to `github` too while the revert is in
    flight.
@@ -3633,6 +3999,70 @@ tag may not exist) and selects Xcode 26.6; `df -g ~worker` with both
 profiles and their `-prev`s still shows more than 50 GB free, and so does
 it while a build is at its peak, during its setup; and the first apply
 after this change leaves both slots running (their plists are main's).
+
+Not yet tested: the workflow template and the onboarding runbook (added
+2026-12-19, HOMELAB-12). CI runs the template's script against a stand-in
+for Healthchecks.io and actionlint on it, and `test-config` evaluates
+step 5's entry and what it writes. Not tried anywhere: that a read-only
+key's `GET /api/v3/checks/?slug=<slug>` answers one check with its
+`status`, as the script reads it (Cut's workflows read the *Mac CI* check
+with such a key, by a call this change did not see); steps 1 to 4 and 6
+to 8 of [Onboarding a repository](#onboarding-a-repository), which need
+GitHub, Healthchecks.io and the Studio; [Removing a
+repository](#removing-a-repository) and [Rollback to
+Cut-only](#rollback-to-cut-only), each "by itself" line of which is read
+from the code, not seen on the Studio; and a queued job's fate when the
+Studio goes down after the template chose it.
+
+Every check on the Studio's side that [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md)
+section 12 lists, none of which a CI test covers; the paragraphs above
+give the commands for those they name:
+
+1. After the cutover apply, a Cut pull request's iOS jobs pass through the
+   scheduler on `cut-ci` (the scheduler, above).
+2. What GitHub answers a `DELETE` of a busy runner, at each scope.
+3. A repository-scope registration through the key holder on a `ky1ejs`
+   repository: the runner group it accepts, whether the runner carries
+   the default labels, the key holder's refusals and limits, its user,
+   folder and sudo rule, and a TERM and a KILL to sudo (the key holder,
+   above). The first repository-scope entry is the first to try it.
+4. The scheduler's polls of Cut through the key holder return Cut's
+   queued jobs, and a 304 counts no rate limit.
+5. One queued job gives one assignment and one runner; a cancelled run's
+   runner is released within two polls; two repositories' jobs take
+   turns at the slots. The last needs a second entry.
+6. A scheduler restart mid-job leaves the job running, with no second
+   runner and no orphan.
+7. A drain of an `idle` slot returns at once, and of a slot with an
+   assignment waits for its job (draining, above).
+8. The `macos` profile builds from its source, and both profiles with
+   their `-prev`s leave more than 50 GB free (image profiles, above).
+9. Each entry's cache is `swiftpm-<entry>-<slot>`, and a public entry's
+   job boots with no shared folder and leaves no folder.
+10. Step 7's Softnet checks pass in a `macos` profile VM.
+11. Stopping the scheduler takes *Mac CI* down within 15 minutes while
+    both slots are `idle`, and Cut's next push runs on GitHub's runner;
+    another entry's missing image leaves it up, with a note.
+12. After a revert and an apply, the slots use `cut-ci` and
+    `swiftpm-<n>`, and a Cut job passes.
+13. Before the first public entry: what GitHub's permission endpoint
+    answers for `dependabot[bot]`, who the actors of an approved fork run
+    are, and what the membership check gets for a non-member.
+14. Before the first public entry: whether a fork run waiting for
+    approval already holds its repository, on a public test repository
+    set to require approval for all external contributors.
+15. `ci-der`'s ownership, installations and permissions are as Orca
+    HOMELAB-D10 asked, and the key holder finds each installation.
+16. An organisation-scope registration and delete through the key holder,
+    within the runner's limits (Cut's runner through the key holder,
+    above).
+17. Whether GitHub mints a token narrowed to read from `ci-der`'s write
+    permissions, for Administration and for organisation Self-hosted
+    runners.
+18. The token cache's owner and modes, and that a cached token serves a
+    second request.
+19. How long one read through sudo and the key holder takes from the
+    scheduler's agent, and that a TERM at its limit reaches the key holder.
 
 ## Linux containers
 

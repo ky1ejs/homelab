@@ -33,7 +33,8 @@
 #    whatever the assertions say.
 # 5. The key holder's user, its sudo rule, worker's command for it and its
 #    allowlist file, as the mac studio's config evaluates them: installed
-#    with Cut as the only entry, its allowlist holding Cut's entry, and
+#    with Cut as the only entry, its allowlist holding each entry in
+#    testdata/repositories.json (Cut's alone on main), and
 #    every slot and the scheduler naming it in CI_KEY_HOLDER, since every
 #    entry registers through it and the scheduler reads GitHub through it;
 #    no agent naming a path under ~/.config/ci; left out with
@@ -168,7 +169,7 @@ nix eval --no-update-lock-file --impure --json --expr "
     lib = (builtins.getFlake \"$flake\").inputs.nixpkgs.lib;
   in import $here/test-config.nix {
     inherit lib;
-    settings = import $here/settings.nix;
+    live = import $here/settings.nix;
     check = import $here/repositories.nix { inherit lib; };
   }" > "$tmp/cases.json"
 while IFS=$'\t' read -r ok name failed; do
@@ -254,8 +255,12 @@ case "$allowlist" in
   /nix/store/*-ci-key-holder.json) ;;
   *) fail "the key holder's allowlist is not a file in the Nix store: $allowlist" ;;
 esac
-if [ "$(jq -cS . "$allowlist" 2>/dev/null)" = '{"repositories":[{"group":"cut-mac","label":"cut-mac","owner":"cut-watch","repo":"cut","scope":"organization"}],"slots":2}' ]; then
-  pass "the key holder's allowlist is the config's, in the Nix store: Cut's entry, at organisation scope"
+# The entries testdata/repositories.json holds, which section 2 compared
+# with the slots' file: Cut's alone on main, at organisation scope.
+want_allowlist="$(jq -cS '{slots, repositories: [.repositories | to_entries[] | .value | {owner, repo, label, scope, group}]}' \
+  "$here/testdata/repositories.json")"
+if [ "$(jq -cS . "$allowlist" 2>/dev/null)" = "$want_allowlist" ]; then
+  pass "the key holder's allowlist is the config's, in the Nix store: each entry in testdata/repositories.json"
 else
   fail "the key holder's allowlist: $(cat "$allowlist" 2>/dev/null)"
 fi
