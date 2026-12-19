@@ -300,7 +300,8 @@ header comments carry the rationale, not just the mechanics:
   scheduler's files too (`scheduler.health`, `assign-`/`assigned-<n>.json`,
   `hold-<owner>--<repo>`) and the slots' JSON file, so a change to any of
   those is a change to its `ci_*` functions and those fixtures. With no
-  entry or no `scheduler.health` it says so and exits 0. Runs under
+  entry or no `scheduler.health` it says so and exits 0, and drain and
+  resume still run `ci-drain`; a file jq cannot read is an error. Runs under
   macOS's `/bin/bash` 3.2, ASCII only, with jq from its placeholder
 - `mac/usage/` — the usage collector and cost report. Python standard
   library only, because nothing installs packages for it. Its prices and the

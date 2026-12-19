@@ -86,11 +86,12 @@ while its runner agent runs, and a phase written before the last restart
 shows as such.
 
 When there is nothing to read, `hl ci` says so and exits 0: with no entry
-in the slots' JSON file, every `ci` command says no repositories are
-configured; with no `scheduler.health` yet, `ci status` and `ci queue` say
-the scheduler has not run, and `ci drain` and `ci resume` say so and hold
-or release the slot all the same, since a hold works on the slot's runner
-whoever assigns it.
+in the slots' JSON file, `ci status`, `ci queue` and `ci repositories` say
+no repositories are configured; with no `scheduler.health` yet, `ci status`
+and `ci queue` say the scheduler has not run. A slots' JSON file that jq
+can't read is an error of those three, exit 1, never "no entries".
+`ci drain` and `ci resume` note any of these and hold or release the slot
+all the same, since a hold works on the slot's runner whoever assigns it.
 
 It does not wrap `session-cleanup`. That is the agent sessions' own command,
 run from a session's folder, and their permission rule names it exactly

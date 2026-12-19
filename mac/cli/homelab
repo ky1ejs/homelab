@@ -928,8 +928,10 @@ cmd_usage() {
 # health.go; mac/ci/runner; mac/ci/drain), and the entries from the slots'
 # JSON file. It reads; only drain and resume change anything, through
 # ci-drain. When there is nothing to read, no entry configured or no
-# scheduler.health yet, each command says so and exits 0: that is a state
-# of the Mac, not an error of the command.
+# scheduler.health yet, each reading command says so and exits 0: that is a
+# state of the Mac, not an error of the command. drain and resume say so
+# and act all the same. A repositories file jq cannot read is an error,
+# never "no entries".
 
 ci_state() { printf '%s' "$WORKER_HOME/Library/Caches/ci"; }
 
@@ -946,8 +948,26 @@ ci_entries() {
     | map(tostring | gsub("[^A-Za-z0-9._/-]"; "?")) | join(" ")' "$CI_REPOSITORIES" 2>/dev/null || true
 }
 
-# Exits 0, saying so, when no entry is configured.
+# ci_repositories_problem: says what is wrong with a repositories file
+# that is there but that jq cannot read as one, and fails; prints nothing
+# and succeeds otherwise, a missing file included.
+ci_repositories_problem() {
+  [ -e "$CI_REPOSITORIES" ] || return 0
+  if [ ! -r "$CI_REPOSITORIES" ]; then
+    printf 'cannot read %s' "$CI_REPOSITORIES"
+    return 1
+  fi
+  if ! "$JQ" -e '(.repositories // {}) | type == "object"' "$CI_REPOSITORIES" >/dev/null 2>&1; then
+    printf '%s is not a repositories file jq can read: mac/ci/repositories.nix writes it' "$CI_REPOSITORIES"
+    return 1
+  fi
+}
+
+# Exits 0, saying so, when no entry is configured; exits 1 when the file
+# cannot be read.
 ci_need_entries() {
+  local problem
+  if ! problem="$(ci_repositories_problem)"; then die "$problem"; fi
   if [ -z "$(ci_entries)" ]; then
     printf 'No repositories are configured for CI (%s holds none), so the scheduler serves nothing.\n' "$CI_REPOSITORIES"
     exit 0
@@ -1142,7 +1162,7 @@ ci_queue() {
   ci_need_entries
   ci_need_worker queue
   ci_need_health
-  local dir e repo p w slot a entry
+  local dir e repo p w slot a entry t
   dir="$(ci_state)"
 
   section "queue"
@@ -1166,7 +1186,11 @@ ci_queue() {
         a="$(assignment "$dir/assign-$slot.json")"
         entry="${a%% *}"
         if [ "$entry" = "$e" ]; then
-          row info "$e" "assigned slot $slot $(ago "$(mtime "$dir/assign-$slot.json")") ago, not taken yet"
+          t="$(mtime "$dir/assign-$slot.json")"
+          case "$t" in
+            '' | *[!0-9]*) row info "$e" "assigned slot $slot at an unknown time, not taken yet" ;;
+            *) row info "$e" "assigned slot $slot $(ago "$t") ago, not taken yet" ;;
+          esac
         fi
       fi
     done
@@ -1189,24 +1213,29 @@ EOF
   printf '\nFrom %s, which mac/ci/settings.nix writes.\n' "$CI_REPOSITORIES"
 }
 
-# drain and resume are drain wait and drain release. They need no
-# scheduler: a hold works on the slot's runner whoever assigns it, so with
-# no scheduler.health they say so and go on.
+# drain and resume are drain wait and drain release. They need neither
+# the entries nor the scheduler: a hold works on the slot's runner whoever
+# assigns it. So a repositories file that is missing, empty or unreadable,
+# or no scheduler.health, is a note, and ci-drain runs all the same.
 ci_drain() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then die "usage: $PROG ci drain <slot> [minutes]"; fi
-  ci_need_entries
-  ci_note_health
+  ci_notes
   cmd_drain wait "$@"
 }
 
 ci_resume() {
   if [ "$#" -ne 1 ]; then die "usage: $PROG ci resume <slot>"; fi
-  ci_need_entries
-  ci_note_health
+  ci_notes
   cmd_drain release "$@"
 }
 
-ci_note_health() {
+ci_notes() {
+  local problem
+  if ! problem="$(ci_repositories_problem)"; then
+    log "$problem: the hold applies to the slot all the same"
+  elif [ -z "$(ci_entries)" ]; then
+    log "no repositories are configured for CI: the hold applies to the slot all the same"
+  fi
   if [ -n "$(worker_uid)" ] && can_reach_worker && ! as_worker test -f "$(ci_state)/scheduler.health"; then
     log "the scheduler has not run yet (no scheduler.health): the hold applies to the slot all the same"
   fi

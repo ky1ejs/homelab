@@ -53,9 +53,15 @@ stub sysctl 'case "$2" in
   *) exit 1 ;;
 esac'
 stub df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/disk3s5 970000000 800000000 125829120 87%% /System/Volumes/Data\n"'
+# The real stat is GNU's or busybox's, at /usr/bin or /bin by system
+# (Alpine's bash 3.2 image has /bin/stat): its path is found here, before
+# PATH holds the stand-ins. STAT_FAILS makes it fail as an unreadable file
+# would.
+real_stat="$(command -v stat)"
 stub stat 'if [ "$1 $2" = "-f %Su" ]; then echo wkr; exit 0; fi
 if [ "$1" = -f ]; then exit 1; fi
-exec /usr/bin/stat "$@"'
+if [ -n "${STAT_FAILS:-}" ]; then exit 1; fi
+exec '"$real_stat"' "$@"'
 # Not root, even when the test runs as root, so the admin's reads go through
 # sudo as they do on the Mac.
 stub id 'if [ "${1:-}" = -u ] && [ "${2:-}" = wkr ]; then echo 501; exit 0; fi
@@ -337,23 +343,40 @@ printf '%s\n' "$help_out" | grep -E '^  hl status ' >/dev/null || fail "help lis
 
 # --- hl ci ------------------------------------------------------------------------
 
-# With nothing to read, each command says so and exits 0: no entries
-# configured, then no scheduler.health yet.
+# With nothing to read, each reading command says so and exits 0: no
+# entries configured, then no scheduler.health yet. drain and resume say so
+# and run ci-drain all the same.
 ci_state="$whome/Library/Caches/ci"
 rm -f "${ci_state:?}"/*
-for c in status queue repositories "drain 1" "resume 1"; do
-  # shellcheck disable=SC2086 # c is a command and its argument.
-  out="$("$tmp/hl" --no-color ci $c 2>&1)" || fail "ci $c with no repositories file exited $?: $out"
-  expect "ci $c, no repositories file" 'No repositories are configured for CI' "$out"
-done
+ci_none_case() { # description
+  local c
+  for c in status queue repositories; do
+    out="$("$tmp/hl" --no-color ci "$c" 2>&1)" || fail "ci $c, $1: exited $?: $out"
+    expect "ci $c, $1" 'No repositories are configured for CI' "$out"
+  done
+  : >"$calls"
+  out="$("$tmp/hl" --no-color ci drain 1 2>&1)" || fail "ci drain, $1: exited $?: $out"
+  expect "ci drain, $1" 'no repositories are configured for CI: the hold applies to the slot all the same' "$out"
+  grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-1 45 hl' "$calls" || fail "ci drain, $1: no ci-drain wait"
+  out="$("$tmp/hl" --no-color ci resume 1 2>&1)" || fail "ci resume, $1: exited $?: $out"
+  expect "ci resume, $1" 'no repositories are configured for CI' "$out"
+  grep -q 'ci-drain release dev.kylejs.ci-runner-1 hl$' "$calls" || fail "ci resume, $1: no ci-drain release"
+}
+ci_none_case "no repositories file"
 echo '{ "profiles": { }, "repositories": { }, "slots": 2 }' >"$tmp/repositories.json"
-: >"$calls"
-for c in status queue repositories "drain 1" "resume 1"; do
-  # shellcheck disable=SC2086
-  out="$("$tmp/hl" --no-color ci $c 2>&1)" || fail "ci $c with no entries exited $?: $out"
-  expect "ci $c, no entries" 'No repositories are configured for CI' "$out"
+ci_none_case "no entries"
+
+# A repositories file jq cannot read is an error of the reading commands,
+# never "no entries"; drain and resume note it and run ci-drain.
+echo '{ "repositories": ' >"$tmp/repositories.json"
+for c in status queue repositories; do
+  out="$("$tmp/hl" --no-color ci "$c" 2>&1)" && fail "ci $c took an unreadable repositories file: $out"
+  expect "ci $c, unreadable file" "$tmp/repositories.json is not a repositories file jq can read" "$out"
 done
-if grep ci-drain "$calls" >/dev/null; then fail "ci drain ran ci-drain with no entries"; fi
+: >"$calls"
+out="$("$tmp/hl" --no-color ci drain 2 2>&1)" || fail "ci drain, unreadable file: exited $?: $out"
+expect "ci drain, unreadable file" 'is not a repositories file jq can read: .*the hold applies to the slot all the same' "$out"
+grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 45 hl' "$calls" || fail "ci drain, unreadable file: no ci-drain wait"
 
 # The slots' JSON file as mac/ci/repositories.nix writes it (test-config
 # checks the same file), with a second entry at another profile.
@@ -442,6 +465,9 @@ expect "queue cut" '\[warn\] cut +a job waiting for a runner for 12m, since [0-9
 expect "queue app" '\[ok  \] app +every queued job had a runner at the poll 11m ago$' "$out"
 expect "queue app hold" '\[warn\] app +on hold: a queued run it does not trust$' "$out"
 expect "queue app assigned" '\[    \] app +assigned slot 2 [0-9]+[sm] ago, not taken yet$' "$out"
+# A modification time stat cannot give is an unknown time, never an error.
+out="$(STAT_FAILS=1 "$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with no mtime exited $?: $out"
+expect "queue app assigned, no mtime" '\[    \] app +assigned slot 2 at an unknown time, not taken yet$' "$out"
 expect "queue says what it lacks" 'not its jobs' "$out"
 sed -i '/^poll app /d' "$ci_state/scheduler.health"
 out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
