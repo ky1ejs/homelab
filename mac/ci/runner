@@ -26,8 +26,8 @@
 # - once registered, a matching release-<slot> works as a drain request
 #   does: an idle runner is removed and the VM stopped, a busy one left to
 #   its job;
-# - its SwiftPM cache is swiftpm-<entry>-<slot>, and a public repository's
-#   is not copied back;
+# - its SwiftPM cache is swiftpm-<entry>-<slot>; a public repository's job
+#   gets no cache and no shared folder at all;
 # - at exit it deletes assigned-<slot>.json and release-<slot>. A run that
 #   fails keeps them through fail's 2-minute wait, so the scheduler sees
 #   phase `failed` with an assignment and backs the repository off.
@@ -149,7 +149,8 @@
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
-# ~/Library/Caches/ci/swiftpm-<entry>-<slot>. Deleting that folder resets
+# ~/Library/Caches/ci/swiftpm-<entry>-<slot>, for private entries only.
+# Deleting that folder resets
 # the cache. Cut's first job on a slot starts from a copy of the slot's
 # cache from before the scheduler, swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
@@ -186,7 +187,8 @@ job_start_file="$state/jobstart-$slot"
 # A file for each background subshell this run has started (see stop_bg).
 bg_dir="$state/bg-$slot"
 # The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
-# known. Tart shares it with the VM, which sees it at $guest_share. The VM
+# known, and empty for a public entry, which gets none. Tart shares it with
+# the VM, which sees it at $guest_share. The VM
 # copies it to and from its own disk rather than using it in place, so git
 # never works over the share.
 # The copy goes in a folder inside the share: the VM may not set the share's
@@ -405,13 +407,22 @@ jq -e --arg o "$owner" --arg r "$repo" --arg s "$scope" --arg g "$group" --arg l
 # plain_name, so it has no "/" or "..", and the slot is a number. DESIGN.md
 # section 10 records this as what the runner does, and why it has no Xcode
 # key or job record.
-cache_dir="$state/swiftpm-$entry-$slot"
+# A public repository's job may be anyone's, and a shared folder is one the
+# job can write: whatever it left there, the entry's next job would start
+# from. So a public entry gets no folder and the VM no share. Its job has
+# no path to the Mac's disk, and starts with no SwiftPM cache, every time.
+if [ "$public" = true ]; then
+  cache_dir=""
+  log "a public repository's job: no SwiftPM cache, and no folder shared with $vm"
+else
+  cache_dir="$state/swiftpm-$entry-$slot"
+fi
 # Cut's cache from before the scheduler, swiftpm-<slot>, seeds Cut's first
 # job on this slot, so the cutover costs no cold resolve. Copied, never
 # moved: a revert of the scheduler goes back to swiftpm-<slot> and finds
 # it as it was (DESIGN.md sections 10 and 11). A copy that fails leaves no
 # half folder, and the job starts with an empty cache.
-if [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$state/swiftpm-$slot" ]; then
+if [ -n "$cache_dir" ] && [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$state/swiftpm-$slot" ]; then
   rm -rf "$cache_dir.seed"
   if cp -Rp "$state/swiftpm-$slot" "$cache_dir.seed" && mv "$cache_dir.seed" "$cache_dir"; then
     log "seeded $cache_dir from $state/swiftpm-$slot"
@@ -420,7 +431,7 @@ if [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$state/swiftpm-$slot" ];
     log "could not copy $state/swiftpm-$slot: Cut's cache on this slot starts empty"
   fi
 fi
-mkdir -p "$cache_dir"
+[ -z "$cache_dir" ] || mkdir -p "$cache_dir"
 
 # Background subshells this run kills. A forked subshell keeps the runner's
 # traps (below) until bash resets them, a moment after the fork. A TERM in
@@ -1000,7 +1011,7 @@ cleanup() {
   fi
   vm_exists "$vm" && tart delete "$vm"
   stop_services
-  if [ -n "$drop_cache" ]; then
+  if [ -n "$drop_cache" ] && [ -n "$cache_dir" ]; then
     log "deleting the SwiftPM cache: $drop_cache"
     rm -rf "$cache_dir"
   fi
@@ -1039,7 +1050,12 @@ vm_log="$HOME/Library/Logs/ci-vm-$slot.log"
 net_log="$HOME/Library/Logs/ci-net-$slot.log"
 printf '%s booting %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$vm" | tee -a "$net_log" >>"$vm_log"
 # Process substitution, not a pipe, so $! is Tart's PID rather than stamp's.
-tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
+# A public entry's VM gets no --dir: see cache_dir.
+if [ -n "$cache_dir" ]; then
+  tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
+else
+  tart run --no-graphics --net-softnet "$vm" > >(stamp >>"$vm_log") 2>&1 &
+fi
 vm_pid=$!
 sample_softnet >>"$net_log" 2>&1 &
 sampler_pid=$!
@@ -1053,15 +1069,18 @@ until tart exec "$vm" /usr/bin/true >/dev/null 2>&1; do
 done
 
 # 3. The SwiftPM cache. Any failure here leaves the job to resolve packages
-# from scratch, as it would with no cache.
+# from scratch, as it would with no cache. A public entry's VM has no share
+# to wait for, and its job starts with no cache.
 waited=0
-until in_vm "test -d '$guest_share'" >/dev/null 2>&1; do
+until [ -z "$cache_dir" ] || in_vm "test -d '$guest_share'" >/dev/null 2>&1; do
   waited=$((waited + 5))
   [ "$waited" -le 60 ] || break
   sleep 5
 done
 started="$(date +%s)"
-if [ "$waited" -gt 60 ]; then
+if [ -z "$cache_dir" ]; then
+  log "no SwiftPM cache copied in: a public repository's job starts without one"
+elif [ "$waited" -gt 60 ]; then
   log "warning: $guest_share did not appear in $vm: no SwiftPM cache for this job"
 else
   rsync_in_vm "mkdir -p \"\$HOME/Library/Caches\" && { [ ! -d '$guest_store' ] || /usr/bin/rsync -a --delete '$guest_store/' \"$guest_cache/\"; }" &&
@@ -1199,9 +1218,9 @@ if [ "$job_status" -eq 0 ]; then
   # slot. A VM
   # with no cache folder left the share untouched, so it stays as it was.
   # A public repository's job may be anyone's, and nothing yet records which
-  # job ran (DESIGN.md section 10, D9), so its cache never goes back.
+  # job ran (DESIGN.md section 10, D9): it had no share, so nothing goes back.
   if [ "$public" = true ]; then
-    log "a public repository's job: the SwiftPM cache is not copied back"
+    log "a public repository's job: no SwiftPM cache to copy back"
   elif in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
     started="$(date +%s)"
     drop_cache="copying it back did not finish"

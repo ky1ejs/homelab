@@ -84,13 +84,16 @@
   #   priority           breaks ties between entries that waited as long
   #   maxSlots           the most slots it takes while another entry has
   #                      demand; default slots - 1 (DESIGN.md section 7)
-  #   public             whether the repository is public; default false
+  #   public             whether the repository is public; default false. A
+  #                      public entry's jobs get no cache and no folder
+  #                      shared with the VM (DESIGN.md section 10)
   #   allowPublicRepositories
   #                      Kyle's per-entry permission for a public repository
   #                      (D2); default false, and must equal `public`
   #   maxJobSeconds      optional: how long one of its jobs may run before the
   #                      slot stops its VM; default the slots' maxJobSeconds
-  #   caches             kinds of cache kept between its jobs: "swiftpm"
+  #   caches             kinds of cache kept between its jobs: "swiftpm";
+  #                      must be [ ] for a public entry
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker
   #                      (./runner, for a named entry). Its image is

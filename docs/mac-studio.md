@@ -2362,7 +2362,7 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 | GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, registered by a GitHub App once the scheduler assigns a slot a queued job |
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
-| Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. The runner never copies a public entry's back |
+| Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too, and the *Mac CI scheduler* check, about the scheduler alone |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut as the only entry |
 
@@ -2535,11 +2535,11 @@ cache cloned all 14 of Cut's packages (about 1.2 GB) in every job. GitHub's
 folder, so Cut's workflows skip it on the Mac Studio. A failed copy only
 costs the job its cache: it resolves from scratch, as before. The cache
 is the entry's own, `swiftpm-<entry>-<slot>`, so a job reads only what
-its own repository's earlier jobs left. A public repository's job never
-copies its cache back, since it may be anyone's. That does not leave its
-folder empty: the job can write the shared folder, so the next job on that
-slot starts from what an earlier one left. No public entry exists yet, and
-HOMELAB-35 closes this before one is added.
+its own repository's earlier jobs left. A public repository's job may be
+anyone's, so it gets no cache at all: its VM boots with no shared folder,
+nothing is copied in or back, and it has no folder of its own. It starts
+with an empty cache every time and has nothing on the Mac to write for the
+next job. No public entry exists yet.
 
 The VMs run in worker's session, not as a daemon: Apple's Virtualization
 framework refuses to run in one. So after a restart nothing runs until
@@ -2948,10 +2948,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   sudo rm -rf ~worker/Library/Caches/ci/swiftpm-cut-1
   ```
 
-  Another entry's is `swiftpm-<entry>-<slot>`. A public repository's job
-  never has its cache copied back, but its job can write the shared folder,
-  so the next one on that slot can start from what an earlier job left. No
-  public entry exists yet; HOMELAB-35 closes this before one is added.
+  Another entry's is `swiftpm-<entry>-<slot>`. A public entry has none:
+  its jobs get no cache and no shared folder.
 
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
   iOS timeouts, so a VM that hangs in a job can't hold a slot. The clock
@@ -3252,9 +3250,8 @@ cache). Setting it up, in this order:
   connection as soon as it accepts it.
 - A job can change its slot's package cache, which the next job on that
   slot starts from, a TestFlight deploy included. Another repository's jobs
-  never read it, and the runner never copies a public repository's job's
-  cache back (until HOMELAB-35 lands, that job can still write the folder
-  itself).
+  never read it, and a public repository's job gets no cache and no shared
+  folder, so it has nothing to change.
   `Package.resolved` pins
   each package to a commit, so a changed clone can't change what is built,
   but a changed git config in one could run a command in the next job. Only

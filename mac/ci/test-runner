@@ -1482,21 +1482,31 @@ case "$macapp_dir/" in "$cut_dir/"*) fail "$cut_dir is a parent of $macapp_dir" 
 [ -d "$macapp_dir" ] && [ -d "$cut_dir" ] || fail "a cache folder is missing: $(ls "$state")"
 pass "two entries on one slot share different folders, neither the other's parent"
 
-# A public repository's job may be anyone's, so its cache is copied in but
-# never back (DESIGN.md section 10).
+# A public repository's job may be anyone's, so it gets no SwiftPM cache:
+# the VM boots with no shared folder, so the job has nothing on the Mac to
+# write for the entry's next job to start from, and nothing is copied in or
+# back (DESIGN.md section 10). No swiftpm-pubapp-<slot> folder is made.
+# pubapp's entry lists a swiftpm cache, which repositories.nix refuses for
+# a public entry, so this checks the runner keys the cache off public alone.
 reset
 macapp_home
 assignment_for pubapp pubapp-1 >"$T/assignment"
 echo 1 >"$T/assign-after"
 run_runner
 [ "$rc" -eq 0 ] || fail "the public run exited $rc: $(cat "$T/out")"
-grep -q "a public repository's job: the SwiftPM cache is not copied back" "$T/out" || fail "no public line: $(cat "$T/out")"
-grep -qF '/usr/bin/rsync -a --delete "$HOME/Library/Caches/org.swift.swiftpm/"' "$T/tart.log" &&
-  fail "the public run copied its cache back: $(grep rsync "$T/tart.log")"
-grep -qF "/usr/bin/rsync -a --delete '/Volumes/My Shared Files/swiftpm/cache/'" "$T/tart.log" ||
-  fail "the public run did not copy its cache in: $(grep rsync "$T/tart.log")"
+grep -q "a public repository's job: no SwiftPM cache, and no folder shared with ci-macos-1" "$T/out" ||
+  fail "no public line: $(cat "$T/out")"
+grep -qxF "run --no-graphics --net-softnet ci-macos-1" "$T/tart.log" ||
+  fail "the public run's VM was not booted without a share: $(grep '^run' "$T/tart.log")"
+grep -q -- '--dir' "$T/tart.log" && fail "the public run shared a folder: $(grep '^run' "$T/tart.log")"
+grep -qF 'My Shared Files' "$T/tart.log" && fail "the public run used the share: $(grep 'My Shared Files' "$T/tart.log")"
+grep -qF /usr/bin/rsync "$T/tart.log" && fail "the public run copied a cache: $(grep rsync "$T/tart.log")"
+grep -q '^exec -i ci-macos-1 ' "$T/tart.log" || fail "the public run did not run its job: $(cat "$T/tart.log")"
+[ -e "$state/swiftpm-pubapp-1" ] && fail "the public run made swiftpm-pubapp-1: $(find "$state/swiftpm-pubapp-1")"
+[ -z "$(find "$state" -name 'swiftpm-pubapp*')" ] ||
+  fail "the public run made a cache folder: $(find "$state" -name 'swiftpm-pubapp*')"
 no_assignment_files "the public run"
-pass "a public repository's cache is copied in, never back"
+pass "a public repository's job boots with no shared folder and no SwiftPM cache"
 
 # Files a run left without its cleanup, as after a crash or a kill -9: the
 # next run deletes them before it waits, so a stale assignment is never
