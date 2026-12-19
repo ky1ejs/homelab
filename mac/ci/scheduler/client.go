@@ -32,8 +32,9 @@ import (
 //
 // Organisation scope only. At repository scope the App holds
 // Administration: write, whose key is never worker's (section 1, D1 B): its
-// reads and deletions go through the key holder, HOMELAB-18, which is not
-// built. So every call for a repository-scope target is refused here, as
+// deletions go through the key holder (mac/ci/key-holder), and who answers
+// its reads is not yet decided (section 1, "Open: the reads"). So every
+// call for a repository-scope target is refused here, as
 // mac/ci/repositories.nix and Config.Validate refuse the entry, until
 // allowRepositoryScope may be true.
 //
@@ -127,7 +128,7 @@ func NewClient(cfg Config, configDir string, now func() time.Time) *Client {
 }
 
 // errRepositoryScope refuses what only the key holder may do (see Client).
-var errRepositoryScope = errors.New("repository scope goes through the key holder (DESIGN.md section 1, HOMELAB-18), which is not built: refused")
+var errRepositoryScope = errors.New("repository scope goes through the key holder (DESIGN.md section 1), whose reads are not yet decided: refused")
 
 // A response, with what the scheduler reads of its headers.
 type response struct {

@@ -2414,8 +2414,9 @@ and an apply stops on any of these:
 - a scope other than `organization` or `repository`, a `group` without
   organisation scope or organisation scope without one;
 - `scope = "repository"` without `allowRepositoryScope`, and
-  `allowRepositoryScope` itself, until the key holder that registration
-  needs is built (DESIGN.md D1);
+  `allowRepositoryScope` itself, until the scheduler's reads are decided:
+  the key holder registration needs is built, but nothing yet removes a
+  repository-scope runner left registered (DESIGN.md section 1, D1);
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
@@ -2481,16 +2482,25 @@ no runner registered. How it registers depends on the entry's scope
   registered, offline, and nothing removes it yet: the scheduler's cleanup
   (DESIGN.md section 7) lists a repository's runners before it deletes
   one, a read that DESIGN.md section 1 leaves open and HOMELAB-D8 doesn't
-  give worker, so it waits on HOMELAB-18 settling the scheduler's reads.
-  Each request to the key holder has 90 seconds, after which it is killed
-  and counts as failed: no config at registration, which fails the run,
-  and not removed anywhere else. A key holder that hangs can't hold a run
-  longer than that, whether its VM is booted or already deleted. A config
-  request killed that way may still have registered a runner whose ID the
-  run never learns; it is left registered the same way. The key
-  holder is HOMELAB-18 and isn't built, so `mac/ci/repositories.nix`
-  refuses a repository-scope entry, and the runner refuses one when no key
-  holder is set.
+  give worker, so it waits on Kyle deciding the scheduler's reads.
+  The run starts each request in a process group of its own and gives it
+  90 seconds, or 12 in cleanup at exit, whose whole tally must fit launchd's
+  60-second `ExitTimeOut` (`remove_runner` in the runner adds it up). At
+  the limit it sends the group TERM, then KILL 3 seconds later, and once
+  the request ends it kills whatever the group left behind. It reads at
+  most 64 KB of the answer; a longer one counts as failed, and so does an
+  answer still held open a second after the request ended, by a process the
+  runner can't signal, such as the key holder itself once sudo is gone. A
+  request killed or cut off that way counts as failed: no config at
+  registration, which fails the run, and not removed anywhere else. A
+  config request killed that way may still have registered a runner whose
+  ID the run never learns; it is left registered the same way. The key
+  holder can outlive the runner's limit if sudo doesn't pass the TERM on,
+  for at most its own 40 seconds (four 10-second calls): under a config's
+  90, so no config comes late, but over cleanup's 12, so cleanup's delete
+  may still go through after the run logged it as not removed. Until the reads are
+  decided, `mac/ci/repositories.nix` refuses a repository-scope entry,
+  and the runner refuses one when no key holder is set.
 
 An entry with `services = null` gets no Linux VM, no forwarders and no
 `DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). An entry's
@@ -2948,7 +2958,8 @@ slot owns: a slot's VMs (`<image>-<n>` and `<entry>-services-<n>`) while
 that slot is `idle` with no assignment or past the slot count, and, at its
 first cleanup, runners named `mac-studio-<n>-...` that are offline, not
 busy, named in no assignment and over 10 minutes old, at organisation scope
-only. Repository scope stays refused until the key holder (HOMELAB-18).
+only. Repository scope stays refused until the scheduler's reads are
+decided, though the key holder is built ([The key holder](#the-key-holder)).
 
 What changes for a Cut job from before the scheduler (2026-12-17):
 
@@ -3046,6 +3057,89 @@ missed what it can't see: set Cut's `IOS_RUNNER` to `github` and
    caches, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
    read.
 
+### The key holder
+
+Repository scope needs a second GitHub App, with repository Administration:
+write, whose key worker never holds ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md)
+sections 1 and 2, D1). [`mac/ci/key-holder`](../mac/ci/key-holder) holds
+it. [`mac/ci/key-holder.nix`](../mac/ci/key-holder.nix) declares a hidden
+user for it, `_cikeys` (uid 472), with no shell and no home, and makes
+`/var/db/ci-key-holder`, `_cikeys`'s, mode 700, which root never looks in.
+worker reaches it only through one sudo rule, for the key holder's store
+path, run as `_cikeys` and keeping none of worker's variables: the
+`ci-key-holder` command does exactly that. The key holder also starts from
+an environment of its own, whatever sudo passes, so worker's HOME, PATH or
+proxies can't change what it does.
+
+What worker can ask, and nothing more:
+
+- `ci-key-holder jitconfig <owner>/<repo> <runner name> <label>` registers a
+  just-in-time runner and prints its ID and encoded config.
+- `ci-key-holder delete <owner>/<repo> <runner ID>` deletes the runner unless
+  it is busy and prints `deleted`, `busy` or `gone`.
+
+It refuses any other request, a repository off its allowlist,
+`ky1ejs/homelab` and `kylejs-macOS-bootstrap` whatever the allowlist says,
+a runner name other than this Studio's (`mac-studio-<slot>-<time>`), a label
+other than the entry's, and a delete of a runner GitHub names as not this
+Studio's. The allowlist is the repository-scope entries of `repositories`,
+written to the Nix store by the apply. It also refuses to run if anything in
+its folder can be read, written or entered by anyone but `_cikeys`, or is a
+symlink. Each request mints a token for that one repository and
+Administration: write alone, and calls `api.github.com` only, at most four
+times, 10 seconds each. [`mac/ci/test-key-holder`](../mac/ci/test-key-holder)
+tests each refusal against stand-ins for curl and openssl.
+
+None of this is installed while no entry has repository scope, and
+`allowRepositoryScope` refuses those until the scheduler's reads are
+decided (DESIGN.md section 1), so the Studio has no `_cikeys`, folder,
+rule, command or `CI_KEY_HOLDER` yet. To check the Studio's side before
+that (the user, the folder, the sudo rule and that it keeps none of
+worker's variables, the TERM relay), set `homelab.ci.keyHolder.enable =
+true` in `mac/hosts/mac-studio.nix`: it installs all of it with an empty
+allowlist, so every request is refused, and DESIGN.md section 12, item 3,
+lists the checks. Setting it up, once repository scope is allowed, in
+this order:
+
+1. **Make the App**, on GitHub as Kyle: in `ky1ejs`'s settings, Developer
+   settings, GitHub Apps, New GitHub App. Any homepage URL, webhook off,
+   *Only on this account*, and the permissions DESIGN.md section 2 names:
+   *Repository: Administration: Read and write* and *Actions: Read-only*.
+   Create it, note its client ID, and generate a private key. Install it on
+   **Only select repositories**: the repository-scope entries' repositories,
+   never `homelab` or `kylejs-macOS-bootstrap`.
+2. **Apply, once from a desktop session.** The apply that adds the first
+   repository-scope entry, or sets `homelab.ci.keyHolder.enable`, creates
+   `_cikeys`, which over SSH stops at
+   activation, as `_macdiag`'s did: apply from Terminal with Full Disk
+   Access, as step 1 of the [Diagnostics connector](#diagnostics-connector)'s
+   "Setting it up" says. nix-darwin never deletes `_cikeys` (uid
+   472) either.
+3. **Hand the key holder the App**, over `ssh ms` as kylejs, not in
+   `worker-shell`: worker can't write the folder. The first asks for the
+   client ID and saves it when you press Return:
+
+   ```sh
+   sudo -u _cikeys /bin/sh -c 'umask 077; printf "client ID: "; read -r v && printf "%s\n" "$v" > /var/db/ci-key-holder/client-id'
+   ```
+
+   The key is many lines, so this one waits until Ctrl-D. Paste all of the
+   `.pem`, then press Return and Ctrl-D:
+
+   ```sh
+   sudo -u _cikeys /bin/sh -c 'umask 077; cat > /var/db/ci-key-holder/app.pem'
+   ```
+
+   This should list both files, `-rw-------` and `_cikeys`'s:
+
+   ```sh
+   sudo ls -l /var/db/ci-key-holder
+   ```
+
+   Delete the downloaded `.pem` from the laptop once a job has run.
+4. **Check worker can't read it**, in `worker-shell`: `ls
+   /var/db/ci-key-holder` should say `Permission denied`.
+
 ### Accepted risks
 
 - worker may run Softnet as root with arguments of its choosing. Anything
@@ -3059,7 +3153,7 @@ missed what it can't see: set Cut's `IOS_RUNNER` to `github` and
   whose key sits in `~/.config/ci/<app>/`: such an App gets the
   organisation's self-hosted runners permission and never repository
   Administration. A repository-scope App's key is never in worker's home
-  (DESIGN.md D1); once the key holder exists, worker can still ask it for a
+  (DESIGN.md D1), but worker can still ask the key holder for a
   runner config for a repository on its allowlist, so a compromised worker
   could register a runner that takes that repository's next job, secrets
   included (DESIGN.md section 1).
@@ -3125,8 +3219,7 @@ Not yet tested: the scheduler (added 2026-12-17). Nothing of it has run on
 the Studio. CI checks the agents, the scheduler built with Nix and for the
 Mac's CPU, its tests against fakes for GitHub, the slots and Tart, the
 runner's, `ci-drain`'s and the heartbeat's side against stand-ins, and
-repository scope against a stand-in key holder (HOMELAB-18 builds the real
-one). On the Studio, after [the first apply](#before-the-first-apply):
+repository scope against a stand-in key holder. On the Studio, after [the first apply](#before-the-first-apply):
 `ci-scheduler.log` shows passes and no error; both slots sit in `idle` with
 no VM in `tart list` while nothing is queued; a Cut push gets a job on the
 Studio within a pass; `launchctl kickstart -k
@@ -3139,6 +3232,16 @@ personal account's installation, such as `ky1ejs`'s once pillar is an
 entry, is granted without Members: read; only GitHub itself, how it answers
 a revoked token (401) and a reinstalled App (404). DESIGN.md section 12
 lists the rest.
+
+Not yet tested: the key holder (added 2026-12-17). CI runs it on Linux
+against stand-ins for curl, openssl and GitHub. Not checked on the Studio:
+that the apply makes `_cikeys` and its folder as [The key
+holder](#the-key-holder) says, that `ci-key-holder` runs through the sudo
+rule with no password and keeps none of worker's variables, that a TERM
+the runner sends sudo reaches the key holder, and its two requests against
+the real App. All but the last can be checked with
+`homelab.ci.keyHolder.enable` before any repository-scope entry. DESIGN.md
+section 12, item 3, lists them.
 
 Not yet tested: image profiles (added 2026-12-17). CI builds each profile
 against a stand-in Tart, which can't show that Tart or macOS answer the

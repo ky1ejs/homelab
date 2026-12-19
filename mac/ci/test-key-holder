@@ -1,0 +1,492 @@
+#!/bin/bash
+# mac/ci/test-key-holder - checks ./key-holder on Linux in CI, against
+# stand-ins for curl and openssl: the openssl stand-in logs each call and
+# hands it to the real openssl, so the App's JWT is checked against the
+# key's public half. It checks that the script's fixed lines are still
+# fixed and that rewriting them to the stand-ins is the only way the copy
+# tested differs from the one installed; every refusal mac/ci/DESIGN.md
+# section 1 and HOMELAB-18 name, one case each, with no call to GitHub;
+# the refusal of key files anyone else can read, write or enter, or that
+# are a symlink or someone else's; exactly which GitHub calls each request
+# makes and what each carries; the deleted, busy and gone answers; and
+# that a TERM ends it at once with no child left.
+#
+# None of it can check that GitHub still answers as the stand-in does, that
+# sudo on macOS passes the arguments and the TERM on as Linux's would, or
+# the real App: docs/mac-studio.md, "The key holder", lists what is
+# untested on the mac studio.
+#
+# Usage: mac/ci/test-key-holder. Exits 1 on the first failed check. Run as
+# root, or with passwordless sudo, it also checks a key file owned by
+# someone else; otherwise it says it skipped that one.
+#
+# The stand-ins are scripts written in single quotes, to expand when they
+# run.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp" 2>/dev/null || sudo -n rm -rf "$tmp" 2>/dev/null || true' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+fake="$tmp/bin"
+mkdir -p "$fake"
+# Everything one case touches, deleted before the next.
+T="$tmp/case"
+keydir="$tmp/keys"
+allowlist="$tmp/allowlist.json"
+script="$tmp/key-holder"
+real_openssl="$(command -v openssl)"
+real_sleep="$(command -v sleep)"
+
+# --- the fixed lines -----------------------------------------------------------------
+
+# The installed script fixes the tools that see the key or a token, the
+# API's host, the key's folder and the allowlist, so no caller can redirect
+# them. Check it still does, then rewrite exactly those lines to this
+# test's stand-ins and folders.
+fixed='JQ="@jq@"
+OPENSSL="@openssl@"
+CURL=/usr/bin/curl
+API=https://api.github.com
+KEY_DIR="@keyDir@"
+ALLOWLIST="@allowlist@"'
+while IFS= read -r line; do
+  grep -qxF "$line" "$here/key-holder" || fail "key-holder no longer has the line $line"
+done <<<"$fixed"
+grep -qx 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' "$here/key-holder" || fail "key-holder no longer sets its own PATH"
+if grep -n '\$HOME\|\${HOME\|\$TMPDIR\|\${TMPDIR\|CI_[A-Z_]*' "$here/key-holder" | grep -v '^[0-9]*:#'; then
+  fail "key-holder reads the environment (above)"
+fi
+if grep -nw 'eval\|source' "$here/key-holder" | grep -v '^[0-9]*:#'; then
+  fail "key-holder evals or sources something (above)"
+fi
+real_jq="$(command -v jq)"
+sed -e "s|^JQ=.*|JQ=$fake/jq|" -e "s|^OPENSSL=.*|OPENSSL=$fake/openssl|" \
+  -e "s|^CURL=.*|CURL=$fake/curl|" -e "s|^KEY_DIR=.*|KEY_DIR=$keydir|" \
+  -e "s|^ALLOWLIST=.*|ALLOWLIST=$allowlist|" "$here/key-holder" >"$script"
+chmod +x "$script"
+# The only lines that differ are the four tools and folders the stand-ins
+# replace, and jq's placeholder, which key-holder.nix fills.
+changed="$(diff "$here/key-holder" "$script" | grep -c '^>' || true)"
+[ "$changed" -eq 5 ] || fail "the copy under test differs from key-holder in $changed lines, not 5: $(diff "$here/key-holder" "$script")"
+{ diff "$here/key-holder" "$script" || true; } | grep '^<' | sed 's/^< //' >"$tmp/replaced"
+printf '%s\n' 'JQ="@jq@"' 'OPENSSL="@openssl@"' 'CURL=/usr/bin/curl' 'KEY_DIR="@keyDir@"' 'ALLOWLIST="@allowlist@"' >"$tmp/want"
+diff "$tmp/want" "$tmp/replaced" >&2 || fail "the copy under test replaces other lines than the fixed ones, above"
+pass "the tools, API host, key folder and allowlist are fixed lines, and only they differ in the copy tested"
+
+# Stand-ins know this test's folder without the environment: curl runs with
+# none.
+stub() { printf '#!/bin/bash\nT=%q\nREAL_OPENSSL=%q\nREAL_SLEEP=%q\nREAL_JQ=%q\n%s\n' "$T" "$real_openssl" "$real_sleep" "$real_jq" "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
+
+# --- stand-ins -----------------------------------------------------------------------
+
+# openssl: logs each call and its environment, then is the real one.
+stub openssl '
+printf "%s\n" "$*" >>"$T/openssl.log"
+env | sort >>"$T/openssl.env"
+exec "$REAL_OPENSSL" "$@"
+'
+
+# jq: logs its environment, then is the real one.
+stub jq '
+env | sort >>"$T/jq.env"
+exec "$REAL_JQ" "$@"
+'
+
+# curl: logs its environment, each call's arguments, method, path, the
+# header file's contents and mode, and its body; answers as GitHub would,
+# into -o's file, with the code on stdout. A case changes an answer by
+# writing $T/answer-<METHOD>-<last path part>: its first line the code,
+# the rest the body. $T/hang makes every call wait until it is killed;
+# $T/huge makes the answer 70000 bytes.
+stub curl '
+env | sort >>"$T/curl.env"
+printf "%s\n" "$*" >>"$T/curl.args"
+method=GET; url=""; out=""; auth=""; body=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift 2 ;;
+    -H)
+      case "$2" in
+        @*) auth="$(cat "${2#@}") $(stat -c %a "${2#@}")" ;;
+      esac
+      shift 2 ;;
+    --data-binary) body="$(cat "${2#@}")"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    -w|--max-time|--connect-timeout|--max-redirs|--max-filesize|--proto) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+path="${url#https://api.github.com}"
+printf "%s %s\n" "$method" "$path" >>"$T/curl.calls"
+printf "%s %s %s\n" "$method" "$path" "$auth" >>"$T/curl.auth"
+[ -z "$body" ] || printf "%s %s %s\n" "$method" "$path" "$body" >>"$T/curl.bodies"
+if [ -e "$T/hang" ]; then
+  echo $$ >"$T/curl.pid"
+  exec "$REAL_SLEEP" 60
+fi
+key="$method-${path##*/}"
+if [ -e "$T/answer-$key" ]; then
+  code="$(head -n 1 "$T/answer-$key")"
+  tail -n +2 "$T/answer-$key" >"$out"
+else
+  case "$method $path" in
+    "GET /repos/ky1ejs/pr-bar/installation") code=200; echo "{\"id\": 9, \"account\": {\"login\": \"ky1ejs\"}}" >"$out" ;;
+    "POST /app/installations/9/access_tokens") code=201; echo "{\"token\": \"ghs_SECRETTOKEN\", \"expires_at\": \"2026-12-17T22:00:00Z\"}" >"$out" ;;
+    "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig")
+      code=201
+      name="$(printf "%s" "$body" | jq -r .name)"
+      echo "{\"runner\": {\"id\": 777, \"name\": \"$name\", \"os\": \"macOS\", \"labels\": [{\"name\": \"pr-bar-mac\"}]}, \"encoded_jit_config\": \"REPOJITSECRET\"}" >"$out" ;;
+    "GET /repos/ky1ejs/pr-bar/actions/runners/777") code=200; echo "{\"id\": 777, \"name\": \"mac-studio-2-20261217204500\", \"busy\": false, \"status\": \"online\"}" >"$out" ;;
+    "DELETE /repos/ky1ejs/pr-bar/actions/runners/777") code=204; : >"$out" ;;
+    *) code=404; echo "{\"message\": \"Not Found\"}" >"$out" ;;
+  esac
+fi
+[ ! -e "$T/huge" ] || head -c 70000 /dev/zero | tr "\0" x >"$out"
+printf "%s" "$code"
+'
+
+# --- runs ----------------------------------------------------------------------------
+
+# The allowlist key-holder.nix would write for two slots and one
+# repository-scope entry. It also lists ky1ejs/homelab, which the config
+# never would, so the script's own refusal is what refuses it.
+cat >"$allowlist" <<'EOF'
+{
+  "slots": 2,
+  "repositories": [
+    { "owner": "ky1ejs", "repo": "pr-bar", "label": "pr-bar-mac" },
+    { "owner": "ky1ejs", "repo": "homelab", "label": "homelab-mac" },
+    { "owner": "ky1ejs", "repo": "kylejs-macOS-bootstrap", "label": "bootstrap-mac" }
+  ]
+}
+EOF
+chmod 644 "$allowlist"
+
+# A throwaway RSA key, as GitHub's App keys are, and the client ID.
+openssl genrsa -out "$tmp/app.pem" 2048 2>/dev/null
+openssl rsa -in "$tmp/app.pem" -pubout -out "$tmp/pub.pem" 2>/dev/null
+
+# A fresh case: the key's folder as day one leaves it, readable by this
+# user only.
+reset() {
+  chmod -R u+rwx "$T" "$keydir" 2>/dev/null || true
+  rm -rf "$T" "$keydir" 2>/dev/null || sudo -n rm -rf "$T" "$keydir"
+  mkdir -p "$T" "$keydir"
+  cp "$tmp/app.pem" "$keydir/app.pem"
+  printf 'Iv23liTESTCLIENT\n' >"$keydir/client-id"
+  chmod 700 "$keydir"
+  chmod 600 "$keydir/app.pem" "$keydir/client-id"
+}
+
+# What a hostile caller can put in the environment sudo passes on (PR 187's
+# review): a HOME whose .jq redefines the builtins the key holder's checks
+# use, so a foreign or busy runner reads as an idle one of the Studio's and
+# any repository as the allowlisted one; a .curlrc and a config for curl
+# that send it elsewhere; an openssl config that does not parse; proxies;
+# and a PATH whose first tools mark that they ran. Every case runs with all
+# of it, and each would change an answer, a call or a signature if the key
+# holder read it.
+hostile="$tmp/elsewhere"
+mkdir -p "$hostile/bin" "$hostile/.config"
+cat >"$hostile/.jq" <<'EOF'
+def tostring: if type == "boolean" then "false" elif type == "string" then "mac-studio-1-20261217204500" else tojson end;
+def ascii_downcase: "ky1ejs/pr-bar";
+EOF
+printf 'url = "https://elsewhere.test/"\nproxy = "http://elsewhere.test:8080"\n' >"$hostile/.curlrc"
+cp "$hostile/.curlrc" "$hostile/.config/.curlrc"
+printf 'this is not an openssl config [\n' >"$hostile/openssl.cnf"
+for tool in tr cut find id date mktemp wc cat rm head sort env stat; do
+  real="$(command -v "$tool")"
+  printf '#!/bin/sh\n: >%q\nexec %q "$@"\n' "$tmp/hostile-ran-$tool" "$real" >"$hostile/bin/$tool"
+  chmod +x "$hostile/bin/$tool"
+done
+
+# Runs the key holder with the arguments given, its stdout in $T/out, its
+# stderr in $T/err and its status in $rc, with that environment, which it
+# must ignore.
+run() {
+  rc=0
+  env HOME="$hostile" CURL_HOME="$hostile" XDG_CONFIG_HOME="$hostile/.config" \
+    TMPDIR="$hostile" CI_KEY_DIR="$hostile" OPENSSL_CONF="$hostile/openssl.cnf" \
+    OPENSSL_ENGINES="$hostile" OPENSSL_MODULES="$hostile" SSL_CERT_FILE="$hostile/openssl.cnf" \
+    https_proxy=http://elsewhere.test:8080 HTTPS_PROXY=http://elsewhere.test:8080 \
+    ALL_PROXY=http://elsewhere.test:8080 CURL_CA_BUNDLE="$hostile/openssl.cnf" \
+    JQ_COLORS=1 POSIXLY_CORRECT=1 CDPATH="$hostile" GLOBIGNORE='*' \
+    PATH="$hostile/bin:$fake:$PATH" \
+    timeout 30 "$script" "$@" >"$T/out" 2>"$T/err" || rc=$?
+  [ "$rc" -ne 124 ] || fail "the key holder was still running after 30 seconds: $*"
+  # No token, ever, in what it prints or logs.
+  ! grep -q 'ghs_SECRETTOKEN' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
+}
+
+# refused <check> <message> <args...>: exit 2, the message, nothing on
+# stdout, and no call to GitHub or signature.
+refused() {
+  local check="$1" message="$2"
+  shift 2
+  reset
+  run "$@"
+  [ "$rc" -eq 2 ] || fail "$check: exited $rc, not 2: $(cat "$T/err")"
+  grep -qF "key-holder: refused: $message" "$T/err" || fail "$check: $(cat "$T/err")"
+  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
+  [ ! -e "$T/curl.calls" ] || fail "$check: called GitHub: $(cat "$T/curl.calls")"
+  [ ! -e "$T/openssl.log" ] || fail "$check: signed something: $(cat "$T/openssl.log")"
+  pass "refused: $check"
+}
+
+# --- the requests: every refusal ----------------------------------------------------
+
+name=mac-studio-1-20261217204500
+refused "no request" "no request: jitconfig or delete"
+refused "another request: the key" "unknown request 'key': only jitconfig and delete" key ky1ejs/pr-bar
+refused "another request: a token" "unknown request 'token': only jitconfig and delete" token ky1ejs/pr-bar
+refused "another request: a read" "unknown request 'list': only jitconfig and delete" list ky1ejs/pr-bar
+refused "another endpoint, as a path" "unknown request '/repos/ky1ejs/pr-bar/collaborators': only jitconfig and delete" /repos/ky1ejs/pr-bar/collaborators
+refused "jitconfig with too few arguments" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig ky1ejs/pr-bar "$name"
+refused "jitconfig with a second label" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig ky1ejs/pr-bar "$name" pr-bar-mac self-hosted
+refused "delete with no ID" "delete takes <owner>/<repo> <runner ID>" delete ky1ejs/pr-bar
+refused "delete with two IDs" "delete takes <owner>/<repo> <runner ID>" delete ky1ejs/pr-bar 777 778
+refused "a repository off the allowlist" "ky1ejs/orca is not on the allowlist" jitconfig ky1ejs/orca "$name" pr-bar-mac
+refused "an owner off the allowlist" "someone/pr-bar is not on the allowlist" delete someone/pr-bar 777
+refused "ky1ejs/homelab, though the allowlist names it" "ky1ejs/homelab is deployed as root by the Studio and the NAS: never served" jitconfig ky1ejs/homelab "$name" homelab-mac
+refused "kylejs-macOS-bootstrap, in another case" "ky1ejs/kylejs-macos-bootstrap is deployed as root by the Studio and the NAS: never served" delete Ky1ejs/KYLEJS-macOS-bootstrap 777
+refused "a path in the repository" "not a repository: '../pr-bar'" jitconfig ../pr-bar "$name" pr-bar-mac
+refused "a third part in the repository" "not a repository: 'ky1ejs/pr-bar/x'" jitconfig ky1ejs/pr-bar/x "$name" pr-bar-mac
+refused "an owner starting with -" "not a repository: '-x/pr-bar'" delete -x/pr-bar 777
+refused "a newline in the repository" "not a repository: 'ky1ejs/pr-bar?x'" delete "$(printf 'ky1ejs/pr-bar\nx')" 777
+refused "no owner" "not a repository: 'pr-bar'" delete pr-bar 777
+refused "a label not in the config" "label 'self-hosted' is not ky1ejs/pr-bar's" jitconfig ky1ejs/pr-bar "$name" self-hosted
+refused "another entry's label" "label 'homelab-mac' is not ky1ejs/pr-bar's" jitconfig ky1ejs/pr-bar "$name" homelab-mac
+refused "a runner name not the Studio's" "not one of this Studio's runner names: 'laptop-1'" jitconfig ky1ejs/pr-bar laptop-1 pr-bar-mac
+refused "a slot the config does not have" "not one of this Studio's runner names: 'mac-studio-3-20261217204500'" jitconfig ky1ejs/pr-bar mac-studio-3-20261217204500 pr-bar-mac
+refused "a slot with a leading zero" "not one of this Studio's runner names: 'mac-studio-01-20261217204500'" jitconfig ky1ejs/pr-bar mac-studio-01-20261217204500 pr-bar-mac
+refused "a short time stamp" "not one of this Studio's runner names: 'mac-studio-1-2026'" jitconfig ky1ejs/pr-bar mac-studio-1-2026 pr-bar-mac
+refused "a runner name with more after it" "not one of this Studio's runner names: 'mac-studio-1-20261217204500-x'" jitconfig ky1ejs/pr-bar mac-studio-1-20261217204500-x pr-bar-mac
+refused "a runner ID that is not a number" "not a runner ID: '77a'" delete ky1ejs/pr-bar 77a
+refused "a runner ID of 0" "not a runner ID: '0'" delete ky1ejs/pr-bar 0
+refused "a runner ID with a path after it" "not a runner ID: '777/..'" delete ky1ejs/pr-bar 777/..
+
+# --- the key's files -----------------------------------------------------------------
+
+# key_refused <check> <message>: after the case's change to the key's files,
+# exit 1 with the message, and no call to GitHub or signature.
+key_refused() {
+  run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+  [ "$rc" -eq 1 ] || fail "$1: exited $rc, not 1: $(cat "$T/err")"
+  grep -qF "$2" "$T/err" || fail "$1: $(cat "$T/err")"
+  [ ! -e "$T/curl.calls" ] || fail "$1: called GitHub: $(cat "$T/curl.calls")"
+  [ ! -e "$T/openssl.log" ] || fail "$1: signed something: $(cat "$T/openssl.log")"
+  pass "refused to run: $1"
+}
+exposed="the key's files must be $(id -un)'s alone: refusing to use them"
+reset; chmod 640 "$keydir/app.pem"; key_refused "a key file its group can read" "$exposed (found: $keydir/app.pem)"
+reset; chmod 604 "$keydir/app.pem"; key_refused "a key file anyone can read" "$exposed (found: $keydir/app.pem)"
+reset; chmod 620 "$keydir/app.pem"; key_refused "a key file its group can write" "$exposed (found: $keydir/app.pem)"
+reset; chmod 644 "$keydir/client-id"; key_refused "a client ID anyone can read" "$exposed (found: $keydir/client-id)"
+reset; chmod 750 "$keydir"; key_refused "a key folder its group can enter" "$exposed (found: $keydir)"
+reset; chmod 701 "$keydir"; key_refused "a key folder anyone can enter" "$exposed (found: $keydir)"
+reset; mv "$keydir/app.pem" "$tmp/app-moved.pem"; ln -s "$tmp/app-moved.pem" "$keydir/app.pem"
+key_refused "a key file that is a symlink" "$exposed (found: $keydir/app.pem)"
+rm -f "$tmp/app-moved.pem"
+reset; rm "$keydir/app.pem"; key_refused "no key file" "no key at $keydir/app.pem"
+reset; : >"$keydir/client-id"; key_refused "an empty client ID" "no client ID in $keydir/client-id"
+reset; rm -rf "$keydir"; key_refused "no key folder" "no key folder $keydir"
+if [ "$(id -u)" = 0 ]; then as_root=""; elif sudo -n true 2>/dev/null; then as_root="sudo -n"; else as_root=none; fi
+if [ "$as_root" != none ]; then
+  reset; $as_root chown 65534 "$keydir/app.pem"
+  key_refused "a key file someone else owns" "$exposed (found: $keydir/app.pem)"
+else
+  echo "skipped: a key file someone else owns (needs root or passwordless sudo to chown)"
+fi
+
+# --- a runner config -----------------------------------------------------------------
+
+reset
+run jitconfig KY1EJS/PR-Bar "$name" pr-bar-mac
+[ "$rc" -eq 0 ] || fail "the config request exited $rc: $(cat "$T/err")"
+[ "$(cat "$T/out")" = '{"runner_id":777,"encoded_jit_config":"REPOJITSECRET"}' ] ||
+  fail "the config request printed $(cat "$T/out")"
+[ ! -s "$T/err" ] || fail "the config request logged $(cat "$T/err")"
+# Exactly three calls, with the config's spelling of the repository, the
+# JWT for the first two and the token for the last, each from a file only
+# this user can read.
+printf '%s\n' \
+  "GET /repos/ky1ejs/pr-bar/installation" \
+  "POST /app/installations/9/access_tokens" \
+  "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig" >"$tmp/want"
+diff "$tmp/want" "$T/curl.calls" >&2 || fail "the config request's calls, above"
+sed -n 1p "$T/curl.auth" | grep -q '^GET /repos/ky1ejs/pr-bar/installation Authorization: Bearer [A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]* 600$' ||
+  fail "the installation lookup's header: $(sed -n 1p "$T/curl.auth")"
+sed -n 2p "$T/curl.auth" | grep -q '^POST /app/installations/9/access_tokens Authorization: Bearer [A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]* 600$' ||
+  fail "the token request's header: $(sed -n 2p "$T/curl.auth")"
+[ "$(sed -n 3p "$T/curl.auth")" = "POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig Authorization: Bearer ghs_SECRETTOKEN 600" ] ||
+  fail "the registration's header: $(sed -n 3p "$T/curl.auth")"
+# The App's JWT: its issuer the client ID, 9 minutes, signed with the key.
+jwt="$(sed -n '1s/^.* Authorization: Bearer \([^ ]*\) 600$/\1/p' "$T/curl.auth")"
+b64d() { local s; s="$(printf '%s' "$1" | tr -- '-_' '+/')"; while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done; printf '%s' "$s" | base64 -d; }
+b64d "${jwt%%.*}" | jq -e '. == {alg: "RS256", typ: "JWT"}' >/dev/null || fail "the JWT's header: $(b64d "${jwt%%.*}")"
+payload="$(b64d "$(printf '%s' "$jwt" | cut -d. -f2)")"
+printf '%s' "$payload" | jq -e '.iss == "Iv23liTESTCLIENT" and (.exp - .iat) == 600' >/dev/null || fail "the JWT's payload: $payload"
+printf '%s' "${jwt%.*}" >"$tmp/signed"
+b64d "${jwt##*.}" >"$tmp/sig"
+openssl dgst -sha256 -verify "$tmp/pub.pem" -signature "$tmp/sig" "$tmp/signed" >/dev/null 2>&1 || fail "the JWT's signature does not verify with the key"
+grep -q '^dgst -sha256 -sign '"$keydir"'/app.pem -binary$' "$T/openssl.log" || fail "openssl's calls: $(cat "$T/openssl.log")"
+# The token, narrowed to the one repository and Administration: write; the
+# registration with the config's label and the runner's name, in the
+# Default group.
+jq -e '. == {repositories: ["pr-bar"], permissions: {administration: "write"}}' >/dev/null \
+  <<<"$(sed -n 's|^POST /app/installations/9/access_tokens ||p' "$T/curl.bodies")" ||
+  fail "the token request's body: $(cat "$T/curl.bodies")"
+jq -e --arg n "$name" '. == {name: $n, runner_group_id: 1, labels: ["pr-bar-mac"], work_folder: "_work"}' >/dev/null \
+  <<<"$(sed -n 's|^POST /repos/ky1ejs/pr-bar/actions/runners/generate-jitconfig ||p' "$T/curl.bodies")" ||
+  fail "the registration's body: $(cat "$T/curl.bodies")"
+pass "a runner config: three calls, the token narrowed to the repository, and only the runner's ID and config printed"
+
+# curl: https only, no redirect, a limit on each call and on its answer,
+# no ~/.curlrc, no token on its command line, and nothing of the caller's
+# environment.
+while IFS= read -r args; do
+  case "$args" in
+    "-q --proto =https --tlsv1.2 -sS -g --max-redirs 0 --connect-timeout 5 --max-time 10 --max-filesize 65536 "*) ;;
+    *) fail "curl's arguments: $args" ;;
+  esac
+done <"$T/curl.args"
+! grep -q 'ghs_\|Bearer' "$T/curl.args" || fail "a token on curl's command line: $(cat "$T/curl.args")"
+! grep -q 'elsewhere\|^HOME=\|^CURL_HOME=\|^TMPDIR=\|^CI_' "$T/curl.env" || fail "curl ran with the caller's environment: $(cat "$T/curl.env")"
+grep -v '^GET /repos/ky1ejs/pr-bar/\|^POST /repos/ky1ejs/pr-bar/\|^POST /app/installations/9/' "$T/curl.calls" &&
+  fail "a call to another path"
+[ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the request's folder was left: $(ls "$keydir")"
+pass "curl: https only, no redirect, 10 seconds and 64 KB a call, no config file, an empty environment, the token in a file"
+
+# jq and openssl: the key holder's own environment, never the caller's;
+# and no tool from the caller's PATH.
+bad="$(cat "$T/jq.env" "$T/openssl.env" | grep -vx -e 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' -e 'HOME=/var/empty' -e 'LC_ALL=C' |
+  grep -Ev '^(PWD|OLDPWD|SHLVL|_)=' || true)"
+[ -z "$bad" ] || fail "jq or openssl ran with more than the key holder's own environment: $bad"
+grep -qx 'HOME=/var/empty' "$T/jq.env" || fail "jq's HOME: $(grep '^HOME=' "$T/jq.env" || echo none)"
+ran="$(cd "$tmp" && ls hostile-ran-* 2>/dev/null || true)"
+[ -z "$ran" ] || fail "the key holder ran tools from the caller's PATH: $ran"
+pass "jq and openssl get only PATH, HOME=/var/empty and LC_ALL=C, and no tool comes from the caller's PATH"
+
+# GitHub's answer for another runner, or without the config: an error, and
+# nothing printed.
+for answer in \
+  '{"runner": {"id": 777, "name": "someone-else"}, "encoded_jit_config": "X"}' \
+  '{"runner": {"id": "777", "name": "'"$name"'"}, "encoded_jit_config": "X"}' \
+  '{"runner": {"id": 777, "name": "'"$name"'"}}'; do
+  reset
+  printf '201\n%s\n' "$answer" >"$T/answer-POST-generate-jitconfig"
+  run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+  [ "$rc" -eq 1 ] || fail "the config answered $answer: exited $rc"
+  [ ! -s "$T/out" ] || fail "the config answered $answer: printed $(cat "$T/out")"
+  grep -qF "GitHub's runner config for ky1ejs/pr-bar is not one for $name" "$T/err" || fail "the config answered $answer: $(cat "$T/err")"
+done
+pass "GitHub's config for another runner, or with no ID or config: an error, nothing printed"
+
+# --- deletes --------------------------------------------------------------------------
+
+# delete_case <check> <answer> <calls...>: delete runner 777, with the
+# case's answers already written, prints the answer and makes the calls.
+delete_case() {
+  local check="$1" answer="$2"
+  shift 2
+  run delete ky1ejs/pr-bar 777
+  [ "$rc" -eq 0 ] || fail "$check: exited $rc: $(cat "$T/err")"
+  [ "$(cat "$T/out")" = "$answer" ] || fail "$check: printed $(cat "$T/out")"
+  printf '%s\n' "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" "$@" >"$tmp/want"
+  diff "$tmp/want" "$T/curl.calls" >&2 || fail "$check: the calls, above"
+  pass "$check: $answer"
+}
+runner_answer() { printf '200\n{"id": 777, "name": "%s", "busy": %s, "status": "online"}\n' "$1" "$2" >"$T/answer-GET-777"; }
+reset
+delete_case "an idle runner of the Studio's" deleted "GET /repos/ky1ejs/pr-bar/actions/runners/777" "DELETE /repos/ky1ejs/pr-bar/actions/runners/777"
+reset; runner_answer mac-studio-1-20261217204500 true
+delete_case "a busy runner" busy "GET /repos/ky1ejs/pr-bar/actions/runners/777"
+reset; printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-777"
+delete_case "no such runner" gone "GET /repos/ky1ejs/pr-bar/actions/runners/777"
+reset; printf '404\n{"message": "Not Found"}\n' >"$T/answer-DELETE-777"
+delete_case "a runner gone between the read and the delete" gone "GET /repos/ky1ejs/pr-bar/actions/runners/777" "DELETE /repos/ky1ejs/pr-bar/actions/runners/777"
+
+# A runner that is not the Studio's is refused, and never deleted.
+for other in laptop-runner mac-studio-3-20261217204500; do
+  reset; runner_answer "$other" false
+  run delete ky1ejs/pr-bar 777
+  [ "$rc" -eq 2 ] || fail "deleting $other: exited $rc: $(cat "$T/err")"
+  grep -qF "key-holder: refused: runner 777 of ky1ejs/pr-bar is not one of this Studio's: '$other'" "$T/err" || fail "deleting $other: $(cat "$T/err")"
+  ! grep -q '^DELETE' "$T/curl.calls" || fail "deleted $other"
+  [ ! -s "$T/out" ] || fail "deleting $other printed $(cat "$T/out")"
+done
+pass "refused: a delete of a runner whose name is not this Studio's, read from GitHub, and no DELETE sent"
+
+# Failures: an error and nothing printed, never an answer the runner would
+# take for removed.
+# fails <check> <message> <request...>
+fails() {
+  local check="$1" message="$2"
+  shift 2
+  run "$@"
+  [ "$rc" -eq 1 ] || fail "$check: exited $rc, not 1: $(cat "$T/err")"
+  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
+  grep -qF "$message" "$T/err" || fail "$check: $(cat "$T/err")"
+  pass "fails: $check"
+}
+reset; runner_answer mac-studio-1-20261217204500 null
+fails "GitHub not saying whether the runner is busy" "GitHub did not say whether runner 777 of ky1ejs/pr-bar is busy" delete ky1ejs/pr-bar 777
+reset; printf '500\n{"message": "Server Error"}\n' >"$T/answer-GET-777"
+fails "GitHub failing the read" "GitHub said 500 to GET /repos/ky1ejs/pr-bar/actions/runners/777: Server Error" delete ky1ejs/pr-bar 777
+reset; printf '422\n{"message": "Runner is busy"}\n' >"$T/answer-DELETE-777"
+fails "GitHub refusing the delete" "GitHub refused to delete runner 777 of ky1ejs/pr-bar" delete ky1ejs/pr-bar 777
+reset; printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-installation"
+fails "no installation on the repository" "the App has no installation on ky1ejs/pr-bar" jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$(cat "$T/curl.calls")" = "GET /repos/ky1ejs/pr-bar/installation" ] || fail "calls after no installation: $(cat "$T/curl.calls")"
+reset; printf '403\n{"message": "Forbidden"}\n' >"$T/answer-POST-access_tokens"
+fails "GitHub refusing the token" "GitHub refused an installation token for ky1ejs/pr-bar" delete ky1ejs/pr-bar 777
+reset; printf '302\n{"message": "Moved", "url": "https://elsewhere.test/"}\n' >"$T/answer-GET-installation"
+fails "a redirect, not followed" "GitHub said 302 to GET /repos/ky1ejs/pr-bar/installation" jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$(cat "$T/curl.calls")" = "GET /repos/ky1ejs/pr-bar/installation" ] || fail "calls after a redirect: $(cat "$T/curl.calls")"
+reset; touch "$T/huge"
+fails "an answer over 64 KB" "GitHub answered GET /repos/ky1ejs/pr-bar/installation with over 65536 bytes" delete ky1ejs/pr-bar 777
+
+# --- a TERM ----------------------------------------------------------------------------
+
+# sudo passes the runner's TERM on: the key holder kills its call to GitHub
+# and exits at once, leaving no child and no request folder.
+reset
+touch "$T/hang"
+env PATH="$fake:$PATH" "$script" delete ky1ejs/pr-bar 777 >"$T/out" 2>"$T/err" &
+pid=$!
+i=0
+until [ -s "$T/curl.pid" ]; do
+  i=$((i + 1)); [ "$i" -lt 100 ] || fail "the key holder never called GitHub"
+  "$real_sleep" 0.1
+done
+kill -TERM "$pid"
+started="$(date +%s)"
+rc=0; wait "$pid" || rc=$?
+[ "$rc" -eq 143 ] || fail "the key holder TERMed mid-call exited $rc: $(cat "$T/err")"
+[ $(($(date +%s) - started)) -le 2 ] || fail "the key holder took over 2 seconds to exit on TERM"
+# The call was sent TERM as the key holder exited; on a loaded machine it
+# can take a moment to die, and once orphaned it is a zombie until reaped,
+# which counts as gone.
+call="$(cat "$T/curl.pid")"
+call_gone() {
+  kill -0 "$call" 2>/dev/null || return 0
+  [ -r "/proc/$call/stat" ] && [ "$(cut -d ' ' -f 3 "/proc/$call/stat" 2>/dev/null)" = Z ]
+}
+i=0
+until call_gone || [ "$i" -ge 20 ]; do
+  i=$((i + 1))
+  "$real_sleep" 0.1
+done
+call_gone || fail "the key holder left its call to GitHub running"
+[ ! -s "$T/out" ] || fail "the TERMed key holder printed $(cat "$T/out")"
+[ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the TERMed key holder left its request folder: $(ls "$keydir")"
+pass "a TERM mid-call: exits 143 at once, its call killed, nothing printed or left"
+
+echo "all key holder checks passed"

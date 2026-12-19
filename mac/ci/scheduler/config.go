@@ -82,8 +82,8 @@ type Config struct {
 	// them, <image>-<slot>.
 	Images map[string]string
 	// AllowRepositoryScope is not in the file: mac/ci/settings.nix keeps it
-	// out, and its assertion holds it false until the key holder exists
-	// (section 1, D1 B, HOMELAB-18). ParseConfig leaves it false, so a
+	// out, and its assertion holds it false until the scheduler's reads are
+	// decided (section 1, D1 B; the key holder is built). ParseConfig leaves it false, so a
 	// loaded config refuses every repository-scope entry until the file
 	// carries it. Only a Config built in code, as the tests build theirs,
 	// sets it.

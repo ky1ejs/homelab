@@ -90,7 +90,21 @@ let
     };
     "allowRepositoryScope on" = {
       change = s: s // { allowRepositoryScope = true; };
-      expect = "allowRepositoryScope must be false until HOMELAB-18";
+      expect = "allowRepositoryScope must be false until the scheduler's reads are decided";
+    };
+    # The key holder never serves the two deployed repositories (HOMELAB-18),
+    # at repository scope too.
+    "a repository-scope entry for ky1ejs/homelab" = {
+      change = withEntry "homelab" (removeAttrs other [ "group" ] // {
+        owner = "ky1ejs"; repo = "homelab"; label = "homelab"; scope = "repository"; app = "ky1ejs-repo-runners";
+      });
+      expect = "no entry may serve ky1ejs/homelab or ky1ejs/kylejs-macOS-bootstrap, which the Studio and the NAS deploy as root (homelab)";
+    };
+    "a repository-scope entry for kylejs-macOS-bootstrap, in another case" = {
+      change = withEntry "bootstrap" (removeAttrs other [ "group" ] // {
+        owner = "Ky1ejs"; repo = "KYLEJS-macos-bootstrap"; label = "bootstrap"; scope = "repository"; app = "ky1ejs-repo-runners";
+      });
+      expect = "which the Studio and the NAS deploy as root (bootstrap)";
     };
     "repository scope" = {
       change = withCut (e: removeAttrs e [ "group" ] // { scope = "repository"; });
@@ -227,6 +241,27 @@ let
     "the image of Cut's profile changes the slots' file" = { change = withProfile "ios" (ios // { image = "cut-ci2"; }); slots = "changed"; };
   };
   before = check settings;
+
+  # The key holder's allowlist (./repositories.nix's keyHolder), which it
+  # reads from the store: the repository-scope entries alone, and never the
+  # two deployed repositories, whatever the assertions say. `want` is the
+  # allowlist the change must give.
+  repoEntry = removeAttrs other [ "group" ] // { owner = "ky1ejs"; repo = "pr-bar"; scope = "repository"; app = "ky1ejs-repo-runners"; };
+  allowlistCases = {
+    "the key holder's allowlist is empty with Cut alone" = {
+      change = s: s;
+      want = { slots = 2; repositories = [ ]; };
+    };
+    "the key holder's allowlist holds a repository-scope entry, and no organisation one" = {
+      change = withEntry "prbar" repoEntry;
+      want = { slots = 2; repositories = [ { owner = "ky1ejs"; repo = "pr-bar"; label = "pr-bar-mac"; } ]; };
+    };
+    "the key holder's allowlist leaves out ky1ejs/homelab and kylejs-macOS-bootstrap" = {
+      change = s: withEntry "prbar" repoEntry (withEntry "homelab" (repoEntry // { repo = "homelab"; label = "homelab"; })
+        (withEntry "bootstrap" (repoEntry // { owner = "KY1EJS"; repo = "kylejs-macOS-bootstrap"; label = "bootstrap"; }) s));
+      want = { slots = 2; repositories = [ { owner = "ky1ejs"; repo = "pr-bar"; label = "pr-bar-mac"; } ]; };
+    };
+  };
 in
 lib.mapAttrs (name: c:
   let
@@ -249,3 +284,13 @@ lib.mapAttrs (name: c:
     failed = lib.optional (!ok) "the slots' file ${if slotsSame then "stayed" else "changed"} and the builders' file ${if buildsSame then "stayed" else "changed"}; expected the slots' ${c.slots} and the builders' changed";
   }
 ) fileCases
+// lib.mapAttrs (name: c:
+  let
+    got = (check (c.change settings)).keyHolder;
+    ok = got == c.want && builtins.fromJSON (builtins.readFile (check (c.change settings)).keyHolderFile) == c.want;
+  in {
+    inherit ok;
+    expect = null;
+    failed = lib.optional (!ok) "the allowlist is ${builtins.toJSON got}";
+  }
+) allowlistCases

@@ -48,7 +48,9 @@
 #
 # What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
 # - Make the GitHub App, its key, or the runner group. They are GitHub
-#   settings, made once by hand. The key is a file in worker's home.
+#   settings, made once by hand. The key is a file in worker's home. The
+#   repository-scope App's key is not: ./key-holder.nix gives it a user
+#   and folder of its own, and the key goes in by hand.
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
@@ -139,6 +141,11 @@ let
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     # Every entry (./repositories.nix).
     CI_REPOSITORIES = "${checked.file}";
+  } // lib.optionalAttrs config.homelab.ci.keyHolder.enable {
+    # worker's command for the key holder (./key-holder.nix), installed only
+    # once an entry registers at repository scope, so Cut's plists stay as
+    # they are.
+    CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
   };
 
   runnerAgent = slot: {
@@ -152,7 +159,8 @@ let
     KeepAlive = true;
     ThrottleInterval = 10;
     # Stopping a slot stops its VM; give it time to delete the VM and the
-    # runner registration.
+    # runner registration. ./runner's remove_runner adds up the cleanup it
+    # must fit, the key holder's exit-path limit included.
     ExitTimeOut = 60;
     ProcessType = "Interactive";
     LimitLoadToSessionType = "Aqua";
@@ -252,6 +260,9 @@ let
   '';
 in
 {
+  # The repository-scope App's key, held by its own user (D1 B).
+  imports = [ ./key-holder.nix ];
+
   options.homelab.ci.settings = lib.mkOption {
     type = lib.types.attrsOf lib.types.anything;
     default = import ./settings.nix;
