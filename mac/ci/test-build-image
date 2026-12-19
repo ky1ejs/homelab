@@ -465,10 +465,12 @@ done
 pass "while another build-image holds the lock, a build of any profile and a rollback refuse, and leave the lock"
 
 # An owner that is gone: a PID no process holds, and a lock with no PID.
-# Not the PID of a process this test started and saw exit: the system
-# hands an exited PID to a new process once its PIDs wrap, and with a live
-# owner every run refuses (CI, Dec 17). 99999999 is above any PID Linux
-# (4194304 at most) or macOS (99999) gives out, so kill -0 always fails.
+# Not the PID of a process this test started and saw exit: CI found such a
+# PID alive again (check-mac runs 50146066940 and 50153016317), and with a
+# live owner both racing builds refuse. Why it was alive there is not
+# known; under load with pid_max 32768 it happens when PIDs wrap.
+# 99999999 is above any PID Linux (4194304 at most) or macOS (99999)
+# gives out, so kill -0 always fails.
 dead=99999999
 kill -0 "$dead" 2>/dev/null && fail "PID $dead is running, so it cannot stand for a gone owner"
 for owner in "$dead" ""; do
