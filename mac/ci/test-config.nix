@@ -130,6 +130,10 @@ let
       change = withCut (e: e // { allowPublicRepositories = true; });
       expect = "public must equal allowPublicRepositories";
     };
+    "a public entry with a cache" = {
+      change = withCut (e: e // { public = true; allowPublicRepositories = true; caches = [ "swiftpm" ]; });
+      expect = "a public entry keeps no cache";
+    };
     "an empty label" = { change = withCut (e: e // { label = ""; }); expect = "none empty (cut)"; };
     "a misspelt services key" = {
       change = withCut (e: e // { services = { port = [ 2375 ]; inherit (e.services) composeFile; }; });

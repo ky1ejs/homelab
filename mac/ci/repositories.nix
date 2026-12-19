@@ -261,6 +261,8 @@ in
       "a profile's tools may hold only ${lib.concatMapStringsSep ", " (t: "\"${t}\"") profileTools}")
     (each (e: e.public != e.allowPublicRepositories)
       "public must equal allowPublicRepositories, which only Kyle sets (DESIGN.md D2)")
+    (each (e: e.public == true && e.caches != [ ])
+      "a public entry keeps no cache, since its jobs may be anyone's and the runner gives it none (DESIGN.md section 10); set caches = [ ]")
     (each (e: !(isInt e.priority))
       "priority must be an integer")
     (each (e: !(isInt e.maxSlots && e.maxSlots >= 1 && e.maxSlots <= ci.slots))

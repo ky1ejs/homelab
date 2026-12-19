@@ -1485,12 +1485,11 @@ pass "two entries on one slot share different folders, neither the other's paren
 # A public repository's job may be anyone's, so it gets no SwiftPM cache:
 # the VM boots with no shared folder, so the job has nothing on the Mac to
 # write for the entry's next job to start from, and nothing is copied in or
-# back (DESIGN.md section 10). A folder left under the public entry's name
-# is neither shared nor changed.
+# back (DESIGN.md section 10). No swiftpm-pubapp-<slot> folder is made.
+# pubapp's entry lists a swiftpm cache, which repositories.nix refuses for
+# a public entry, so this checks the runner keys the cache off public alone.
 reset
 macapp_home
-mkdir -p "$state/swiftpm-pubapp-1/cache"
-echo planted >"$state/swiftpm-pubapp-1/cache/pkg"
 assignment_for pubapp pubapp-1 >"$T/assignment"
 echo 1 >"$T/assign-after"
 run_runner
@@ -1503,8 +1502,9 @@ grep -q -- '--dir' "$T/tart.log" && fail "the public run shared a folder: $(grep
 grep -qF 'My Shared Files' "$T/tart.log" && fail "the public run used the share: $(grep 'My Shared Files' "$T/tart.log")"
 grep -qF /usr/bin/rsync "$T/tart.log" && fail "the public run copied a cache: $(grep rsync "$T/tart.log")"
 grep -q '^exec -i ci-macos-1 ' "$T/tart.log" || fail "the public run did not run its job: $(cat "$T/tart.log")"
-[ "$(cat "$state/swiftpm-pubapp-1/cache/pkg")" = planted ] && [ "$(find "$state/swiftpm-pubapp-1" | wc -l)" -eq 3 ] ||
-  fail "the public run changed swiftpm-pubapp-1: $(find "$state/swiftpm-pubapp-1")"
+[ -e "$state/swiftpm-pubapp-1" ] && fail "the public run made swiftpm-pubapp-1: $(find "$state/swiftpm-pubapp-1")"
+[ -z "$(find "$state" -name 'swiftpm-pubapp*')" ] ||
+  fail "the public run made a cache folder: $(find "$state" -name 'swiftpm-pubapp*')"
 no_assignment_files "the public run"
 pass "a public repository's job boots with no shared folder and no SwiftPM cache"
 

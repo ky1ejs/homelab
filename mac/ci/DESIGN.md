@@ -1323,7 +1323,8 @@ through the key holder (section 1, HOMELAB-18); `profile` a key of
 the two cannot disagree, the flag being a per-entry attribute, false by
 default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
 `slots`; `maxJobSeconds`, where set, a whole number over 0; `caches` only
-`swiftpm`; `services` set on the Cut entry alone,
+`swiftpm`, and empty for a public entry, whose jobs get no cache (section
+10); `services` set on the Cut entry alone,
 as `{ ports; composeFile; }` with at least one port and a non-empty
 Compose file, each port under 10000. Per profile: a set; no attribute the
 checks do not know; an `image` of its own, a Tart name ending in none of

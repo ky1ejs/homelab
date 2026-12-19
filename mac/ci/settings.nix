@@ -92,7 +92,8 @@
   #                      (D2); default false, and must equal `public`
   #   maxJobSeconds      optional: how long one of its jobs may run before the
   #                      slot stops its VM; default the slots' maxJobSeconds
-  #   caches             kinds of cache kept between its jobs: "swiftpm"
+  #   caches             kinds of cache kept between its jobs: "swiftpm";
+  #                      must be [ ] for a public entry
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker
   #                      (./runner, for a named entry). Its image is
