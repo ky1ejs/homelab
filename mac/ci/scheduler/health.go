@@ -10,7 +10,7 @@ import (
 )
 
 // Health is scheduler.health, which Serve writes after every pass and
-// mac/ci/heartbeat reads (DESIGN.md section 7, "Health, and Cut's
+// mac/ci/heartbeat and `hl ci` (mac/cli/homelab) read (DESIGN.md section 7, "Health, and Cut's
 // fallback"). Cut's workflows send their jobs to the Studio only while
 // the Mac CI check is up, and a slot waiting for an assignment looks
 // healthy to the heartbeat, so this file is what takes the check down

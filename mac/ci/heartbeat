@@ -1,7 +1,7 @@
 #!/bin/bash
 # mac/ci/heartbeat - check the CI runners and the scheduler, and ping
-# Healthchecks.io's "Mac CI" check. launchd runs it in worker's session
-# every 5 minutes.
+# Healthchecks.io's "Mac CI" and "Mac CI scheduler" checks. launchd runs
+# it in worker's session every 5 minutes.
 #
 # Cut's workflows read that check to pick a runner (docs/mac-studio.md, "iOS
 # CI"): up sends iOS jobs here, anything else sends them to GitHub's. So it

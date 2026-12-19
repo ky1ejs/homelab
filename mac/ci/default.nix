@@ -54,7 +54,8 @@
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
-# - Hold the heartbeat's ping URL. It is a secret, kept in worker's home.
+# - Hold the heartbeat's two ping URLs, Mac CI's and the scheduler check's.
+#   They are secrets, kept in worker's home.
 { config, lib, pkgs, nixpkgs-unstable, ... }:
 
 let
