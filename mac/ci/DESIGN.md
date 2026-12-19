@@ -1389,18 +1389,20 @@ Kyle's answer to Orca HOMELAB-D14, the record's D9):
   finds it as it was, older and never missing. `Package.resolved` pins
   what is built. The copy happens once: a slot that has Cut's folder keeps
   it, and no other entry is seeded.
-- A public entry's cache is copied into its VM but never copied back: its
-  job may be anyone's.
+- A public entry's cache is never copied back: its job may be anyone's.
+  Nothing else writes its folder, so a public job always starts with an
+  empty cache.
 - Otherwise a finished job's cache is copied back to the entry's folder
   for its next job on that slot. Not when the copy in failed or was cut
   short (the folder is deleted), when the runner exited with an error, or
   when a limit stopped the VM.
-- Deleting a folder resets that entry's cache on that slot (`hl`, and
-  `docs/mac-studio.md`, "To reset a slot's package cache").
+- Deleting a folder by hand resets that entry's cache on that slot
+  (`docs/mac-studio.md`, "To reset a slot's package cache"). No `hl`
+  command does it.
 
-Cut and pillar are private and run only Kyle's own branches, so copying
-their caches back is an accepted risk (`docs/mac-studio.md`, "Accepted
-risks"). Revisit when a public repository needs its cache saved.
+Cut is private and runs only Kyle's own branches, so copying its cache
+back is an accepted risk (`docs/mac-studio.md`, "Accepted risks"). A
+future private entry would join it. Revisit when a public repository needs its cache saved.
 
 **Not built: the plan this section first held** (Kyle dropped it, D9, below;
 kept for its reasoning, as AGENTS.md's "Reversals" asks). It named the
@@ -1607,9 +1609,10 @@ the task named:
 D1, D2, D3, D4, D6, D8 and D9 are answered; D5 and D7 are still open. The record
 numbers its decisions in the order it raised them, and each answer cites
 its Orca ID, which differs: D3 is Orca HOMELAB-D6, answered through
-HOMELAB-D7, D6 is Orca HOMELAB-D8, D8 is Orca HOMELAB-D9, and D9 is Orca HOMELAB-D14. Each answer is Kyle's in Orca, with the options and the
+HOMELAB-D7, D6 is Orca HOMELAB-D8, D8 is Orca HOMELAB-D9, and D9 is Orca
+HOMELAB-D14. Each answer is Kyle's in Orca, with the options and the
 recommendation kept as they were weighed: the record's for D1 to D5,
-Orca's for D6 and D8. D3's answer also quotes Orca's option.
+Orca's for D6, D8 and D9. D3's answer also quotes Orca's option.
 
 **D1. Repository-level registration for personal repositories.**
 It needs an App with Administration: write, whose key in worker's home is
@@ -1864,7 +1867,8 @@ reasons section 10 gives. The options, in its words:
   does (per entry, no Xcode key, public never copied back), with tests for
   the path checks and the per-repository folders. If an Xcode bump ever
   breaks a cache, `hl` deletes it. Revisit when a public repository needs
-  its cache saved."
+  its cache saved." (The loop's wording; no `hl` command does this,
+  corrected 2026-12-19.)
 - B. Build both: the scheduler reads the Xcode version, so it restarts on
   an Xcode bump but the slots do not, and puts a cache key in each
   assignment; it also writes `job-<slot>.json` with its trust verdict, and

@@ -2522,8 +2522,9 @@ cache cloned all 14 of Cut's packages (about 1.2 GB) in every job. GitHub's
 folder, so Cut's workflows skip it on the Mac Studio. A failed copy only
 costs the job its cache: it resolves from scratch, as before. The cache
 is the entry's own, `swiftpm-<entry>-<slot>`, so a job reads only what
-its own repository's earlier jobs left. A public repository's job starts
-from its cache but never copies it back, since it may be anyone's.
+its own repository's earlier jobs left. A public repository's job never
+copies its cache back, since it may be anyone's, and nothing else writes
+its folder, so it always starts with an empty cache.
 
 The VMs run in worker's session, not as a daemon: Apple's Virtualization
 framework refuses to run in one. So after a restart nothing runs until
@@ -2912,7 +2913,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   ```
 
   Another entry's is `swiftpm-<entry>-<slot>`. A public repository's job
-  starts from its slot's cache but never copies it back.
+  never copies its cache back, and nothing else writes that folder, so it
+  always starts empty.
 
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
   iOS timeouts, so a VM that hangs in a job can't hold a slot. The clock
