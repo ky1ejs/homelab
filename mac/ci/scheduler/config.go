@@ -41,7 +41,6 @@ type Entry struct {
 	Name     string // the entry's key in `repositories`
 	Owner    string
 	Repo     string
-	App      string
 	Scope    Scope
 	Group    string // organisation scope only
 	Label    string
@@ -63,7 +62,13 @@ type Entry struct {
 
 func (e Entry) repo() Repo { return Repo{Owner: e.Owner, Name: e.Repo} }
 
-func (e Entry) installation() Installation { return Installation{App: e.App, Owner: e.Owner} }
+// appName is the one GitHub App, whose key only the key holder holds (section
+// 2, Orca HOMELAB-D9). No entry names an App; an installation keeps this
+// name only as its rate-limit bookkeeping's, in the state file's
+// rateLimits.
+const appName = "ci-der"
+
+func (e Entry) installation() Installation { return Installation{App: appName, Owner: e.Owner} }
 
 func (e Entry) target() Target {
 	if e.Scope == ScopeOrganization {
@@ -81,21 +86,21 @@ type Config struct {
 	// profile's name: the start's cleanup (vms.go) knows a slot's VMs by
 	// them, <image>-<slot>.
 	Images map[string]string
-	// AllowRepositoryScope is not in the file: mac/ci/settings.nix keeps it
-	// out, and its assertion holds it false until the scheduler's reads are
-	// decided (section 1, D1 B; the key holder is built). ParseConfig leaves it false, so a
-	// loaded config refuses every repository-scope entry until the file
-	// carries it. Only a Config built in code, as the tests build theirs,
-	// sets it.
+	// AllowRepositoryScope is mac/ci/settings.nix's (section 8, D1), which
+	// the file carries: a repository-scope entry registers, is read and is
+	// cleaned up through the key holder (section 1, Orca HOMELAB-D9). The
+	// Nix assertions refuse a repository-scope entry without it; Validate
+	// refuses one again.
 	AllowRepositoryScope bool
 	Entries              []Entry
 }
 
 // The file's own shape, key for key.
 type fileConfig struct {
-	Slots        int                    `json:"slots"`
-	Profiles     map[string]fileProfile `json:"profiles"`
-	Repositories map[string]fileEntry   `json:"repositories"`
+	Slots                int                    `json:"slots"`
+	AllowRepositoryScope bool                   `json:"allowRepositoryScope"`
+	Profiles             map[string]fileProfile `json:"profiles"`
+	Repositories         map[string]fileEntry   `json:"repositories"`
 }
 
 type fileProfile struct {
@@ -105,7 +110,6 @@ type fileProfile struct {
 type fileEntry struct {
 	Owner                   string          `json:"owner"`
 	Repo                    string          `json:"repo"`
-	App                     string          `json:"app"`
 	Scope                   Scope           `json:"scope"`
 	Group                   *string         `json:"group"`
 	Label                   string          `json:"label"`
@@ -145,7 +149,7 @@ func ParseConfig(r io.Reader) (Config, error) {
 	if err := dec.Decode(&fc); err != nil {
 		return Config{}, err
 	}
-	c := Config{Slots: fc.Slots, Profiles: map[string]bool{}, Images: map[string]string{}}
+	c := Config{Slots: fc.Slots, AllowRepositoryScope: fc.AllowRepositoryScope, Profiles: map[string]bool{}, Images: map[string]string{}}
 	for name, p := range fc.Profiles {
 		c.Profiles[name] = true
 		c.Images[name] = p.Image
@@ -153,7 +157,7 @@ func ParseConfig(r io.Reader) (Config, error) {
 	for _, name := range slices.Sorted(maps.Keys(fc.Repositories)) {
 		fe := fc.Repositories[name]
 		e := Entry{
-			Name: name, Owner: fe.Owner, Repo: fe.Repo, App: fe.App, Scope: fe.Scope,
+			Name: name, Owner: fe.Owner, Repo: fe.Repo, Scope: fe.Scope,
 			Label: fe.Label, Profile: fe.Profile, Priority: fe.Priority, MaxSlots: fe.MaxSlots,
 			Public: fe.Public, AllowPublicRepositories: fe.AllowPublicRepositories,
 			Docker: len(fe.Services) > 0 && string(fe.Services) != "null",
@@ -182,8 +186,8 @@ func (c Config) Validate() error {
 	labels := map[string]string{}
 	for _, e := range c.Entries {
 		where := fmt.Sprintf("entry %q", e.Name)
-		if e.Name == "" || e.Owner == "" || e.Repo == "" || e.App == "" || e.Label == "" {
-			errs = append(errs, fmt.Errorf("%s: name, owner, repo, app and label are all required", where))
+		if e.Name == "" || e.Owner == "" || e.Repo == "" || e.Label == "" {
+			errs = append(errs, fmt.Errorf("%s: name, owner, repo and label are all required", where))
 		}
 		if names[e.Name] {
 			errs = append(errs, fmt.Errorf("%s: two entries have this name", where))

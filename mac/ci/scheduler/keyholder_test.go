@@ -365,7 +365,7 @@ func TestKeyHolderNamesOnlyEntries(t *testing.T) {
 // answer, and only the first's fail.
 func TestKeyHolderMemberNamesTheCheckedEntry(t *testing.T) {
 	ctx := context.Background()
-	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "ci-der", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
+	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
 	second := cutEntry()
 	cfg := config(first, second)
 	gh := newFakeGitHub(&fakeClock{t: t0})
@@ -393,8 +393,8 @@ func TestKeyHolderMemberNamesTheCheckedEntry(t *testing.T) {
 // is not installed fails.
 func TestKeyHolderRunnersTryTheGroupsEntries(t *testing.T) {
 	ctx := context.Background()
-	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", App: "cut-mac-runners", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
-	other := Entry{Name: "cut-other", Owner: "cut-watch", Repo: "cut-other", App: "cut-mac-runners", Scope: ScopeOrganization, Group: "cut-other", Label: "cut-other", Profile: "ios"}
+	first := Entry{Name: "cut-docs", Owner: "cut-watch", Repo: "cut-docs", Scope: ScopeOrganization, Group: "cut-mac", Label: "cut-mac", Profile: "ios"}
+	other := Entry{Name: "cut-other", Owner: "cut-watch", Repo: "cut-other", Scope: ScopeOrganization, Group: "cut-other", Label: "cut-other", Profile: "ios"}
 	second := cutEntry()
 	cfg := config(first, other, second)
 	setup := func() (*fakeGitHub, *fakeKeyHolder, *KeyHolder) {

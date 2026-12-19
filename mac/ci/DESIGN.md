@@ -24,6 +24,8 @@ build, each marked **not yet built** where main does not do it yet.
 Nothing here changes a script, a Nix file or a workflow.
 Updated 2026-12-19 for HOMELAB-31, which moved Cut's runner onto the key
 holder: sections 1, 2, 3, 7, 8 and 12 now mark it built.
+Updated 2026-12-19 for HOMELAB-32, which dropped each entry's `app` and
+accepted `allowRepositoryScope`: sections 1, 2, D1 and 8.
 
 **Sources.** Each GitHub claim names the docs.github.com page it comes from
 and the date it was read. docs.github.com itself did not resolve from the
@@ -250,9 +252,8 @@ worker. A narrowed token with Administration: read would expose section
 options and answered with one App whose key only the key holder holds
 (section 2), so the key holder answers every read: the first of the two
 ways, at both scopes. Those requests are built (HOMELAB-27,
-HOMELAB-28) and the scheduler uses them (HOMELAB-30);
-`allowRepositoryScope` stays refused until HOMELAB-32 accepts it
-(section 8).
+HOMELAB-28) and the scheduler uses them (HOMELAB-30), so HOMELAB-32
+accepted `allowRepositoryScope` (section 8).
 
 **The key holder's interface to worker** (Orca HOMELAB-D9, 2026-12-19).
 This replaces "two requests". Worker's whole surface on the key holder is
@@ -462,8 +463,8 @@ the key holder's `runners` request, which Orca HOMELAB-D9 settled and
 HOMELAB-28 built, followed by its `delete`, which HOMELAB-29 extended to
 organisation scope, both of which the scheduler's cleanup sends since
 HOMELAB-30 (the runner has called `delete` at both scopes since
-HOMELAB-31). `allowRepositoryScope` stays refused until HOMELAB-32
-accepts it (section 8), so no entry has repository scope yet.
+HOMELAB-31). HOMELAB-32 accepted `allowRepositoryScope` (section 8),
+but it stays false on main, so no entry has repository scope yet.
 
 ## 2. One App or two
 
@@ -687,7 +688,8 @@ HOMELAB-5 picks the key by it, or the key holder for the second App.
 Since the one App: HOMELAB-27 to HOMELAB-29 (the key holder's requests),
 HOMELAB-30 (the scheduler through them), HOMELAB-31 (Cut's runner through
 them, built, and the docs for setting up `ci-der` and retiring
-`cut-mac-runners`, in docs/mac-studio.md), HOMELAB-32 (`app` dropped).
+`cut-mac-runners`, in docs/mac-studio.md), HOMELAB-32 (`app` dropped,
+built: an entry that sets it fails evaluation naming Orca HOMELAB-D9).
 
 ## 3. Finding queued jobs by polling
 
@@ -1328,7 +1330,7 @@ today's.
   minFreeGB = 50;             # below it the runners stop taking jobs
   maxJobSeconds = 2 * 60 * 60;   # for every entry that sets none of its own
   maxIdleSeconds = 2 * 60 * 60;
-  allowRepositoryScope = false;  # D1: true only via the key holder (HOMELAB-18)
+  allowRepositoryScope = false;  # D1: registration through the key holder (HOMELAB-18, HOMELAB-32)
   profiles = {                # section 9; an entry names one by its key
     ios = {
       image = "cut-ci";
@@ -1342,7 +1344,6 @@ today's.
     cut = {
       owner = "cut-watch";
       repo = "cut";
-      app = "cut-mac-runners";
       scope = "organization";  # or "repository"
       group = "cut-mac";       # organization scope only
       label = "cut-mac";       # unique across entries
@@ -1366,20 +1367,23 @@ beside `slots`, or the removed `scheduler` (section 11). Adding it
 changes `repositories.nix` and this record.
 
 **`app` and `allowRepositoryScope` after the one App** (section 2;
-**not yet built**). On main each entry names its App in `app`, which picks
-a key folder in worker's home. With one App whose key only the key holder
-holds, the runner has not read it since HOMELAB-31 nor the scheduler
-since HOMELAB-30, and
-HOMELAB-32 drops it from every entry, from the files `repositories.nix`
-writes and from `mac/ci/scheduler/config.go`; an entry that still sets it
-fails evaluation with a message naming Orca HOMELAB-D9.
-`allowRepositoryScope` stays false on main, and the assertion keeps
-refusing true, until HOMELAB-32 accepts it: the key holder answers the
-scheduler's reads and its cleanup and the scheduler uses them
-(HOMELAB-28, HOMELAB-30), so nothing else waits. HOMELAB-32 accepts it
-with `ky1ejs/homelab` and `kylejs-macOS-bootstrap` still
-refused whatever it says. Setting it onboards nothing: a repository-scope
-entry is still Kyle's to add.
+built by HOMELAB-32). Before it each entry named its App in `app`, which
+picked a key folder in worker's home. With one App whose key only the key
+holder holds, the runner had not read it since HOMELAB-31 nor the
+scheduler since HOMELAB-30, so HOMELAB-32 dropped it from every entry,
+from the files `repositories.nix` writes and from
+`mac/ci/scheduler/config.go`; an entry that still sets it fails
+evaluation with a message naming Orca HOMELAB-D9. The scheduler keeps an
+App name only for its rate-limit bookkeeping (an installation is an App
+and an owner, section 3), and it is always `ci-der`.
+`allowRepositoryScope` may be true since HOMELAB-32: the key holder
+answers the scheduler's reads and its cleanup and the scheduler uses
+them (HOMELAB-28, HOMELAB-30), so nothing else waited. The slots' file
+carries it, and the scheduler refuses a repository-scope entry unless
+the file says true, as the assertion does. `ky1ejs/homelab` and
+`kylejs-macOS-bootstrap` are still refused whatever it says. It stays
+false on main: setting it onboards nothing, and a repository-scope entry
+is still Kyle's to add.
 
 An entry's own job limit is an option since PR 181 (HOMELAB-5):
 `maxJobSeconds`, optional and with no default, so an entry without it
@@ -1396,24 +1400,23 @@ variables through `toString`, and `cpu` and `memoryMB` reach
 fails the apply; one it converts, such as `"six"`, fails, if at all, only
 when a script reads it; and a wrong but valid number need not fail.
 
-Assertions, all 29 of `repositories.nix`'s: `slots` 1 or 2; an entry
+Assertions, all 32 of `repositories.nix`'s: `slots` 1 or 2; an entry
 named `cut` for `cut-watch/cut`, whose health the heartbeat reports
-(section 7); no top-level setting it does not know, `scheduler` included
-(section 11); `allowRepositoryScope` false until the key holder answers
-the scheduler's reads and its cleanup, as Kyle decided on 2026-12-19
-(Orca HOMELAB-D9; section 1: the key holder is built, but nothing yet
-removes a repository-scope runner left registered). Per entry: no attribute the checks do not know; none of
-the required ones (`owner`, `repo`, `app`, `scope`, `label`, `profile`,
-`priority`) missing or empty; `owner`, `repo` and `app` plain names, of
-letters, digits, `.`, `_` and `-`, not `.` or `..` and not starting with
-`-`, since they go into GitHub URLs, the key holder's requests and the
-App's folder (`./runner`'s `plain_name` refuses the same); no repository
+(section 7); `allowRepositoryScope` true or false; no top-level setting
+it does not know, `scheduler` included (section 11). Per entry: no
+attribute the checks do not know; none of the required ones (`owner`,
+`repo`, `scope`, `label`, `profile`, `priority`) missing or empty; no
+`app`, refused with its own message naming Orca HOMELAB-D9, since there
+is one App; `owner` and `repo` plain names, of letters, digits, `.`, `_`
+and `-`, not `.` or `..` and not starting with `-`, since they go into
+GitHub URLs and the key holder's requests (`./runner`'s `plain_name`
+refuses the same); an entry's name a plain name too; no repository
 listed twice; labels unique;
 no entry for `ky1ejs/homelab` or `kylejs-macOS-bootstrap`; `scope`
 `organization` or `repository`; `group` set exactly when the scope is
 `organization`; `scope = "repository"` only with `allowRepositoryScope`
-(D1), which may be true only when repository-level registration goes
-through the key holder (section 1, HOMELAB-18); `profile` a key of
+true (D1), registering through the key holder (section 1, HOMELAB-18);
+`profile` a key of
 `profiles`; `public` equal to `allowPublicRepositories` (D2, section 6), so
 the two cannot disagree, the flag being a per-entry attribute, false by
 default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
@@ -1793,8 +1796,10 @@ beside `cut-mac-runners` but the one App, `ci-der`, installed on
 cut-watch too, so its key reaches `cut` with Administration (section 2).
 And the key holder hands worker every read the scheduler makes and
 registers and deletes at organisation scope too, not JIT configs and
-deletions for repositories alone (section 1). Kyle has decided the reads;
-the flag stays false until they are built (section 8).
+deletions for repositories alone (section 1). Kyle has decided the reads,
+HOMELAB-28 and HOMELAB-30 built them, and HOMELAB-32 lets the flag be
+true; it stays false on main until Kyle adds a repository-scope entry
+(section 8).
 
 **D2. Public repositories on the Studio at all.**
 

@@ -22,7 +22,6 @@
   "repositories": {
     "cut": {
       "allowPublicRepositories": false,
-      "app": "cut-mac-runners",
       "caches": [
         "swiftpm"
       ],

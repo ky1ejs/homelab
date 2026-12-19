@@ -81,10 +81,10 @@
 # So a drain or the idle limit sends that delete and nothing else: deleted
 # or gone is removed, busy leaves the runner to its job. Cleanup's delete,
 # at exit, may be answered busy too: see remove_runner. The runner refuses
-# every entry when CI_KEY_HOLDER names no command. Until the scheduler's
-# reads go through the key holder, which a runner left registered at
-# repository scope waits on, ./repositories.nix refuses a repository-scope
-# entry.
+# every entry when CI_KEY_HOLDER names no command. A runner left
+# registered, at either scope, is the scheduler's cleanup's to remove,
+# through the key holder too, and ./repositories.nix refuses a
+# repository-scope entry unless allowRepositoryScope is set.
 #
 # Docker for the job. macOS guests can't run Docker: Apple's Virtualization
 # framework has no nested virtualization for them. So the Linux VM runs it,
@@ -124,8 +124,8 @@
 # mac/ci/default.nix. The assigned entry's owner, repo, scope, group, label,
 # image (its profile's), services and job limit come from the slots' JSON
 # file, CI_REPOSITORIES, and its services VM is cloned from
-# <entry>-services. The entry's `app` is not read: the key holder holds the
-# one App's key (HOMELAB-32 drops the field). Every entry shares CI_CPU,
+# <entry>-services. No entry names an App: the key holder holds the one
+# App's key (Orca HOMELAB-D9). Every entry shares CI_CPU,
 # CI_MEMORY_MB, CI_MIN_FREE_GB, CI_MAX_JOB_SECONDS (an entry's
 # maxJobSeconds replaces it), CI_MAX_IDLE_SECONDS, CI_KEY_HOLDER, and, for
 # services, CI_SERVICES_CPU and CI_SERVICES_MEMORY_MB. It reads no key,

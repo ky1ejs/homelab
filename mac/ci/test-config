@@ -96,7 +96,7 @@ nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
     ((c.extendModules { modules = [ ({ options, ... }: {
       homelab.ci.settings = let s = options.homelab.ci.settings.default; in s // {
         repositories = s.repositories // { app = {
-          owner = "ky1ejs-ci"; repo = "app"; app = "ky1ejs-ci-runners"; scope = "organization";
+          owner = "ky1ejs-ci"; repo = "app"; scope = "organization";
           group = "app-mac"; label = "app-mac"; profile = "ios"; priority = 5; }; };
       };
     }) ]; }).config.homelab.worker.agents)' >"$tmp/slots-app.raw.json"
@@ -271,7 +271,7 @@ nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
     failed = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
     cutOnly = off (s: s);
     withRepo = off (s: s // { repositories = s.repositories // { prbar = {
-      owner = "ky1ejs"; repo = "pr-bar"; app = "ci-der"; scope = "repository";
+      owner = "ky1ejs"; repo = "pr-bar"; scope = "repository";
       label = "pr-bar-mac"; profile = "ios"; priority = 5; }; }; });
   in {
     user = cutOnly.users.users ? _cikeys;

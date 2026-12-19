@@ -2386,13 +2386,14 @@ that is deleted when the job ends. [`mac/ci`](../mac/ci/) sets it up.
 The slots serve the repositories listed in `repositories` in
 [`mac/ci/settings.nix`](../mac/ci/settings.nix), in the shape
 [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 8 gives. Each entry names
-the repository (`owner`, `repo`), the GitHub App the scheduler polls its
-queue with (`app`; the runner reads it no longer, and HOMELAB-32 drops it),
-the `scope` its runners register at and, at organisation scope, its runner
+the repository (`owner`, `repo`), on which `ci-der` is installed, the
+`scope` its runners register at and, at organisation scope, its runner
 `group`, the `label` its workflows name, its image `profile`, its
 `priority`, `maxSlots`, `public` and `allowPublicRepositories`, its
 `caches`, `services`, the Docker VM's ports and Compose file, or null, and
-optionally `maxJobSeconds`, its own job limit.
+optionally `maxJobSeconds`, its own job limit. It names no App: there is
+one, `ci-der`, and the config refuses an entry that sets `app` (Orca
+HOMELAB-D9).
 Cut is the only entry: `cut-watch/cut`, organisation scope, group and label
 `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and the
 services below.
@@ -2418,9 +2419,11 @@ both slots. The image builders read a second file, `CI_BUILD_CONFIG`, with
 every profile in full, which only their wrappers name: an Xcode bump, or
 any edit to a profile's `xcode`, `source` or `tools` or to a profile no
 entry uses, changes the builders and restarts no slot. Neither file holds a
-secret: an entry names its App in `app`, which nothing reads since
-HOMELAB-30 and HOMELAB-32 drops; `ci-der`'s client ID and key, which
-register every runner and answer every read, are the key holder's alone.
+secret nor names an App: `ci-der`'s client ID and key, which register
+every runner and answer every read, are the key holder's alone. The
+slots' file also carries `allowRepositoryScope`, which the scheduler
+checks a repository-scope entry against, so flipping it restarts both
+slots.
 
 There is no switch back to the slots serving Cut alone: that was removed
 on 2026-12-17, before it was ever turned on
@@ -2444,10 +2447,15 @@ and an apply stops on any of these:
   attribute, or a tool `mac/ci/image-setup` doesn't have;
 - a scope other than `organization` or `repository`, a `group` without
   organisation scope or organisation scope without one;
-- `scope = "repository"` without `allowRepositoryScope`, and
-  `allowRepositoryScope` itself, until the scheduler's reads are decided:
-  the key holder registration needs is built, but nothing yet removes a
-  repository-scope runner left registered (DESIGN.md section 1, D1);
+- `scope = "repository"` without `allowRepositoryScope = true`, or an
+  `allowRepositoryScope` that isn't true or false (DESIGN.md D1). It may
+  be true: a repository-scope entry registers through the key holder, and
+  the scheduler's cleanup removes a runner one leaves registered, through
+  the key holder too (DESIGN.md section 1, Orca HOMELAB-D9). It is false
+  on main, and true onboards nothing: a repository-scope entry is Kyle's
+  to add, and never `ky1ejs/homelab` or `kylejs-macOS-bootstrap`;
+- an `app` on an entry: there is one App, `ci-der`, whose key only the
+  key holder holds (Orca HOMELAB-D9);
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
@@ -2526,8 +2534,8 @@ holder can outlive the runner's limit if sudo doesn't pass the TERM on,
 for at most its own 40 seconds (four 10-second calls): under a config's
 90, so no config comes late, but over cleanup's 12, so cleanup's delete
 may still go through after the run logged it as not removed.
-`mac/ci/repositories.nix` refuses a repository-scope entry until
-HOMELAB-32 accepts it. The runner
+`mac/ci/repositories.nix` refuses a repository-scope entry unless
+`allowRepositoryScope` is true, which it is not on main. The runner
 refuses every entry when no key holder is set.
 
 What changed for a Cut job when its runner moved to the key holder
@@ -3023,8 +3031,9 @@ slot owns: a slot's VMs (`<image>-<n>` and `<entry>-services-<n>`) while
 that slot is `idle` with no assignment or past the slot count, and, at its
 first cleanup, runners named `mac-studio-<n>-...` that are offline, not
 busy, named in no assignment and over 10 minutes old, through the key
-holder's `runners` and `delete`. Repository scope stays refused until
-HOMELAB-32 accepts it.
+holder's `runners` and `delete`, at either scope. It refuses a
+repository-scope entry unless the slots' file says `allowRepositoryScope`
+is true, as the config does.
 
 What changes for a Cut job from before the scheduler (2026-12-17):
 
@@ -3299,8 +3308,8 @@ and changes nothing, so no runner registers, the scheduler polls nothing
 and Cut's jobs fall back to GitHub's runners ([Before the first
 apply](#before-the-first-apply)). Setting `homelab.ci.keyHolder.enable =
 false` in `mac/hosts/mac-studio.nix` would leave it all out; an apply
-refuses that while `repositories` has an entry. `allowRepositoryScope`
-refuses repository-scope entries until HOMELAB-32 accepts it. DESIGN.md
+refuses that while `repositories` has an entry. A repository-scope entry
+needs `allowRepositoryScope = true`, which is false on main. DESIGN.md
 section 12, items 3, 15, 16 and 18, list the checks for the Studio's
 side (the user, the folder, the sudo rule and that it keeps none of
 worker's variables, the TERM relay, the App's installations, the token
@@ -3439,11 +3448,18 @@ once its runners go through the key holder (HOMELAB-31), and the
 scheduler reads nothing with it once its reads do (HOMELAB-30). The
 heartbeat checks none of its files. So nothing reads
 `~/.config/ci/cut-mac-runners/` once the apply carrying both is done, and
-deleting it takes nothing down. Retire it once a Cut job has passed on
-the Studio through `ci-der`: its `ci-runner-<slot>.log` shows `runner
-mac-studio-<slot>-... waiting for a job` and then `finished`, with no
-`the key holder refused` line. Until then, the files are what a rollback
-needs.
+deleting it takes nothing down.
+
+Retire it only when both of these hold, not before:
+
+1. The Studio has applied a main that carries both HOMELAB-30 (PR 208)
+   and HOMELAB-31 (PR 206). An apply of HOMELAB-31 alone leaves a
+   scheduler that still reads Cut's queue with `cut-mac-runners`' key.
+2. A Cut job has since passed on the Studio through `ci-der`: its
+   `ci-runner-<slot>.log` shows `runner mac-studio-<slot>-... waiting for
+   a job` and then `finished`, with no `the key holder refused` line.
+
+Until then, the files are what a rollback needs.
 
 Then, in this order (Orca HOMELAB-D13):
 

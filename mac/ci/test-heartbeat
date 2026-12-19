@@ -71,13 +71,13 @@ cat >"$CI_REPOSITORIES" <<'EOF'
   "profiles": { "ios": { "image": "cut-ci" }, "macos": { "image": "ci-macos" } },
   "repositories": {
     "app": {
-      "allowPublicRepositories": false, "app": "ky1ejs-ci-runners", "caches": [ ],
+      "allowPublicRepositories": false, "caches": [ ],
       "group": "app-mac", "label": "app-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
       "priority": 5, "profile": "macos", "public": false, "repo": "app", "scope": "organization",
       "services": null
     },
     "cut": {
-      "allowPublicRepositories": false, "app": "cut-mac-runners", "caches": [ "swiftpm" ],
+      "allowPublicRepositories": false, "caches": [ "swiftpm" ],
       "group": "cut-mac", "label": "cut-mac", "maxSlots": 1, "owner": "cut-watch",
       "priority": 10, "profile": "ios", "public": false, "repo": "cut", "scope": "organization",
       "services": { "composeFile": "backend/docker-compose.yaml", "ports": [ 2375, 5432, 6379, 9000 ] }

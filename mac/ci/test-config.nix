@@ -11,7 +11,6 @@ let
   other = {
     owner = "ky1ejs-ci";
     repo = "pr-bar";
-    app = "ky1ejs-ci-runners";
     scope = "organization";
     group = "pr-bar-mac";
     label = "pr-bar-mac";
@@ -22,6 +21,9 @@ let
   withCut = change: s: s // { repositories = s.repositories // { cut = change s.repositories.cut; }; };
   withEntry = name: entry: s: s // { repositories = s.repositories // { ${name} = entry; }; };
   withProfile = name: profile: s: s // { profiles = s.profiles // { ${name} = profile; }; };
+  allowRepositoryScope = s: s // { allowRepositoryScope = true; };
+  # A made-up repository-scope entry, for allowRepositoryScope's cases.
+  repoEntry = removeAttrs other [ "group" ] // { owner = "ky1ejs"; repo = "pr-bar"; scope = "repository"; };
 
   cases = {
     "Cut alone passes" = { change = s: s; expect = null; };
@@ -53,9 +55,9 @@ let
     };
 
     # The rest of DESIGN.md section 8's, and the shape's own.
-    # The scheduler serves several entries (HOMELAB-8); repository scope is
-    # still refused, since nothing may hold Administration write yet. Cut's
-    # entry must be there: the heartbeat reports its health.
+    # The scheduler serves several entries (HOMELAB-8); repository scope
+    # only with allowRepositoryScope. Cut's entry must be there: the
+    # heartbeat reports its health.
     "a second entry passes" = {
       change = withEntry "pr-bar" other;
       expect = null;
@@ -88,23 +90,52 @@ let
       change = s: s // { scheduler = false; };
       expect = "unknown settings: scheduler";
     };
-    "allowRepositoryScope on" = {
-      change = s: s // { allowRepositoryScope = true; };
-      expect = "allowRepositoryScope must be false until the scheduler's reads are decided";
+    # Accepted since the key holder answers the scheduler's reads and its
+    # cleanup (Orca HOMELAB-D9; HOMELAB-28, HOMELAB-30, HOMELAB-32).
+    "allowRepositoryScope on, with Cut alone, passes" = {
+      change = allowRepositoryScope;
+      expect = null;
+    };
+    "a repository-scope entry with allowRepositoryScope passes" = {
+      change = s: withEntry "prbar" repoEntry (allowRepositoryScope s);
+      expect = null;
+    };
+    "an allowRepositoryScope that is not a boolean" = {
+      change = s: s // { allowRepositoryScope = "yes"; };
+      expect = "allowRepositoryScope must be true or false";
+    };
+    "a repository-scope entry with allowRepositoryScope a string" = {
+      change = s: withEntry "prbar" repoEntry (s // { allowRepositoryScope = "true"; });
+      expect = ''scope = "repository" needs allowRepositoryScope (DESIGN.md D1) (prbar)'';
     };
     # The key holder never serves the two deployed repositories (HOMELAB-18),
-    # at repository scope too.
+    # at repository scope too, whatever allowRepositoryScope says.
     "a repository-scope entry for ky1ejs/homelab" = {
-      change = withEntry "homelab" (removeAttrs other [ "group" ] // {
-        owner = "ky1ejs"; repo = "homelab"; label = "homelab"; scope = "repository"; app = "ky1ejs-repo-runners";
-      });
+      change = withEntry "homelab" (repoEntry // { repo = "homelab"; label = "homelab"; });
       expect = "no entry may serve ky1ejs/homelab or ky1ejs/kylejs-macOS-bootstrap, which the Studio and the NAS deploy as root (homelab)";
     };
     "a repository-scope entry for kylejs-macOS-bootstrap, in another case" = {
-      change = withEntry "bootstrap" (removeAttrs other [ "group" ] // {
-        owner = "Ky1ejs"; repo = "KYLEJS-macos-bootstrap"; label = "bootstrap"; scope = "repository"; app = "ky1ejs-repo-runners";
-      });
+      change = withEntry "bootstrap" (repoEntry // { owner = "Ky1ejs"; repo = "KYLEJS-macos-bootstrap"; label = "bootstrap"; });
       expect = "which the Studio and the NAS deploy as root (bootstrap)";
+    };
+    "a repository-scope entry for ky1ejs/homelab, with allowRepositoryScope" = {
+      change = s: withEntry "homelab" (repoEntry // { repo = "homelab"; label = "homelab"; }) (allowRepositoryScope s);
+      expect = "no entry may serve ky1ejs/homelab or ky1ejs/kylejs-macOS-bootstrap, which the Studio and the NAS deploy as root (homelab)";
+    };
+    "a repository-scope entry for kylejs-macOS-bootstrap, in another case, with allowRepositoryScope" = {
+      change = s: withEntry "bootstrap" (repoEntry // { owner = "KY1EJS"; repo = "kylejs-macOS-Bootstrap"; label = "bootstrap"; })
+        (allowRepositoryScope s);
+      expect = "which the Studio and the NAS deploy as root (bootstrap)";
+    };
+    # One App, ci-der, whose key only the key holder holds: no entry names
+    # one (Orca HOMELAB-D9).
+    "an entry that still names an App" = {
+      change = withCut (e: e // { app = "ci-der"; });
+      expect = "an entry names no App: there is one, ci-der, whose key only the key holder holds (Orca HOMELAB-D9); remove app (cut)";
+    };
+    "a second entry that names an App" = {
+      change = withEntry "pr-bar" (other // { app = "pr-bar-runners"; });
+      expect = "(Orca HOMELAB-D9); remove app (pr-bar)";
     };
     "repository scope" = {
       change = withCut (e: removeAttrs e [ "group" ] // { scope = "repository"; });
@@ -149,14 +180,13 @@ let
     "an entry named pr-bar.2_x passes" = { change = withEntry "pr-bar.2_x" other; expect = null; };
     "an owner of .." = { change = withCut (e: e // { owner = ".."; }); expect = "not starting with '-' (cut)"; };
     "a repo of ." = { change = withCut (e: e // { repo = "."; }); expect = "not starting with '-' (cut)"; };
-    "an App starting with -" = { change = withCut (e: e // { app = "-x"; }); expect = "not starting with '-' (cut)"; };
     "an owner with a slash" = { change = withCut (e: e // { owner = "cut-watch/x"; }); expect = "not starting with '-' (cut)"; };
-    "an App with dots, a leading one too, passes" = { change = withCut (e: e // { app = ".cut.mac_runners-2"; }); expect = null; };
+    "a repo with dots, a leading one too, passes" = { change = withEntry "pr-bar" (other // { repo = ".pr.bar_x-2"; }); expect = null; };
     "an empty Compose file" = { change = withCut (e: e // { services = e.services // { composeFile = ""; }; }); expect = "and a Compose file"; };
     "services that are not a set" = { change = withCut (e: e // { services = "yes"; }); expect = "services must be"; };
     "a required attribute missing" = {
-      change = withCut (e: removeAttrs e [ "app" ]);
-      expect = "each entry needs owner, repo, app, scope, label, profile and priority, none empty (cut)";
+      change = withCut (e: removeAttrs e [ "label" ]);
+      expect = "each entry needs owner, repo, scope, label, profile and priority, none empty (cut)";
     };
     "an attribute the shape does not have" = {
       change = withCut (e: e // { enabled = true; });
@@ -256,7 +286,6 @@ let
   # reads from the store: every entry, organisation scope included, with
   # its scope and group, and never the two deployed repositories, whatever
   # the assertions say. `want` is the allowlist the change must give.
-  repoEntry = removeAttrs other [ "group" ] // { owner = "ky1ejs"; repo = "pr-bar"; scope = "repository"; app = "ky1ejs-repo-runners"; };
   cutAllowed = { owner = "cut-watch"; repo = "cut"; label = "cut-mac"; scope = "organization"; group = "cut-mac"; };
   prBarAllowed = { owner = "ky1ejs"; repo = "pr-bar"; label = "pr-bar-mac"; scope = "repository"; group = null; };
   allowlistCases = {
@@ -268,6 +297,15 @@ let
       change = withEntry "prbar" repoEntry;
       want = { slots = 2; repositories = [ cutAllowed prBarAllowed ]; };
     };
+    "the key holder's allowlist holds a repository-scope entry, with allowRepositoryScope" = {
+      change = s: withEntry "prbar" repoEntry (allowRepositoryScope s);
+      want = { slots = 2; repositories = [ cutAllowed prBarAllowed ]; };
+    };
+    "the key holder's allowlist leaves out both deployed repositories, with allowRepositoryScope" = {
+      change = s: withEntry "homelab" (repoEntry // { repo = "homelab"; label = "homelab"; })
+        (withEntry "bootstrap" (repoEntry // { repo = "kylejs-macOS-bootstrap"; label = "bootstrap"; }) (allowRepositoryScope s));
+      want = { slots = 2; repositories = [ cutAllowed ]; };
+    };
     "the key holder's allowlist leaves out ky1ejs/homelab and kylejs-macOS-bootstrap" = {
       change = s: withEntry "prbar" repoEntry (withEntry "homelab" (repoEntry // { repo = "homelab"; label = "homelab"; })
         (withEntry "bootstrap" (repoEntry // { owner = "KY1EJS"; repo = "kylejs-macOS-bootstrap"; label = "bootstrap"; }) s));
@@ -276,6 +314,22 @@ let
     "the key holder's allowlist leaves out ky1ejs/homelab at organisation scope too" = {
       change = withEntry "homelab" (other // { owner = "ky1ejs"; repo = "homelab"; label = "homelab"; });
       want = { slots = 2; repositories = [ cutAllowed ]; };
+    };
+  };
+
+  # What the slots' file says, as the scheduler and ./runner read it: its
+  # allowRepositoryScope, which the scheduler checks a repository-scope
+  # entry against, and each entry's scope. No entry carries `app`.
+  slotsFileCases = {
+    "the slots' file says allowRepositoryScope false, and holds Cut with no app" = {
+      change = s: s;
+      want = f: (f.allowRepositoryScope or null) == false && lib.attrNames f.repositories == [ "cut" ]
+        && !(f.repositories.cut ? app);
+    };
+    "the slots' file holds a repository-scope entry, with allowRepositoryScope" = {
+      change = s: withEntry "prbar" repoEntry (allowRepositoryScope s);
+      want = f: (f.allowRepositoryScope or null) == true && f.repositories.prbar.scope == "repository"
+        && f.repositories.prbar.group == null && !(f.repositories.prbar ? app);
     };
   };
 in
@@ -310,3 +364,15 @@ lib.mapAttrs (name: c:
     failed = lib.optional (!ok) "the allowlist is ${builtins.toJSON got}";
   }
 ) allowlistCases
+// lib.mapAttrs (name: c:
+  let
+    after = check (c.change settings);
+    failed = map (a: a.message) (lib.filter (a: !a.assertion) after.assertions);
+    got = builtins.fromJSON (builtins.readFile after.file);
+    ok = failed == [ ] && c.want got;
+  in {
+    inherit ok;
+    expect = null;
+    failed = failed ++ lib.optional (!ok) "the slots' file is ${builtins.toJSON got}";
+  }
+) slotsFileCases
