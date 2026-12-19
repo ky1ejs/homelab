@@ -401,7 +401,10 @@ jq -e --arg o "$owner" --arg r "$repo" --arg s "$scope" --arg g "$group" --arg l
     and .labels == [$l] and .docker == $d' "$assigned_file" >/dev/null 2>&1 ||
   fail "assignment $assignment_id does not match entry $entry in $CI_REPOSITORIES"
 # Each entry's own SwiftPM cache, so one repository's job never reads
-# another's. HOMELAB-6 replaces it with DESIGN.md section 10's namespace.
+# another's, and neither folder is inside the other's: entry passed
+# plain_name, so it has no "/" or "..", and the slot is a number. DESIGN.md
+# section 10 records this as what the runner does, and why it has no Xcode
+# key or job record.
 cache_dir="$state/swiftpm-$entry-$slot"
 # Cut's cache from before the scheduler, swiftpm-<slot>, seeds Cut's first
 # job on this slot, so the cutover costs no cold resolve. Copied, never
@@ -1196,7 +1199,7 @@ if [ "$job_status" -eq 0 ]; then
   # slot. A VM
   # with no cache folder left the share untouched, so it stays as it was.
   # A public repository's job may be anyone's, and nothing yet records which
-  # job ran (DESIGN.md section 10, HOMELAB-6), so its cache never goes back.
+  # job ran (DESIGN.md section 10, D9), so its cache never goes back.
   if [ "$public" = true ]; then
     log "a public repository's job: the SwiftPM cache is not copied back"
   elif in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then

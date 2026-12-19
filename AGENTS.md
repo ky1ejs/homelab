@@ -232,6 +232,10 @@ header comments carry the rationale, not just the mechanics:
   (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
   `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
   Its two log lines a run are what `hl status` reads.
+  An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
+  plain name in `repositories.nix` and the runner both (`test-config` and
+  `test-runner` have a case per bad name); a public entry's is never copied
+  back by the runner (DESIGN.md section 10, D9).
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
