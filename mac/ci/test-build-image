@@ -464,10 +464,15 @@ for args in "" "macos" "--rollback ios"; do
 done
 pass "while another build-image holds the lock, a build of any profile and a rollback refuse, and leave the lock"
 
-# An owner that is gone: a PID that has exited, and a lock with no PID.
-sh -c 'exit 0' &
-dead=$!
-wait "$dead" || true
+# An owner that is gone: a PID no process holds, and a lock with no PID.
+# Not the PID of a process this test started and saw exit: CI found such a
+# PID alive again (check-mac runs 50146066940 and 50153016317), and with a
+# live owner both racing builds refuse. Why it was alive there is not
+# known; under load with pid_max 32768 it happens when PIDs wrap.
+# 99999999 is above any PID Linux (4194304 at most) or macOS (99999)
+# gives out, so kill -0 always fails.
+dead=99999999
+kill -0 "$dead" 2>/dev/null && fail "PID $dead is running, so it cannot stand for a gone owner"
 for owner in "$dead" ""; do
   new_case cut-ci cut-ci-prev
   mkdir -p "$CI_STATE/build-image.lock"
@@ -487,6 +492,9 @@ for round in 1 2 3 4 5 6 7 8 9 10; do
   PATH="$fake:$PATH" "$here/build-image" >"$T/out1" 2>&1 & first=$!
   PATH="$fake:$PATH" "$here/build-image" macos >"$T/out2" 2>&1 || true
   wait "$first" || true
+  # At least one takes the lock and borrows slot 2; with no drain.log,
+  # neither did, and their own words say why.
+  [ -e "$T/drain.log" ] || fail "of two builds that found one stale lock, neither borrowed slot 2 (round $round): $(cat "$T/out1" "$T/out2")"
   awk '/^wait /{if (w) bad=1; w=1} /^release /{w=0} END{exit bad}' "$T/drain.log" || fail "two takeovers of one stale lock both held slot 2 (round $round)"
 done
 pass "of two builds that take over one stale lock at once, only one holds slot 2 at a time"
