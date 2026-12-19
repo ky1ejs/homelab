@@ -162,7 +162,7 @@ else
     "GET /orgs/cut-watch/installation") code=200; echo "{\"id\": 8, \"account\": {\"login\": \"cut-watch\", \"type\": \"Organization\"}}" >"$out" ;;
     "GET /orgs/cut-watch/actions/runner-groups")
       code=200
-      echo "{\"total_count\": 3, \"runner_groups\": [{\"id\": 1, \"name\": \"Default\", \"default\": true}, {\"id\": 42, \"name\": \"cut-mac\"}, {\"id\": 43, \"name\": \"cut-mac-old\"}]}" >"$out" ;;
+      echo "{\"total_count\": 3, \"runner_groups\": [{\"id\": 1, \"name\": \"Default\", \"default\": true}, {\"id\": 42, \"name\": \"cut-runners\"}, {\"id\": 43, \"name\": \"cut-mac\"}]}" >"$out" ;;
     "POST /orgs/cut-watch/actions/runners/generate-jitconfig")
       code=201
       name="$(printf "%s" "$body" | jq -r .name)"
@@ -206,12 +206,14 @@ printf "%s" "$code"
 # The allowlist key-holder.nix would write for two slots, a
 # repository-scope entry and Cut's organisation-scope one. It also lists
 # ky1ejs/homelab, which the config never would, so the script's own
-# refusal is what refuses it.
+# refusal is what refuses it. Cut's group name differs from its label, and
+# a group named after the label sits beside it in the stand-in's list, so a
+# lookup by label finds the wrong group and the tests fail.
 cat >"$allowlist" <<'EOF'
 {
   "slots": 2,
   "repositories": [
-    { "owner": "cut-watch", "repo": "cut", "label": "cut-mac", "scope": "organization", "group": "cut-mac" },
+    { "owner": "cut-watch", "repo": "cut", "label": "cut-mac", "scope": "organization", "group": "cut-runners" },
     { "owner": "ky1ejs", "repo": "pr-bar", "label": "pr-bar-mac", "scope": "repository", "group": null },
     { "owner": "ky1ejs", "repo": "homelab", "label": "homelab-mac", "scope": "repository", "group": null },
     { "owner": "ky1ejs", "repo": "kylejs-macOS-bootstrap", "label": "bootstrap-mac", "scope": "repository", "group": null }
@@ -392,7 +394,7 @@ refused "org: an owner off the allowlist" "someone/cut is not on the allowlist" 
 refused "org: another repository of the organisation" "cut-watch/other is not on the allowlist" delete cut-watch/other 888
 refused "org: a label not in the config" "label 'self-hosted' is not cut-watch/cut's" jitconfig cut-watch/cut "$name" self-hosted
 refused "org: another entry's label" "label 'pr-bar-mac' is not cut-watch/cut's" jitconfig Cut-Watch/cut "$name" pr-bar-mac
-refused "org: the group's name as the label" "label 'cut-mac-old' is not cut-watch/cut's" jitconfig cut-watch/cut "$name" cut-mac-old
+refused "org: the group's name as the label" "label 'cut-runners' is not cut-watch/cut's" jitconfig cut-watch/cut "$name" cut-runners
 refused "org: a runner name not the Studio's" "not one of this Studio's runner names: 'laptop-1'" jitconfig cut-watch/cut laptop-1 cut-mac
 refused "org: a slot the config does not have" "not one of this Studio's runner names: 'mac-studio-3-20261217204500'" jitconfig cut-watch/cut mac-studio-3-20261217204500 cut-mac
 refused "org: a runner ID that is not a number" "not a runner ID: '88a'" delete cut-watch/cut 88a
@@ -656,18 +658,18 @@ pass "an organisation config: the organisation's installation, a Self-hosted run
 
 # No group of the entry's name: refused, exit 2, nothing registered.
 reset
-printf '200\n{"total_count": 2, "runner_groups": [{"id": 1, "name": "Default"}, {"id": 43, "name": "cut-mac-old"}]}\n' >"$T/answer-GET-runner-groups"
+printf '200\n{"total_count": 2, "runner_groups": [{"id": 1, "name": "Default"}, {"id": 43, "name": "cut-runners-old"}]}\n' >"$T/answer-GET-runner-groups"
 run jitconfig cut-watch/cut "$org_name" cut-mac
 [ "$rc" -eq 2 ] || fail "no group of the entry's name: exited $rc, not 2: $(cat "$T/err")"
-grep -qF "key-holder: refused: cut-watch has no runner group 'cut-mac': no config for cut-watch/cut" "$T/err" || fail "no group of the entry's name: $(cat "$T/err")"
+grep -qF "key-holder: refused: cut-watch has no runner group 'cut-runners': no config for cut-watch/cut" "$T/err" || fail "no group of the entry's name: $(cat "$T/err")"
 [ ! -s "$T/out" ] || fail "no group of the entry's name: printed $(cat "$T/out")"
 ! grep -q 'generate-jitconfig' "$T/curl.calls" || fail "no group of the entry's name, yet it registered: $(cat "$T/curl.calls")"
 pass "refused: an organisation config when the organisation has no runner group of the entry's name"
 
 # A group list it can't use: an error, nothing registered or printed.
 for answer in \
-  '200\n{"runner_groups": [{"id": 42, "name": "cut-mac"}, {"id": 44, "name": "cut-mac"}]}' \
-  '200\n{"runner_groups": [{"id": "42", "name": "cut-mac"}]}' \
+  '200\n{"runner_groups": [{"id": 42, "name": "cut-runners"}, {"id": 44, "name": "cut-runners"}]}' \
+  '200\n{"runner_groups": [{"id": "42", "name": "cut-runners"}]}' \
   '200\n{"total_count": 0}' \
   '200\nnot JSON'; do
   reset
