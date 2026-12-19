@@ -7,7 +7,8 @@
 # tested differs from the one installed; every refusal mac/ci/DESIGN.md
 # section 1 and HOMELAB-18 name, one case each, with no call to GitHub;
 # the refusal of key files anyone else can read, write or enter, or that
-# are a symlink or someone else's; exactly which GitHub calls each request
+# are a symlink or someone else's, and that no failure's message names a
+# path in the key's folder; exactly which GitHub calls each request
 # makes and what each carries, at repository and at organisation scope,
 # the organisation's registration body against mac/ci/runner's and its
 # runner group looked up by name; the deleted, busy and gone answers; the
@@ -358,10 +359,10 @@ run() {
   rc=0
   invoke "$T/out" "$T/err" "$@" || rc=$?
   [ "$rc" -ne 124 ] || fail "the key holder was still running after 30 seconds: $*"
-  # No token, ever, in what it prints or logs, nor a path to one.
+  # No token, ever, in what it prints or logs, nor any path in the key's
+  # folder, the folder's own included (HOMELAB-65).
   ! grep -q 'ghs_SECRETTOKEN' "$T/out" "$T/err" || fail "the token was printed for $*: $(cat "$T/out" "$T/err")"
-  ! grep -qF "$keydir/tokens/" "$T/out" "$T/err" || fail "a cached token's path was printed for $*: $(cat "$T/out" "$T/err")"
-  ! grep -qF "$keydir/req." "$T/out" "$T/err" || fail "a path in a request's folder was printed for $*: $(cat "$T/out" "$T/err")"
+  ! grep -qF "$keydir" "$T/out" "$T/err" || fail "a path in the key's folder was printed for $*: $(cat "$T/out" "$T/err")"
 }
 # invoke <stdout file> <stderr file> <args...>: the key holder in that
 # environment, its status returned.
@@ -466,46 +467,90 @@ refused "a read of kylejs-macOS-bootstrap" "ky1ejs/kylejs-macos-bootstrap is dep
 
 # --- the key's files -----------------------------------------------------------------
 
-# key_refused <check> <message>: after the case's change to the key's files,
-# exit 1 with the message, and no call to GitHub or signature.
-key_refused() {
-  run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
-  [ "$rc" -eq 1 ] || fail "$1: exited $rc, not 1: $(cat "$T/err")"
-  grep -qF "$2" "$T/err" || fail "$1: $(cat "$T/err")"
-  [ ! -e "$T/curl.calls" ] || fail "$1: called GitHub: $(cat "$T/curl.calls")"
-  [ ! -e "$T/openssl.log" ] || fail "$1: signed something: $(cat "$T/openssl.log")"
-  pass "refused to run: $1"
-}
 exposed="the key's files must be $(id -un)'s alone: refusing to use them"
-reset; chmod 640 "$keydir/app.pem"; key_refused "a key file its group can read" "$exposed (found: $keydir/app.pem)"
-reset; chmod 604 "$keydir/app.pem"; key_refused "a key file anyone can read" "$exposed (found: $keydir/app.pem)"
-reset; chmod 620 "$keydir/app.pem"; key_refused "a key file its group can write" "$exposed (found: $keydir/app.pem)"
-reset; chmod 644 "$keydir/client-id"; key_refused "a client ID anyone can read" "$exposed (found: $keydir/client-id)"
-reset; chmod 750 "$keydir"; key_refused "a key folder its group can enter" "$exposed (found: $keydir)"
-reset; chmod 701 "$keydir"; key_refused "a key folder anyone can enter" "$exposed (found: $keydir)"
-reset; mv "$keydir/app.pem" "$tmp/app-moved.pem"; ln -s "$tmp/app-moved.pem" "$keydir/app.pem"
-key_refused "a key file that is a symlink" "$exposed (found: $keydir/app.pem)"
-rm -f "$tmp/app-moved.pem"
-reset; rm "$keydir/app.pem"; key_refused "no key file" "no key installed: the App's key is not in its folder"
-! grep -qF "$keydir" "$T/err" || fail "no key file: named the key's folder: $(cat "$T/err")"
-reset; : >"$keydir/client-id"; key_refused "an empty client ID" "no client ID in $keydir/client-id"
-reset; rm -rf "$keydir"; key_refused "no key folder" "no key folder $keydir"
-# A key openssl can't sign with: exit 1 before any call, and neither the
-# key holder nor openssl names the key's path.
-reset; printf 'not a key\n' >"$keydir/app.pem"
-run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
-[ "$rc" -eq 1 ] || fail "a key that can't sign: exited $rc, not 1: $(cat "$T/err")"
-grep -qF "key-holder: could not sign with the App's key" "$T/err" || fail "a key that can't sign: $(cat "$T/err")"
-! grep -qF "$keydir" "$T/out" "$T/err" || fail "a key that can't sign: named the key's folder: $(cat "$T/err")"
-[ ! -e "$T/curl.calls" ] || fail "a key that can't sign: called GitHub: $(cat "$T/curl.calls")"
-pass "a key that can't sign: fails before any call, naming no path"
 if [ "$(id -u)" = 0 ]; then as_root=""; elif sudo -n true 2>/dev/null; then as_root="sudo -n"; else as_root=none; fi
-if [ "$as_root" != none ]; then
-  reset; $as_root chown 65534 "$keydir/app.pem"
-  key_refused "a key file someone else owns" "$exposed (found: $keydir/app.pem)"
-else
-  echo "skipped: a key file someone else owns (needs root or passwordless sudo to chown)"
-fi
+
+# No message names a path in the key's folder, the folder's own included
+# (HOMELAB-65): each says in words what is wrong. run() fails any case
+# whose output holds the folder's path; this check drives every failure
+# the key's folder can cause, each through run(), and states its reason.
+# Each exits 1, prints nothing on stdout and calls GitHub never. Two need
+# a user who is not root, who can be refused a file: CI's.
+# spoil <case>: breaks the key's folder as the case says, after reset.
+spoil() {
+  case "$1" in
+    "no key folder") rm -rf "$keydir" ;;
+    "a key folder that is a symlink") mv "$keydir" "$tmp/keys-moved"; ln -s "$tmp/keys-moved" "$keydir" ;;
+    "a name find prints on two lines") : >"$keydir/$(printf 'x\ny')"; chmod 644 "$keydir/$(printf 'x\ny')" ;;
+    "a key file its group can read") chmod 640 "$keydir/app.pem" ;;
+    "a key file anyone can read") chmod 604 "$keydir/app.pem" ;;
+    "a key file its group can write") chmod 620 "$keydir/app.pem" ;;
+    "a key file that is a symlink") mv "$keydir/app.pem" "$tmp/app-moved.pem"; ln -s "$tmp/app-moved.pem" "$keydir/app.pem" ;;
+    "a key file someone else owns") $as_root chown 65534 "$keydir/app.pem" ;;
+    "a client ID anyone can read") chmod 644 "$keydir/client-id" ;;
+    "a key folder its group can enter") chmod 750 "$keydir" ;;
+    "a key folder anyone can enter") chmod 701 "$keydir" ;;
+    "another file anyone can read") : >"$keydir/notes"; chmod 644 "$keydir/notes" ;;
+    "no key file") rm "$keydir/app.pem" ;;
+    "a key that can't sign") printf 'not a key\n' >"$keydir/app.pem" ;;
+    "no client ID") rm "$keydir/client-id" ;;
+    "a client ID that is a folder") rm "$keydir/client-id"; mkdir -m 700 "$keydir/client-id" ;;
+    "an empty client ID") : >"$keydir/client-id" ;;
+    "a client ID it can't read") chmod 000 "$keydir/client-id" ;;
+    "a key folder it can't write") chmod 500 "$keydir" ;;
+    "a token cache that is a file") : >"$keydir/tokens"; chmod 600 "$keydir/tokens" ;;
+    *) fail "no such case: $1" ;;
+  esac
+}
+cases=0
+while IFS='|' read -r check message; do
+  case "$check" in
+    "a key file someone else owns")
+      [ "$as_root" != none ] || { echo "skipped: $check (needs root or passwordless sudo to chown)"; continue; } ;;
+    "a client ID it can't read" | "a key folder it can't write")
+      [ "$(id -u)" != 0 ] || { echo "skipped: $check (root can read and write any file)"; continue; } ;;
+  esac
+  reset
+  spoil "$check"
+  case "$check" in
+    "a token cache that is a file") run runs ky1ejs/pr-bar queued ;;
+    *) run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac ;;
+  esac
+  # run() checks this too; here it is the check.
+  ! grep -qF "$keydir" "$T/out" "$T/err" || fail "$check: named a path in the key's folder: $(cat "$T/out" "$T/err")"
+  [ "$rc" -eq 1 ] || fail "$check: exited $rc, not 1: $(cat "$T/err")"
+  grep -qxF "key-holder: $message" "$T/err" || fail "$check: said $(cat "$T/err"), not key-holder: $message"
+  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
+  [ ! -e "$T/curl.calls" ] || fail "$check: called GitHub: $(cat "$T/curl.calls")"
+  case "$check" in
+    "a key that can't sign") ;;
+    *) [ ! -e "$T/openssl.log" ] || fail "$check: signed something: $(cat "$T/openssl.log")" ;;
+  esac
+  rm -rf "$tmp/keys-moved" "$tmp/app-moved.pem"
+  cases=$((cases + 1))
+done <<EOF
+no key folder|the key folder is missing, or is not a folder (docs/mac-studio.md, "The key holder")
+a key folder that is a symlink|the key folder is missing, or is not a folder (docs/mac-studio.md, "The key holder")
+a name find prints on two lines|could not check the key's files: find failed in the key folder
+a key file its group can read|$exposed (found: the key)
+a key file anyone can read|$exposed (found: the key)
+a key file its group can write|$exposed (found: the key)
+a key file that is a symlink|$exposed (found: the key)
+a key file someone else owns|$exposed (found: the key)
+a client ID anyone can read|$exposed (found: the client ID)
+a key folder its group can enter|$exposed (found: the key folder)
+a key folder anyone can enter|$exposed (found: the key folder)
+another file anyone can read|$exposed (found: another file in the key folder)
+no key file|no key installed: the App's key is not in its folder (docs/mac-studio.md, "The key holder")
+a key that can't sign|could not sign with the App's key
+no client ID|no client ID in the key folder
+a client ID that is a folder|no client ID in the key folder
+an empty client ID|the client ID in the key folder is not one
+a client ID it can't read|could not read the client ID in the key folder
+a key folder it can't write|could not make the request's folder in the key folder
+a token cache that is a file|no token cache in the key folder
+EOF
+pass "every failure of the key's folder, $cases cases: each gives its reason, and none names a path in the folder"
 
 # --- a runner config -----------------------------------------------------------------
 
@@ -1539,11 +1584,12 @@ pass "another request's files are skipped and never named, a loose token file am
 # review). Each case turns one file into a folder after the request's
 # first call, so the next write to it fails: the request fails, prints
 # nothing, and run() fails it if a path in the request's folder reaches
-# its stderr. Not reached here: the first auth write, which comes before
-# any call, the code and curl.err files, which the key holder reads back
-# at once, a cached token's auth, which no call precedes, and the append
-# to runners, whose first write fails first.
-for c in "auth runs ky1ejs/pr-bar queued" "auth jitconfig ky1ejs/pr-bar $name pr-bar-mac" \
+# its stderr. The code file is read back, not written, after the call:
+# its read puts 2>/dev/null first too. Not reached here: the first auth
+# write, which comes before any call, curl.err, which nothing reads, a
+# cached token's auth, which no call precedes, and the append to runners,
+# whose first write fails first.
+for c in "code runs ky1ejs/pr-bar queued" "auth runs ky1ejs/pr-bar queued" "auth jitconfig ky1ejs/pr-bar $name pr-bar-mac" \
   "body runs ky1ejs/pr-bar queued" "body member cut-watch/cut someone" "body delete cut-watch/cut 888" \
   "out runs ky1ejs/pr-bar queued" "out fork-approval ky1ejs/pr-bar" "fields fork-approval ky1ejs/pr-bar" \
   "fields member cut-watch/cut someone" "runners runners ky1ejs/pr-bar" "page runners cut-watch/cut"; do
