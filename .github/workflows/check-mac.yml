@@ -467,11 +467,11 @@ jobs:
 
       # Again under bash 3.2, which the mac studio runs hl with. Last, so a
       # failure here cannot skip the steps above. git for its checkout,
-      # coreutils for GNU date and stat.
+      # coreutils for GNU date and stat, jq for `hl ci`.
       - name: test hl under bash 3.2
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
-            sh -c 'apk add -q --no-cache git coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/cli/test-homelab'
+            sh -c 'apk add -q --no-cache git jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/cli/test-homelab'
 
   # macos-signing runs on the laptop, with macOS's /bin/bash 3.2 and
   # LibreSSL, so its test runs here with both, and the .p12 it builds goes

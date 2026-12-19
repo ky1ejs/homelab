@@ -224,9 +224,14 @@ header comments carry the rationale, not just the mechanics:
   `scheduler.health` (missing, an old pass, Cut not polled for 10
   minutes, or Cut wanting a runner for 10 minutes while a slot idles) and
   on Cut's image and App files, by the rules in DESIGN.md
-  section 7. A change to that file's lines (`mac/ci/scheduler/health.go`)
-  is a change to the heartbeat and to `mac/ci/test-heartbeat`, which runs
-  under bash 3.2 too. Its log line is what `hl status` reads.
+  section 7. The same rules, for every entry, fail the scheduler's own
+  check, *Mac CI scheduler*, pinged only while the scheduler's agent is
+  installed, from `~/.config/ci/scheduler-ping-url`; a missing URL file
+  is a logged note. Neither ping URL goes on curl's command line: `ping()`
+  hands it to curl on standard input. A change to that file's lines
+  (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
+  `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
+  Its two log lines a run are what `hl status` reads.
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
@@ -254,7 +259,7 @@ header comments carry the rationale, not just the mechanics:
   `package.nix` and installs it as worker's agent
   `dev.kylejs.ci-scheduler`, the only way a slot gets a job: there is no
   switch (DESIGN.md section 11). It writes `scheduler.health` after every
-  pass, which `mac/ci/heartbeat` reads. It has no drain: a restart must keep every
+  pass, which `mac/ci/heartbeat` and `hl ci` read. It has no drain: a restart must keep every
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s
@@ -280,18 +285,27 @@ header comments carry the rationale, not just the mechanics:
   since runner names carry the Mac's local time), `deadcode -test` and a
   darwin/arm64 build on it in `check-mac`'s `go` job
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
-  modules' commands. `default.nix` fills its user names, paths, CI slots and
-  drain minutes from the config. It copies a few facts by hand, each marked
+  modules' commands. `default.nix` fills its user names, paths, CI slots,
+  drain minutes and the slots' JSON file (the scheduler agent's
+  `CI_REPOSITORIES`) from the config. It copies a few facts by hand, each marked
   at its source: the 50 GB the runners stop at (`mac/ci`'s `minFreeGB`), the
   heartbeat's 150 GB and 8 GB swap (`mac/claude/heartbeat`), the heartbeats'
-  5-minute interval, and the root daemons and their `/var/log` names
+  5-minute interval, `mac/ci/heartbeat`'s scheduler limits (a pass older
+  than 3 intervals and at least 300 seconds, a poll over 600, a want over
+  600, in `ci_status()` and `ci_queue()`), and the root daemons and their
+  `/var/log` names
   (`status_daemons()`, `ROOT_LOGS`). A change to one is a change here. A new command
   goes in its `usage()` heredoc, its `main()` and the command table in
   `docs/mac-studio.md`. `hl status` parses the files `mac/ci/runner`,
   `mac/ci/drain` and both heartbeats write, so a change to one of those
   formats is a change to `status_ci()` or `status_heartbeats()` and to
-  `test-homelab`'s fixtures, which copy them. Runs under macOS's
-  `/bin/bash` 3.2, ASCII only
+  `test-homelab`'s fixtures, which copy them. `hl ci` reads the
+  scheduler's files too (`scheduler.health`, `assign-`/`assigned-<n>.json`,
+  `hold-<owner>--<repo>`) and the slots' JSON file, so a change to any of
+  those is a change to its `ci_*` functions and those fixtures. With no
+  entry or no `scheduler.health` it says so and exits 0, and drain and
+  resume still run `ci-drain`; a file jq cannot read is an error. Runs under
+  macOS's `/bin/bash` 3.2, ASCII only, with jq from its placeholder
 - `mac/usage/` — the usage collector and cost report. Python standard
   library only, because nothing installs packages for it. Its prices and the
   purchase are constants at the top of `mac-usage`, each with its source and

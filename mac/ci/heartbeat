@@ -1,7 +1,7 @@
 #!/bin/bash
 # mac/ci/heartbeat - check the CI runners and the scheduler, and ping
-# Healthchecks.io's "Mac CI" check. launchd runs it in worker's session
-# every 5 minutes.
+# Healthchecks.io's "Mac CI" and "Mac CI scheduler" checks. launchd runs
+# it in worker's session every 5 minutes.
 #
 # Cut's workflows read that check to pick a runner (docs/mac-studio.md, "iOS
 # CI"): up sends iOS jobs here, anything else sends them to GitHub's. So it
@@ -38,13 +38,35 @@
 # when it is the last. The ping URL is in ~/.config/ci/ping-url, mode 600,
 # outside this repo. With no ping URL it only logs, and each log line says so.
 #
-# Its log line, "<time> ok, ..." or "<time> fail: ...", is what
-# mac/cli/homelab's status_heartbeats() reads. macOS's /bin/bash is 3.2.
+# The scheduler has a check of its own, "Mac CI scheduler", apart from the
+# slots. The Mac CI check is Cut's routing, and goes down for a full disk or
+# no healthy slot as much as for the scheduler; this one says only whether
+# the scheduler is serving every entry, not just Cut. It pings /fail when
+# scheduler.health is missing, has no pass line or an old pass (the rules
+# above), when any entry has not been polled in 10 minutes or since the
+# start, or when any entry has wanted a runner for 10 minutes while a slot
+# sat idle. The last error goes in its body. Its ping URL is
+# ~/.config/ci/scheduler-ping-url. It is pinged whenever the scheduler is
+# installed, its plist in ~/Library/LaunchAgents. With no URL file the run
+# logs that it did not ping: a note, never a failure of either check.
+#
+# Neither URL goes on curl's command line, where `ps` shows it to every user
+# of the Mac: ping() hands it to curl on standard input, as a config line.
+#
+# Each run logs two lines: the scheduler check's, "<time> scheduler: ok...",
+# "<time> scheduler: fail: ..." or "<time> scheduler: not installed...",
+# with "; ping failed: ..." or " (not pinged: ...)" on the same line; then
+# the Mac CI check's, "<time> ok, ..." or "<time> fail: ...", with its
+# ping's curl error, if any, unstamped after it. mac/cli/homelab's
+# status_heartbeats() reads both, so a change to either is a change there.
+# macOS's /bin/bash is 3.2.
 set -euo pipefail
 
 : "${CI_SLOTS:?}" "${CI_MIN_FREE_GB:?}" "${CI_REPOSITORIES:?}" "${CI_STATE:?}"
 
 ping_file="$HOME/.config/ci/ping-url"
+sched_ping_file="$HOME/.config/ci/scheduler-ping-url"
+sched_plist="$HOME/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
 conf="$HOME/.config/ci"
 state="$CI_STATE"
 tart_home="${TART_HOME:-$HOME/.tart}"
@@ -53,7 +75,10 @@ uid="$(id -u)"
 now="$(date +%s)"
 max_error_age_seconds=$((15 * 60))
 # DESIGN.md section 7: 3 intervals and at least 5 minutes for the pass, 10
-# minutes for Cut's poll.
+# minutes for Cut's poll. These three limits, the 3 intervals and the
+# 10-minute want below are copied by hand into mac/cli/homelab's
+# ci_status() (pass, poll) and ci_queue() (want): a change is a change
+# there.
 min_pass_age_seconds=$((5 * 60))
 max_poll_age_seconds=$((10 * 60))
 # How long Cut may want a runner while a slot sits idle.
@@ -63,6 +88,10 @@ fatal=""
 notes=""
 add_fatal() { fatal="${fatal}$1"$'\n'; }
 add_note() { notes="${notes}$1"$'\n'; }
+# The scheduler check's.
+sched_fatal=""
+sched_notes=""
+add_sched_fatal() { sched_fatal="${sched_fatal}$1"$'\n'; }
 
 # Each entry's name, image, App and scope, one entry a line; Cut's first.
 entries="$(jq -r '.profiles as $p | .repositories | to_entries
@@ -112,39 +141,70 @@ idle_while_wanted() {
 }
 
 # The scheduler's health (mac/ci/scheduler/health.go).
-pass_at="" interval="" cut_poll="" cut_want="" last_error=""
-if [ -f "$health_file" ]; then
-  while read -r kind a b; do
-    case "$kind" in
-      pass) pass_at="$a" interval="$b" ;;
-      poll) [ "$a" != cut ] || cut_poll="$b" ;;
-      want) [ "$a" != cut ] || cut_want="$b" ;;
-      error) last_error="$a${b:+ $b}" ;;
-    esac
-  done <"$health_file"
-fi
+health=""
+[ ! -f "$health_file" ] || health="$(cat "$health_file")"
+# health_time <poll|want> <entry>: the epoch on that line, if a number.
+health_time() {
+  local t
+  t="$(printf '%s\n' "$health" | awk -v k="$1" -v e="$2" '$1 == k && $2 == e { print $3; exit }')"
+  case "$t" in '' | *[!0-9]*) ;; *) printf '%s' "$t" ;; esac
+}
+pass_line="$(printf '%s\n' "$health" | grep '^pass ' | head -n 1 || true)"
+pass_at="" interval=""
+read -r _ pass_at interval _ <<<"$pass_line" || true
+last_error="$(printf '%s\n' "$health" | sed -n 's/^error //p' | tail -n 1)"
 case "$pass_at" in '' | *[!0-9]*) pass_at="" ;; esac
 case "$interval" in '' | *[!0-9]*) pass_at="" ;; esac
-case "$cut_poll" in *[!0-9]*) cut_poll="" ;; esac
-case "$cut_want" in *[!0-9]*) cut_want="" ;; esac
+cut_poll="$(health_time poll cut)"
+cut_want="$(health_time want cut)"
 why="${last_error:+: last error: $last_error}"
+# Not running or stuck: a failure of both checks.
+pass_problem=""
 if [ ! -f "$health_file" ]; then
-  add_fatal "the scheduler has written no $health_file: is dev.kylejs.ci-scheduler running?"
+  pass_problem="the scheduler has written no $health_file: is dev.kylejs.ci-scheduler running?"
 elif [ -z "$pass_at" ]; then
-  add_fatal "the scheduler's $health_file has no pass line"
+  pass_problem="the scheduler's $health_file has no pass line"
 else
   max_pass_age=$((interval * 3))
   [ "$max_pass_age" -ge "$min_pass_age_seconds" ] || max_pass_age="$min_pass_age_seconds"
   if [ $((now - pass_at)) -gt "$max_pass_age" ]; then
-    add_fatal "the scheduler's last pass was $((now - pass_at)) seconds ago: is dev.kylejs.ci-scheduler running?$why"
-  elif [ -z "$cut_poll" ]; then
-    add_fatal "the scheduler has not polled Cut's queue since it started$why"
-  elif [ $((now - cut_poll)) -gt "$max_poll_age_seconds" ]; then
-    add_fatal "the scheduler last polled Cut's queue $((now - cut_poll)) seconds ago$why"
-  elif [ -n "$cut_want" ] && starved="$(idle_while_wanted "$cut_want")"; then
-    add_fatal "Cut has had a queued job with no runner for $((now - cut_want)) seconds while $starved: the scheduler is not assigning$why"
-  elif [ -n "$last_error" ]; then
-    add_note "the scheduler's last error: $last_error"
+    pass_problem="the scheduler's last pass was $((now - pass_at)) seconds ago: is dev.kylejs.ci-scheduler running?$why"
+  fi
+fi
+if [ -n "$pass_problem" ]; then
+  add_fatal "$pass_problem"
+elif [ -z "$cut_poll" ]; then
+  add_fatal "the scheduler has not polled Cut's queue since it started$why"
+elif [ $((now - cut_poll)) -gt "$max_poll_age_seconds" ]; then
+  add_fatal "the scheduler last polled Cut's queue $((now - cut_poll)) seconds ago$why"
+elif [ -n "$cut_want" ] && starved="$(idle_while_wanted "$cut_want")"; then
+  add_fatal "Cut has had a queued job with no runner for $((now - cut_want)) seconds while $starved: the scheduler is not assigning$why"
+elif [ -n "$last_error" ]; then
+  add_note "the scheduler's last error: $last_error"
+fi
+
+# The scheduler check: the same rules, for every entry.
+if [ -n "$pass_problem" ]; then
+  add_sched_fatal "$pass_problem"
+else
+  while read -r name _; do
+    [ -n "$name" ] || continue
+    p="$(health_time poll "$name")"
+    w="$(health_time want "$name")"
+    if [ -z "$p" ]; then
+      add_sched_fatal "the scheduler has not polled $name's queue since it started"
+    elif [ $((now - p)) -gt "$max_poll_age_seconds" ]; then
+      add_sched_fatal "the scheduler last polled $name's queue $((now - p)) seconds ago"
+    elif [ -n "$w" ] && starved="$(idle_while_wanted "$w")"; then
+      add_sched_fatal "$name has had a queued job with no runner for $((now - w)) seconds while $starved: the scheduler is not assigning"
+    fi
+  done <<<"$entries"
+  if [ -n "$last_error" ]; then
+    if [ -n "$sched_fatal" ]; then
+      add_sched_fatal "last error: $last_error"
+    else
+      sched_notes="the scheduler's last error: $last_error"
+    fi
   fi
 fi
 
@@ -179,17 +239,54 @@ while [ "$slot" -le "$CI_SLOTS" ]; do
 done
 [ "$healthy" -gt 0 ] || add_fatal "no runner slot is healthy"
 
+# ping <url> <body> [fail]: the URL goes to curl on its standard input, as
+# a config line, never as an argument, which ps shows to every user. A URL
+# holding a quote or a backslash could end that line early, so read_url
+# refuses one, as if there were none.
+ping() {
+  printf 'url = "%s%s"\n' "$1" "${3:+/fail}" |
+    curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$2" -K -
+}
+read_url() {
+  local u=""
+  [ ! -s "$1" ] || u="$(tr -d '[:space:]' <"$1")"
+  case "$u" in *'"'* | *\\*) u="" ;; esac
+  printf '%s' "$u"
+}
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# The scheduler check first, so the Mac CI check's line, and any curl error
+# after it, come last in the log.
+if [ ! -f "$sched_plist" ]; then
+  echo "$stamp scheduler: not installed, so not pinged"
+else
+  sched_url="$(read_url "$sched_ping_file")"
+  sched_unsent=""
+  err=""
+  if [ -z "$sched_url" ]; then
+    sched_unsent=" (not pinged: no $sched_ping_file)"
+  elif [ -n "$sched_fatal" ]; then
+    err="$(ping "$sched_url" "$sched_fatal" fail 2>&1)" || sched_unsent="; ping failed: $(printf '%s' "${err:-curl failed}" | tr '\n' ' ')"
+  else
+    err="$(ping "$sched_url" "${sched_notes:-ok}" 2>&1)" || sched_unsent="; ping failed: $(printf '%s' "${err:-curl failed}" | tr '\n' ' ')"
+  fi
+  if [ -n "$sched_fatal" ]; then
+    echo "$stamp scheduler: fail: $(printf '%s' "$sched_fatal" | tr '\n' ';')$sched_unsent"
+  else
+    echo "$stamp scheduler: ok${sched_notes:+: $sched_notes}$sched_unsent"
+  fi
+fi
+
 body="${fatal}${notes}"
-url=""
-[ -s "$ping_file" ] && url="$(tr -d '[:space:]' <"$ping_file")"
+url="$(read_url "$ping_file")"
 unsent=""
 [ -n "$url" ] || unsent=" (not pinged: no $ping_file)"
 
 if [ -n "$fatal" ]; then
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) fail: $(printf '%s' "$body" | tr '\n' ';')$unsent"
-  [ -n "$url" ] && curl -fsS -m 10 --retry 3 --data-raw "$body" "$url/fail" >/dev/null
+  echo "$stamp fail: $(printf '%s' "$body" | tr '\n' ';')$unsent"
+  [ -z "$url" ] || ping "$url" "$body" fail || true
 else
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ok, $healthy of $CI_SLOTS slots healthy${notes:+: $(printf '%s' "$notes" | tr '\n' ';')}$unsent"
-  [ -n "$url" ] && curl -fsS -m 10 --retry 3 --data-raw "${body:-ok}" "$url" >/dev/null
+  echo "$stamp ok, $healthy of $CI_SLOTS slots healthy${notes:+: $(printf '%s' "$notes" | tr '\n' ';')}$unsent"
+  [ -z "$url" ] || ping "$url" "${body:-ok}" || true
 fi
 exit 0
