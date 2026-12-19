@@ -16,6 +16,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# A pipe into grep -q fails at random under pipefail: grep -q exits at its first
+# match, the writer's next write gets SIGPIPE and it exits 141. So every check
+# that reads a pipe uses qgrep, which reads to the end and drops the output.
+# grep -q on a file is fine.
+qgrep() { grep "$@" >/dev/null; }
 
 fake="$tmp/bin"
 state="$tmp/state"
@@ -56,7 +61,7 @@ FX_CONSOLE=wkr FX_SESSION=yes FX_BOOT=$((now - 86400)) FX_OWNER=0 FX_MODE=600 FX
 
 run() { : >"$calls"; out="$(/bin/bash "$here/console-heartbeat" wkr)"; }
 expect() { # description pattern text
-  printf '%s\n' "$3" | grep -qE -- "$2" || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
+  printf '%s\n' "$3" | qgrep -E -- "$2" || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
 }
 pinged() { # description url-pattern body-pattern, matched from the body's start
   [ "$(wc -l <"$calls")" -eq 1 ] || { cat "$calls" >&2; fail "$1: pinged $(wc -l <"$calls") times, not once"; }

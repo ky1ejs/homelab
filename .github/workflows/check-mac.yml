@@ -384,6 +384,12 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/test-console-heartbeat'
 
+      # Again under bash 3.2, which the mac studio runs hl with.
+      - name: test hl under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/cli/test-homelab'
+
       # Again under bash 3.2, which the mac studio runs it with. No Docker in
       # there, so this skips the nginx check.
       - name: test builds under bash 3.2
