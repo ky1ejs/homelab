@@ -118,14 +118,21 @@ in the interface below. A bash script that runs as its own hidden macOS
 user, `_cikeys` (uid 472, no login shell, no home), declared in Nix as
 `mac/diag-mcp`'s `_macdiag` is. Worker reaches it through one sudo rule,
 `worker ALL = (_cikeys) NOPASSWD: <its store path>`, by the command
-`ci-key-holder`, which the slots' `CI_KEY_HOLDER` names. The user, its
-folder, the rule, the command and `CI_KEY_HOLDER` are installed only once
-an entry registers at repository scope (`homelab.ci.keyHolder.enable`), so
-today's Studio gets none of them and its applies create no user; setting
-`homelab.ci.keyHolder.enable = true` installs them early, with an empty
-allowlist, so the Studio's side can be checked first. (HOMELAB-27 installs
-them whenever the config has an entry, Cut's included, since every entry
-will need the key holder: **not yet built**.) A launchd daemon
+`ci-key-holder`, which the slots' `CI_KEY_HOLDER` names. Since
+HOMELAB-27 the user, its folder, the rule and the command are installed
+whenever the config has an entry (`homelab.ci.keyHolder.enable`'s
+default), Cut's included, since every entry will need the key holder; so
+the first apply after it creates `_cikeys`, and must come from a desktop
+session (docs/mac-studio.md, "The key holder"). Setting
+`homelab.ci.keyHolder.enable = false` leaves them out, and an assertion
+refuses that while an entry has repository scope. `CI_KEY_HOLDER` goes
+into the slots' environment only while an entry has repository scope:
+Cut's slots register with their own App, and ask the key holder nothing,
+until HOMELAB-31 moves them, so their plists stay as they were. (This
+record had HOMELAB-27 install `CI_KEY_HOLDER` with the rest; HOMELAB-27
+left it with repository scope, so the key holder's arrival changes
+nothing Cut's slots run.) With no key in its folder, every request that
+is not refused fails, "no key", and changes nothing. A launchd daemon
 behind a socket was the alternative: a second program to write, bound and
 test for two short requests, where sudo passes the runner's TERM on, its
 rule can keep none of worker's environment, and it has the Studio's
@@ -147,26 +154,34 @@ precedent in Softnet's rule.
   `_cikeys`'s, can be read, written or entered by anyone else, or is a
   symlink. Kyle puts the key in by hand.
 - **The allowlist** is a JSON file in the Nix store, so root's and
-  read-only, that `mac/ci/repositories.nix` writes from the entries with
-  `scope = "repository"`: each one's owner, repository and label, and the
-  slot count. Its path is written into the script at build time; nothing a
+  read-only, that `mac/ci/repositories.nix` writes from every entry since
+  HOMELAB-27, organisation scope included: each one's owner, repository,
+  label, scope and group (null at repository scope), and the slot count.
+  Its path is written into the script at build time; nothing a
   request says can add to it. It leaves out the two deployed repositories
   even if an assertion is bypassed, and the script refuses both again.
 - **The request** is data: a fixed grammar of `jitconfig <owner>/<repo>
-  <name> <label>` or `delete <owner>/<repo> <id>`, each name through a
-  strict pattern, a runner name of `mac-studio-<slot>-<14 digits>` with a
-  slot the config has, and an ID of digits. GitHub's paths are built from
-  the allowlist's spelling and the ID. A delete reads the runner first and
-  refuses one whose name GitHub gives is not this Studio's.
+  <name> <label>`, `delete <owner>/<repo> <id>`, and since HOMELAB-27
+  `runs <owner>/<repo> <status> [<ETag>]` and `jobs <owner>/<repo> <run
+  id> [<ETag>]`, each name through a strict pattern, a runner name of
+  `mac-studio-<slot>-<14 digits>` with a slot the config has, and an ID of
+  1 to 19 digits. GitHub's paths are built from the allowlist's spelling
+  and the ID. A delete reads the runner first and refuses one whose name
+  GitHub gives is not this Studio's. `jitconfig` and `delete` still refuse
+  an organisation-scope entry (HOMELAB-29).
 - **GitHub**: the App's JWT, `GET /repos/{owner}/{repo}/installation`, an
   installation token narrowed to the one repository and Administration:
-  write, then the runner endpoints of the table above and no other. curl
-  and the tools that see the key or a token are fixed paths; curl runs with
-  an empty environment, https only, no redirect, 10 seconds and 64 KB a
-  call. The token goes to curl in a file and is never printed. A config
-  takes 3 calls and a delete 4, so the key holder ends by itself within
-  40 seconds of network, and a TERM kills its call and exits at once,
-  leaving no child.
+  write, then the runner endpoints of the table above and no other; for a
+  read, a token narrowed to the repository and Actions: read and
+  Metadata: read, cached (below), then the read. A read's installation
+  lookup is the repository's at either scope, since its token is narrowed
+  to that repository. curl and the tools that see the key or a token are
+  fixed paths; curl runs with an empty environment, https only, no
+  redirect, 10 seconds and 64 KB a call, 4 MB for a read's answer. The
+  token goes to curl in a file and is never printed. A config takes 3
+  calls, a delete 4 and a read at most 4, so the key holder ends by
+  itself within 40 seconds of network, and a TERM kills its call and
+  exits at once, leaving no child.
 - **The runner group** sent with a repository-level registration is 1,
   the Default group's ID as believed above; still **unverified**.
 
@@ -230,9 +245,9 @@ HOMELAB-28) and the scheduler uses them (HOMELAB-30),
 **The key holder's interface to worker** (Orca HOMELAB-D9, 2026-12-19).
 This replaces "two requests". Worker's whole surface on the key holder is
 the eight requests below, and the key holder refuses anything else. On
-main only `jitconfig` and `delete` at repository scope exist (HOMELAB-18);
-the rest is **not yet built**: HOMELAB-27 builds the token cache, the
-allowlist of every entry and `runs` and `jobs`; HOMELAB-28 `fork-approval`,
+main `jitconfig` and `delete` at repository scope (HOMELAB-18), and the
+token cache, the allowlist of every entry and `runs` and `jobs`
+(HOMELAB-27), exist; the rest is **not yet built**: HOMELAB-28 `fork-approval`,
 `permission`, `member` and `runners`; HOMELAB-29 `jitconfig` and `delete`
 at organisation scope. HOMELAB-30 moves the scheduler onto them and
 HOMELAB-31 moves Cut's runner.
@@ -332,8 +347,8 @@ then `POST /app/installations/{installation_id}/access_tokens` with
 that the app was not granted", and "will expire after 1 hour"
 ([Generating an installation access token for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
 read 2026-12-19 from its source and the reusable
-`data/reusables/apps/generate-installation-access-token.md`). From
-HOMELAB-27, **not yet built**:
+`data/reusables/apps/generate-installation-access-token.md`). Built in
+HOMELAB-27:
 
 - **Read tokens are cached** in `/var/db/ci-key-holder/tokens/`, a folder
   inside the key's, `_cikeys`'s, mode 700, one file per token, mode 600,
@@ -349,10 +364,14 @@ HOMELAB-27, **not yet built**:
   Metadata: read for `permission`; at organisation scope, no repository
   and Self-hosted runners: read for `runners`, or Members: read for
   `member`. The file's name comes from the allowlist's spelling and the
-  set's name, never the request's.
+  set's name, never the request's: `tokens/<owner>+<repo>+<set>`, `+`
+  being in no GitHub name, and `actions-read` the set of `runs` and
+  `jobs`. It holds the token's expiry in epoch seconds, then the token.
 - **For how long**: reused until 5 minutes before the `expires_at` GitHub
-  gave with it, so at most 55 minutes; replaced at once when GitHub
-  answers 401 to it, and the read sent again once.
+  gave with it, held to an hour from the mint whatever GitHub says, so at
+  most 55 minutes; replaced at once when GitHub answers 401 to it, and the
+  read sent again once. A token with no `expires_at` that parses is used
+  for its request alone.
 - **Write tokens are never cached.** `jitconfig` and `delete` mint a fresh
   token each, Administration: write or Self-hosted runners: write, keep it
   only in the request's own temporary folder, as HOMELAB-18 does, and
@@ -622,8 +641,9 @@ them, and the docs for setting up `ci-der`), HOMELAB-32 (`app` dropped).
 
 Per repository, with an installation token. Since Orca HOMELAB-D9 the
 scheduler sends both reads through the key holder, as section 1's `runs`
-and `jobs`, and the key holder holds the token; **not yet built**
-(HOMELAB-27, HOMELAB-30). On main the scheduler's client mints the token
+and `jobs`, and the key holder holds the token. The key holder answers
+both since HOMELAB-27; the scheduler's move to them is **not yet built**
+(HOMELAB-30). On main the scheduler's client mints the token
 itself from `cut-mac-runners`' key in worker's home.
 
 1. `GET /repos/{owner}/{repo}/actions/runs?status=queued` and
@@ -1294,13 +1314,12 @@ Compose file, each port under 10000. Per profile: a set; no attribute the
 checks do not know; an `image` of its own, a Tart name ending in none of
 the suffixes section 9 lists; an `xcode` of digits and dots; a `source`
 that is an OCI image or null; only `tools` that `mac/ci/image-setup` has.
-Repository names and labels are compared in lower case. Entries with
-`scope = "repository"`, and no others, are the key holder's allowlist,
-which `repositories.nix` writes to a third JSON file in the Nix store,
-`ci-key-holder.json`, whose path is written into the key holder (section
-1); `test-config` checks what it holds. HOMELAB-27 makes it list every
+Repository names and labels are compared in lower case. The entries are
+the key holder's allowlist, which `repositories.nix` writes to a third
+JSON file in the Nix store, `ci-key-holder.json`, whose path is written into the key holder (section
+1); `test-config` checks what it holds. Since HOMELAB-27 it lists every
 entry, organisation scope included, with each one's scope and group, since
-the key holder answers every entry (section 1; **not yet built**).
+the key holder answers every entry (section 1).
 
 `repositories.nix` writes two JSON files in the Nix store: the slots'
 (`CI_REPOSITORIES`), with each entry and only the image of each profile an
@@ -1500,7 +1519,8 @@ For Kyle, after the tasks merge:
    Studio's); that a TERM worker sends to sudo reaches
    the key holder and ends it; and that a KILL to sudo leaves a key holder
    that ends by itself. These can run before any repository-scope entry,
-   with `homelab.ci.keyHolder.enable = true`.
+   once the apply has installed the key holder, which since HOMELAB-27 it
+   does with Cut's entry alone.
 4. `cut-mac-runners` with Actions: read approved and its installation's
    repository access set to `cut` only: the scheduler's
    polls return Cut's queued jobs, and the rate-limit headers show 304s not

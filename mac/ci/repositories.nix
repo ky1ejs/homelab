@@ -24,8 +24,9 @@
 #               ./build-services-image an entry's services, through
 #               CI_BUILD_CONFIG. Only their wrappers name it
 #   keyHolder   the key holder's allowlist (DESIGN.md section 1): the slot
-#               count, and the owner, repo and label of each entry with
-#               scope = "repository", never ky1ejs/homelab or
+#               count, and every entry, organisation scope included, with
+#               what a request checks: its owner, repo, label, scope and
+#               group (null at repository scope). Never ky1ejs/homelab or
 #               kylejs-macOS-bootstrap even if an assertion is bypassed.
 #               keyHolderFile is it as JSON in the Nix store, root's and
 #               read-only, whose path ./key-holder.nix writes into
@@ -152,8 +153,8 @@ let
   # is filtered here too, not only refused by an assertion.
   keyHolder = {
     inherit (ci) slots;
-    repositories = map (e: { inherit (e) owner repo label; })
-      (lib.filter (e: e.scope == "repository" && !(lib.elem (fullName e) refused)) entries);
+    repositories = map (e: { inherit (e) owner repo label scope group; })
+      (lib.filter (e: !(lib.elem (fullName e) refused)) entries);
   };
 in
 {

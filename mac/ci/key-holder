@@ -1,34 +1,62 @@
 #!/bin/bash
-# mac/ci/key-holder - the one thing on the mac studio that holds the
-# repository-scope GitHub App's key (mac/ci/DESIGN.md sections 1 and 2,
-# decision D1 B). That App has repository Administration: write, which is
-# owner-level control of every repository it is installed on, so its key
-# is never worker's: worker's sessions run other people's code. This runs
-# as its own user, _cikeys, and answers worker exactly two requests, as
-# decision HOMELAB-D8 fixed them:
+# mac/ci/key-holder - the one thing on the mac studio that holds the CI
+# GitHub App's key (mac/ci/DESIGN.md sections 1 and 2, decisions D1 B and
+# Orca HOMELAB-D9). That App has repository Administration: write, which
+# is owner-level control of every repository it is installed on, so its
+# key is never worker's: worker's sessions run other people's code. This
+# runs as its own user, _cikeys, and answers worker the requests of
+# DESIGN.md section 1, "The key holder's interface to worker". Built so
+# far:
 #
 #   key-holder jitconfig <owner>/<repo> <runner name> <label>
 #     registers a just-in-time runner and prints
 #     {"runner_id":<its numeric ID>,"encoded_jit_config":"<the config>"}
-#     and nothing else;
+#     and nothing else; repository scope only, for now;
 #   key-holder delete <owner>/<repo> <runner ID>
 #     deletes the runner unless it is busy, reading its status itself, and
-#     prints deleted, busy or gone (no such runner).
+#     prints deleted, busy or gone (no such runner); repository scope only,
+#     for now;
+#   key-holder runs <owner>/<repo> queued|in_progress [<ETag>]
+#     lists the repository's first 100 runs with that status;
+#   key-holder jobs <owner>/<repo> <run ID> [<ETag>]
+#     lists that run's latest jobs, the first 100.
+#
+# runs and jobs are reads, at either scope, and answer one line of JSON
+# built by jq from named fields alone, so a field GitHub adds is never
+# printed:
+#   {"answer":"ok","runs":[{"id","event","head_repository","actor",
+#     "triggering_actor","private"}],"etag":"...","rate":{"remaining":N,"limit":N}}
+#   {"answer":"ok","jobs":[{"id","run_id","status","labels","created_at",
+#     "runner_name"}],"etag":"...","rate":{...}}
+#   {"answer":"not_modified","etag":"...","rate":{...}} for a 304 to the
+#     ETag given;
+#   {"answer":"rate_limited","until":<epoch seconds>} for a 403 or 429
+#     GitHub marked as a rate limit, to any of the request's calls;
+#   {"answer":"not_installed"} when the App has no installation on the
+#     repository.
+# Those are the fields mac/ci/scheduler/github.go's Run and Job hold, its
+# Page's ETag and NotModified, its Rate and RateLimitError's Until. etag is
+# GitHub's ETag header when it matches the pattern below, else empty; rate
+# is x-ratelimit-remaining and x-ratelimit-limit, 0 when absent. jitconfig
+# and delete count a rate limit as a failure.
 #
 # Anything else is refused, with exit status 2: any other request, a
 # repository not on the allowlist, ky1ejs/homelab or
-# ky1ejs/kylejs-macOS-bootstrap whatever the allowlist says, a runner name
-# that is not this Studio's (mac-studio-<slot>-<14 digits>, as mac/ci/runner
-# names them, with a slot the config has), a label other than the entry's,
-# and a delete of a runner whose name GitHub gives is not this Studio's.
-# A failure exits 1. Either way it prints nothing on stdout.
+# ky1ejs/kylejs-macOS-bootstrap whatever the allowlist says, a jitconfig or
+# delete for an organisation-scope entry, a runner name that is not this
+# Studio's (mac-studio-<slot>-<14 digits>, as mac/ci/runner names them,
+# with a slot the config has), a label other than the entry's, a status
+# other than queued or in_progress, a run or runner ID that is not 1 to 19
+# digits, an ETag outside (W/)?"<1 to 128 letters and digits>", and a
+# delete of a runner whose name GitHub gives is not this Studio's. A
+# failure exits 1. Either way it prints nothing on stdout.
 #
 # Worker reaches it through sudo, as _cikeys, with one rule for this
 # file's store path and nothing else (mac/ci/key-holder.nix). Every input
 # is an argument, taken as data, through a fixed grammar and a strict
 # pattern for each name, never eval'd and never a path. GitHub's paths are
 # built from the allowlist's owner and repository, not the request's
-# spelling, and a runner's ID, which must be digits.
+# spelling, and from IDs and a status that passed their patterns.
 #
 # Its environment is its own, whatever sudo passes: a tool that reads a
 # file or a variable from it is code the caller chooses. macOS's stock
@@ -39,7 +67,7 @@
 # stdin from /dev/null. What each tool would otherwise read:
 # - jq: $HOME/.jq, and with it its library path's ~/.jq; JQ_COLORS. HOME
 #   is /var/empty, which holds no .jq, and no program here imports or
-#   reads $ENV.
+#   reads $ENV. Its fromdateiso8601 reads UTC whatever TZ says.
 # - openssl: OPENSSL_CONF (a config can load an engine), OPENSSL_ENGINES,
 #   OPENSSL_MODULES, RANDFILE and $HOME/.rnd, SSL_CERT_*. All unset, so it
 #   reads its compiled-in config in the Nix store.
@@ -47,9 +75,9 @@
 #   variables (https_proxy, ALL_PROXY, NO_PROXY), CURL_CA_BUNDLE and
 #   SSL_CERT_*. It runs under env -i, with nothing, and -q, which reads no
 #   .curlrc.
-# - date, find, id, mktemp, tr, cut, wc, cat, rm: LC_* and LANG (C here),
-#   TZ (date +%s does not use it), TMPDIR (mktemp gets a full template),
-#   POSIXLY_CORRECT (unset). All are found on the fixed PATH.
+# - date, find, id, mktemp, mkdir, mv, tr, cut, wc, cat, rm: LC_* and LANG
+#   (C here), TZ (date +%s does not use it), TMPDIR (mktemp gets a full
+#   template), POSIXLY_CORRECT (unset). All are found on the fixed PATH.
 # - bash itself: IFS, GLOBIGNORE and CDPATH are set or unset here. BASH_ENV,
 #   ENV, SHELLOPTS, BASHOPTS, PS4 and exported functions act before the
 #   first line, so no script can undo them: sudo removes them whatever its
@@ -62,35 +90,58 @@
 # environment or the request:
 # - the allowlist, ALLOWLIST: a JSON file in the Nix store, so root's and
 #   read-only, written by mac/ci/repositories.nix from mac/ci/settings.nix:
-#   the entries with scope = "repository", their labels and the slot count;
+#   every entry's owner, repository, label, scope and group (the two
+#   deployed repositories left out), and the slot count;
 # - KEY_DIR, /var/db/ci-key-holder: client-id and app.pem, the App's
-#   client ID and private key. Every file in it, and the folder itself,
-#   must be _cikeys's and nobody else's to read, write or enter, with no
-#   symlink, or it refuses to run (exposed() below). Root makes the folder
-#   and never touches what is in it.
+#   client ID and private key, and tokens/, its cache of read tokens.
+#   Every file in it, and the folder itself, must be _cikeys's and nobody
+#   else's to read, write or enter, with no symlink, or it refuses to run
+#   (exposed() below), naming no file in tokens/. Root makes the folder
+#   and never touches what is in it. Until Kyle puts the key there, every
+#   request that is not refused fails, "no key", and changes nothing.
 #
-# What it calls: api.github.com, only. Per request it mints the App's JWT,
-# finds the App's installation on the repository, and mints an
-# installation token narrowed to that one repository and Administration:
-# write. Then exactly the runner endpoints of DESIGN.md section 1:
-# POST .../actions/runners/generate-jitconfig for a config;
-# GET then DELETE .../actions/runners/<id> for a delete. curl and the tools
-# that see the key or a token are fixed paths, curl runs with an empty
-# environment and -q (no ~/.curlrc), https only, follows no redirect, reads
-# at most MAX_BYTES of an answer, and each call has MAX_TIME seconds. The
-# token goes to curl in a file, never on its command line, and is never
-# printed or logged.
+# What it calls: api.github.com, only. To mint a token it signs the App's
+# JWT, finds the App's installation on the repository, and mints an
+# installation token narrowed to that one repository and the permissions
+# the request needs: Administration: write for jitconfig and delete,
+# Actions: read and Metadata: read for runs and jobs. Then exactly the
+# endpoints of DESIGN.md section 1: POST .../actions/runners/
+# generate-jitconfig for a config; GET then DELETE .../actions/runners/<id>
+# for a delete; GET .../actions/runs?status=<status>&per_page=100 for runs;
+# GET .../actions/runs/<id>/jobs?filter=latest&per_page=100 for jobs, with
+# the ETag as If-None-Match. curl and the tools that see the key or a token
+# are fixed paths, curl runs with an empty environment and -q (no
+# ~/.curlrc), https only, follows no redirect, reads at most MAX_BYTES of an
+# answer (READ_MAX_BYTES of a read's) and of its headers, and each call has
+# MAX_TIME seconds. A token goes to curl in a file, never on its command
+# line, and is never printed or logged, nor is a path to one.
 #
-# Its time, and its contract with mac/ci/runner. A config takes at most 3
-# calls, a delete 4, so at most 4 * MAX_TIME = 40 seconds of network, well
-# inside the runner's 90 (key_holder_seconds) but not its 12 in cleanup at
-# exit (key_holder_exit_seconds), where the runner gives up first and
-# counts the runner not removed. It is one process at a time
+# Tokens. jitconfig and delete mint a fresh Administration: write token
+# each and keep it only in the request's own folder: never cached, and
+# never a read token. A read's token is cached in tokens/<owner>+<repo>+
+# <set>, named from the allowlist's spelling and the permission set's
+# name, mode 600: its expiry in epoch seconds, then the token. It is
+# reused until 5 minutes before the expires_at GitHub gave (at most an
+# hour on), and dropped and replaced when GitHub answers 401 to it, and
+# the read sent once more. A new one is written to a temporary name in
+# tokens/ and renamed over the old, so a request reads a whole token or
+# none; two requests that both miss each mint one, which costs a mint,
+# not a wrong answer.
+#
+# Its time, and its contract with its callers. A config takes at most 3
+# calls, a delete 4; a read 1 with its token cached, 3 when it mints one,
+# and 4 when GitHub answers 401 to a cached one (the read, the lookup, the
+# token, the read again). So at most 4 * MAX_TIME = 40 seconds of network,
+# well inside the runner's 90 (key_holder_seconds) but not its 12 in
+# cleanup at exit (key_holder_exit_seconds), where the runner gives up
+# first and counts the runner not removed. It is one process at a time
 # with one child: each call runs in the background and is waited for, so a
 # TERM (sudo passes it on) kills the call and exits at once, 143, leaving no
-# child. The runner can't signal _cikeys's processes, so it doesn't wait on
-# them past its own limit: a request it gives up on still ends by itself
-# within those 40 seconds.
+# child and no half-written token. The runner can't signal _cikeys's
+# processes, so it doesn't wait on them past its own limit: a request it
+# gives up on still ends by itself within those 40 seconds. What it prints
+# is at most MAX_BYTES, the most mac/ci/runner reads; a longer answer is a
+# failure.
 #
 # Installed by mac/ci/key-holder.nix, which fills in the @...@
 # placeholders. It runs under macOS's /bin/bash 3.2: no bash 4 features.
@@ -125,10 +176,13 @@ API=https://api.github.com
 KEY_DIR="@keyDir@"
 ALLOWLIST="@allowlist@"
 
-# Each call's limit, and the most of an answer it reads. A config is a few
-# KB.
+# Each call's limit, and the most of an answer it reads: a config is a few
+# KB, and so is every answer but a read's. A read's is up to 4 MB, since
+# 100 runs each carry the repository twice (DESIGN.md section 1, "Time").
+# What this prints is at most MAX_BYTES too.
 MAX_TIME=10
 MAX_BYTES=65536
+READ_MAX_BYTES=4194304
 # A repository-level registration takes a runner group too, though a
 # personal account has none. The Default group's ID is believed to be 1
 # (DESIGN.md section 1); unverified until the Studio's first registration
@@ -138,6 +192,9 @@ RUNNER_GROUP_ID=1
 # Administration is never used on them, whatever the allowlist says.
 # Lower case: GitHub's names ignore case.
 REFUSED="ky1ejs/homelab ky1ejs/kylejs-macos-bootstrap"
+# The read tokens' cache, inside the key's folder and under its rule.
+TOKENS="$KEY_DIR/tokens"
+cr=$'\r'
 
 refuse() { printf 'key-holder: refused: %s\n' "$*" >&2; exit 2; }
 die() { printf 'key-holder: %s\n' "$*" >&2; exit 1; }
@@ -162,6 +219,30 @@ whole_number() {
   [ "${#1}" -le 18 ]
 }
 
+# A run or runner ID: 1 to 19 digits, no leading zero. Never used in
+# arithmetic: it only goes into a path.
+an_id() {
+  case "$1" in '' | 0* | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 19 ]
+}
+
+# digits <value> <most>: 1 to <most> digits, for a number from a header.
+digits() {
+  case "$1" in '' | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le "$2" ]
+}
+
+# An ETag as GitHub gives them: (W/)?"<1 to 128 letters and digits>".
+an_etag() {
+  local v="$1"
+  case "$v" in W/*) v="${v#W/}" ;; esac
+  case "$v" in \"*\") ;; *) return 1 ;; esac
+  v="${v#\"}"
+  v="${v%\"}"
+  case "$v" in '' | *[!A-Za-z0-9]*) return 1 ;; esac
+  [ "${#v}" -le 128 ]
+}
+
 # mac-studio-<slot>-<YYYYmmddHHMMSS>, with a slot from 1 to the config's.
 studio_runner() {
   local rest slot stamp
@@ -180,13 +261,16 @@ studio_runner() {
 
 # --- the request ----------------------------------------------------------------
 
-[ $# -ge 1 ] || refuse "no request: jitconfig or delete"
+[ $# -ge 1 ] || refuse "no request: jitconfig, delete, runs or jobs"
 request="$1"
 case "$request" in
   jitconfig) [ $# -eq 4 ] || refuse "jitconfig takes <owner>/<repo> <runner name> <label>" ;;
   delete) [ $# -eq 3 ] || refuse "delete takes <owner>/<repo> <runner ID>" ;;
-  *) refuse "unknown request '$(shown "$request")': only jitconfig and delete" ;;
+  runs) [ $# -eq 3 ] || [ $# -eq 4 ] || refuse "runs takes <owner>/<repo> queued|in_progress [<ETag>]" ;;
+  jobs) [ $# -eq 3 ] || [ $# -eq 4 ] || refuse "jobs takes <owner>/<repo> <run ID> [<ETag>]" ;;
+  *) refuse "unknown request '$(shown "$request")': only jitconfig, delete, runs and jobs" ;;
 esac
+case "$request" in jitconfig | delete) kind="write" ;; *) kind="read" ;; esac
 
 asked="$2"
 case "$asked" in
@@ -207,41 +291,75 @@ done
 [ -z "$(find "$ALLOWLIST" \( -perm -020 -o -perm -002 \) -print)" ] || die "others can change $ALLOWLIST"
 slots="$("$JQ" -r '.slots | if type == "number" then tostring else "" end' "$ALLOWLIST")" || die "cannot read $ALLOWLIST"
 whole_number "$slots" || die "no slot count in $ALLOWLIST"
-# The entry: owner, repo and label, one a line, as the config spells them.
+# The entry: owner, repo, label and scope, one a line, as the config
+# spells them.
 entry="$("$JQ" -r --arg r "$asked" '
   [.repositories[] | select(((.owner + "/" + .repo) | ascii_downcase) == $r)] |
-  if length == 1 then .[0] | .owner, .repo, .label else empty end' "$ALLOWLIST")" ||
+  if length == 1 then .[0] | .owner, .repo, .label, .scope else empty end' "$ALLOWLIST")" ||
   die "cannot read $ALLOWLIST"
 [ -n "$entry" ] || refuse "$asked is not on the allowlist"
-{ read -r owner; read -r repo; read -r label; } <<<"$entry"
+{ read -r owner; read -r repo; read -r label; read -r scope; } <<<"$entry"
 plain_name "$owner" && plain_name "$repo" && [ -n "$label" ] || die "a malformed entry for $asked in $ALLOWLIST"
+case "$scope" in organization | repository) ;; *) die "a malformed entry for $asked in $ALLOWLIST" ;; esac
 for r in $REFUSED; do
   [ "$(lower "$owner/$repo")" != "$r" ] || refuse "$r is deployed as root by the Studio and the NAS: never served"
 done
 
-if [ "$request" = jitconfig ]; then
-  name="$3"
-  studio_runner "$name" || refuse "not one of this Studio's runner names: '$(shown "$name")'"
-  [ "$4" = "$label" ] || refuse "label '$(shown "$4")' is not $owner/$repo's"
-else
-  runner_id="$3"
-  whole_number "$runner_id" || refuse "not a runner ID: '$(shown "$runner_id")'"
+etag=""
+case "$request" in
+  jitconfig)
+    [ "$scope" = repository ] || refuse "$owner/$repo registers at organisation scope: jitconfig serves repository scope only, for now"
+    name="$3"
+    studio_runner "$name" || refuse "not one of this Studio's runner names: '$(shown "$name")'"
+    [ "$4" = "$label" ] || refuse "label '$(shown "$4")' is not $owner/$repo's"
+    ;;
+  delete)
+    [ "$scope" = repository ] || refuse "$owner/$repo registers at organisation scope: delete serves repository scope only, for now"
+    runner_id="$3"
+    an_id "$runner_id" || refuse "not a runner ID: '$(shown "$runner_id")'"
+    ;;
+  runs)
+    status="$3"
+    case "$status" in queued | in_progress) ;; *) refuse "not a run status: '$(shown "$status")': queued or in_progress" ;; esac
+    ;;
+  jobs)
+    run_id="$3"
+    an_id "$run_id" || refuse "not a run ID: '$(shown "$run_id")'"
+    ;;
+esac
+if [ "$kind" = read ] && [ $# -eq 4 ]; then
+  etag="$4"
+  an_etag "$etag" || refuse "not an ETag: '$(shown "$etag")'"
 fi
 
 # --- the key ---------------------------------------------------------------------
 
-# Anything in KEY_DIR, the folder included, that is not this user's, that
-# anyone else can read, write or enter, or that is a symlink.
+# Anything in KEY_DIR, the folder and the token cache included, that is
+# not this user's, that anyone else can read, write or enter, or that is a
+# symlink.
 exposed() {
   find "$KEY_DIR" \( ! -user "$(id -u)" -o -type l -o -perm -040 -o -perm -020 -o -perm -010 \
     -o -perm -004 -o -perm -002 -o -perm -001 \) -print 2>/dev/null
 }
+# What exposed() found, for the log, a space between each: no cached
+# token is named.
+exposed_shown() {
+  local f out=""
+  while IFS= read -r f; do
+    case "$f" in
+      "$TOKENS") out="$out the token cache" ;;
+      "$TOKENS"/*) out="$out a cached token" ;;
+      *) out="$out $f" ;;
+    esac
+  done <<<"$1"
+  printf '%s' "${out# }"
+}
 
 [ -d "$KEY_DIR" ] && [ ! -L "$KEY_DIR" ] || die "no key folder $KEY_DIR (docs/mac-studio.md, \"The key holder\")"
 bad="$(exposed)"
-[ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(printf '%s' "$bad" | tr '\n' ' '))"
+[ -z "$bad" ] || die "the key's files must be $(id -un)'s alone: refusing to use them (found: $(exposed_shown "$bad"))"
 key_file="$KEY_DIR/app.pem"
-[ -f "$key_file" ] && [ -s "$key_file" ] || die "no key at $key_file"
+[ -f "$key_file" ] && [ -s "$key_file" ] || die "no key at $key_file: the App's key is not installed (docs/mac-studio.md, \"The key holder\")"
 [ -f "$KEY_DIR/client-id" ] || die "no client ID at $KEY_DIR/client-id"
 client_id="$(tr -d '[:space:]' <"$KEY_DIR/client-id")"
 case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-id" ;; esac
@@ -250,12 +368,15 @@ case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-
 # could not remove, being killed, go after 10 minutes.
 find "$KEY_DIR" -mindepth 1 -maxdepth 1 -type d -name 'req.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
 work="$(mktemp -d "$KEY_DIR/req.XXXXXX")"
-# Kills every background job, which is api()'s call to GitHub if one is
+# A cached token being written, removed if the request ends first.
+pending=""
+# Kills every background job, which is a call to GitHub if one is
 # running: from the job table, not a saved PID, since a TERM can run this
 # after the call starts and before any PID could be saved.
 cleanup() {
   local job
   for job in $(jobs -p); do kill "$job" 2>/dev/null || true; done
+  [ -z "$pending" ] || rm -f "$pending"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -277,31 +398,88 @@ jwt() {
   printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
 
-# api <method> <path> [<body file>]: sets code to GitHub's status code,
-# with its answer in $work/answer. The call runs in the background of this
-# shell, never in a command substitution, so a TERM ends it at once (see
-# the header).
+# The headers a read answers from, from the last response in
+# $work/headers: h_etag, h_remaining, h_limit, h_reset and h_retry, each
+# empty when absent.
+headers() {
+  local line value
+  h_etag=""; h_remaining=""; h_limit=""; h_reset=""; h_retry=""
+  [ -f "$work/headers" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%"$cr"}"
+    case "$line" in
+      HTTP/*) h_etag=""; h_remaining=""; h_limit=""; h_reset=""; h_retry=""; continue ;;
+      *:*) ;;
+      *) continue ;;
+    esac
+    value="${line#*:}"
+    value="${value#"${value%%[! ]*}"}"
+    value="${value%"${value##*[! ]}"}"
+    case "$(lower "${line%%:*}")" in
+      etag) h_etag="$value" ;;
+      x-ratelimit-remaining) h_remaining="$value" ;;
+      x-ratelimit-limit) h_limit="$value" ;;
+      x-ratelimit-reset) h_reset="$value" ;;
+      retry-after) h_retry="$value" ;;
+    esac
+  done <"$work/headers"
+}
+
+# call <most bytes> <ETag or ""> <method> <path> [<body file>]: sets code
+# to GitHub's status code, with its answer in $work/answer and its headers
+# read by headers(). The call runs in the background of this shell, never
+# in a command substitution, so a TERM ends it at once (see the header).
 code=""
-api() {
-  local method="$1" path="$2" status=0
+call() {
+  local most="$1" tag="$2" method="$3" path="$4" status=0
   code=""
   local args=(-q --proto '=https' --tlsv1.2 -sS -g --max-redirs 0 --connect-timeout 5
-    --max-time "$MAX_TIME" --max-filesize "$MAX_BYTES" -o "$work/answer" -w '%{http_code}'
+    --max-time "$MAX_TIME" --max-filesize "$most" -o "$work/answer" -D "$work/headers" -w '%{http_code}'
     -X "$method" -H @"$work/auth" -H 'Accept: application/vnd.github+json'
     -H 'X-GitHub-Api-Version: 2022-11-28')
-  [ -z "${3:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary @"$3")
-  rm -f "$work/answer"
+  [ -z "$tag" ] || args+=(-H "If-None-Match: $tag")
+  [ -z "${5:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary @"$5")
+  rm -f "$work/answer" "$work/headers"
   /usr/bin/env -i "$CURL" "${args[@]}" "$API$path" >"$work/code" 2>"$work/curl.err" &
   wait "$!" || status=$?
   if [ "$status" -ne 0 ]; then
     printf 'key-holder: could not reach GitHub for %s %s (curl %s)\n' "$method" "$path" "$status" >&2
     return 1
   fi
-  [ ! -f "$work/answer" ] || [ "$(wc -c <"$work/answer")" -le "$MAX_BYTES" ] || {
-    printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$MAX_BYTES" >&2
+  [ ! -f "$work/answer" ] || [ "$(wc -c <"$work/answer")" -le "$most" ] || {
+    printf 'key-holder: GitHub answered %s %s with over %s bytes\n' "$method" "$path" "$most" >&2
+    return 1
+  }
+  [ ! -f "$work/headers" ] || [ "$(wc -c <"$work/headers")" -le "$MAX_BYTES" ] || {
+    printf 'key-holder: GitHub answered %s %s with over %s bytes of headers\n' "$method" "$path" "$MAX_BYTES" >&2
     return 1
   }
   code="$(cat "$work/code")"
+  headers
+}
+# api <method> <path> [<body file>]: a call with no ETag and MAX_BYTES.
+api() { call "$MAX_BYTES" "" "$@"; }
+
+# For a read, a rate limit to any of its calls is its answer (DESIGN.md
+# section 3, as the scheduler's client reads it): a 403 or 429 waits for
+# retry-after, or for x-ratelimit-reset when x-ratelimit-remaining is 0;
+# a 429 with neither waits a minute. Any other 403 is not a rate limit.
+rate_limited() {
+  local now until
+  [ "$kind" = read ] || return 0
+  [ "$code" = 403 ] || [ "$code" = 429 ] || return 0
+  now="$(date +%s)"
+  if digits "$h_retry" 6; then
+    until=$((now + 10#$h_retry))
+  elif [ "$h_remaining" = 0 ] && digits "$h_reset" 12; then
+    until=$((10#$h_reset))
+  elif [ "$code" = 429 ]; then
+    until=$((now + 60))
+  else
+    return 0
+  fi
+  "$JQ" -cn --argjson until "$until" '{answer: "rate_limited", until: $until}'
+  exit 0
 }
 
 # GitHub's message for a failed call, for the log: never the answer itself.
@@ -310,61 +488,199 @@ said() {
     "$("$JQ" -r '.message // "" | tostring' "$work/answer" 2>/dev/null | tr -c 'A-Za-z0-9 .,:/_-' ' ' | cut -c 1-200)" >&2
 }
 
-# An installation token for the one repository, with Administration: write
-# and nothing else, in $work/auth for the calls after it.
-login() {
-  local token installation
-  token="$(jwt)" || die "could not sign with $key_file"
-  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+# mint <permissions JSON>: an installation token for the one repository
+# with those permissions and nothing else, in $token, and the epoch
+# seconds GitHub gave for its expiry in $expires (empty if it gave none
+# that parses). $work/auth then carries the token for the calls after it.
+token=""
+expires=""
+mint() {
+  local signed installation
+  signed="$(jwt)" || die "could not sign with $key_file"
+  printf 'Authorization: Bearer %s\n' "$signed" >"$work/auth"
   api GET "/repos/$owner/$repo/installation" || exit 1
+  rate_limited
+  if [ "$code" = 404 ] && [ "$kind" = read ]; then
+    printf '{"answer":"not_installed"}\n'
+    exit 0
+  fi
   [ "$code" = 200 ] || { said "$code" GET "/repos/$owner/$repo/installation"; die "the App has no installation on $owner/$repo"; }
   installation="$("$JQ" -r '.id | if type == "number" and . >= 1 and floor == . then tostring else "" end' "$work/answer")" || installation=""
   whole_number "$installation" || die "GitHub gave no installation ID for $owner/$repo"
-  "$JQ" -cn --arg r "$repo" '{repositories: [$r], permissions: {administration: "write"}}' >"$work/body"
+  "$JQ" -cn --arg r "$repo" --argjson p "$1" '{repositories: [$r], permissions: $p}' >"$work/body"
   api POST "/app/installations/$installation/access_tokens" "$work/body" || exit 1
+  rate_limited
   [ "$code" = 201 ] || { said "$code" POST "/app/installations/$installation/access_tokens"; die "GitHub refused an installation token for $owner/$repo"; }
   token="$("$JQ" -r '.token // ""' "$work/answer")" || token=""
   case "$token" in '' | *[!A-Za-z0-9_]*) die "GitHub's installation token for $owner/$repo is not one" ;; esac
+  expires="$("$JQ" -r '.expires_at | fromdateiso8601 | floor | tostring' "$work/answer" 2>/dev/null)" || expires=""
   printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 }
 
-runners="/repos/$owner/$repo/actions/runners"
-login
+# --- the token cache ----------------------------------------------------------------
 
-if [ "$request" = jitconfig ]; then
-  "$JQ" -cn --arg name "$name" --arg label "$label" --argjson group "$RUNNER_GROUP_ID" \
-    '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' >"$work/body"
-  api POST "$runners/generate-jitconfig" "$work/body" || exit 1
-  [ "$code" = 201 ] || { said "$code" POST "$runners/generate-jitconfig"; die "GitHub refused a runner config for $owner/$repo"; }
-  # The runner's ID and config, only for the runner asked for.
-  "$JQ" -ce --arg name "$name" '
-    select(.runner.name == $name
-      and (.runner.id | type == "number" and . >= 1 and floor == .)
-      and (.encoded_jit_config | type == "string" and length > 0)) |
-    {runner_id: .runner.id, encoded_jit_config: .encoded_jit_config}' "$work/answer" ||
-    die "GitHub's runner config for $owner/$repo is not one for $name"
+# cached: the cached token for this request's file, in $token, if it is
+# whole and more than 5 minutes from its expiry.
+cached() {
+  local until saved
+  [ -f "$cache" ] && [ ! -L "$cache" ] || return 1
+  { IFS= read -r until && IFS= read -r saved; } <"$cache" || return 1
+  digits "$until" 12 || return 1
+  case "$saved" in '' | *[!A-Za-z0-9_]*) return 1 ;; esac
+  [ "$(date +%s)" -lt $((10#$until - 300)) ] || return 1
+  token="$saved"
+}
+
+# store: caches $token until $expires, or an hour from now if that is
+# sooner, written under a temporary name and renamed, so no request reads
+# half of it. A token GitHub gave no expiry for is used once, not cached.
+store() {
+  local now until
+  digits "$expires" 12 || return 0
+  [ ! -d "$cache" ] || return 0
+  now="$(date +%s)"
+  until=$((10#$expires))
+  [ "$until" -le $((now + 3600)) ] || until=$((now + 3600))
+  pending="$(mktemp "$TOKENS/.new.XXXXXX")" || { pending=""; return 0; }
+  if printf '%s\n%s\n' "$until" "$token" >"$pending" && mv -f "$pending" "$cache"; then
+    pending=""
+  else
+    rm -f "$pending"
+    pending=""
+  fi
+}
+
+# drop: removes the cached token GitHub refused, unless another request
+# has already replaced it.
+drop() {
+  local until saved=""
+  [ -f "$cache" ] && [ ! -L "$cache" ] || return 0
+  { IFS= read -r until && IFS= read -r saved; } <"$cache" || saved=""
+  [ "$saved" != "$token" ] || rm -f "$cache"
+}
+
+# --- the requests --------------------------------------------------------------------
+
+if [ "$kind" = write ]; then
+  # Administration: write, minted for this request alone.
+  mint '{"administration":"write"}'
+  runners="/repos/$owner/$repo/actions/runners"
+
+  if [ "$request" = jitconfig ]; then
+    "$JQ" -cn --arg name "$name" --arg label "$label" --argjson group "$RUNNER_GROUP_ID" \
+      '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' >"$work/body"
+    api POST "$runners/generate-jitconfig" "$work/body" || exit 1
+    [ "$code" = 201 ] || { said "$code" POST "$runners/generate-jitconfig"; die "GitHub refused a runner config for $owner/$repo"; }
+    # The runner's ID and config, only for the runner asked for.
+    "$JQ" -ce --arg name "$name" '
+      select(.runner.name == $name
+        and (.runner.id | type == "number" and . >= 1 and floor == .)
+        and (.encoded_jit_config | type == "string" and length > 0)) |
+      {runner_id: .runner.id, encoded_jit_config: .encoded_jit_config}' "$work/answer" ||
+      die "GitHub's runner config for $owner/$repo is not one for $name"
+    exit 0
+  fi
+
+  # delete: read the runner first, then delete it only if it is this
+  # Studio's and not busy.
+  api GET "$runners/$runner_id" || exit 1
+  case "$code" in
+    404) echo gone; exit 0 ;;
+    200) ;;
+    *) said "$code" GET "$runners/$runner_id"; die "could not read runner $runner_id of $owner/$repo" ;;
+  esac
+  found="$("$JQ" -r '(.name // "" | tostring), (.busy | tostring)' "$work/answer")" || die "GitHub's runner $runner_id of $owner/$repo is not one"
+  { read -r found_name; read -r busy; } <<<"$found"
+  studio_runner "$found_name" || refuse "runner $runner_id of $owner/$repo is not one of this Studio's: '$(shown "$found_name")'"
+  case "$busy" in
+    true) echo busy; exit 0 ;;
+    false) ;;
+    *) die "GitHub did not say whether runner $runner_id of $owner/$repo is busy" ;;
+  esac
+  api DELETE "$runners/$runner_id" || exit 1
+  case "$code" in
+    204) echo deleted ;;
+    404) echo gone ;;
+    *) said "$code" DELETE "$runners/$runner_id"; die "GitHub refused to delete runner $runner_id of $owner/$repo" ;;
+  esac
   exit 0
 fi
 
-# delete: read the runner first, then delete it only if it is this Studio's
-# and not busy.
-api GET "$runners/$runner_id" || exit 1
+# A read: runs or jobs, with Actions: read and Metadata: read.
+case "$request" in
+  runs) path="/repos/$owner/$repo/actions/runs?status=$status&per_page=100" ;;
+  *) path="/repos/$owner/$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100" ;;
+esac
+permissions='{"actions":"read","metadata":"read"}'
+cache="$TOKENS/$owner+$repo+actions-read"
+
+mkdir -m 700 "$TOKENS" 2>/dev/null || true
+[ -d "$TOKENS" ] && [ ! -L "$TOKENS" ] || die "no token cache in $KEY_DIR"
+# A token's temporary file a killed request left.
+find "$TOKENS" -mindepth 1 -maxdepth 1 -type f -name '.new.*' -mmin +10 -exec rm -f {} + 2>/dev/null || true
+
+if cached; then
+  from_cache=1
+  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+else
+  from_cache=0
+  mint "$permissions"
+  store
+fi
+call "$READ_MAX_BYTES" "$etag" GET "$path" || exit 1
+if [ "$code" = 401 ] && [ "$from_cache" = 1 ]; then
+  # Revoked, or expired early: a new token, and the read once more.
+  drop
+  mint "$permissions"
+  store
+  call "$READ_MAX_BYTES" "$etag" GET "$path" || exit 1
+fi
+rate_limited
+
+remaining=0
+limit=0
+! digits "$h_remaining" 9 || remaining=$((10#$h_remaining))
+! digits "$h_limit" 9 || limit=$((10#$h_limit))
+answer_etag=""
+! an_etag "$h_etag" || answer_etag="$h_etag"
+
 case "$code" in
-  404) echo gone; exit 0 ;;
   200) ;;
-  *) said "$code" GET "$runners/$runner_id"; die "could not read runner $runner_id of $owner/$repo" ;;
+  304)
+    [ -n "$etag" ] || die "GitHub answered GET $path with 304, though no ETag was sent"
+    "$JQ" -cn --arg etag "$answer_etag" --argjson remaining "$remaining" --argjson limit "$limit" \
+      '{answer: "not_modified", etag: $etag, rate: {remaining: $remaining, limit: $limit}}'
+    exit 0
+    ;;
+  *) said "$code" GET "$path"; die "could not read the $request of $owner/$repo" ;;
 esac
-found="$("$JQ" -r '(.name // "" | tostring), (.busy | tostring)' "$work/answer")" || die "GitHub's runner $runner_id of $owner/$repo is not one"
-{ read -r found_name; read -r busy; } <<<"$found"
-studio_runner "$found_name" || refuse "runner $runner_id of $owner/$repo is not one of this Studio's: '$(shown "$found_name")'"
-case "$busy" in
-  true) echo busy; exit 0 ;;
-  false) ;;
-  *) die "GitHub did not say whether runner $runner_id of $owner/$repo is busy" ;;
-esac
-api DELETE "$runners/$runner_id" || exit 1
-case "$code" in
-  204) echo deleted ;;
-  404) echo gone ;;
-  *) said "$code" DELETE "$runners/$runner_id"; die "GitHub refused to delete runner $runner_id of $owner/$repo" ;;
-esac
+
+# Only the named fields, each of the type the scheduler reads; anything
+# else in GitHub's answer is dropped, and an answer without them fails.
+"$JQ" -c --arg request "$request" --arg etag "$answer_etag" \
+  --argjson remaining "$remaining" --argjson limit "$limit" '
+  def str: if type == "string" then . else error("not a string") end;
+  def id: if type == "number" and . >= 1 and floor == . then . else error("not an ID") end;
+  def login: if . == null then "" else .login | str end;
+  def run: {
+    id: (.id | id),
+    event: (.event | str),
+    head_repository: (if .head_repository == null then "" else .head_repository.full_name | str end),
+    actor: (.actor | login),
+    triggering_actor: (.triggering_actor | login),
+    private: (.repository.private == true)
+  };
+  def job: {
+    id: (.id | id),
+    run_id: (.run_id | id),
+    status: (.status | str),
+    labels: (.labels | if type == "array" then map(str) else error("not a list") end),
+    created_at: (.created_at | str),
+    runner_name: (if .runner_name == null then "" else .runner_name | str end)
+  };
+  {answer: "ok"}
+  + (if $request == "runs" then {runs: [.workflow_runs[] | run]} else {jobs: [.jobs[] | job]} end)
+  + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' "$work/answer" >"$work/out" 2>/dev/null ||
+  die "GitHub's answer for the $request of $owner/$repo is not a list of them"
+[ "$(wc -c <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
+cat "$work/out"
