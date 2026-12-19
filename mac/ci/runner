@@ -897,7 +897,9 @@ watch_for_job() {
     case "$line" in
       *"Running job:"*)
         [ -z "$limit_pid" ] || continue
-        date +%s >"$job_start_file"
+        # Only for the usage record: a write that fails must not end this
+        # watcher, which starts the job limit and keeps the runner's pipe open.
+        date +%s >"$job_start_file" 2>/dev/null || true
         (
           trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
           mark_started
@@ -950,7 +952,7 @@ login_at=0
 # the next job starts with no cache rather than a broken one.
 drop_cache=""
 # Appends this run's usage record (see the header) if its runner took a job.
-# Written from here so a job that ends in a limit or a failure counts too.
+# Written from the top of cleanup so a job that ends in a limit or a failure counts too.
 # Never fails the cleanup.
 record_usage() {
   local job_start end prov
@@ -980,6 +982,10 @@ cleanup() {
   set +e
   me="$(exec /bin/sh -c 'echo "$PPID"')"
   [ -z "$me" ] || [ "$me" = "$$" ] || return 0
+  # First, while the end of the job is the time it is: the VM stops and
+  # deletes below take most of a minute, and launchd may end the run at
+  # ExitTimeOut before they finish.
+  record_usage
   stop_bg "$sampler_pid"
   stop_bg "$drain_watch_pid"
   stop_bg "$idle_watch_pid"
@@ -999,7 +1005,6 @@ cleanup() {
     [ $(($(date +%s) - login_at)) -lt 3000 ] || github_login
     remove_runner
   fi
-  record_usage
   rm -f "$auth_file" "$job_start_file"
   rm -rf "$bg_dir"
   drop_assignment

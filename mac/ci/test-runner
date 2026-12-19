@@ -201,6 +201,8 @@ case "$1" in
       # starts at the "Running job:" line, begin their waits before the job
       # ends, so the run can be checked for which limit each one used.
       [ ! -e "$T/limits-start" ] || started "$CI_MAX_IDLE_SECONDS" 1
+      # With $T/jobstart-fails: the runner cannot write the start of the job.
+      [ ! -e "$T/jobstart-fails" ] || { rm -f "$HOME/Library/Caches/ci/jobstart-1"; mkdir "$HOME/Library/Caches/ci/jobstart-1"; }
       echo "Running job: build"
       # The runner watcher writes the start of the job from this line, and
       # runs in a process substitution nobody waits for: wait for it.
@@ -800,6 +802,21 @@ pass "a failed runner: an error for the heartbeat, both VMs stopped and deleted,
 # The job started, so it is recorded though the runner failed.
 [ "$(wc -l <"$state/usage.jsonl")" -eq 1 ] || fail "the failed run's usage: $(cat "$state/usage.jsonl" 2>&1)"
 pass "a job that ends in a failure is recorded too"
+
+# The record is a convenience: a start of the job that cannot be written
+# must not fail the run (HOMELAB-11 review). Fails without the 2>/dev/null || true
+# on that write in watch_for_job.
+# limits-start makes the job wait until the job limit has begun, so a
+# watcher that died on the write fails the run.
+reset
+CI_MAX_IDLE_SECONDS=3600
+touch "$T/jobstart-fails" "$T/limits-start"
+run_runner
+CI_MAX_IDLE_SECONDS=7200
+[ "$rc" -eq 0 ] || fail "a failed write of the job start failed the run, exit $rc: $(cat "$T/out")"
+grep -q 'runner mac-studio-1-[0-9]* finished' "$T/out" || fail "no finished line: $(cat "$T/out")"
+[ ! -e "$state/usage.jsonl" ] || fail "a record with no job start: $(cat "$state/usage.jsonl")"
+pass "a job start that cannot be written costs the record only, not the run"
 
 # --- the idle limit apart from the job's -------------------------------------------
 
