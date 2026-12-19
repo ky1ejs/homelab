@@ -25,7 +25,9 @@
 #   makes the folder only and never follows a path inside it; the key
 #   holder makes its token cache, tokens/, inside it;
 # - ./key-holder in the store, with the allowlist's store path and the
-#   folder written in, and `ci-key-holder`, worker's command, on PATH;
+#   folder written in, and `ci-key-holder`, worker's command, on PATH,
+#   which moves to / and runs it through sudo, so it prints nothing of its
+#   own from a folder _cikeys can't read;
 # - the sudo rule: worker may run that store path as _cikeys, nothing else,
 #   keeping none of worker's environment.
 #
@@ -83,7 +85,13 @@ let
   program = "${keyHolder}/bin/key-holder";
 
   # worker's command. sudo -n fails rather than asking for a password.
+  # It moves to / first: sudo starts the key holder in the caller's folder,
+  # and from one _cikeys can't read (worker's home) the key holder's bash
+  # prints two getcwd lines, shell-init and chdir, before its own `cd /`
+  # (HOMELAB-74). If that cd fails it stops, asking nothing.
+  # ./test-key-holder runs these lines from a folder that is gone.
   request = pkgs.writeShellScriptBin "ci-key-holder" ''
+    cd / || exit 1
     exec /usr/bin/sudo -n -u ${user} -- ${program} "$@"
   '';
 in

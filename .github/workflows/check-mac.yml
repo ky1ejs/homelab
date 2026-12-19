@@ -313,7 +313,8 @@ jobs:
 
       # The key holder (mac/ci/key-holder), against stand-ins for curl and
       # openssl: each refusal, its key files' checks, the GitHub calls it
-      # makes and their answers, and a TERM mid-call.
+      # makes and their answers, a TERM mid-call, and that worker's
+      # ci-key-holder command starts it from /.
       - name: test the CI key holder
         run: |
           mac/ci/test-key-holder
