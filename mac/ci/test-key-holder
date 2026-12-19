@@ -117,7 +117,9 @@ exec "$REAL_JQ" "$@"
 # replace the default ETag and rate-limit lines; a runner list's page N
 # looks for $T/answer-<...>-p<N> first. $T/hang makes every call
 # wait until it is killed; $T/huge makes the answer 70000 bytes, and
-# $T/huge-<...> that call's over 4 MB.
+# $T/huge-<...> that call's over 4 MB. $T/block names a file in the
+# request's folder that each call then makes a folder, so the key holder's
+# next write to it fails.
 stub curl '
 env | sort >>"$T/curl.env"
 printf "%s\n" "$*" >>"$T/curl.args"
@@ -205,6 +207,10 @@ if [ -n "$dump" ]; then
     fi
     printf "content-type: application/json\r\n\r\n"
   } >"$dump"
+fi
+if [ -e "$T/block" ]; then
+  blocked="$(dirname "$out")/$(cat "$T/block")"
+  [ -d "$blocked" ] || { rm -f "$blocked"; mkdir "$blocked"; }
 fi
 printf "%s" "$code"
 '
@@ -1524,6 +1530,34 @@ run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
 [ "$rc" -eq 0 ] || fail "a request beside another's loose token file exited $rc: $(cat "$T/err")"
 ! grep -qF "$keydir/req." "$T/out" "$T/err" || fail "a request's file was named: $(cat "$T/out" "$T/err")"
 pass "another request's files are skipped and never named, a loose token file among them"
+
+# --- a write in the request's folder that fails -----------------------------------------
+
+# A write to a file in the request's folder can fail: a full disk, which
+# worker could cause. bash's message for a failed open names the file's
+# path, so each write puts 2>/dev/null before its redirection (PR 205's
+# review). Each case turns one file into a folder after the request's
+# first call, so the next write to it fails: the request fails, prints
+# nothing, and run() fails it if a path in the request's folder reaches
+# its stderr. Not reached here: the first auth write, which comes before
+# any call, the code and curl.err files, which the key holder reads back
+# at once, a cached token's auth, which no call precedes, and the append
+# to runners, whose first write fails first.
+for c in "auth runs ky1ejs/pr-bar queued" "auth jitconfig ky1ejs/pr-bar $name pr-bar-mac" \
+  "body runs ky1ejs/pr-bar queued" "body member cut-watch/cut someone" "body delete cut-watch/cut 888" \
+  "out runs ky1ejs/pr-bar queued" "out fork-approval ky1ejs/pr-bar" "fields fork-approval ky1ejs/pr-bar" \
+  "fields member cut-watch/cut someone" "runners runners ky1ejs/pr-bar" "page runners cut-watch/cut"; do
+  reset
+  file="${c%% *}"
+  printf '%s\n' "$file" >"$T/block"
+  # shellcheck disable=SC2086
+  run ${c#* }
+  [ "$rc" -eq 1 ] || fail "a failed write to $file, ${c#* }: exited $rc, not 1: $(cat "$T/out" "$T/err")"
+  [ ! -s "$T/out" ] || fail "a failed write to $file, ${c#* }: printed $(cat "$T/out")"
+  grep -q '^key-holder: ' "$T/err" || fail "a failed write to $file, ${c#* }: said nothing: $(cat "$T/err")"
+  ! grep -qF "$keydir" "$T/err" || fail "a failed write to $file, ${c#* }: named the key's folder: $(cat "$T/err")"
+done
+pass "a write in the request's folder that fails: the request fails and names no path"
 
 # --- no key -----------------------------------------------------------------------------
 

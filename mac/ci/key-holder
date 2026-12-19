@@ -490,6 +490,11 @@ case "$client_id" in '' | *[!A-Za-z0-9.]*) die "no client ID in $KEY_DIR/client-
 # could not remove, being killed, go after 10 minutes.
 find "$KEY_DIR" -mindepth 1 -maxdepth 1 -type d -name 'req.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
 work="$(mktemp -d "$KEY_DIR/req.XXXXXX")"
+# Every write to a file in it puts 2>/dev/null before its redirection, as
+# the token cache does (below): bash reports a failed open, which names the
+# file's path, on the stderr it has then (PR 205's review). A write whose
+# command is not already checked dies "could not write the request's
+# files" instead.
 # A cached token being written, removed if the request ends first.
 pending=""
 # Kills every background job, which is a call to GitHub if one is
@@ -564,7 +569,12 @@ call() {
   [ -z "$tag" ] || args+=(-H "If-None-Match: $tag")
   [ -z "${5:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary @"$5")
   rm -f "$work/answer" "$work/headers"
-  /usr/bin/env -i "$CURL" "${args[@]}" "$API$path" >"$work/code" 2>"$work/curl.err" &
+  # The first 2>/dev/null takes a failed open of code or curl.err, which
+  # would name its path; then curl's own stderr goes to curl.err. A group
+  # would need no second stderr, but can put a shell between this one's
+  # job and curl for a TERM to miss.
+  # shellcheck disable=SC2261
+  /usr/bin/env -i "$CURL" "${args[@]}" "$API$path" 2>/dev/null >"$work/code" 2>"$work/curl.err" &
   wait "$!" || status=$?
   if [ "$status" -ne 0 ]; then
     printf 'key-holder: could not reach GitHub for %s %s (curl %s)\n' "$method" "$path" "$status" >&2
@@ -635,7 +645,7 @@ mint() {
     at="/repos/$owner/$repo/installation"; where="$owner/$repo"
   fi
   signed="$(jwt)" || die "could not sign with the App's key"
-  printf 'Authorization: Bearer %s\n' "$signed" >"$work/auth"
+  printf 'Authorization: Bearer %s\n' "$signed" 2>/dev/null >"$work/auth" || die "could not write the request's files"
   api GET "$at" || exit 1
   rate_limited
   if [ "$code" = 404 ] && [ "$kind" = read ]; then
@@ -646,7 +656,7 @@ mint() {
   installation="$("$JQ" -r '.id | if type == "number" and . >= 1 and floor == . then tostring else "" end' "$work/answer" 2>/dev/null)" || installation=""
   whole_number "$installation" || die "GitHub gave no installation ID for $where"
   if [ "$1" = repository ]; then
-    "$JQ" -cn --arg r "$repo" --argjson p "$2" '{repositories: [$r], permissions: $p}' >"$work/body"
+    "$JQ" -cn --arg r "$repo" --argjson p "$2" '{repositories: [$r], permissions: $p}' 2>/dev/null >"$work/body" || die "could not write the request's files"
   else
     if [ "$kind" = read ]; then
       account="$("$JQ" -r '.account.type | if type == "string" then . else "" end' "$work/answer" 2>/dev/null)" || account=""
@@ -656,7 +666,7 @@ mint() {
       esac
       [ "$account" = Organization ] || die "GitHub does not say $owner is an organisation: no $request for it"
     fi
-    "$JQ" -cn --argjson p "$2" '{permissions: $p}' >"$work/body"
+    "$JQ" -cn --argjson p "$2" '{permissions: $p}' 2>/dev/null >"$work/body" || die "could not write the request's files"
   fi
   api POST "/app/installations/$installation/access_tokens" "$work/body" || exit 1
   rate_limited
@@ -664,7 +674,7 @@ mint() {
   token="$("$JQ" -r '.token // ""' "$work/answer" 2>/dev/null)" || token=""
   case "$token" in '' | *[!A-Za-z0-9_]*) die "GitHub's installation token for $where is not one" ;; esac
   expires="$("$JQ" -r '.expires_at | fromdateiso8601 | floor | tostring' "$work/answer" 2>/dev/null)" || expires=""
-  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+  printf 'Authorization: Bearer %s\n' "$token" 2>/dev/null >"$work/auth" || die "could not write the request's files"
 }
 
 # no_member: a personal account has no members, so member answers false,
@@ -760,7 +770,7 @@ if [ "$kind" = write ]; then
       whole_number "$group_id" || die "GitHub's runner group '$(shown "$group")' of $owner has no ID"
     fi
     "$JQ" -cn --arg name "$name" --arg label "$label" --argjson group "$group_id" \
-      '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' >"$work/body"
+      '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' 2>/dev/null >"$work/body" || die "could not write the request's files"
     api POST "$runners/generate-jitconfig" "$work/body" || exit 1
     [ "$code" = 201 ] || { said "$code" POST "$runners/generate-jitconfig"; die "GitHub refused a runner config for $owner/$repo"; }
     # The runner's ID and config, only for the runner asked for.
@@ -838,7 +848,7 @@ find "$TOKENS" -mindepth 1 -maxdepth 1 -type f -name '.new.*' -mmin +10 -exec rm
 
 if cached; then
   from_cache=1
-  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+  printf 'Authorization: Bearer %s\n' "$token" 2>/dev/null >"$work/auth" || die "could not write the request's files"
 else
   from_cache=0
   mint "$to" "$permissions"
@@ -874,7 +884,7 @@ read_call() {
 ok() {
   "$JQ" -cn --slurpfile f "$1" --arg etag "$answer_etag" \
     --argjson remaining "$remaining" --argjson limit "$limit" \
-    '{answer: "ok"} + $f[0] + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' >"$work/out" 2>/dev/null ||
+    '{answer: "ok"} + $f[0] + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' 2>/dev/null >"$work/out" ||
     die "could not build the answer for the $request of $owner/$repo"
   [ "$(wc -c <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
   cat "$work/out"
@@ -889,7 +899,7 @@ case "$request" in
     if [ "$request" = permission ]; then field=permission; else field=approval_policy; fi
     "$JQ" -c --arg field "$field" '{($field): (.[$field] |
       if type == "string" and test("^[a-z_]{1,64}$") then . else error("not a word") end)}' \
-      "$work/answer" >"$work/fields" 2>/dev/null ||
+      "$work/answer" 2>/dev/null >"$work/fields" ||
       die "GitHub's answer for the $request of $owner/$repo has no $field"
     ok "$work/fields"
     ;;
@@ -900,7 +910,7 @@ case "$request" in
       404 | 302) value=false ;;
       *) said "$code" GET "$path"; die "could not read whether $(shown "$login") is a member of $owner" ;;
     esac
-    printf '{"member":%s}\n' "$value" >"$work/fields"
+    printf '{"member":%s}\n' "$value" 2>/dev/null >"$work/fields" || die "could not write the request's files"
     ok "$work/fields"
     ;;
   runners)
@@ -908,7 +918,7 @@ case "$request" in
     # each, only this Studio's runners (studio_runner's pattern), and of
     # each of those only the fields of mac/ci/scheduler/github.go's Runner;
     # another's runner is dropped unread.
-    : >"$work/runners"
+    : 2>/dev/null >"$work/runners" || die "could not write the request's files"
     for page in 1 2 3 4; do
       [ "$page" -le 3 ] || die "$owner/$repo's target has over 300 runners: more than the key holder reads"
       path="$runners?per_page=100&page=$page"
@@ -923,15 +933,15 @@ case "$request" in
           name: .name,
           online: (.status | if type == "string" then . == "online" else error("no status") end),
           busy: (.busy | if type == "boolean" then . else error("not a boolean") end)
-        })' "$work/answer" >"$work/page" 2>/dev/null ||
+        })' "$work/answer" 2>/dev/null >"$work/page" ||
         die "GitHub's answer for the runners of $owner/$repo is not a list of them"
       count="$(sed -n 1p "$work/page" 2>/dev/null)" || count=""
-      sed 1d "$work/page" >>"$work/runners" 2>/dev/null ||
+      sed 1d "$work/page" 2>/dev/null >>"$work/runners" ||
         die "could not build the answer for the runners of $owner/$repo"
       digits "$count" 3 || die "GitHub's answer for the runners of $owner/$repo is not a list of them"
       [ "$count" -ge 100 ] || break
     done
-    "$JQ" -cs '{runners: .}' "$work/runners" >"$work/fields" 2>/dev/null ||
+    "$JQ" -cs '{runners: .}' "$work/runners" 2>/dev/null >"$work/fields" ||
       die "could not build the answer for the runners of $owner/$repo"
     ok "$work/fields"
     ;;
@@ -976,7 +986,7 @@ esac
   };
   {answer: "ok"}
   + (if $request == "runs" then {runs: [.workflow_runs[] | run]} else {jobs: [.jobs[] | job]} end)
-  + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' "$work/answer" >"$work/out" 2>/dev/null ||
+  + {etag: $etag, rate: {remaining: $remaining, limit: $limit}}' "$work/answer" 2>/dev/null >"$work/out" ||
   die "GitHub's answer for the $request of $owner/$repo is not a list of them"
 [ "$(wc -c <"$work/out")" -le "$MAX_BYTES" ] || die "the $request of $owner/$repo come to over $MAX_BYTES bytes"
 cat "$work/out"
