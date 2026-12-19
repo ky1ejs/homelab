@@ -48,8 +48,18 @@ stub sysctl '[ "$2" = kern.boottime ] && echo "{ sec = $FX_BOOT, usec = 0 } Mon 
 # date +%s, date -u +<format> and BSD date -r <epoch> <format>.
 stub date 'if [ "${1:-}" = -r ]; then exec /bin/date -u -d "@$2" "$3"; fi
 exec /bin/date "$@"'
-# curl: records the body and the URL, its last two arguments.
-stub curl 'n=$#; body="${@:n-1:1}"; url="${@:n:1}"
+# curl: reads the URL from its config on standard input (-K -), as the real
+# one does, and records it with the body, the argument after --data-raw. Every
+# command line goes in $CALLS.argv, which must never hold a URL.
+stub curl 'echo "$*" >>"$CALLS.argv"
+body="" conf=""
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --data-raw ] && body="$2"
+  [ "$1" = -K ] && conf="$2"
+  shift
+done
+[ "$conf" = - ] || { echo "curl: no -K -" >&2; exit 2; }
+url="$(sed -n "s/^url = \"\(.*\)\"\$/\1/p")"
 printf "%s\t%s\n" "$url" "$body" >>"$CALLS"
 if [ "$FX_CURL_FAIL" = yes ]; then echo "curl: (6) Could not resolve host: hc-ping.com" >&2; exit 6; fi'
 export PATH="$fake:$PATH"
@@ -59,7 +69,11 @@ export CONSOLE_HEARTBEAT_LOG="$tmp/console-heartbeat.log"
 now="$(date +%s)"
 FX_CONSOLE=wkr FX_SESSION=yes FX_BOOT=$((now - 86400)) FX_OWNER=0 FX_MODE=600 FX_CURL_FAIL=no
 
-run() { : >"$calls"; out="$(/bin/bash "$here/console-heartbeat" wkr)"; }
+run() {
+  : >"$calls"; : >"$calls.argv"
+  out="$(/bin/bash "$here/console-heartbeat" wkr)"
+  if grep -F hc-ping "$calls.argv" >/dev/null; then fail "a URL went on curl's command line: $(cat "$calls.argv")"; fi
+}
 expect() { # description pattern text
   printf '%s\n' "$3" | qgrep -E -- "$2" || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
 }
@@ -142,6 +156,12 @@ printf 'file:///etc/master.passwd\n' >"$state/ping-url"
 run
 expect "not https" '\(not pinged: .*holds no https URL\)$' "$out"
 [ -s "$calls" ] && fail "pinged a URL that is not https"
+for bad in 'https://hc-ping.com/a"b' 'https://hc-ping.com/a\b'; do
+  printf '%s\n' "$bad" >"$state/ping-url"
+  run
+  expect "quote or backslash" '\(not pinged: .*holds a quote or a backslash\)$' "$out"
+  [ -s "$calls" ] && fail "pinged a URL holding a quote or a backslash: $bad"
+done
 rm "$state/ping-url"
 ln -s "$tmp/elsewhere" "$state/ping-url"
 printf 'https://hc-ping.com/abc\n' >"$tmp/elsewhere"

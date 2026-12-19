@@ -625,7 +625,7 @@ was silent for some other reason, and hide that. And root reads its ping URL
 from a file only root can write, `/var/db/console-heartbeat/ping-url`, not
 from worker's home: the URL is handed to `curl` as root. The script ignores
 the file, and logs why, unless it is a regular file owned by root, writable
-by nobody else, holding an `https` URL. Cut's runner choice reads only the
+by nobody else, holding an `https` URL with no quote or backslash. It gives the URL to `curl` on standard input, never as an argument, which `ps` shows to every user. Cut's runner choice reads only the
 *Mac CI* check, so this one changes nothing there.
 
 **Setting it up**, once, after the apply that installs it:
@@ -1378,6 +1378,12 @@ Once, in this order. Steps 1 and 2 run as `kylejs`; the rest in
 
    The log has a `remote control:` line and a `host:` line, each ending in
    `ok` or listing what is wrong, and both checks show up on Healthchecks.io.
+   A ping URL holding a quote or a backslash is refused, not skipped: curl
+   gets the URL as a config line, which either character would end early. The
+   log line then ends `(not pinged: <file> holds a quote or a backslash)`,
+   `hl status` shows a warning, the host's notes stay unsent until a ping
+   carries them, and a refused `host-ping-url` does not fall back to the
+   first check the way a missing one does.
    Without `host-ping-url`, both groups ping the first check (see [The
    heartbeat](#the-heartbeat)). The URLs stay on the mac studio, outside the
    repo. The third check, for whether worker is logged in at all, is root's:
