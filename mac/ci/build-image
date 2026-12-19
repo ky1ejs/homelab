@@ -93,6 +93,8 @@ prev="${image}-prev"
 # second would boot a third macOS VM, and the first to end would release the
 # slot under the other. The lock is a folder holding the owner's PID; one
 # whose owner is gone (killed with -9, or the Mac restarted) is taken over.
+# It needs a mkdir that fails when the folder exists, as macOS's /bin/mkdir
+# and GNU's do; uutils' mkdir can let two runs make it at once.
 lock="$CI_STATE/build-image.lock"
 lock_held=false
 vm_pid=""

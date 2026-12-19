@@ -1,46 +1,152 @@
 #!/bin/bash
-# mac/ci/heartbeat - check the iOS CI runners and ping Healthchecks.io's
-# "Mac CI" check. launchd runs it in worker's session every 5 minutes.
+# mac/ci/heartbeat - check the CI runners and the scheduler, and ping
+# Healthchecks.io's "Mac CI" check. launchd runs it in worker's session
+# every 5 minutes.
 #
 # Cut's workflows read that check to pick a runner (docs/mac-studio.md, "iOS
 # CI"): up sends iOS jobs here, anything else sends them to GitHub's. So it
-# pings /fail, which marks the check down at once, only when no runner can
-# take a job:
-# - the image is missing, or the GitHub App's files are;
+# pings /fail, which marks the check down at once, whenever the Studio cannot
+# serve Cut:
+# - the scheduler is not serving Cut (DESIGN.md section 7, "Health, and
+#   Cut's fallback"). A slot gets a job only through the scheduler, and a
+#   slot waiting for one looks healthy, so the scheduler's own file,
+#   scheduler.health in CI_STATE, decides: it fails when the file is
+#   missing; when its pass is older than 3 of its intervals and at least
+#   5 minutes, as when the scheduler is not running or is stuck; or when
+#   Cut's last successful poll is over 10 minutes old or never happened, as
+#   when it cannot reach GitHub or mint a token; or when, for over 10
+#   minutes, Cut has had more queued jobs than runners waiting, or a hold
+#   (its `want` line), while a slot sat `idle` waiting for an assignment,
+#   as when the scheduler polls but stops assigning, Cut's registrations
+#   keep failing and back it off, or an untrusted run holds Cut. The
+#   file's last error goes in the body;
+# - Cut's image (its profile's) is missing, or Cut's App's files are;
 # - the disk has under CI_MIN_FREE_GB free;
 # - no slot is healthy. A slot is healthy when its launchd job is running, it
 #   has logged no error in the last 15 minutes, and it is not parked by a
 #   drain request, an apply's or build-image's (./runner, ./drain).
-# One bad slot of two still pings success, with the problem in the body, which
-# Healthchecks.io keeps in the check's log.
+# A missing image or App file of any other entry is a note, not a failure:
+# Cut is still served. One bad slot of two still pings success, with the
+# problem in the body, which Healthchecks.io keeps in the check's log.
+#
+# The `want` rule trusts the scheduler's own count of Cut's queued jobs: a
+# scheduler that miscounts a queue as empty is caught by its tests
+# (mac/ci/scheduler), not here.
 #
 # Healthchecks.io notices the silence when the Mac Studio is off, locked, or
 # worker is not logged in; mac/console-heartbeat, which runs as root, says
 # when it is the last. The ping URL is in ~/.config/ci/ping-url, mode 600,
 # outside this repo. With no ping URL it only logs, and each log line says so.
+#
+# Its log line, "<time> ok, ..." or "<time> fail: ...", is what
+# mac/cli/homelab's status_heartbeats() reads. macOS's /bin/bash is 3.2.
 set -euo pipefail
 
-: "${CI_IMAGE:?}" "${CI_SLOTS:?}" "${CI_MIN_FREE_GB:?}"
+: "${CI_SLOTS:?}" "${CI_MIN_FREE_GB:?}" "${CI_REPOSITORIES:?}" "${CI_STATE:?}"
 
 ping_file="$HOME/.config/ci/ping-url"
 conf="$HOME/.config/ci"
-state="$HOME/Library/Caches/ci"
+state="$CI_STATE"
+tart_home="${TART_HOME:-$HOME/.tart}"
+health_file="$state/scheduler.health"
 uid="$(id -u)"
 now="$(date +%s)"
 max_error_age_seconds=$((15 * 60))
+# DESIGN.md section 7: 3 intervals and at least 5 minutes for the pass, 10
+# minutes for Cut's poll.
+min_pass_age_seconds=$((5 * 60))
+max_poll_age_seconds=$((10 * 60))
+# How long Cut may want a runner while a slot sits idle.
+max_want_age_seconds=$((10 * 60))
 
 fatal=""
 notes=""
 add_fatal() { fatal="${fatal}$1"$'\n'; }
 add_note() { notes="${notes}$1"$'\n'; }
 
-# A folder test, not `tart list`, which fails while a VM runs.
-if [ ! -f "${TART_HOME:-$HOME/.tart}/vms/$CI_IMAGE/config.json" ]; then
-  add_fatal "no $CI_IMAGE image: run build-image in worker-shell"
+# Each entry's name, image, App and scope, one entry a line; Cut's first.
+entries="$(jq -r '.profiles as $p | .repositories | to_entries
+  | sort_by(if .key == "cut" then 0 else 1 end) | .[]
+  | "\(.key) \($p[.value.profile].image // "-") \(.value.app // "-") \(.value.scope // "-")"' \
+  "$CI_REPOSITORIES" 2>/dev/null)" || entries=""
+case "$entries" in
+  cut\ *) ;;
+  *) add_fatal "no cut entry in $CI_REPOSITORIES" ;;
+esac
+while read -r name image app scope; do
+  [ -n "$name" ] || continue
+  if [ "$name" = cut ]; then report=add_fatal; else report=add_note; fi
+  # A folder test, not `tart list`, which fails while a VM runs.
+  if [ ! -f "$tart_home/vms/$image/config.json" ]; then
+    "$report" "no $image image for $name: run build-image in worker-shell"
+  fi
+  # Only an organisation-scope entry's runner reads its App's files.
+  if [ "$scope" = organization ]; then
+    for f in "$app/client-id" "$app/$app.pem"; do
+      [ -s "$conf/$f" ] || "$report" "no $conf/$f for $name"
+    done
+  fi
+done <<<"$entries"
+
+# Prints "slot <n> waited idle for <seconds> seconds" for the first slot
+# that has been `idle` since before the cutoff, with Cut wanting a runner
+# since <epoch> ($1), and both over max_want_age_seconds ago; fails if none.
+idle_while_wanted() {
+  local s=1 phase at since
+  [ $((now - $1)) -gt "$max_want_age_seconds" ] || return 1
+  while [ "$s" -le "$CI_SLOTS" ]; do
+    phase="" at=""
+    [ ! -f "$state/runner-$s.phase" ] || read -r phase at _ <"$state/runner-$s.phase" || true
+    case "$at" in '' | *[!0-9]*) at="" ;; esac
+    if [ "$phase" = idle ] && [ -n "$at" ]; then
+      since="$at"
+      [ "$since" -ge "$1" ] || since="$1"
+      if [ $((now - since)) -gt "$max_want_age_seconds" ]; then
+        echo "slot $s waited idle for $((now - at)) seconds"
+        return 0
+      fi
+    fi
+    s=$((s + 1))
+  done
+  return 1
+}
+
+# The scheduler's health (mac/ci/scheduler/health.go).
+pass_at="" interval="" cut_poll="" cut_want="" last_error=""
+if [ -f "$health_file" ]; then
+  while read -r kind a b; do
+    case "$kind" in
+      pass) pass_at="$a" interval="$b" ;;
+      poll) [ "$a" != cut ] || cut_poll="$b" ;;
+      want) [ "$a" != cut ] || cut_want="$b" ;;
+      error) last_error="$a${b:+ $b}" ;;
+    esac
+  done <"$health_file"
 fi
-for f in github-app-client-id github-app.pem; do
-  [ -s "$conf/$f" ] || add_fatal "no $conf/$f"
-done
+case "$pass_at" in '' | *[!0-9]*) pass_at="" ;; esac
+case "$interval" in '' | *[!0-9]*) pass_at="" ;; esac
+case "$cut_poll" in *[!0-9]*) cut_poll="" ;; esac
+case "$cut_want" in *[!0-9]*) cut_want="" ;; esac
+why="${last_error:+: last error: $last_error}"
+if [ ! -f "$health_file" ]; then
+  add_fatal "the scheduler has written no $health_file: is dev.kylejs.ci-scheduler running?"
+elif [ -z "$pass_at" ]; then
+  add_fatal "the scheduler's $health_file has no pass line"
+else
+  max_pass_age=$((interval * 3))
+  [ "$max_pass_age" -ge "$min_pass_age_seconds" ] || max_pass_age="$min_pass_age_seconds"
+  if [ $((now - pass_at)) -gt "$max_pass_age" ]; then
+    add_fatal "the scheduler's last pass was $((now - pass_at)) seconds ago: is dev.kylejs.ci-scheduler running?$why"
+  elif [ -z "$cut_poll" ]; then
+    add_fatal "the scheduler has not polled Cut's queue since it started$why"
+  elif [ $((now - cut_poll)) -gt "$max_poll_age_seconds" ]; then
+    add_fatal "the scheduler last polled Cut's queue $((now - cut_poll)) seconds ago$why"
+  elif [ -n "$cut_want" ] && starved="$(idle_while_wanted "$cut_want")"; then
+    add_fatal "Cut has had a queued job with no runner for $((now - cut_want)) seconds while $starved: the scheduler is not assigning$why"
+  elif [ -n "$last_error" ]; then
+    add_note "the scheduler's last error: $last_error"
+  fi
+fi
 
 free_gb="$(df -g "$HOME" | awk 'NR == 2 { print $4 }')"
 if [ "$free_gb" -lt "$CI_MIN_FREE_GB" ]; then

@@ -1,0 +1,143 @@
+#!/bin/bash
+# mac/ci/test-drain - checks ./drain on Linux in CI, run unchanged against a
+# stand-in sleep and tart: which of ./runner's phases it counts safe to
+# restart, that it waits while a slot has a runner and gives up at its time
+# limit, and that each holder's request is its own. An apply restarts a slot
+# only once `ci-drain wait` exits 0 (mac/claude/default.nix), so these are
+# the cases that decide whether an apply can kill a job.
+#
+# Usage: mac/ci/test-drain. Exits 1 on the first failed check.
+#
+# The stand-in sleep takes 0.01 seconds. While $T/phase-after holds
+# "<count> <phase>", the count-th wait writes that phase, as the runner
+# would when its job ends.
+# shellcheck disable=SC2016 # The stand-ins expand when they run.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+fake="$tmp/bin"
+T="$tmp/case"
+mkdir -p "$fake"
+real_sleep="$(command -v sleep)"
+
+stub() {
+  printf '#!/bin/bash\nT=%q\nREAL_SLEEP=%q\n%s\n' "$T" "$real_sleep" "$2" >"$fake/$1"
+  chmod +x "$fake/$1"
+}
+stub sleep '
+printf "%s\n" "$1" >>"$T/sleeps"
+if [ -e "$T/phase-after" ]; then
+  read -r n phase <"$T/phase-after"
+  n=$((n - 1))
+  if [ "$n" -le 0 ]; then
+    rm -f "$T/phase-after"
+    echo "$phase $(date +%s)" >"$CI_STATE/runner-1.phase"
+  else
+    echo "$n $phase" >"$T/phase-after"
+  fi
+fi
+exec "$REAL_SLEEP" 0.01
+'
+# tart exec answers with pgrep's status: 1 for no job in the VM, and 2, a
+# failure, unless $T/pgrep-status says otherwise.
+stub tart 'printf "%s\n" "$*" >>"$T/tart.log"; exit "$(cat "$T/pgrep-status" 2>/dev/null || echo 2)"'
+
+reset() {
+  rm -rf "$T"
+  mkdir -p "$T/state" "$T/tart"
+}
+
+# Runs ci-drain with its arguments; its output in $T/out, its status in $rc.
+drain() {
+  rc=0
+  env CI_STATE="$T/state" CI_IMAGE=cut-ci TART_HOME="$T/tart" PATH="$fake:$PATH" \
+    timeout 60 "$here/drain" "$@" >"$T/out" 2>&1 || rc=$?
+  [ "$rc" -ne 124 ] || fail "ci-drain $* was still running after a minute"
+}
+
+phase() { echo "$1 $(date +%s)" >"$T/state/runner-1.phase"; }
+
+# Safe at once: no runner is registered in these phases.
+for p in parked failed idle; do
+  reset
+  phase "$p"
+  before="$(date +%s)"
+  drain wait dev.kylejs.ci-runner-1 45
+  [ "$rc" -eq 0 ] || fail "phase $p: exited $rc: $(cat "$T/out")"
+  [ ! -e "$T/sleeps" ] || fail "phase $p: waited: $(cat "$T/sleeps")"
+  deadline="$(cat "$T/state/drain-1")"
+  [ "$deadline" -ge $((before + 45 * 60 + 300)) ] && [ "$deadline" -le $(($(date +%s) + 45 * 60 + 300)) ] ||
+    fail "phase $p: the request holds $deadline, not the wait's end plus 5 minutes"
+  grep -q 'no job running' "$T/out" || fail "phase $p: $(cat "$T/out")"
+  pass "phase $p: safe to restart at once, the request left for the restart"
+done
+
+# Not safe: a runner may be registered, or about to be. The wait gives up at
+# its limit and drops its request, so the slot takes jobs again.
+for p in starting registered saving; do
+  reset
+  phase "$p"
+  drain wait dev.kylejs.ci-runner-1 0
+  [ "$rc" -eq 1 ] || fail "phase $p: exited $rc: $(cat "$T/out")"
+  [ ! -e "$T/state/drain-1" ] || fail "phase $p: the request outlived the give-up"
+  grep -q 'still busy after 0 minutes, so it takes jobs again' "$T/out" || fail "phase $p: $(cat "$T/out")"
+  pass "phase $p: not safe, and the wait gives up at its limit"
+done
+
+# A job that ends while the apply waits: the slot's next run parks, or, with
+# the scheduler on, its waiting run does, and the wait then ends.
+for p in parked idle; do
+  reset
+  phase registered
+  echo "3 $p" >"$T/phase-after"
+  drain wait dev.kylejs.ci-runner-1 45
+  [ "$rc" -eq 0 ] || fail "registered, then $p: exited $rc: $(cat "$T/out")"
+  [ "$(wc -l <"$T/sleeps")" -eq 3 ] || fail "registered, then $p: waited $(wc -l <"$T/sleeps") times, not 3"
+  [ -e "$T/state/drain-1" ] || fail "registered, then $p: the request was dropped"
+  pass "a registered slot that ends its job, then is $p: the wait ends then, not before"
+done
+
+# A runner from before phases: no VM is no job, nor a VM with no
+# Runner.Worker in it; a VM tart cannot ask counts as busy.
+reset
+drain wait dev.kylejs.ci-runner-1 45
+[ "$rc" -eq 0 ] || fail "no phase file, no VM: exited $rc"
+reset
+mkdir -p "$T/tart/vms/cut-ci-1"
+echo "{}" >"$T/tart/vms/cut-ci-1/config.json"
+drain wait dev.kylejs.ci-runner-1 0
+[ "$rc" -eq 1 ] || fail "no phase file, a VM tart cannot ask: exited $rc"
+echo 1 >"$T/pgrep-status"
+drain wait dev.kylejs.ci-runner-1 0
+[ "$rc" -eq 0 ] || fail "no phase file, a VM with no job: exited $rc"
+pass "no phase file: no VM, or one with no job, is safe; a VM that cannot be asked is not"
+
+# Each holder's request is its own: build-image's release leaves the apply's.
+reset
+phase idle
+drain wait dev.kylejs.ci-runner-1 45
+drain hold dev.kylejs.ci-runner-1 150 build-image
+[ "$rc" -eq 0 ] && [ -e "$T/state/drain-1.build-image" ] || fail "hold: exited $rc, $(ls "$T/state")"
+drain release dev.kylejs.ci-runner-1 build-image
+[ ! -e "$T/state/drain-1.build-image" ] && [ -e "$T/state/drain-1" ] || fail "release: $(ls "$T/state")"
+drain release dev.kylejs.ci-runner-1
+[ ! -e "$T/state/drain-1" ] || fail "the apply's release: $(ls "$T/state")"
+pass "each holder's request is its own"
+
+# Labels that are not a slot's, such as the scheduler's, which has no drain:
+# refused, never taken for slot 0 or a phase file.
+for label in dev.kylejs.ci-scheduler dev.kylejs.ci-runner- dev.kylejs.ci-heartbeat; do
+  reset
+  drain wait "$label" 45
+  [ "$rc" -eq 2 ] || fail "$label: exited $rc"
+  [ -z "$(ls "$T/state")" ] || fail "$label: wrote $(ls "$T/state")"
+done
+pass "a label that is not a runner slot's, the scheduler's included: refused, nothing written"
+
+echo "all drain checks passed"

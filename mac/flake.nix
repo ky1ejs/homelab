@@ -42,6 +42,11 @@
     packages.x86_64-linux.mac-diag-mcp =
       nixpkgs.legacyPackages.x86_64-linux.callPackage ./diag-mcp/package.nix { };
 
+    # The CI scheduler (mac/ci/scheduler), for the same check. The mac
+    # studio builds it only while the scheduler is on (mac/ci/default.nix).
+    packages.x86_64-linux.ci-scheduler =
+      nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci/scheduler/package.nix { };
+
     darwinConfigurations.mac-studio = nix-darwin.lib.darwinSystem {
       specialArgs = { inherit nixpkgs-unstable; };
       modules = [

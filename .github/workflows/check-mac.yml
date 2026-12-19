@@ -108,10 +108,10 @@ jobs:
         run: |
           nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#tmux -c mac/claude/test-worker-tmux
 
-      # mac/ci's config: the CI agents match the ones main made before Cut
-      # became an entry of ci.repositories, the repositories file holds no
-      # secret, and each of mac/ci/repositories.nix's assertions refuses
-      # what it should.
+      # mac/ci's config: the CI agents (both slots, the heartbeat and the
+      # scheduler) match testdata, no entry's values reach a slot, the
+      # repositories file holds no secret, and each of
+      # mac/ci/repositories.nix's assertions refuses what it should.
       - name: test mac/ci's config
         run: |
           mac/ci/test-config
@@ -180,13 +180,13 @@ jobs:
           '
 
       # The CI scheduler (mac/ci/DESIGN.md section 7): formatting, vet, its
-      # tests with the race detector and in two more time zones (runner
-      # names carry the Mac's local time), and the dead code check, on the
-      # same Go. deadcode is pinned as a tool in its go.mod (decision D4, Orca
-      # HOMELAB-D3) and is never linked into the scheduler. It exits 0 with
-      # findings, so the step fails on any output. -test makes the tests its
-      # roots: the module has no program until HOMELAB-8 adds one, and
-      # without a main package deadcode refuses to run.
+      # tests with the race detector and in three time zones (runner names
+      # carry the Mac's local time), the dead code check, and a build of
+      # its program for the mac studio's CPU, on the same Go. deadcode is
+      # pinned as a tool in its go.mod (decision D4, Orca HOMELAB-D3) and
+      # is never linked into the scheduler. It exits 0 with findings, so
+      # the step fails on any output. -test adds the tests to its roots,
+      # with cmd/ci-scheduler, so code only a test reaches is not reported.
       - name: test the CI scheduler
         working-directory: mac/ci/scheduler
         env:
@@ -196,14 +196,16 @@ jobs:
             test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
             go vet ./...
             go test -race -count=1 ./...
+            TZ=UTC go test -count=1 ./...
             TZ=America/Los_Angeles go test -count=1 ./...
             TZ=Asia/Tokyo go test -count=1 ./...
             dead=$(go tool deadcode -test ./...)
             test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
+            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/ci-scheduler
           '
 
   nix-build:
-    name: the diagnostics connector built with Nix
+    name: the Go programs built with Nix
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -226,6 +228,12 @@ jobs:
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-diag-mcp
 
+      # The CI scheduler through Nix, the same way and for the same reason:
+      # the apply builds mac/ci/scheduler/package.nix.
+      - name: build the CI scheduler with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.ci-scheduler
+
   # Lint and the tests that run against stand-ins: no Nix needed.
   scripts:
     name: scripts and their tests
@@ -240,7 +248,7 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
             mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
 
       # The usage collector's parsers and cost model (mac/usage). Python's
       # standard library only, as on the Mac.
@@ -290,11 +298,26 @@ jobs:
 
       # The CI runner (mac/ci/runner), unchanged, against stand-ins for
       # tart, curl, openssl, socat and macOS's df, route and ifconfig: one
-      # full job with Cut's settings, and the runs that stop early or go
-      # without Docker.
+      # full job for Cut's assignment, the runs that stop early or go
+      # without Docker, other entries, and the scheduler's side.
       - name: test the CI runner
         run: |
           mac/ci/test-runner
+
+      # ci-drain, unchanged, against a stand-in sleep and tart: which of
+      # the runner's phases an apply may restart a slot in.
+      - name: test ci-drain
+        run: |
+          mac/ci/test-drain
+
+      # The CI heartbeat, unchanged, against stand-ins for launchctl, df
+      # and curl: it takes the Mac CI check down, sending Cut's jobs to
+      # GitHub's runners, when the scheduler is not running, is stuck, has
+      # not polled Cut's queue, or leaves Cut's queued jobs while a slot
+      # idles, and when Cut's image or App files are missing.
+      - name: test the CI heartbeat
+        run: |
+          mac/ci/test-heartbeat
 
       # The CI image builders (mac/ci/build-image, build-services-image),
       # unchanged, against a stand-in tart, with mac/ci/image-setup run for
@@ -352,7 +375,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -402,6 +425,18 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-runner'
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test ci-drain under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-drain'
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test the CI heartbeat under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-heartbeat'
 
       # Again under bash 3.2, which the mac studio runs build-image with and
       # the VM runs image-setup with.

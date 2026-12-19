@@ -10,11 +10,6 @@
 # worker's home (docs/mac-studio.md, "iOS CI", step 4); an entry names its
 # App, never a path to its key.
 {
-  # DESIGN.md section 11's switch: off runs today's path, one entry whose
-  # values feed the runner's CI_* variables. ./repositories.nix refuses true
-  # until HOMELAB-8 builds the scheduler.
-  scheduler = false;
-
   # Apple's licence allows two macOS VMs at once. ./repositories.nix refuses
   # more.
   slots = 2;
@@ -54,8 +49,8 @@
   #            (Xcode, the Docker CLI, the runner): any of "metal",
   #            "ios-simulator", "xcodegen", "apollo-ios-cli", "periphery"
   profiles = {
-    # Cut's. `cut-ci`, today's image, in both modes, so turning the scheduler
-    # on never renames it. Its Xcode is the host's (mac/xcode-version), and
+    # Cut's. `cut-ci`, the image from before the scheduler, so the change
+    # to it renamed nothing. Its Xcode is the host's (mac/xcode-version), and
     # its tools are everything Cut's jobs would otherwise download.
     ios = {
       image = "cut-ci";
@@ -92,9 +87,7 @@
   #                      Kyle's per-entry permission for a public repository
   #                      (D2); default false, and must equal `public`
   #   maxJobSeconds      optional: how long one of its jobs may run before the
-  #                      slot stops its VM; default the slots' maxJobSeconds.
-  #                      Read only when the scheduler names the entry, so
-  #                      refused while it is off
+  #                      slot stops its VM; default the slots' maxJobSeconds
   #   caches             kinds of cache kept between its jobs: "swiftpm"
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker
