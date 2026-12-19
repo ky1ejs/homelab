@@ -1,7 +1,8 @@
 # The key holder (./key-holder): the one thing on the mac studio that holds
-# the repository-scope GitHub App's key, and answers worker's two requests
-# for it (mac/ci/DESIGN.md section 1, decisions D1 B and HOMELAB-D8;
-# docs/mac-studio.md, "The key holder").
+# the CI GitHub App's key, and answers worker's requests for it: runner
+# configs and deletes, and the scheduler's reads (mac/ci/DESIGN.md section
+# 1, decisions D1 B, HOMELAB-D8 and HOMELAB-D9; docs/mac-studio.md, "The
+# key holder").
 #
 # Why a user of its own: that App has repository Administration: write,
 # owner-level control of every repository it is installed on, and worker's
@@ -16,12 +17,13 @@
 # short process with a fixed grammar, sudo's rule can keep none of the
 # caller's environment (below), sudo has the mac studio's precedent
 # (Softnet's rule in ./default.nix), and a socket server would be a second
-# program to write, bound and test for the same two requests.
+# program to write, bound and test for the same short requests.
 #
 # What this sets:
 # - the _cikeys user and group, hidden, uid and gid 472;
 # - /var/db/ci-key-holder, _cikeys's, mode 700, made on each apply. Root
-#   makes the folder only and never follows a path inside it;
+#   makes the folder only and never follows a path inside it; the key
+#   holder makes its token cache, tokens/, inside it;
 # - ./key-holder in the store, with the allowlist's store path and the
 #   folder written in, and `ci-key-holder`, worker's command, on PATH;
 # - the sudo rule: worker may run that store path as _cikeys, nothing else,
@@ -29,19 +31,25 @@
 #
 # What it does NOT do: make the App or put its key in the folder. Both are
 # by hand, once (docs/mac-studio.md, "The key holder"). Until the key is
-# there, every request fails.
+# there, every request that is not refused fails, "no key", and changes
+# nothing; nothing runs it until then either (below).
 #
 # The allowlist is ./repositories.nix's keyHolderFile, from
-# ./settings.nix. Everything above is set only while that lists a
-# repository (homelab.ci.keyHolder.enable's default), as CI_KEY_HOLDER in
-# the slots' environment is (./default.nix). Today it lists none, so the
-# mac studio gets no user, folder, rule or command: the apply that first
-# adds them creates a user, which over SSH stops at activation as
-# mac/diag-mcp's did (docs/mac-studio.md, "The key holder"). Setting
-# homelab.ci.keyHolder.enable = true installs it all early, with an empty
-# allowlist that refuses every request, so the mac studio's side can be
-# checked before repository scope is turned on. ./test-config evaluates the
-# mac studio's config with it on.
+# ./settings.nix: every entry, organisation scope included (DESIGN.md
+# section 1, Orca HOMELAB-D9: the key holder answers every entry's reads).
+# Everything above is set whenever the config has an entry
+# (homelab.ci.keyHolder.enable's default), which on the mac studio is
+# always, since ./repositories.nix requires Cut's: so the first apply
+# after this lands creates _cikeys and its folder, and over SSH that
+# apply stops at activation as mac/diag-mcp's did. It must come from a
+# desktop session (docs/mac-studio.md, "The key holder"). Setting
+# homelab.ci.keyHolder.enable = false leaves it all out; an assertion
+# refuses that while an entry has repository scope, which registers
+# through it. CI_KEY_HOLDER in the slots' environment (./default.nix) is
+# set only while an entry has repository scope: Cut's slots register
+# with their own App until HOMELAB-31, so they don't name it, and their
+# plists are as they were. ./test-config evaluates the mac studio's config
+# and finds all of it.
 { config, lib, pkgs, ... }:
 
 let
@@ -81,10 +89,15 @@ in
   options.homelab.ci.keyHolder.enable = lib.mkOption {
     type = lib.types.bool;
     default = checked.keyHolder.repositories != [ ];
-    description = "Whether to install the CI key holder, its user, folder and sudo rule. On by default only while an entry has repository scope; set it to install them early, with an empty allowlist.";
+    description = "Whether to install the CI key holder, its user, folder, sudo rule and command. On by default whenever the config has an entry, which the mac studio's always has (Cut's); false leaves them out, and is refused while an entry has repository scope.";
   };
 
-  config = lib.mkIf config.homelab.ci.keyHolder.enable {
+  config = lib.mkMerge [ {
+    assertions = [ {
+      assertion = config.homelab.ci.keyHolder.enable || !(lib.any (e: e.scope == "repository") checked.entries);
+      message = "mac/ci: homelab.ci.keyHolder.enable = false, but an entry has repository scope, which registers through the key holder (DESIGN.md section 1)";
+    } ];
+  } (lib.mkIf config.homelab.ci.keyHolder.enable {
     environment.systemPackages = [ request ];
 
     users.knownUsers = [ user ];
@@ -137,5 +150,5 @@ in
       Defaults!${program} !use_pty, env_reset, !env_keep, !setenv
       ${worker} ALL = (${user}) NOPASSWD: ${program}
     '';
-  };
+  }) ];
 }

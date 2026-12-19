@@ -142,10 +142,11 @@ let
     CI_SERVICES_MEMORY_MB = toString services.memoryMB;
     # Every entry (./repositories.nix).
     CI_REPOSITORIES = "${checked.file}";
-  } // lib.optionalAttrs config.homelab.ci.keyHolder.enable {
-    # worker's command for the key holder (./key-holder.nix), installed only
-    # once an entry registers at repository scope, so Cut's plists stay as
-    # they are.
+  } // lib.optionalAttrs (lib.any (e: e.scope == "repository") checked.entries) {
+    # worker's command for the key holder (./key-holder.nix). The key
+    # holder is installed whenever the config has an entry, but a slot asks
+    # it for nothing until an entry registers at repository scope, so only
+    # then is it named, and Cut's plists stay as they are.
     CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
   };
 
