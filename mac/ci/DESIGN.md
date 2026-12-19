@@ -1054,9 +1054,11 @@ passes when either holds:
   [Permissions required for GitHub Apps, Members](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#organization-permissions-for-members),
   read 2026-12-17). The page lists 204 for a member, 404 for a non-member
   and 302 "if requester is not an organization member"; what an
-  installation token gets is **unverified**, so anything but 204 fails. A
-  personal account has no members, so for a `ky1ejs` repository only the
-  first test applies.
+  installation token gets is **unverified** (section 12, item 13), so
+  anything but 204 fails. A personal account has no members, so for a
+  `ky1ejs` repository only the first test applies: the key holder answers
+  `false` there without asking GitHub, which Pillar showed on 2026-12-19
+  (below).
 
 Anything else fails, including an error or a rate limit, and holds the
 repository as any failed test does; the answer is cached per user for one
@@ -1075,22 +1077,26 @@ workflow run, above).
 Two consequences. Dependabot's runs have `actor` `dependabot[bot]`
 ([Dependabot on GitHub Actions](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-on-actions),
 read 2026-12-17), and its pull requests come from branches of the
-repository itself; what the permission endpoint answers for a bot is
-**unverified**, and if it fails, every Dependabot run naming the Studio's
-label, or only default labels, or none, holds the repository, so the
-consumer's workflow routes
-`github.actor == 'dependabot[bot]'` to GitHub's runners. And who is the
-`actor` or `triggering_actor` of a fork run a maintainer approved, the
-fork's author or the maintainer, is **unverified**; the head repository
-test refuses such a run either way. The actor check is a second test beside
-the event and head repository tests, not a replacement for them.
+repository itself. The permission endpoint answers `none` for
+`dependabot[bot]` on Pillar (checked 2026-12-19, below), so the actor check
+fails it, and every Dependabot run on a public entry naming the Studio's
+label, or only default labels, or none, holds the repository. The
+consumer's workflow therefore routes
+`github.actor == 'dependabot[bot]'` to GitHub's runners. And an approved
+fork run's `actor` is the fork's author and its `triggering_actor` the
+maintainer who approved it (checked on Pillar, below). So the rule that
+both actors must pass is what stops a trusted approver carrying an
+untrusted author's run; the head repository test refuses such a run
+before the actor check is reached anyway. The actor check is a second
+test beside the event and head repository tests, not a replacement for
+them.
 
 | Control | Enforced by | Residual risk |
 |---|---|---|
 | Approval for all external contributors | GitHub (repository setting), checked by the scheduler | A maintainer approves a bad run; anyone with write access is exempt |
 | Hold: no registration, and idle runners released, while an untrusted job is queued | Scheduler and runner | Any untrusted job queued while one of the repository's runners is idle takes it, until the next poll releases it |
 | Hold's cost: the whole repository waits while any untrusted job is queued | The consumer's workflow, which routes untrusted events to GitHub's runners | A fork run whose workflow the fork edited to name the Studio's label or only default labels (`self-hosted`, `macOS`, `ARM64`), once a maintainer approves it, or any job of an untrusted event (`issue_comment`, `pull_request_target`, `release`, `workflow_run`, `merge_group` and others) a workflow wrongly routes there or to those labels alone, on a private repository too, fails the trust test and never gets a runner from the scheduler. It holds the repository until another runner takes it, someone cancels it, or GitHub fails it after 24 hours (section 4), and none of the repository's trusted Studio jobs run meanwhile: those queued during the hold fail at their own 24 hours if it lasts that long |
-| Actor check: `actor` and `triggering_actor` have write access, or are members of the owning organisation | Scheduler, per poll, with Metadata: read (and Members: read for an organisation) | A user with write access, or any member of the organisation even with read only, runs what they like; a stolen account of one does too; a removed user passes until the next poll; a bot actor may fail and hold the repository (Dependabot, above) |
+| Actor check: `actor` and `triggering_actor` have write access, or are members of the owning organisation | Scheduler, per poll, with Metadata: read (and Members: read for an organisation) | A user with write access, or any member of the organisation even with read only, runs what they like; a stolen account of one does too; a removed user passes until the next poll; a bot actor without write access fails and holds the repository (Dependabot's answers `none`, above) |
 | Entry admits a public repository only with `allowPublicRepositories`, set by Kyle | Config assertion (section 8) and scheduler, from each run's `repository.private` | The flag is a line in a reviewed file, not a signature: a pull request that sets it without Kyle is stopped only by review |
 | Repository-level runner, unique label | GitHub | None across repositories; within the repository, see above |
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
@@ -1131,17 +1137,54 @@ first, and its procedure has the maintainer inspect the change
 read 2026-12-17). The scheduler's trust test: once approved, its
 `head_repository` is the fork, so no runner is registered for it. The
 hold: the maintainer cancels it, because it holds the repository until
-then, so cancelling is part of approving such a run. Whether a run waiting
-for approval already lists its jobs as `queued`, and so starts the hold
-before anyone approves it, is **unverified**: the approval page says only
-that it waits and expires after 30 days. It was to be checked on the Studio
-before the first public entry was served. Orca HOMELAB-D18 option B
-(Kyle, 2026-12-19) put Pillar's entry, the first public one, in first,
-and it is checked on Pillar itself (section 12, item 14), so the
-question applies to Pillar from that entry on.
+then, so cancelling is part of approving such a run. A run waiting for
+approval starts no hold: it is not among the queued runs and lists no
+job, so nobody's unreviewed fork can hold a repository (checked on
+Pillar, below). Approving it does: the job is then `queued` on the
+Studio's label with no runner, the trust test refuses it, and the
+repository is on hold until that job is no longer queued: the maintainer
+cancels the run, or GitHub fails it at 24 hours. The hold and its file go
+at the entry's first successful poll after that; a poll that fails
+changes neither.
 The scheduler sees jobs, never workflow files, so keeping a workflow that
 routes wrongly off the Studio is the admission rule below, applied when an
 entry is added.
+
+**Checked on Pillar, 2026-12-19** (section 12, items 13 and 14; Orca
+HOMELAB-75). Kyle ran both on `ky1ejs/pillar`, public and on his personal
+account, with its fork-approval policy `all_external_contributors`, with
+`ci-key-holder` on the Studio. Fork pull request ky1ejs/pillar#97, from
+`kylejsp/pillar` by `kylejsp`, an account with no write access, changed
+`ci.yml`'s `test-ios` to `runs-on: pillar-mac`; its run was 50538892323.
+
+- Waiting for approval: `jobs ky1ejs/pillar 50538892323` answered
+  `"jobs":[]` and `runs ky1ejs/pillar queued` `"runs":[]`. No
+  `hold-ky1ejs--pillar` was in `~/Library/Caches/ci` and the scheduler's
+  log had no line for Pillar. So a waiting run holds nothing, and the
+  approval page's 30-day wait costs the repository nothing.
+- After Kyle (`ky1ejs`) approved it: the run's two Ubuntu jobs ran on
+  GitHub's runners and job 155944063777 was `"status":"queued"`,
+  `"labels":["pillar-mac"]`, with no runner. `runs ... queued` listed the
+  run with `"event":"pull_request"`, `"head_repository":"kylejsp/pillar"`,
+  `"actor":"kylejsp"`, `"triggering_actor":"ky1ejs"` and
+  `"private":false`. `hold-ky1ejs--pillar` appeared, and the scheduler
+  logged `entry on hold` with `why="run 50538892323: head repository
+  \"kylejsp/pillar\" is not ky1ejs/pillar"`. The head repository test
+  refused it, so the fork-approval and actor checks were not reached on
+  that run, and item 17 is still open.
+- `permission ky1ejs/pillar dependabot[bot]` answered
+  `"permission":"none"`, and `permission ky1ejs/pillar kylejsp`
+  `"permission":"read"`: both fail the actor check.
+- `member ky1ejs/pillar kylejsp` answered `"member":false` with an empty
+  ETag and a rate of 0 of 0: for a personal account's entry the key
+  holder answers without a GitHub call (`mac/ci/key-holder`'s `member`,
+  and `actorOK` in `scheduler/trust.go`). The scheduler takes only the
+  member answer's value (`IsOrgMember` in `scheduler/keyholder.go`), and
+  uses a rate only when its limit is above 0 (`noteRate` and
+  `pollInterval` in `scheduler/scheduler.go`), so 0 of 0 slows nothing
+  and is no rate limit. This matches the code. What an
+  installation token gets from an organisation's membership check is not
+  shown by this and stays item 13.
 
 **Which public repositories are served** (D2: "Only public repos that I
 hook up"). A public repository is served only when its entry has
@@ -1726,25 +1769,20 @@ For Kyle, after the tasks merge:
 12. The round trip, if a revert is ever needed: after the revert and
     `hl apply`, the runner logs show `cut-ci` and `swiftpm-<n>` in use and
     a Cut job passes.
-13. On Pillar, before its jobs move to the Studio, since Orca HOMELAB-D18
-    option B (2026-12-19); until then, before the first public entry, on
-    a public test repository (D2 says what changed). What the
-    permission endpoint answers for `dependabot[bot]`; who the `actor` and
-    `triggering_actor` of an approved fork run are; and what an installation
-    token gets from the membership check for a non-member (section 6).
-14. On Pillar, before its jobs move to the Studio: whether a fork run
-    waiting for approval already holds its repository (section 6). On
-    Pillar, set to "Require approval for all external contributors",
-    with its entry, open a pull request from a fork, by an
-    account with no write access, whose workflow names the Studio's label,
-    or only `self-hosted`, `macOS` or `ARM64`, or no label: the trust test
-    reads each of those as reaching the entry's runners (section 6).
-    Before approving it, record whether
-    `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` lists a `queued`
-    job, and whether the scheduler writes `hold-<owner>--<repo>` in
-    `~/Library/Caches/ci`. If it does, every fork pull request that edits
-    `runs-on` to name the label, the default labels alone or no label holds
-    the repository before anyone has looked at it.
+13. Before the first public entry an organisation owns: what an
+    installation token gets from `GET /orgs/{org}/members/{username}` for a
+    non-member (section 6). Pillar could not answer this: for a personal
+    account the key holder answers `false` without asking GitHub. The
+    rest of this item was checked on Pillar on 2026-12-19 (section 6,
+    "Checked on Pillar"): the permission endpoint answers `none` for
+    `dependabot[bot]`, and an approved fork run's `actor` is the fork's
+    author and its `triggering_actor` the approver.
+14. Checked on Pillar on 2026-12-19, fork pull request ky1ejs/pillar#97,
+    run 50538892323 (section 6, "Checked on Pillar"): a fork run waiting
+    for approval lists no job and holds nothing; once approved, its job
+    is `queued` on the label, the head repository test refuses it, and
+    `hold-ky1ejs--pillar` stays until the run is cancelled or fails. No
+    longer open; kept here so the items after it keep their numbers.
 
 Added for the one App (Orca HOMELAB-D9, 2026-12-19), each before or with
 the task named:
@@ -1874,7 +1912,8 @@ App, so no public entry was served until he did (settled for `ci-der` on
 Pillar 2026-12-19, below); Members: read for an organisation's App, which
 the actor check's membership half needs (section 6), still open, and not
 needed for Pillar, which is on a personal account; and the Studio checks
-of section 12, items 13 and 14. Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
+of section 12, items 13 and 14 (checked on Pillar 2026-12-19, below, but
+for item 13's organisation part). Noted 2026-12-17 (HOMELAB-23): since PR 183, B's cost also
 follows from a fork run on default labels alone, or on none (section 6).
 Noted 2026-12-19 (HOMELAB-26): since Orca HOMELAB-D9 one App, `ci-der`,
 holds Administration: write on every installation (section 2). Kyle's
@@ -1901,6 +1940,14 @@ so item 14's open question applies to Pillar from this entry on. Kyle
 reports Pillar's setup as of 2026-12-19: `ci-der` is installed on it,
 its fork-approval policy is `all_external_contributors`, and
 `MAC_CI_RUNNER` is `github`.
+
+Noted 2026-12-19 (HOMELAB-75): items 13 and 14 were checked on Pillar,
+and the answers match this record (section 6, "Checked on Pillar"). A
+fork run waiting for approval holds nothing; an approved one holds Pillar
+until it is cancelled. Item 13's organisation part stays open, and Pillar
+does not need it. So those two items no longer keep `MAC_CI_RUNNER` at
+`github`; deleting it is Kyle's call, and until item 17 is answered the
+trust test may still hold Pillar's public runs rather than serve them.
 
 Settled 2026-12-19, by the same answer: Administration: read for
 `ci-der` on Pillar. The record had a public entry wait until Kyle
