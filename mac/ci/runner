@@ -142,7 +142,9 @@
 # from the runner's "Running job:" line to its exit, before the SwiftPM
 # copy back. A run that took no job writes none. It holds the repository,
 # the slot, timestamps and durations only: never a job's name, branch or
-# command, which the runner doesn't read. mac/usage's parser drops any other
+# command, which the runner doesn't read. The repository is the entry's, not
+# the job's: per entry, and per repository only while the entry's group
+# admits one. mac/usage's parser drops any other
 # field, so a change to these is a change to it and to test-runner.
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
@@ -1174,9 +1176,15 @@ watch_for_drain &
 drain_watch_pid=$!
 watch_idle &
 idle_watch_pid=$!
-if printf '%s\n' "$config" |
-  tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job); then
-  job_ended="$(date +%s)"
+job_status=0
+printf '%s\n' "$config" |
+  tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job) ||
+  job_status=$?
+# The end of the job, whatever the runner returned: fail below waits 2
+# minutes and a stopped VM may have run to its limit, and the usage record
+# must not count either.
+job_ended="$(date +%s)"
+if [ "$job_status" -eq 0 ]; then
   stop_bg "$idle_watch_pid"
   idle_watch_pid=""
   log "runner $name finished"

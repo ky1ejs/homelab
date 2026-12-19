@@ -3566,7 +3566,12 @@ How it prices them, all constants at the top of `mac/usage/mac-usage`:
   M2 Pro $0.102. A job's minutes are the runner's own, from its "Running
   job:" line to its exit, so provisioning is shown beside them (its mean)
   but not priced, and the savings are an estimate: the job's length here,
-  not on GitHub's hardware. `hl ci usage` prints this section alone, and
+  not on GitHub's hardware. The repository is the slot's entry's
+  `owner/repo`, not read from the job, so the figure is per entry: per
+  repository only while the entry's runner group admits that one
+  repository, as the runbook sets `cut-mac` to `cut`. A group that admits
+  several would count them all under the entry's. `hl ci usage` prints this
+  section alone, and
   `mac-usage report` includes it. This covers every repository the slots
   serve, from the runner's clock, where the CI section above is Cut's alone,
   from GitHub, priced at `xcode-27`'s rate: the two don't add.

@@ -32,6 +32,10 @@
 #   priced at HOSTED_MACOS_USD_PER_MIN. Unlike the Cut section above, which
 #   reads GitHub, this covers every repository the slots serve, from the
 #   runner's own clock: from the runner's "Running job:" line to its exit.
+#   The repository is the entry's owner/repo, not read from the job, so the
+#   figure is per entry: per repository only while the entry's group admits
+#   that one repository, as the runbook sets cut-mac to cut. A group that
+#   admits several would count them all under the entry's.
 # - Agent sessions: worker's ~/.claude/projects/*/*.jsonl, with each
 #   session's subagent transcripts (<session>/subagents/*.jsonl) counted as
 #   part of it, and one session per worktree (session_id_of). A session is
