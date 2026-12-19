@@ -630,15 +630,24 @@ part="$tmp/heartbeat-part"
 } >"$part"
 grep -q 'send_ping "\$host_url"' "$part" || fail "heartbeat: could not cut out the pings"
 
-stub curl 'url="${!#}"; body=""
-while [ $# -gt 1 ]; do [ "$1" = --data-raw ] && body="$2"; shift; done
+# curl: the URL it reads from its config on standard input (-K -), and the body.
+# Every command line goes in $tmp/argv, which must never hold a URL.
+stub curl 'echo "$*" >>'"$tmp"'/argv
+body="" conf=""
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --data-raw ] && body="$2"
+  [ "$1" = -K ] && conf="$2"
+  shift
+done
+[ "$conf" = - ] || { echo "curl: no -K -" >&2; exit 2; }
+url="$(sed -n "s/^url = \"\(.*\)\"\$/\1/p")"
 printf "%s|%s\n" "$url" "$(printf %s "$body" | head -n 1)" >>'"$tmp"'/pings
 case "$url" in *down*) exit 7 ;; esac'
 
 # ping <rc url or -> <host url or -> <rc problems> <host problems>
 ping() {
   local cfg="$tmp/hb/.config/claude-rc"
-  rm -rf "$tmp/hb" "$tmp/pings"
+  rm -rf "$tmp/hb" "$tmp/pings" "$tmp/argv"
   mkdir -p "$cfg" "$tmp/hb/state"
   [ "$1" = - ] || echo "$1" >"$cfg/ping-url"
   [ "$2" = - ] || echo "$2" >"$cfg/host-ping-url"
@@ -649,6 +658,9 @@ ping() {
     state_dir="$1/state"; stamp=T; rc_problems="$2"; problems="$3"
     source "$4"' _ "$tmp/hb" "$3" "$4" "$part" >"$tmp/hb/out" 2>&1 \
     || fail "heartbeat: the pings failed to run: $(cat "$tmp/hb/out")"
+  if [ -e "$tmp/argv" ] && grep -F https:// "$tmp/argv" >/dev/null; then
+    fail "heartbeat: a URL went on curl's command line: $(cat "$tmp/argv")"
+  fi
 }
 expect() { grep -qxF "$1" "$tmp/pings" || fail "heartbeat: no ping '$1' in: $(cat "$tmp/pings")"; }
 pings() { [ "$(wc -l <"$tmp/pings")" = "$1" ] || fail "heartbeat: $(wc -l <"$tmp/pings") pings, not $1: $(cat "$tmp/pings")"; }
@@ -662,6 +674,10 @@ pings 1; expect "https://rc/fail|Remote Control has problems:"
 ping - https://host "- cut server is not running"$'\n' ""
 pings 1; expect "https://host|"
 ping - - "- cut server is not running"$'\n' ""
+pings 0
+ping $'https://rc"x' - "" ""
+pings 0
+ping 'https://rc\x' - "" ""
 pings 0
 echo "ok   heartbeat pings each check that has a URL"
 

@@ -625,7 +625,7 @@ was silent for some other reason, and hide that. And root reads its ping URL
 from a file only root can write, `/var/db/console-heartbeat/ping-url`, not
 from worker's home: the URL is handed to `curl` as root. The script ignores
 the file, and logs why, unless it is a regular file owned by root, writable
-by nobody else, holding an `https` URL. Cut's runner choice reads only the
+by nobody else, holding an `https` URL with no quote or backslash. It gives the URL to `curl` on standard input, never as an argument, which `ps` shows to every user. Cut's runner choice reads only the
 *Mac CI* check, so this one changes nothing there.
 
 **Setting it up**, once, after the apply that installs it:

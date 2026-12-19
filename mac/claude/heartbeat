@@ -662,21 +662,32 @@ else
 fi
 
 # send_ping <url> <problems> <notes>: /fail with both as the body when there are
-# problems, otherwise success with the notes. Fails when the ping does.
+# problems, otherwise success with the notes. Fails when the ping does. The URL
+# goes to curl on its standard input, as a config line, never as an argument,
+# which ps shows to every user; read_url refuses one that could end that line
+# early.
 send_ping() {
   if [ -n "$2" ]; then
-    curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$2$3" "$1/fail" && return 0
+    printf 'url = "%s/fail"\n' "$1" | curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$2$3" -K - && return 0
   else
-    curl -fsS -m 10 --retry 3 -o /dev/null ${3:+--data-raw "$3"} "$1" && return 0
+    printf 'url = "%s"\n' "$1" | curl -fsS -m 10 --retry 3 -o /dev/null ${3:+--data-raw "$3"} -K - && return 0
   fi
   echo "$stamp ping failed"
   return 1
 }
+# read_url <file>: the file's URL with its whitespace dropped, or nothing when
+# there is none or it holds a quote or a backslash.
+read_url() {
+  local u=""
+  [ ! -s "$1" ] || u="$(tr -d '[:space:]' <"$1")"
+  case "$u" in *'"'* | *\\*) u="" ;; esac
+  printf '%s' "$u"
+}
 
 url=""
 host_url=""
-if [ -s "$ping_file" ]; then url="$(cat "$ping_file")"; fi
-if [ -s "$host_ping_file" ]; then host_url="$(cat "$host_ping_file")"; fi
+url="$(read_url "$ping_file")"
+host_url="$(read_url "$host_ping_file")"
 # The notes went out, or there is no check to send them to.
 sent=1
 if [ -n "$host_url" ]; then
