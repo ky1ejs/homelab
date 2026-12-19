@@ -3399,7 +3399,13 @@ order for each.
    `GitHub's installation token for cut-watch/cut is not one` means the
    installed key holder is from before HOMELAB-67, which refused
    GitHub's stateless tokens (`ghs_<App ID>_<JWT>`, with dots and `-`):
-   `hl apply` to install the current one, and run it again.
+   `hl apply` to install the current one, and run it again. If the
+   message is still there after `hl apply`, GitHub sent no token (an
+   empty, null or missing `token`) or one with a character the key
+   holder doesn't accept: anything but letters, digits, `_`, `.` and
+   `-`. GitHub has changed the format again; see `mac/ci/DESIGN.md`
+   section 1, "What a token may hold", and change `mint()` in
+   `mac/ci/key-holder` with its test.
 
    That read needs only the repository permissions. Cut's runner needs
    the organisation one too, so check it with a read that needs it and
