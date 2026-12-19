@@ -245,11 +245,11 @@ HOMELAB-28) and the scheduler uses them (HOMELAB-30),
 **The key holder's interface to worker** (Orca HOMELAB-D9, 2026-12-19).
 This replaces "two requests". Worker's whole surface on the key holder is
 the eight requests below, and the key holder refuses anything else. On
-main `jitconfig` and `delete` at repository scope (HOMELAB-18), and the
+main `jitconfig` and `delete` at repository scope (HOMELAB-18), the
 token cache, the allowlist of every entry and `runs` and `jobs`
-(HOMELAB-27), exist; the rest is **not yet built**: HOMELAB-28 `fork-approval`,
-`permission`, `member` and `runners`; HOMELAB-29 `jitconfig` and `delete`
-at organisation scope. HOMELAB-30 moves the scheduler onto them and
+(HOMELAB-27), and `fork-approval`, `permission`, `member` and `runners`
+(HOMELAB-28) exist; the rest is **not yet built**: HOMELAB-29 `jitconfig`
+and `delete` at organisation scope. HOMELAB-30 moves the scheduler onto them and
 HOMELAB-31 moves Cut's runner.
 
 Every request is arguments only, `ci-key-holder <request> <owner>/<repo>
@@ -364,9 +364,15 @@ HOMELAB-27:
   Metadata: read for `permission`; at organisation scope, no repository
   and Self-hosted runners: read for `runners`, or Members: read for
   `member`. The file's name comes from the allowlist's spelling and the
-  set's name, never the request's: `tokens/<owner>+<repo>+<set>`, `+`
+  set's name, never the request's: `tokens/<owner>+<repo>+<set>`, or
+  `tokens/<owner>+<set>` for a token that names no repository, `+`
   being in no GitHub name, and `actions-read` the set of `runs` and
-  `jobs`. It holds the token's expiry in epoch seconds, then the token.
+  `jobs` (HOMELAB-28 added `administration-read`, `metadata-read`,
+  `members-read` and `runners-read`). It holds the token's expiry in
+  epoch seconds, then the token. The installation lookup is the
+  repository's for every read; for a token that names no repository its
+  answer must give the account's type as `Organization`, and for
+  `member` a `User` answers false with no further call.
 - **For how long**: reused until 5 minutes before the `expires_at` GitHub
   gave with it, held to an hour from the mint whatever GitHub says, so at
   most 55 minutes; replaced at once when GitHub answers 401 to it, and the
@@ -417,7 +423,8 @@ leaves one too, whose ID the run never learns. Nothing removes such a
 runner yet. Section 7's cleanup, the record's backstop for a runner left
 registered, lists a repository's runners before it deletes one: the key
 holder's `runners` request, which Orca HOMELAB-D9 settled and HOMELAB-28
-builds (**not yet built**), followed by its `delete`. That is why
+built, followed by its `delete`, which serves organisation scope only once
+HOMELAB-29 is built, and which nothing calls yet (HOMELAB-30). That is why
 `allowRepositoryScope` stays refused now the key holder is built.
 
 ## 2. One App or two

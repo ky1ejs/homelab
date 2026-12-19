@@ -218,11 +218,14 @@ header comments carry the rationale, not just the mechanics:
   section 1's interface that are built, for its allowlist (every entry,
   with its scope and group, never this repo or kylejs-macOS-bootstrap),
   and refuses everything else: `jitconfig` and `delete` at repository
-  scope, and the reads `runs` and `jobs` at either. A read prints only
-  the fields the scheduler's `Run` and `Job` hold, built by jq from
-  named fields, and its token, narrowed to the one repository and
-  Actions: read and Metadata: read, is cached in the key's folder under
-  the key's rule; `jitconfig` and `delete` mint their own Administration:
+  scope, and the reads `runs`, `jobs`, `fork-approval`, `permission`,
+  `member` and `runners` at either. A read prints only the fields the
+  scheduler's `GitHub` interface returns for it, built by jq from named
+  fields, and `runners` only this Studio's runners. Its token has the one
+  read permission its endpoint needs, never a write, narrowed to the one
+  repository, or to none for an organisation's `member` and `runners`, and
+  is cached in the key's folder under the key's rule, one file per
+  repository or organisation and permission set; `jitconfig` and `delete` mint their own Administration:
   write token every time and never use a cached one. No answer or log
   line carries a token or a path to one. Its GitHub host,
   its curl, jq and openssl and its key folder and allowlist are fixed
