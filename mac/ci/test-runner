@@ -639,6 +639,28 @@ grep -q '^[0-9TZ:-]* booted cut-services-1$' "$home/Library/Logs/ci-services-1.l
   fail "the services log: $(cat "$home/Library/Logs/ci-services-1.log")"
 pass "after a job: status finished, the cache kept, only the images left, Tart's output timestamped in the logs"
 
+# Cut's cache from before the scheduler, swiftpm-1, seeds Cut's first job
+# on the slot: copied, never moved or changed, so a revert finds it. A slot
+# that already has Cut's cache keeps it, and another entry is never seeded.
+reset
+mkdir -p "$state/swiftpm-1/repositories"
+echo old >"$state/swiftpm-1/repositories/pkg"
+run_runner
+[ "$rc" -eq 0 ] || fail "the seeded run exited $rc: $(cat "$T/out")"
+grep -qF "seeded $state/swiftpm-cut-1 from $state/swiftpm-1" "$T/out" || fail "no seed line: $(cat "$T/out")"
+grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-cut-1 cut-ci-1" "$T/tart.log" ||
+  fail "the seeded run shared another folder: $(grep '^run ' "$T/tart.log")"
+[ "$(cat "$state/swiftpm-cut-1/repositories/pkg" 2>/dev/null)" = old ] || fail "swiftpm-cut-1 does not hold the old cache"
+[ "$(cat "$state/swiftpm-1/repositories/pkg" 2>/dev/null)" = old ] || fail "swiftpm-1 changed or went"
+[ ! -e "$state/swiftpm-cut-1.seed" ] || fail "the seed's temporary folder was left"
+echo cut >"$state/swiftpm-cut-1/repositories/pkg"
+rm -rf "$T/tart.log"
+run_runner
+[ "$rc" -eq 0 ] || fail "the second run exited $rc: $(cat "$T/out")"
+! grep -qF "seeded" "$T/out" || fail "a slot with Cut's cache was seeded again: $(cat "$T/out")"
+[ "$(cat "$state/swiftpm-cut-1/repositories/pkg")" = cut ] || fail "Cut's cache was replaced"
+pass "Cut's first job on a slot starts from swiftpm-<slot>, copied, and a later one keeps its own"
+
 # --- runs that stop before a VM -----------------------------------------------------
 
 # stops_early <case> <message>: the run fails with the message, records it
@@ -771,9 +793,14 @@ echo Iv23liOTHERAPP >"$home/.config/ci/ky1ejs-ci-runners/client-id"
 echo "another key" >"$home/.config/ci/ky1ejs-ci-runners/ky1ejs-ci-runners.pem"
 touch "$T/limits-start"
 echo 3600 >"$T/job-seconds"
+# Cut's cache from before the scheduler, which seeds only Cut's.
+mkdir -p "$state/swiftpm-1/repositories"
+echo old >"$state/swiftpm-1/repositories/pkg"
 run_entry=macapp
 run_runner
 [ "$rc" -eq 0 ] || fail "the macapp run exited $rc: $(cat "$T/out")"
+[ -d "$state/swiftpm-macapp-1" ] && [ ! -e "$state/swiftpm-macapp-1/repositories" ] ||
+  fail "the macapp run's cache was seeded from Cut's: $(ls -R "$state/swiftpm-macapp-1")"
 printf '%s\n' \
   "GET $api/app/installations" \
   "POST $api/app/installations/43/access_tokens" \

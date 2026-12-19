@@ -2575,19 +2575,21 @@ Studio can't serve Cut:
   `~worker/Library/Caches/ci`, or its last pass is older than three of its
   intervals and at least 5 minutes: it is not running, or is stuck;
 - the scheduler hasn't polled Cut's queue in 10 minutes, or since it
-  started: it can't reach GitHub, or can't get a token from Cut's App. The
-  scheduler's last error goes in the ping's body;
+  started: it can't reach GitHub, or can't get a token from Cut's App;
+- Cut has had more queued jobs than runners waiting for 10 minutes while a
+  slot sat `idle` for as long: the scheduler polls but isn't assigning, or
+  Cut's runners keep failing to register and it backs Cut off;
 - Cut's image, or Cut's App files in `~/.config/ci/cut-mac-runners/`, are
   missing;
 - the disk is under 50 GB free;
 - no slot can take a job.
 
-Another entry's missing image or App files, and one bad slot of two, still
+The scheduler's last error goes in the ping's body. Another entry's missing image or App files, and one bad slot of two, still
 ping success, with the problem in the ping's body. Silence marks it down
 after the grace period: the Mac Studio off, still locked, or worker not
-logged in. What the heartbeat can't see is a scheduler that polls Cut's
-queue and still never assigns a queued job; the scheduler's tests are the
-only guard there.
+logged in. The heartbeat takes the scheduler's word for how many of Cut's
+jobs are queued: a scheduler that counts a queue as empty when it isn't
+is the scheduler's tests' to catch.
 
 ### Setting it up
 
@@ -2882,8 +2884,11 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   saved, and the old one stays. Until then a
   job pulls the new image itself, which costs it the download. Linux VMs
   don't count towards the two-VM limit, so it drains no slot.
-- **To reset a slot's package cache**, delete its folder. The next job on
-  that slot resolves from scratch and fills it again. The runner deletes it
+- **To reset a slot's package cache**, delete its folder, and the slot's
+  cache from before the scheduler, `swiftpm-<slot>`, if it is still there:
+  Cut's next job on a slot with no `swiftpm-cut-<slot>` starts from a copy
+  of it. The next job on that slot then resolves from scratch and fills it
+  again. The runner deletes it
   itself when a copy back is cut short.
 
   ```sh
@@ -2928,7 +2933,8 @@ still gets both slots.
 After every pass it writes `scheduler.health` in
 `~worker/Library/Caches/ci`, which the heartbeat reads: a `pass` line with
 the time and its interval, a `poll` line per entry with the time of its
-last successful poll, and the last error.
+last successful poll, a `want` line per entry that has had more queued jobs
+than runners waiting since that time, and the last error.
 
 A slot drains as before: waiting `idle` it parks on a request, and
 `ci-drain` counts `idle` safe to restart, since it holds no VM and no
@@ -2948,7 +2954,7 @@ What changes for a Cut job from before the scheduler (2026-12-17):
 |---|---|---|
 | VM | Booted at once; its runner registered and waited for any job | Booted only once the scheduler sees a queued Cut job: about one poll, some 15 seconds, plus the boot, before the job starts |
 | Who registers | The slot, with `~/.config/ci/github-app-client-id` and `github-app.pem` | The slot still, with the same App, group and label, from `~/.config/ci/cut-mac-runners/` |
-| Package cache | `swiftpm-<slot>` | `swiftpm-cut-<slot>`, empty at first; the first job on each slot resolves from scratch |
+| Package cache | `swiftpm-<slot>` | `swiftpm-cut-<slot>`, which each slot's first Cut job copies from its `swiftpm-<slot>`; `swiftpm-<slot>` is left as it was, for a rollback |
 | Idle limit | 2 hours | 2 hours, now counted from registration after an assignment |
 | Health | Slots, disk, image and the App files | The same, with the App files in their new folder, plus the scheduler |
 | Unchanged | | The `cut-ci` image, `cut-services-<slot>` with ports 2375, 5432, 6379 and 9000, the 2-hour job limit, Softnet |
@@ -3007,9 +3013,9 @@ means the App lacks Actions: read, or its installation can't see `cut`.
 - Cut's iOS job should land on `mac-studio-<slot>-...` within a minute,
   and `ci-runner-<slot>.log` show `took assignment cut-...: entry cut`, then
   `booting cut-ci-<slot>`;
-- the job's *Resolve SPM dependencies* step takes a minute, not seconds,
-  on each slot's first job: `swiftpm-cut-<slot>` starts empty. The second
-  job on each slot should log `SwiftPM cache copied in`;
+- each slot's first job should log `seeded .../swiftpm-cut-<slot> from
+  .../swiftpm-<slot>`, then `SwiftPM cache copied in`, and its *Resolve SPM
+  dependencies* step take seconds, as before;
 - the end-to-end job should log `Docker for the job`;
 - once the job ends, the slot goes back to `idle` and `tart list` shows no
   `cut-ci-<slot>`.

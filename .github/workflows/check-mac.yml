@@ -312,9 +312,9 @@ jobs:
 
       # The CI heartbeat, unchanged, against stand-ins for launchctl, df
       # and curl: it takes the Mac CI check down, sending Cut's jobs to
-      # GitHub's runners, when the scheduler is not running, is stuck, or
-      # has not polled Cut's queue, and when Cut's image or App files are
-      # missing.
+      # GitHub's runners, when the scheduler is not running, is stuck, has
+      # not polled Cut's queue, or leaves Cut's queued jobs while a slot
+      # idles, and when Cut's image or App files are missing.
       - name: test the CI heartbeat
         run: |
           mac/ci/test-heartbeat

@@ -24,7 +24,8 @@ const errorWait = 30 * time.Second
 //
 // After every pass, one that ended on an error included, it writes
 // d.Health (health.go): the pass's time and interval, each entry's last
-// successful poll since the start, and the pass's last error. A rebuild
+// successful poll since the start, since when each entry has had queued
+// jobs no runner of its waits for, and the pass's last error. A rebuild
 // that keeps failing writes nothing, so the file ages and the heartbeat
 // takes the Mac CI check down.
 //
@@ -39,13 +40,13 @@ func Serve(ctx context.Context, cfg Config, d Deps, vms VMs, sleep func(context.
 	if _, err := CleanVMs(cfg, d.Slots, vms, log); err != nil {
 		log.Warn("the start's VM cleanup failed", "err", err)
 	}
-	polls := map[string]time.Time{}
+	polls, wants := map[string]time.Time{}, map[string]time.Time{}
 	for {
 		res, err := s.Pass(ctx)
 		for _, e := range res.Errors {
 			log.Warn("pass", "err", e)
 		}
-		writeHealth(s.d, log, res, err, polls)
+		writeHealth(s.d, log, res, err, polls, wants)
 		if err == nil {
 			if sleep(ctx, res.Interval) != nil {
 				return nil
@@ -81,15 +82,28 @@ func Sleep(ctx context.Context, d time.Duration) error {
 
 // writeHealth records one pass in d.Health, if set. A failed write is
 // logged: the file then ages, which takes the check down, the safe way.
-func writeHealth(d Deps, log *slog.Logger, res Result, err error, polls map[string]time.Time) {
+//
+// polls and wants are Serve's, kept across its rebuilds with New, so a
+// rebuild neither forgets a poll nor restarts an entry's stretch of
+// unmet demand.
+func writeHealth(d Deps, log *slog.Logger, res Result, err error, polls, wants map[string]time.Time) {
 	if d.Health == nil {
 		return
 	}
 	now := d.Now()
+	wanting := map[string]bool{}
+	for _, name := range res.Wanting {
+		wanting[name] = true
+	}
 	for _, name := range res.Polled {
 		polls[name] = now
+		if !wanting[name] {
+			delete(wants, name)
+		} else if _, ok := wants[name]; !ok {
+			wants[name] = now
+		}
 	}
-	h := Health{Pass: now, Interval: res.Interval, Polls: polls}
+	h := Health{Pass: now, Interval: res.Interval, Polls: polls, Wants: wants}
 	if err != nil {
 		h.Interval, h.Err = errorWait, err.Error()
 	} else if n := len(res.Errors); n > 0 {

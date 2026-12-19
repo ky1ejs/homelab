@@ -710,19 +710,27 @@ deletes those named `mac-studio-` that are offline, not busy, named in no
 minutes old. The runner already deletes its slot's VMs left by an earlier
 run when it starts; the scheduler deletes no VM.
 
-**Health, and Cut's fallback.** Cut's workflows go to GitHub's runners
-only when the *Mac CI* check is down, and today's heartbeat counts any
-running slot that is not parked and has no recent error as healthy, which
-an `idle` slot is. So a dead scheduler must take the
-check down, or Cut's jobs wait on the Studio until GitHub fails them after
-24 hours. After each pass of its poll loop, whatever each entry returned or however long another entry is backed off, the scheduler writes
-`scheduler.health`: the epoch the pass ended, the interval it chose, the epoch of the Cut entry's last successful poll, and the last error.
-The heartbeat pings `/fail` when that file is missing, when its pass is older than 3 of its own intervals and at least 5
-minutes, or when Cut's last successful poll is over 10 minutes old; another entry's backoff never ages the file. An `idle` slot counts as healthy only
-while the scheduler is. Its other fatal checks read the Cut entry's files:
-the image of Cut's profile (`cut-ci`, section 9) and the key files of Cut's
-App (section 2). A missing image or key of any other entry is a note, not a
-failure, since it leaves Cut served.
+**Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
+when the *Mac CI* check is down, and today's heartbeat counts any running
+slot that is not parked and has no recent error as healthy, which an `idle`
+slot is. So a dead scheduler must take the check down, or Cut's jobs wait
+on the Studio until GitHub fails them after 24 hours. After each pass of
+its poll loop, whatever each entry returned or however long another entry
+is backed off, the scheduler writes `scheduler.health`: the epoch the pass
+ended, the interval it chose, the epoch of each entry's last successful
+poll, since when each entry has had more trusted queued jobs than runners
+waiting for one (polled without a break, whatever a backoff or fairness
+did), and the last error. The heartbeat pings `/fail` when that file is
+missing, when its pass is older than 3 of its own intervals and at least 5
+minutes, when Cut's last successful poll is over 10 minutes old, or when
+Cut has wanted a runner for over 10 minutes while a slot sat `idle` for as
+long: a scheduler that polls but stops assigning, or keeps Cut backed off
+after failed registrations, sends Cut's jobs to GitHub's runners too.
+Another entry's backoff never ages the file. An `idle` slot counts as
+healthy only while the scheduler is. Its other fatal checks read the Cut
+entry's files: the image of Cut's profile (`cut-ci`, section 9) and the key
+files of Cut's App (section 2). A missing image or key of any other entry
+is a note, not a failure, since it leaves Cut served.
 
 **Draining** is unchanged: a slot parks on a drain request in every phase
 it has today, and `idle` holds no VM and no runner, so `ci-drain` counts it
@@ -732,10 +740,12 @@ assignment. `build-image` borrows the last slot as today.
 **Builds:** HOMELAB-7 (the core, against fakes for GitHub and the slots);
 HOMELAB-8 (the agent, the runner's `idle` phase and file protocol,
 `ci-drain`'s `idle`, and, since the switch went (section 11), the
-heartbeat's rules above, with a test that a stale `scheduler.health` pings
-`/fail` while both slots are `idle`); HOMELAB-10 (`hl ci`, `hl status` for
-the new phases and files). Until 2026-12-17 the heartbeat's rules were
-HOMELAB-10's, since nothing needed them while the switch was off.
+heartbeat's rules above, with a test per rule: a missing or stale
+`scheduler.health` pings `/fail` while both slots are `idle`, and so do an
+old or missing poll of Cut and Cut's unmet demand beside an idle slot);
+HOMELAB-10 (`hl ci`, `hl status` for the new phases and files). Until
+2026-12-17 the heartbeat's rules were HOMELAB-10's, since nothing needed
+them while the switch was off.
 
 ## 8. The repositories, in `mac/ci/settings.nix`
 
@@ -921,8 +931,9 @@ first run after the cutover, Cut's `swiftpm-<n>` is copied, not moved, into
 its namespace rather than rebuilt. A revert (section 11) goes back to
 `swiftpm-<n>`, so Cut's cache is as it was at the cutover: older, never
 missing, and `Package.resolved` pins what is built. Until HOMELAB-6, the
-runner keeps `swiftpm-<entry>-<n>` per entry and slot, and Cut's starts
-empty.
+runner keeps `swiftpm-<entry>-<n>` per entry and slot, and Cut's first job
+on a slot with no `swiftpm-cut-<n>` copies `swiftpm-<n>` into it the same
+way.
 
 **Not copied back** when:
 
@@ -948,7 +959,8 @@ repository and toolchain.
 `ci.scheduler`, off by default, that kept today's path beside scheduler
 mode so the rollback to Cut alone was a setting. Kyle, on 2026-12-17: "We
 don't need to build with a cutover switch". Asked how to drop it, he chose
-to remove it in HOMELAB-8's pull request. What that changes:
+"Remove it in PR 186 now", HOMELAB-8's pull request, with the consequences
+below put to him first. What that changes:
 
 - **The scheduler is the only path.** Every apply installs its agent, and
   every slot run waits in `idle` for an assignment; nothing reads one
@@ -963,7 +975,8 @@ to remove it in HOMELAB-8's pull request. What that changes:
   "Before the first apply", says.
 - **A failed cutover falls back to GitHub.** The heartbeat's rules in
   section 7 ("Health, and Cut's fallback") take the *Mac CI* check down when
-  the scheduler is not running, is stuck, or cannot poll Cut's queue, so
+  the scheduler is not running, is stuck, cannot poll Cut's queue, or stops
+  assigning Cut's jobs while a slot idles, so
   Cut's jobs run on GitHub's runners until a fix or a revert. They moved
   from HOMELAB-10 into HOMELAB-8 for this.
 - **Rolling back is a revert** of HOMELAB-8's merge commit and an

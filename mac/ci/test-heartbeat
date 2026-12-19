@@ -6,7 +6,8 @@
 # slot waiting for one looks healthy, so most cases here are the
 # scheduler's: not running (no health file, or one whose pass is old, with
 # both slots idle), unable to reach GitHub or mint a token (Cut's poll old
-# or never), and the rules' edges. Then Cut's image and App files, and
+# or never), not assigning (Cut wanting a runner while a slot idles), and
+# the rules' edges. Then Cut's image and App files, and
 # another entry's, which only notes.
 #
 # Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
@@ -167,6 +168,35 @@ reset
 health "$((now - 5))" 30 "$((now - 590))" "app: a 502"
 ok "Cut polled under 10 minutes ago, another entry failing"
 grep -qF "the scheduler's last error: app: a 502" "$T/curl" || fail "the error is not noted: $(cat "$T/curl")"
+
+# The scheduler running and polling Cut, but not assigning: Cut has wanted
+# a runner (its want line) for over 10 minutes while a slot sat idle for as
+# long, as with a scheduler that stops assigning or Cut's registrations
+# backed off.
+reset
+echo "idle $((now - 1200))" >"$state/runner-2.phase"
+echo "want cut $((now - 601))" >>"$state/scheduler.health"
+down "Cut wanting a runner for 10 minutes while slot 2 idled for 20" \
+  "Cut has had a queued job with no runner for 60"
+grep -qE "for 60[0-9] seconds while slot 2 waited idle for 1[0-9]{3} seconds: the scheduler is not assigning" "$T/curl" ||
+  fail "the not-assigning body: $(cat "$T/curl")"
+reset
+echo "idle $((now - 1200))" >"$state/runner-2.phase"
+echo "want cut $((now - 590))" >>"$state/scheduler.health"
+ok "Cut wanting a runner for under 10 minutes, a slot idle for 20"
+reset
+echo "idle $((now - 590))" >"$state/runner-1.phase"
+echo "idle $((now - 590))" >"$state/runner-2.phase"
+echo "want cut $((now - 1200))" >>"$state/scheduler.health"
+ok "Cut wanting a runner for 20 minutes, the slots idle for under 10"
+reset
+for s in 1 2; do echo "registered $((now - 1200))" >"$state/runner-$s.phase"; done
+echo "want cut $((now - 1200))" >>"$state/scheduler.health"
+ok "Cut wanting a runner for 20 minutes, both slots busy"
+reset
+for s in 1 2; do echo "idle $((now - 1200))" >"$state/runner-$s.phase"; done
+echo "want app $((now - 1200))" >>"$state/scheduler.health"
+ok "another entry wanting a runner for 20 minutes, both slots idle"
 
 # Cut's files fail the check; another entry's are a note.
 reset

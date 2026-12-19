@@ -14,8 +14,11 @@
 #   missing; when its pass is older than 3 of its intervals and at least
 #   5 minutes, as when the scheduler is not running or is stuck; or when
 #   Cut's last successful poll is over 10 minutes old or never happened, as
-#   when it cannot reach GitHub or mint a token. The file's last error goes
-#   in the body;
+#   when it cannot reach GitHub or mint a token; or when, for over 10
+#   minutes, Cut has had more queued jobs than runners waiting (its `want`
+#   line) while a slot sat `idle` waiting for an assignment, as when the
+#   scheduler polls but stops assigning, or Cut's registrations keep
+#   failing and back it off. The file's last error goes in the body;
 # - Cut's image (its profile's) is missing, or Cut's App's files are;
 # - the disk has under CI_MIN_FREE_GB free;
 # - no slot is healthy. A slot is healthy when its launchd job is running, it
@@ -25,8 +28,9 @@
 # Cut is still served. One bad slot of two still pings success, with the
 # problem in the body, which Healthchecks.io keeps in the check's log.
 #
-# What it does not see: a scheduler that passes, polls Cut and still never
-# assigns a queued job. Its tests (mac/ci/scheduler) are the guard there.
+# The `want` rule trusts the scheduler's own count of Cut's queued jobs: a
+# scheduler that miscounts a queue as empty is caught by its tests
+# (mac/ci/scheduler), not here.
 #
 # Healthchecks.io notices the silence when the Mac Studio is off, locked, or
 # worker is not logged in; mac/console-heartbeat, which runs as root, says
@@ -51,6 +55,8 @@ max_error_age_seconds=$((15 * 60))
 # minutes for Cut's poll.
 min_pass_age_seconds=$((5 * 60))
 max_poll_age_seconds=$((10 * 60))
+# How long Cut may want a runner while a slot sits idle.
+max_want_age_seconds=$((10 * 60))
 
 fatal=""
 notes=""
@@ -81,13 +87,37 @@ while read -r name image app scope; do
   fi
 done <<<"$entries"
 
+# Prints "slot <n> waited idle for <seconds> seconds" for the first slot
+# that has been `idle` since before the cutoff, with Cut wanting a runner
+# since <epoch> ($1), and both over max_want_age_seconds ago; fails if none.
+idle_while_wanted() {
+  local s=1 phase at since
+  [ $((now - $1)) -gt "$max_want_age_seconds" ] || return 1
+  while [ "$s" -le "$CI_SLOTS" ]; do
+    phase="" at=""
+    [ ! -f "$state/runner-$s.phase" ] || read -r phase at _ <"$state/runner-$s.phase" || true
+    case "$at" in '' | *[!0-9]*) at="" ;; esac
+    if [ "$phase" = idle ] && [ -n "$at" ]; then
+      since="$at"
+      [ "$since" -ge "$1" ] || since="$1"
+      if [ $((now - since)) -gt "$max_want_age_seconds" ]; then
+        echo "slot $s waited idle for $((now - at)) seconds"
+        return 0
+      fi
+    fi
+    s=$((s + 1))
+  done
+  return 1
+}
+
 # The scheduler's health (mac/ci/scheduler/health.go).
-pass_at="" interval="" cut_poll="" last_error=""
+pass_at="" interval="" cut_poll="" cut_want="" last_error=""
 if [ -f "$health_file" ]; then
   while read -r kind a b; do
     case "$kind" in
       pass) pass_at="$a" interval="$b" ;;
       poll) [ "$a" != cut ] || cut_poll="$b" ;;
+      want) [ "$a" != cut ] || cut_want="$b" ;;
       error) last_error="$a${b:+ $b}" ;;
     esac
   done <"$health_file"
@@ -95,6 +125,7 @@ fi
 case "$pass_at" in '' | *[!0-9]*) pass_at="" ;; esac
 case "$interval" in '' | *[!0-9]*) pass_at="" ;; esac
 case "$cut_poll" in *[!0-9]*) cut_poll="" ;; esac
+case "$cut_want" in *[!0-9]*) cut_want="" ;; esac
 why="${last_error:+: last error: $last_error}"
 if [ ! -f "$health_file" ]; then
   add_fatal "the scheduler has written no $health_file: is dev.kylejs.ci-scheduler running?"
@@ -109,6 +140,8 @@ else
     add_fatal "the scheduler has not polled Cut's queue since it started$why"
   elif [ $((now - cut_poll)) -gt "$max_poll_age_seconds" ]; then
     add_fatal "the scheduler last polled Cut's queue $((now - cut_poll)) seconds ago$why"
+  elif [ -n "$cut_want" ] && starved="$(idle_while_wanted "$cut_want")"; then
+    add_fatal "Cut has had a queued job with no runner for $((now - cut_want)) seconds while $starved: the scheduler is not assigning$why"
   elif [ -n "$last_error" ]; then
     add_note "the scheduler's last error: $last_error"
   fi

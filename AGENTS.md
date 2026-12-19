@@ -192,8 +192,9 @@ header comments carry the rationale, not just the mechanics:
   reads its App's key from `~/.config/ci/<app>/` only.
   `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
   Studio can't serve them: it fails the *Mac CI* check on the scheduler's
-  `scheduler.health` (missing, an old pass, or Cut not polled for 10
-  minutes) and on Cut's image and App files, by the rules in DESIGN.md
+  `scheduler.health` (missing, an old pass, Cut not polled for 10
+  minutes, or Cut wanting a runner for 10 minutes while a slot idles) and
+  on Cut's image and App files, by the rules in DESIGN.md
   section 7. A change to that file's lines (`mac/ci/scheduler/health.go`)
   is a change to the heartbeat and to `mac/ci/test-heartbeat`, which runs
   under bash 3.2 too. Its log line is what `hl status` reads.

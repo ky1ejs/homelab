@@ -14,15 +14,18 @@ import (
 // fallback"). Cut's workflows send their jobs to the Studio only while
 // the Mac CI check is up, and a slot waiting for an assignment looks
 // healthy to the heartbeat, so this file is what takes the check down
-// when the scheduler is dead, stuck, or cannot poll Cut: the heartbeat
-// pings /fail when it is missing, when its pass is older than 3 of its
-// intervals and at least 5 minutes, or when Cut's last successful poll is
-// over 10 minutes old.
+// when the scheduler is dead, stuck, cannot poll Cut, or stops assigning:
+// the heartbeat pings /fail when it is missing, when its pass is older
+// than 3 of its intervals and at least 5 minutes, when Cut's last
+// successful poll is over 10 minutes old, or when Cut has wanted a runner
+// for over 10 minutes while a slot sat idle for as long.
 //
 // The file is lines of words, for a bash 3.2 reader:
 //
 //	pass <epoch> <interval seconds>
 //	poll <entry> <epoch>     one per entry polled since the start
+//	want <entry> <epoch>     since when the entry has had more queued jobs
+//	                         than runners waiting, polled without a break
 //	error <text>             the pass's last error, if it had one
 //
 // Every pass writes it, whatever each entry returned, so another entry's
@@ -33,6 +36,10 @@ type Health struct {
 	Interval time.Duration
 	// Polls are each entry's last successful poll since the start.
 	Polls map[string]time.Time
+	// Wants are, for each entry in Result.Wanting at its every poll since,
+	// the time of the first of those polls. A poll that finds the entry's
+	// queue covered ends it; a failed poll leaves it as it was.
+	Wants map[string]time.Time
 	// Err is the pass's last error, or "".
 	Err string
 }
@@ -47,6 +54,9 @@ func (h Health) Format() []byte {
 	fmt.Fprintf(&b, "pass %d %d\n", h.Pass.Unix(), int64(h.Interval/time.Second))
 	for _, name := range slices.Sorted(maps.Keys(h.Polls)) {
 		fmt.Fprintf(&b, "poll %s %d\n", name, h.Polls[name].Unix())
+	}
+	for _, name := range slices.Sorted(maps.Keys(h.Wants)) {
+		fmt.Fprintf(&b, "want %s %d\n", name, h.Wants[name].Unix())
 	}
 	if h.Err != "" {
 		e := strings.Join(strings.Fields(h.Err), " ")

@@ -107,6 +107,11 @@ type Result struct {
 	Assigned []Assignment
 	// Polled are the entries whose poll succeeded this pass.
 	Polled []string
+	// Wanting are the polled entries, not on hold, with more trusted
+	// queued jobs on their label than runners of theirs waiting for one,
+	// whether or not a backoff or another entry kept a slot from them.
+	// Serve times how long each stays here (health.go).
+	Wanting []string
 	// Errors are what failed this pass without ending it: polls, hold,
 	// withdraw, release and slot writes, and cleanup's reads and
 	// deletions, each naming its entry or slot. Pass says what follows
@@ -404,6 +409,9 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 			continue
 		}
 		s.surplus[e.Name] = 0
+		if len(p.queued) > len(waiting) {
+			res.Wanting = append(res.Wanting, e.Name)
+		}
 		if now.Before(s.st.Entries[e.Name].RegRetryAt) {
 			continue
 		}

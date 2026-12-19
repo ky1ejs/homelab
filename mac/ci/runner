@@ -134,7 +134,8 @@
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
 # ~/Library/Caches/ci/swiftpm-<entry>-<slot>. Deleting that folder resets
-# the cache.
+# the cache. Cut's first job on a slot starts from a copy of the slot's
+# cache from before the scheduler, swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
 #
 # Logs, in ~/Library/Logs:
@@ -379,6 +380,20 @@ jq -e --arg o "$owner" --arg r "$repo" --arg s "$scope" --arg g "$group" --arg l
 # Each entry's own SwiftPM cache, so one repository's job never reads
 # another's. HOMELAB-6 replaces it with DESIGN.md section 10's namespace.
 cache_dir="$state/swiftpm-$entry-$slot"
+# Cut's cache from before the scheduler, swiftpm-<slot>, seeds Cut's first
+# job on this slot, so the cutover costs no cold resolve. Copied, never
+# moved: a revert of the scheduler goes back to swiftpm-<slot> and finds
+# it as it was (DESIGN.md sections 10 and 11). A copy that fails leaves no
+# half folder, and the job starts with an empty cache.
+if [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$state/swiftpm-$slot" ]; then
+  rm -rf "$cache_dir.seed"
+  if cp -Rp "$state/swiftpm-$slot" "$cache_dir.seed" && mv "$cache_dir.seed" "$cache_dir"; then
+    log "seeded $cache_dir from $state/swiftpm-$slot"
+  else
+    rm -rf "$cache_dir.seed"
+    log "could not copy $state/swiftpm-$slot: Cut's cache on this slot starts empty"
+  fi
+fi
 mkdir -p "$cache_dir"
 
 # Background subshells this run kills. A forked subshell keeps the runner's

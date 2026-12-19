@@ -15,8 +15,9 @@
 # the only way a slot gets a job: there is no switch (DESIGN.md section 11
 # records why, and that rolling back is reverting the change). The
 # scheduler writes scheduler.health after each pass, and the heartbeat
-# takes the Mac CI check down when it is missing, old, or says Cut's queue
-# has not been read for 10 minutes, so Cut's jobs go to GitHub's runners
+# takes the Mac CI check down when it is missing, old, says Cut's queue has
+# not been read for 10 minutes, or says Cut has wanted a runner for 10
+# minutes while a slot sat idle, so Cut's jobs go to GitHub's runners
 # whenever the Studio cannot serve them. ./test-config compares the agents
 # with testdata/agents.json and tests each assertion. docs/mac-studio.md,
 # "Before the first apply" and "Rolling back", has the steps around it.
@@ -25,9 +26,9 @@
 # runner slots, the most macOS VMs Apple's licence allows at once, each a
 # launchd agent that loops: clone the image, boot it on Softnet, take one job
 # as a just-in-time runner for the entry assigned, Cut's in cut-watch's
-# `cut-mac` runner group, delete the VM (./runner). A heartbeat pings Healthchecks.io's "Mac CI" check, which
-# Cut's workflows read to send iOS jobs here or to GitHub's runners
-# (./heartbeat).
+# `cut-mac` runner group, delete the VM (./runner). A heartbeat pings
+# Healthchecks.io's "Mac CI" check, which Cut's workflows read to send iOS
+# jobs here or to GitHub's runners (./heartbeat).
 #
 # The VMs run as worker, in worker's login session: Apple's Virtualization
 # framework does not run in a launchd daemon. After a restart they start once
@@ -182,9 +183,9 @@ let
   # package.nix CI builds on Linux.
   scheduler = pkgs.callPackage ./scheduler/package.nix { };
 
-  # One agent in worker's session. It reads the slots' JSON file, the one ./repositories.nix writes from ./settings.nix,
-  # and each entry's App files under ~/.config/ci/<app>, which worker can
-  # already read; it boots no VM and registers no runner. It has no drain
+  # One agent in worker's session. It reads the slots' JSON file, the one
+  # ./repositories.nix writes from ./settings.nix, and each entry's App
+  # files under ~/.config/ci/<app>, which worker can already read; it boots no VM and registers no runner. It has no drain
   # command: an apply that restarts it kills no job, since a start keeps
   # every assignment a runner has taken and withdraws only untaken ones.
   # Kept alive whatever its exit: while it is down no slot gets a job, and

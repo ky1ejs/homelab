@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -160,7 +161,7 @@ func TestServeReturnsTheStartsError(t *testing.T) {
 type healthLog struct{ written []Health }
 
 func (h *healthLog) Write(x Health) error {
-	x.Polls = maps.Clone(x.Polls)
+	x.Polls, x.Wants = maps.Clone(x.Polls), maps.Clone(x.Wants)
 	h.written = append(h.written, x)
 	return nil
 }
@@ -204,6 +205,54 @@ func TestServeWritesHealthAfterEveryPass(t *testing.T) {
 	}
 }
 
+// Serve times each entry's unmet demand for the heartbeat's "stops
+// assigning" rule: the want line starts at the first pass that finds more
+// queued jobs than runners waiting, holds through passes that cannot serve
+// it and through a failed poll, and goes once a runner waits for the job.
+func TestServeTimesUnmetDemand(t *testing.T) {
+	e := newEnv(t, config(cutEntry()))
+	start := e.clock.Now()
+	e.gh.queue("cut-watch/cut", Run{Private: true}, 1, "cut-mac")
+	// Both slots drain, so nothing can be assigned, until the third pass.
+	// The second pass's poll fails, which backs Cut off 30 seconds, so the
+	// fourth does not poll it, and the fifth assigns the job.
+	for i := range 2 {
+		e.slots.set(i, func(v *SlotView) { v.Drain = true })
+	}
+	sl := &fakeSleep{clock: e.clock, n: 5, onSleep: func(i int) {
+		switch i {
+		case 1:
+			e.gh.failNext("cut-watch/cut", errors.New("a 502"))
+		case 2:
+			for i := range 2 {
+				e.slots.set(i, func(v *SlotView) { v.Drain = false })
+			}
+		}
+	}}
+	h := &healthLog{}
+	d := Deps{GitHub: e.gh, Remover: e.gh, Slots: e.slots, Store: FileStore{Path: e.path}, Now: e.clock.Now, Health: h}
+	if err := Serve(context.Background(), e.cfg, d, &fakeVMs{}, sl.sleep); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.written) != 6 {
+		t.Fatalf("written %d times, want 6", len(h.written))
+	}
+	for i, w := range h.written[:5] {
+		if got, ok := w.Wants["cut"]; !ok || !got.Equal(start) {
+			t.Fatalf("pass %d: want line %v %v, want cut since the first pass, %v", i, got, ok, start)
+		}
+	}
+	if len(e.slots.assigns) != 1 {
+		t.Fatalf("assigned %v, want one, in the fifth pass", e.slots.assigns)
+	}
+	if _, ok := h.written[5].Wants["cut"]; ok {
+		t.Fatalf("a runner waits for Cut's job and the want line stays: %+v", h.written[5])
+	}
+	if !strings.Contains(string(h.written[0].Format()), fmt.Sprintf("want cut %d\n", start.Unix())) {
+		t.Fatalf("the file: %q", h.written[0].Format())
+	}
+}
+
 // The file as mac/ci/heartbeat reads it: one line a fact, the error on
 // one line and bounded.
 func TestHealthFormat(t *testing.T) {
@@ -211,10 +260,11 @@ func TestHealthFormat(t *testing.T) {
 	h := Health{
 		Pass: at, Interval: 15 * time.Second,
 		Polls: map[string]time.Time{"orca": at.Add(-time.Minute), "cut": at},
+		Wants: map[string]time.Time{"cut": at.Add(-2 * time.Minute)},
 		Err:   "cut: a\nbroken\n\tanswer " + strings.Repeat("x", 400),
 	}
 	got := string(h.Format())
-	want := "pass 1800000000 15\npoll cut 1800000000\npoll orca 1799999940\nerror cut: a broken answer " +
+	want := "pass 1800000000 15\npoll cut 1800000000\npoll orca 1799999940\nwant cut 1799999880\nerror cut: a broken answer " +
 		strings.Repeat("x", maxHealthErr-len("cut: a broken answer ")) + "\n"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
