@@ -134,9 +134,14 @@
       };
     };
     # ky1ejs/pillar: public, on a personal account, so repository scope.
-    # Orca HOMELAB-D18 option B put the entry in while Pillar's
-    # MAC_CI_RUNNER variable stays `github`, so none of its jobs reaches a
-    # slot until DESIGN.md section 12 items 13 and 14 are checked on it.
+    # Orca HOMELAB-D18 option B put the entry in before DESIGN.md section
+    # 12 items 13 and 14, which are checked on Pillar itself. No Pillar
+    # workflow names pillar-mac yet, and its MAC_CI_RUNNER variable,
+    # `github`, keeps its own runs on GitHub's runners once its workflows
+    # get the template's `runner` job. Neither stops a fork's run,
+    # whose edited runs-on never reads the variable: the scheduler's trust
+    # test, the hold and Pillar's fork-approval setting do (section 6).
+    # Item 14's open question applies to Pillar from this entry on.
     pillar = {
       owner = "ky1ejs";
       repo = "pillar";

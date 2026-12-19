@@ -2406,9 +2406,16 @@ label `pillar-mac`, profile `ios`, priority 5, `maxSlots` 1, an hour's job
 limit, no cache and no services. Kyle's go-ahead for Pillar's entry and for
 the two flags it needs, `allowRepositoryScope` and
 `allowPublicRepositories`, is Orca HOMELAB-D18 option B: the entry went in
-while Pillar's `MAC_CI_RUNNER` variable stays `github`, so none of its jobs
-reaches a slot until [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 12
-items 13 and 14 are checked on Pillar.
+before [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 12 items 13 and
+14, which are checked on Pillar itself. No Pillar workflow names
+`pillar-mac` yet, and Pillar's `MAC_CI_RUNNER` variable, `github`, keeps
+its own runs on GitHub's runners once its workflows get the template's
+`runner` job. The variable does not stop a fork's run, whose edited
+`runs-on` never reads it: the scheduler's trust test (head repository,
+fork-approval policy and actors, each refusing on an error), the hold and
+Pillar's fork-approval setting do ([Trust model](#trust-model)). Item 14's
+open question, whether a fork run waiting for approval already holds the
+repository, applies to Pillar from this entry on.
 
 An image profile, in `profiles` beside the entries
 ([`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 9), is an image the slots
@@ -2600,7 +2607,7 @@ its own repository's earlier jobs left. A public repository's job may be
 anyone's, so it gets no cache at all: its VM boots with no shared folder,
 nothing is copied in or back, and it has no folder of its own. It starts
 with an empty cache every time and has nothing on the Mac to write for the
-next job. No public entry exists yet.
+next job. Pillar's is the one public entry.
 
 The VMs run in worker's session, not as a daemon: Apple's Virtualization
 framework refuses to run in one. So after a restart nothing runs until
@@ -3228,9 +3235,10 @@ installs `ci-der` and writes `allowRepositoryScope` and
    repository on an organisation also needs `ci-der` to hold
    *Organization: Members: read* for the actor check, which it does not
    hold ([The key holder](#the-key-holder), step 1): ask Kyle before such
-   an entry. Before the
-   **first** public entry, DESIGN.md section 12, items 13 and 14, are
-   checked on a public test repository; see [Still to test](#still-to-test-3).
+   an entry. DESIGN.md section 12, items 13 and 14, are checked on
+   Pillar, the first public entry, which went in before them under Orca
+   HOMELAB-D18 option B; see [Still to test](#still-to-test-3). Until
+   they are, Pillar's `MAC_CI_RUNNER` stays `github`.
 1. **Install `ci-der` on it**, as Kyle: the owner's settings (for
    `ky1ejs`, Settings, Applications, Installed GitHub Apps), `ci-der`,
    Configure, Repository access, *Only select repositories*, add the
@@ -3692,7 +3700,8 @@ and Cut's jobs fall back to GitHub's runners ([Before the first
 apply](#before-the-first-apply)). Setting `homelab.ci.keyHolder.enable =
 false` in `mac/hosts/mac-studio.nix` would leave it all out; an apply
 refuses that while `repositories` has an entry. A repository-scope entry
-needs `allowRepositoryScope = true`, which is false on main. DESIGN.md
+needs `allowRepositoryScope = true`, which is true on main for Pillar's
+entry. DESIGN.md
 section 12, items 3, 15, 16 and 18, list the checks for the Studio's
 side (the user, the folder, the sudo rule and that it keeps none of
 worker's variables, the TERM relay, the App's installations, the token
@@ -4086,12 +4095,14 @@ give the commands for those they name:
     another entry's missing image leaves it up, with a note.
 12. After a revert and an apply, the slots use `cut-ci` and
     `swiftpm-<n>`, and a Cut job passes.
-13. Before the first public entry: what GitHub's permission endpoint
-    answers for `dependabot[bot]`, who the actors of an approved fork run
-    are, and what the membership check gets for a non-member.
-14. Before the first public entry: whether a fork run waiting for
-    approval already holds its repository, on a public test repository
-    set to require approval for all external contributors.
+13. On Pillar, before its jobs move to the Studio (Orca HOMELAB-D18
+    option B): what GitHub's permission endpoint answers for
+    `dependabot[bot]`, who the actors of an approved fork run are, and
+    what the membership check gets for a non-member.
+14. On Pillar, before its jobs move to the Studio: whether a fork run
+    waiting for approval already holds its repository. Pillar is set to
+    require approval for all external contributors. Its entry is on main,
+    so until this is answered a fork pull request may hold it.
 15. `ci-der`'s ownership, installations and permissions are as Orca
     HOMELAB-D10 asked, and the key holder finds each installation.
 16. An organisation-scope registration and delete through the key holder,

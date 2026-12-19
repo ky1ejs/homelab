@@ -482,7 +482,8 @@ HOMELAB-28 built, followed by its `delete`, which HOMELAB-29 extended to
 organisation scope, both of which the scheduler's cleanup sends since
 HOMELAB-30 (the runner has called `delete` at both scopes since
 HOMELAB-31). HOMELAB-32 accepted `allowRepositoryScope` (section 8),
-but it stays false on main, so no entry has repository scope yet.
+and it is true on main since Pillar's entry, the first with repository
+scope (Orca HOMELAB-D18 option B, HOMELAB-72).
 
 ## 2. One App or two
 
@@ -1128,8 +1129,11 @@ hold: the maintainer cancels it, because it holds the repository until
 then, so cancelling is part of approving such a run. Whether a run waiting
 for approval already lists its jobs as `queued`, and so starts the hold
 before anyone approves it, is **unverified**: the approval page says only
-that it waits and expires after 30 days. It is to be checked on the Studio
-before the first public entry is served (section 12, item 14).
+that it waits and expires after 30 days. It was to be checked on the Studio
+before the first public entry was served. Orca HOMELAB-D18 option B
+(Kyle, 2026-12-19) put Pillar's entry, the first public one, in first,
+and it is checked on Pillar itself (section 12, item 14), so the
+question applies to Pillar from that entry on.
 The scheduler sees jobs, never workflow files, so keeping a workflow that
 routes wrongly off the Studio is the admission rule below, applied when an
 entry is added.
@@ -1399,9 +1403,10 @@ answers the scheduler's reads and its cleanup and the scheduler uses
 them (HOMELAB-28, HOMELAB-30), so nothing else waited. The slots' file
 carries it, and the scheduler refuses a repository-scope entry unless
 the file says true, as the assertion does. `ky1ejs/homelab` and
-`kylejs-macOS-bootstrap` are still refused whatever it says. It stays
-false on main: setting it onboards nothing, and a repository-scope entry
-is still Kyle's to add.
+`kylejs-macOS-bootstrap` are still refused whatever it says. It stayed
+false on main, since setting it onboards nothing and a repository-scope
+entry is Kyle's to add, until Pillar's entry (Orca HOMELAB-D18 option B,
+HOMELAB-72) set it.
 
 An entry's own job limit is an option since PR 181 (HOMELAB-5):
 `maxJobSeconds`, optional and with no default, so an entry without it
@@ -1549,7 +1554,7 @@ Kyle's answer to Orca HOMELAB-D14, the record's D9):
   of a folder nothing fills, or emptying the folder before each job, would
   give the same empty start; not sharing at all also removes the job's
   only write path to the Mac, and one less thing a later change could get
-  wrong. No public entry exists yet.
+  wrong. Pillar's is the one public entry (Orca HOMELAB-D18 option B).
 - Otherwise a finished job's cache is copied back to the entry's folder
   for its next job on that slot. Not when the copy in failed or was cut
   short (the folder is deleted), when the runner exited with an error, or
@@ -1708,14 +1713,16 @@ For Kyle, after the tasks merge:
 12. The round trip, if a revert is ever needed: after the revert and
     `hl apply`, the runner logs show `cut-ci` and `swiftpm-<n>` in use and
     a Cut job passes.
-13. Before the first public entry, on a public test repository: what the
+13. On Pillar, before its jobs move to the Studio, since Orca HOMELAB-D18
+    option B (2026-12-19); until then, before the first public entry, on
+    a public test repository (D2 says what changed). What the
     permission endpoint answers for `dependabot[bot]`; who the `actor` and
     `triggering_actor` of an approved fork run are; and what an installation
     token gets from the membership check for a non-member (section 6).
-14. Before the first public entry, whether a fork run waiting for approval
-    already holds its repository (section 6). On a public test repository
-    set to "Require approval for all external contributors", with an
-    entry for it, open a pull request from a fork, by an
+14. On Pillar, before its jobs move to the Studio: whether a fork run
+    waiting for approval already holds its repository (section 6). On
+    Pillar, set to "Require approval for all external contributors",
+    with its entry, open a pull request from a fork, by an
     account with no write access, whose workflow names the Studio's label,
     or only `self-hosted`, `macOS` or `ARM64`, or no label: the trust test
     reads each of those as reaching the entry's runners (section 6).
@@ -1816,8 +1823,8 @@ And the key holder hands worker every read the scheduler makes and
 registers and deletes at organisation scope too, not JIT configs and
 deletions for repositories alone (section 1). Kyle has decided the reads,
 HOMELAB-28 and HOMELAB-30 built them, and HOMELAB-32 lets the flag be
-true; it stays false on main until Kyle adds a repository-scope entry
-(section 8).
+true; it stayed false on main until Kyle added a repository-scope entry,
+Pillar's (Orca HOMELAB-D18 option B, section 8).
 
 **D2. Public repositories on the Studio at all.**
 
@@ -1859,6 +1866,25 @@ holds Administration: write on every installation (section 2). Kyle's
 "Done" to Orca HOMELAB-D10 made that App; it does not accept serving
 public entries. Whether a public entry is served is still his to accept,
 and the loop will ask when a public entry is first wanted.
+
+Changed 2026-12-19 by Orca HOMELAB-D18 (Kyle chose B). The record had
+items 13 and 14 of section 12 checked on a public test repository before
+the first public entry, so that the trust test was tried before any real
+repository's users could reach it, and that order stands as the stricter
+one (D18's option A). What changed the answer: Pillar was the public
+repository Kyle wanted served, and a throwaway repository and entry, built
+and removed only for the checks, would test the same trust test with
+more work. So Pillar's entry, the first public one, went in first
+(HOMELAB-72), with both flags, and items 13 and 14 are checked on Pillar
+itself. Its `MAC_CI_RUNNER` variable is `github`, which keeps Pillar's
+own runs on GitHub's runners once its workflows route through the
+template, and is deleted once the answers are recorded and match this
+record. A fork's run never reads that variable: what keeps it off a slot
+is section 6's trust test, the hold and Pillar's fork-approval setting,
+so item 14's open question applies to Pillar from this entry on. Kyle
+reports Pillar's setup as of 2026-12-19: `ci-der` is installed on it,
+its fork-approval policy is `all_external_contributors`, and
+`MAC_CI_RUNNER` is `github`.
 
 **D3. Actions: read for `cut-mac-runners` on `cut`.**
 Needed for the scheduler to see Cut's queue (section 3), together with
