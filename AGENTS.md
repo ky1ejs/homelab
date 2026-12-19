@@ -243,6 +243,10 @@ header comments carry the rationale, not just the mechanics:
   against one cache, and runs every case with a hostile HOME (a `.jq`, a
   `.curlrc`), PATH, proxies and openssl config. A new request is a new set
   of those cases, and a new token permission set a new cache file name.
+  The reads' answers it checks are the files in
+  `mac/ci/testdata/key-holder/`, which the scheduler's `keyholder_test.go`
+  parses too, so a change to what the key holder prints is a change to
+  those files and to the scheduler's parser, `mac/ci/scheduler/keyholder.go`.
   `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
   Studio can't serve them: it fails the *Mac CI* check on the scheduler's
   `scheduler.health` (missing, an old pass, Cut not polled for 10
@@ -282,7 +286,7 @@ header comments carry the rationale, not just the mechanics:
 - `mac/ci/scheduler/` — the scheduler `mac/ci/DESIGN.md` section 7
   describes, as a Go package: polling, the demand count, the trust test and
   hold, fairness, backoff and its state file, with `files.go`, `vms.go`
-  and `client.go` its real slot files, VMs and GitHub, and
+  and `keyholder.go` its real slot files, VMs and GitHub, and
   `cmd/ci-scheduler` the program. `mac/ci/default.nix` builds it from
   `package.nix` and installs it as worker's agent
   `dev.kylejs.ci-scheduler`, the only way a slot gets a job: there is no
@@ -295,9 +299,18 @@ header comments carry the rationale, not just the mechanics:
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s
-  scheduler cases. It reads Apps' files only from `~/.config/ci/<app>/`,
-  as worker, and asks a token for no more than `Permissions` lists, never
-  Administration: write. `package.nix`'s `vendorHash` covers `go.sum`, so
+  scheduler cases. It reaches GitHub only through the key holder
+  (`keyholder.go`, the command `CI_KEY_HOLDER` names), one process per
+  call, with arguments alone, nothing on stdin and `PATH` its only
+  variable, each call under a time limit and its answer capped at 64 KB;
+  it holds no App key and no token and reads nothing in `~/.config/ci`.
+  The key holder's stderr goes to its log with paths and token-shaped
+  words taken out, never into an error, since errors reach
+  `scheduler.health`. Its parse of the answers is strict, and
+  `keyholder_test.go` runs it on `mac/ci/testdata/key-holder/`, the
+  answers `mac/ci/test-key-holder` checks the key holder prints, so a
+  change to either side is a change to those files and both tests.
+  `package.nix`'s `vendorHash` covers `go.sum`, so
   a `go.mod` change moves it; `check-mac`'s `nix-build` job builds it on
   Linux. Go 1.27 from `mac/flake.lock`, standard library
   only; `deadcode` is its one dependency, a pinned `tool` in `go.mod`,
@@ -311,8 +324,8 @@ header comments carry the rationale, not just the mechanics:
   repositories file `mac/ci/repositories.nix` writes, key for key, and
   `config_test.go` loads `mac/ci/testdata/repositories.json`, so a change
   to that file's shape is a change to `config.go`. It never registers a runner
-  or holds the repository-scope App's key: deletions go through `Remover`,
-  which is the key holder at repository scope. CI runs gofmt,
+  or holds the App's key: deletions go through `Remover`, the key holder at
+  either scope. CI runs gofmt,
   `go vet`, `go test -race` (and the tests again in three time zones,
   since runner names carry the Mac's local time), `deadcode -test` and a
   darwin/arm64 build on it in `check-mac`'s `go` job

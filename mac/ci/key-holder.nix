@@ -32,7 +32,9 @@
 # What it does NOT do: make the App or put its key in the folder. Both are
 # by hand, once (docs/mac-studio.md, "The key holder"). Until the key is
 # there, every request that is not refused fails, "no key", and changes
-# nothing; nothing runs it until then either (below).
+# nothing. The scheduler asks it for every read from its first pass
+# (HOMELAB-30), so until then it polls nothing and the heartbeat sends
+# Cut's jobs to GitHub's runners.
 #
 # The allowlist is ./repositories.nix's keyHolderFile, from
 # ./settings.nix: every entry, organisation scope included (DESIGN.md
@@ -43,13 +45,15 @@
 # after this lands creates _cikeys and its folder, and over SSH that
 # apply stops at activation as mac/diag-mcp's did. It must come from a
 # desktop session (docs/mac-studio.md, "The key holder"). Setting
-# homelab.ci.keyHolder.enable = false leaves it all out; an assertion
-# refuses that while an entry has repository scope, which registers
-# through it. CI_KEY_HOLDER in the slots' environment (./default.nix) is
-# set only while an entry has repository scope: Cut's slots register
-# with their own App until HOMELAB-31, so they don't name it, and their
-# plists are as they were. ./test-config evaluates the mac studio's config
-# and finds all of it.
+# homelab.ci.keyHolder.enable = false leaves it all out, and is refused:
+# here while an entry has repository scope, which registers through it,
+# and in ./default.nix whenever the config has an entry, since the
+# scheduler reads GitHub through it. The scheduler's agent names it in
+# CI_KEY_HOLDER (./default.nix); the slots' environment does only while
+# an entry has repository scope: Cut's slots register with their own App
+# until HOMELAB-31, so they don't name it, and their plists are as they
+# were. ./test-config evaluates the mac studio's config and finds all of
+# it.
 { config, lib, pkgs, ... }:
 
 let
@@ -89,7 +93,7 @@ in
   options.homelab.ci.keyHolder.enable = lib.mkOption {
     type = lib.types.bool;
     default = checked.keyHolder.repositories != [ ];
-    description = "Whether to install the CI key holder, its user, folder, sudo rule and command. On by default whenever the config has an entry, which the mac studio's always has (Cut's); false leaves them out, and is refused while an entry has repository scope.";
+    description = "Whether to install the CI key holder, its user, folder, sudo rule and command. On by default whenever the config has an entry, which the mac studio's always has (Cut's); false leaves them out, and is refused, since the scheduler reads GitHub through it.";
   };
 
   config = lib.mkMerge [ {

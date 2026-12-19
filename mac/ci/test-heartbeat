@@ -5,8 +5,8 @@
 # cannot serve Cut. A slot gets a job only through the scheduler, and a
 # slot waiting for one looks healthy, so most cases here are the
 # scheduler's: not running (no health file, or one whose pass is old, with
-# both slots idle), unable to reach GitHub or mint a token (Cut's poll old
-# or never), not assigning (Cut wanting a runner while a slot idles), and
+# both slots idle), unable to poll Cut because the key holder fails or
+# refuses its reads (Cut's poll old or never), not assigning (Cut wanting a runner while a slot idles), and
 # the rules' edges. Then Cut's image and App files, and
 # another entry's, which only notes. Last, the scheduler's own check: the
 # same rules for every entry, pinged only while the scheduler is installed,
@@ -174,17 +174,19 @@ reset
 echo "garbage" >"$state/scheduler.health"
 down "a health file with no pass line" "has no pass line"
 
-# The scheduler running but not reaching Cut's queue: GitHub unreachable, or
-# no token (Actions: read not granted, a bad key).
+# The scheduler running but not reaching Cut's queue: the key holder fails
+# its reads (no key in its folder, GitHub unreachable, Actions: read not
+# granted) or refuses them (Cut off its allowlist). The errors are the
+# ones mac/ci/scheduler/keyholder.go writes.
 reset
-health "$((now - 5))" 30 "$((now - 601))" "cut: minting a token: 403 Resource not accessible by integration"
-down "Cut's last poll over 10 minutes ago, with the scheduler's error" \
+health "$((now - 5))" 30 "$((now - 601))" "cut: the key holder failed runs cut-watch/cut: exit 1"
+down "Cut's last poll over 10 minutes ago, the key holder failing" \
   "the scheduler last polled Cut's queue 60"
-grep -qF "last error: cut: minting a token: 403 Resource not accessible by integration" "$T/curl" ||
+grep -qF "last error: cut: the key holder failed runs cut-watch/cut: exit 1" "$T/curl" ||
   fail "the error is not in the body: $(cat "$T/curl")"
 reset
-health "$((now - 5))" 30 "" "cut: Get https://api.github.com/app/installations: dial tcp: no such host"
-down "Cut never polled since the start" "the scheduler has not polled Cut's queue since it started: last error: cut: Get"
+health "$((now - 5))" 30 "" "cut: the key holder refused runs cut-watch/cut"
+down "Cut never polled since the start, the key holder refusing" "the scheduler has not polled Cut's queue since it started: last error: cut: the key holder refused runs cut-watch/cut"
 reset
 health "$((now - 5))" 30 "$((now - 590))" "app: a 502"
 ok "Cut polled under 10 minutes ago, another entry failing"

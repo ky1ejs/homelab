@@ -2611,7 +2611,9 @@ Studio can't serve Cut:
   `~worker/Library/Caches/ci`, or its last pass is older than three of its
   intervals and at least 5 minutes: it is not running, or is stuck;
 - the scheduler hasn't polled Cut's queue in 10 minutes, or since it
-  started: it can't reach GitHub, or can't get a token from Cut's App;
+  started: the key holder fails or refuses its reads (no key in the key
+  holder's folder, `ci-der` not installed on cut-watch, GitHub
+  unreachable), which the health file's error names;
 - Cut has had more queued jobs than runners waiting, or has been on hold,
   for 10 minutes while a slot sat `idle` for as long: the scheduler polls
   but isn't assigning, Cut's runners keep failing to register and it backs
@@ -2976,15 +2978,20 @@ A third agent in worker's session, `dev.kylejs.ci-scheduler`, runs
 [`mac/ci/scheduler`](../mac/ci/scheduler/) built with Nix, logging to
 `~worker/Library/Logs/ci-scheduler.log`, and launchd restarts it if it
 exits. Every 15 seconds or more it polls each entry's repository for queued
-jobs with that entry's App, from `~/.config/ci/<app>/client-id` and
-`<app>.pem`, and writes an idle slot an assignment for one. It asks each
-App's installation for Actions: read and Metadata: read, plus Self-hosted
-runners: write for an organisation-scope entry, and Administration: read for
-a public one, with Members: read too when the installation's account is an
-organisation (DESIGN.md section 6), never Administration: write. A personal
-account, such as `ky1ejs`, has no members and can't grant Members: read, so
-there the actor check is the collaborator permission alone. On a 401 it
-asks for a new token, and on a 404 for the installation again, each once.
+jobs and writes an idle slot an assignment for one. It reads GitHub only
+through [the key holder](#the-key-holder), the command `CI_KEY_HOLDER`
+names: `runs` and `jobs` for the queue, `fork-approval`, `permission` and
+`member` for a public entry's runs (DESIGN.md section 6), and `runners`
+and `delete` for its cleanup. Each is one process, with arguments alone,
+stopped after 50 seconds (70 for `runners`) and read up to 64 KB. It
+holds no App key and no token, and reads nothing in `~/.config/ci`: the
+key holder mints each read's token, narrowed to that read's permission. A
+personal account, such as `ky1ejs`, has no members, so the key holder
+answers no to `member` there and the actor check is the collaborator
+permission alone. What the key holder writes on stderr goes to the
+scheduler's log, with paths and anything like a token taken out; the
+health file gets only `the key holder failed <request> <owner>/<repo>`
+or `refused`.
 It boots no VM and registers no runner: the slot does both. An entry's
 `maxSlots` caps it only while another entry has jobs waiting, so Cut alone
 still gets both slots.
@@ -3007,9 +3014,9 @@ taken, withdraws any it wrote that no slot took, then deletes what no live
 slot owns: a slot's VMs (`<image>-<n>` and `<entry>-services-<n>`) while
 that slot is `idle` with no assignment or past the slot count, and, at its
 first cleanup, runners named `mac-studio-<n>-...` that are offline, not
-busy, named in no assignment and over 10 minutes old, at organisation scope
-only. Repository scope stays refused until the scheduler's reads are
-decided, though the key holder is built ([The key holder](#the-key-holder)).
+busy, named in no assignment and over 10 minutes old, through the key
+holder's `runners` and `delete`. Repository scope stays refused until
+HOMELAB-32 accepts it.
 
 What changes for a Cut job from before the scheduler (2026-12-17):
 
@@ -3091,6 +3098,41 @@ If a job sits queued and the *Mac CI* check is still up, the heartbeat has
 missed what it can't see: set Cut's `IOS_RUNNER` to `github` and
 [roll back](#rolling-back).
 
+### Before the apply that moves the scheduler to the key holder
+
+The first `hl apply` after HOMELAB-30 merged sends every read the
+scheduler makes through the key holder, with `ci-der`. If it comes before
+the steps below, each read fails: the health file says `the key holder
+failed runs cut-watch/cut: exit 1` (the scheduler's log has the key
+holder's `no key installed`), or `the key holder answered runs
+cut-watch/cut: the App is not installed there`, the heartbeat takes *Mac
+CI* down within 10 minutes, and Cut's jobs go to GitHub's runners until
+the steps are done. No job is killed and nothing else changes. Before
+it:
+
+1. **`ci-der` is installed on cut-watch**, with `cut` among its
+   repositories and the read permissions DESIGN.md section 1's table
+   names (Actions: read, Administration: read, Metadata: read, and the
+   organisation's Members: read and Self-hosted runners: read), as Orca
+   HOMELAB-D10 set up.
+2. **Its client ID and key are in the key holder's folder** (Orca
+   HOMELAB-D11), as step 3 of [The key holder](#the-key-holder) says,
+   with `ci-der`'s ID and key.
+3. **The key holder answers Cut's queue**, as `kylejs` over `ssh ms`:
+
+   ```sh
+   sudo -u worker /run/current-system/sw/bin/ci-key-holder runs cut-watch/cut queued
+   ```
+
+   It should print one line starting `{"answer":"ok","runs":[`. A line
+   on stderr and nothing on stdout is the reason it can't.
+
+Then `hl apply`, and check as in [Before the first
+apply](#before-the-first-apply)'s "To tell the scheduler is polling". Rolling it back is reverting
+HOMELAB-30's merge commit and applying: the scheduler then reads with
+`cut-mac-runners`' files in `~/.config/ci/cut-mac-runners/` again, which
+this change leaves where they are.
+
 ### Rolling back
 
 1. For each entry but Cut's, set its repository's runner override (the
@@ -3125,8 +3167,9 @@ variables: the `ci-key-holder` command does exactly that. The key holder
 also starts from an environment of its own, whatever sudo passes, so
 worker's HOME, PATH or proxies can't change what it does.
 
-What worker can ask, and nothing more (DESIGN.md section 1 lists the rest
-of the interface, still to be built):
+What worker can ask, and nothing more (DESIGN.md section 1 has the whole
+interface): the runner asks for `jitconfig` and `delete`, and the
+scheduler for every read and `delete`:
 
 - `ci-key-holder jitconfig <owner>/<repo> <runner name> <label>` registers a
   just-in-time runner and prints its ID and encoded config. For a
@@ -3201,17 +3244,20 @@ with Cut's entry alone, and `CI_KEY_HOLDER` is set in the slots only once
 an entry has repository scope: Cut's slots still register with their own
 App, so they don't use it. Until the key is in its folder, every request
 that isn't refused fails with `no key installed` and
-changes nothing, and nothing asks it anything yet: the scheduler moves to
-its reads later (DESIGN.md section 1, HOMELAB-30). Setting
-`homelab.ci.keyHolder.enable = false` in `mac/hosts/mac-studio.nix` leaves
-it all out; an apply refuses that while an entry has repository scope.
-`allowRepositoryScope` refuses those until the scheduler's reads are
-decided (DESIGN.md section 1). An organisation-scope request, such as
-Cut's, needs `ci-der` installed on the organisation, which comes with
-HOMELAB-31: the App the steps below make is on `ky1ejs` alone, so until
-then the key holder fails such a request with `the App has no installation
-on the organisation <owner>`. DESIGN.md section 12, items 3, 16 and 18,
-list the checks for the Studio's side (the user, the folder, the sudo rule
+changes nothing. The scheduler asks it for every read (HOMELAB-30), so
+until then the scheduler polls nothing and Cut's jobs go to GitHub's
+runners ([Before the apply that moves the scheduler to the key
+holder](#before-the-apply-that-moves-the-scheduler-to-the-key-holder)).
+Setting `homelab.ci.keyHolder.enable = false` in
+`mac/hosts/mac-studio.nix` leaves it all out, and an apply refuses that,
+since the scheduler reads through it. `allowRepositoryScope` refuses
+repository-scope entries until HOMELAB-32 accepts it. An
+organisation-scope request, such as Cut's, needs `ci-der` installed on
+the organisation, which the scheduler's reads need from the apply that
+carries HOMELAB-30: until then the key holder answers a read there that
+the App is not installed, and fails a `jitconfig` or `delete` with `the
+App has no installation on the organisation <owner>`. DESIGN.md section
+12, items 3, 16 and 18, list the checks for the Studio's side (the user, the folder, the sudo rule
 and that it keeps none of worker's variables, the TERM relay, the token
 cache, an organisation's registration and delete), and item 17 whether
 GitHub serves the reads to a token narrowed to read while `ci-der` holds

@@ -72,7 +72,7 @@
   },
   {
     "EnvironmentVariables": {
-      "CI_CONFIG_DIR": "/Users/worker/.config/ci",
+      "CI_KEY_HOLDER": "/run/current-system/sw/bin/ci-key-holder",
       "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
       "CI_STATE": "/Users/worker/Library/Caches/ci",
       "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin",

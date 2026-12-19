@@ -14,7 +14,8 @@
 #   missing; when its pass is older than 3 of its intervals and at least
 #   5 minutes, as when the scheduler is not running or is stuck; or when
 #   Cut's last successful poll is over 10 minutes old or never happened, as
-#   when it cannot reach GitHub or mint a token; or when, for over 10
+#   when the key holder fails or refuses its reads of GitHub
+#   (mac/ci/scheduler/keyholder.go); or when, for over 10
 #   minutes, Cut has had more queued jobs than runners waiting, or a hold
 #   (its `want` line), while a slot sat `idle` waiting for an assignment,
 #   as when the scheduler polls but stops assigning, Cut's registrations

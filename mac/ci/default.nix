@@ -48,9 +48,12 @@
 #
 # What this does NOT do, and why (docs/mac-studio.md, "iOS CI", has the steps):
 # - Make the GitHub App, its key, or the runner group. They are GitHub
-#   settings, made once by hand. The key is a file in worker's home. The
-#   repository-scope App's key is not: ./key-holder.nix gives it a user
-#   and folder of its own, and the key goes in by hand.
+#   settings, made once by hand. The runner's org App key is a file in
+#   worker's home until HOMELAB-31. The key holder's is not:
+#   ./key-holder.nix gives it a user and folder of its own, the key goes in
+#   by hand, and the scheduler reads GitHub only through it, so until that
+#   key is there the scheduler polls nothing and the heartbeat sends Cut's
+#   jobs to GitHub's runners.
 # - Build the VM images. `build-image [<profile>]`, run by hand in
 #   worker-shell, pulls about 60 GB; an apply should not. The same goes for
 #   the Linux image, `build-services-image [<repository>]`.
@@ -126,6 +129,11 @@ let
 
   logFile = name: "${home}/Library/Logs/ci-${name}.log";
 
+  # worker's command for the key holder (./key-holder.nix), which the
+  # scheduler asks for every read and deletion, and a slot for its runner
+  # at repository scope.
+  keyHolderCommand = "/run/current-system/sw/bin/ci-key-holder";
+
   # What every slot shares. No entry's own values: each slot waits in
   # phase `idle` for the scheduler's assignment and reads the entry it names
   # from CI_REPOSITORIES (./runner, DESIGN.md section 7), so no one entry
@@ -147,7 +155,7 @@ let
     # holder is installed whenever the config has an entry, but a slot asks
     # it for nothing until an entry registers at repository scope, so only
     # then is it named, and Cut's plists stay as they are.
-    CI_KEY_HOLDER = "/run/current-system/sw/bin/ci-key-holder";
+    CI_KEY_HOLDER = keyHolderCommand;
   };
 
   runnerAgent = slot: {
@@ -194,8 +202,11 @@ let
   scheduler = pkgs.callPackage ./scheduler/package.nix { };
 
   # One agent in worker's session. It reads the slots' JSON file, the one
-  # ./repositories.nix writes from ./settings.nix, and each entry's App
-  # files under ~/.config/ci/<app>, which worker can already read; it boots no VM and registers no runner. It has no drain
+  # ./repositories.nix writes from ./settings.nix, and asks the key holder,
+  # through CI_KEY_HOLDER, for every read of GitHub and every runner
+  # deletion (DESIGN.md sections 1 and 7): it holds no App key and no
+  # token, and reads nothing in ~/.config/ci. It boots no VM and registers
+  # no runner. It has no drain
   # command: an apply that restarts it kills no job, since a start keeps
   # every assignment a runner has taken and withdraws only untaken ones.
   # Kept alive whatever its exit: while it is down no slot gets a job, and
@@ -207,7 +218,7 @@ let
       PATH = path;
       CI_REPOSITORIES = "${checked.file}";
       CI_STATE = "${home}/Library/Caches/ci";
-      CI_CONFIG_DIR = "${home}/.config/ci";
+      CI_KEY_HOLDER = keyHolderCommand;
       TART_HOME = "${home}/.tart";
     };
     StandardOutPath = logFile "scheduler";
@@ -285,8 +296,12 @@ in
       minutes = 45;
     };
 
-    # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8).
-    inherit (checked) assertions;
+    # ./repositories.nix's checks of ./settings.nix (DESIGN.md section 8),
+    # and the key holder, which the scheduler can't run without.
+    assertions = checked.assertions ++ [ {
+      assertion = config.homelab.ci.keyHolder.enable;
+      message = "mac/ci: homelab.ci.keyHolder.enable = false, but the scheduler asks the key holder for every read of GitHub (DESIGN.md sections 1 and 7)";
+    } ];
 
     # socat runs the runner's forwarders between a job's two VMs.
     environment.systemPackages = [ tart softnet buildImage buildServicesImage drain pkgs.socat ];
