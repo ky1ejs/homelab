@@ -30,6 +30,11 @@ awk '
 ' "$here/workflow-template.yml" >"$tmp/choose.sh"
 grep -q 'HEALTHCHECKS_READ_KEY' "$tmp/choose.sh" || fail "could not find the runner choice's script in workflow-template.yml"
 grep -q 'STUDIO_LABEL: example-mac' "$here/workflow-template.yml" || fail "the template's example label is not example-mac"
+# GitHub's runner is written in the file, beside the Studio's label, as
+# Cut's workflow names xcode-27; no variable picks it.
+grep -qx '          HOSTED_RUNNER: macos-latest' "$here/workflow-template.yml" || fail "the template's GitHub runner is not the literal macos-latest"
+if grep -q 'vars\.MAC_CI_HOSTED_RUNNER' "$here/workflow-template.yml"; then fail "the template still reads MAC_CI_HOSTED_RUNNER"; fi
+pass "GitHub's runner is a literal in the template, read from no variable"
 
 # The stand-in curl answers each check from $T/<slug>: a status, `fail`
 # for a refused request, or nothing for no such check. It records the
@@ -126,7 +131,7 @@ choose HEALTHCHECKS_READ_KEY=
 expect "$hosted" false "no read key goes to GitHub's runner"
 [ "$(asked)" = 0 ] || fail "it asked Healthchecks.io with no key"
 
-# The per-repository fallback, and an organisation-scope entry's group.
+# The per-repository fallback, as the template's EDIT line sets it, and an organisation-scope entry's group.
 choose check:mac-ci=down HOSTED_RUNNER=xcode-27
 expect '"xcode-27"' false "the fallback is the repository's own runner"
 choose STUDIO_GROUP=cut-mac STUDIO_LABEL=cut-mac

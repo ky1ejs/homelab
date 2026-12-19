@@ -3145,9 +3145,9 @@ label itself. Its rules, in order:
    takes *Mac CI scheduler* down sends every other entry's jobs to GitHub
    too, which costs minutes and never a stuck job.
 
-GitHub's runner is `MAC_CI_HOSTED_RUNNER`, a repository variable for the
-repository's own label, such as a larger runner's, or `macos-latest`.
-The Studio is the entry's label, `STUDIO_LABEL` in the template, and at
+GitHub's runner is `HOSTED_RUNNER` in the template, written in the file
+as Cut's workflow writes `xcode-27`: the repository's own label, such as
+a larger runner's, or `macos-latest`. The Studio is the entry's label, `STUDIO_LABEL` in the template, and at
 organisation scope its group, `STUDIO_GROUP`. The job's second output,
 `studio`, is `true` or `false` for steps that differ, such as selecting
 Xcode, which the Studio's image has done already.
@@ -3256,13 +3256,6 @@ installs `ci-der` and writes `allowRepositoryScope` and
    gh secret set HEALTHCHECKS_READ_KEY --repo ky1ejs/example-app
    ```
 
-   and, if its macOS jobs use a runner of GitHub's other than
-   `macos-latest`, the fallback (`ky1ejs/pillar` uses `xcode-27`):
-
-   ```sh
-   gh variable set MAC_CI_HOSTED_RUNNER --repo ky1ejs/example-app --body xcode-27
-   ```
-
    It worked when `gh secret list --repo ky1ejs/example-app` lists the
    secret; step 7 shows the key reads the checks.
 4. **Choose the image.** The repository's Xcode (its `.xcode-version`, or
@@ -3326,10 +3319,16 @@ installs `ci-der` and writes `allowRepositoryScope` and
 7. **Add the workflow**, in a pull request to the repository. Copy
    [`mac/ci/workflow-template.yml`](../mac/ci/workflow-template.yml)'s
    *choose a runner* job into each workflow with a macOS job, set
-   `STUDIO_LABEL` to the entry's label (`example-mac`) and `STUDIO_GROUP`
-   to its group, or `''` at repository scope, and give each macOS job
-   `needs: runner` and `runs-on: ${{ fromJSON(needs.runner.outputs.runs-on)
-   }}`, as the template's `build` job does. Its jobs on Ubuntu stay as
+   `STUDIO_LABEL` to the entry's label (`example-mac`), `STUDIO_GROUP`
+   to its group, or `''` at repository scope, and `HOSTED_RUNNER` to the
+   runner of GitHub's its macOS jobs use, the fallback: `macos-latest`,
+   or the repository's own label (`ky1ejs/pillar` uses `xcode-27`). A
+   repository that set the `MAC_CI_HOSTED_RUNNER` variable under the old
+   step 3 deletes it once its workflow writes `HOSTED_RUNNER`: nothing
+   reads it now. `gh variable delete MAC_CI_HOSTED_RUNNER --repo
+   <owner>/<repo>`. Give
+   each macOS job `needs: runner` and `runs-on: ${{
+   fromJSON(needs.runner.outputs.runs-on) }}`, as the template's `build` job does. Its jobs on Ubuntu stay as
    they are. It worked when actionlint passes on it, and the pull request's
    *choose a runner* job logs `the Mac Studio, example-mac: mac-ci
    mac-ci-scheduler up`, which also shows the read key works. Its log
@@ -3398,7 +3397,7 @@ What it leaves, to do by hand:
   up: delete it too.
 - **Its workflows' labels:** drop *choose a runner* and the Studio's
   label from its workflows, and its `HEALTHCHECKS_READ_KEY` secret and
-  `MAC_CI_RUNNER` and `MAC_CI_HOSTED_RUNNER` variables.
+  `MAC_CI_RUNNER` variable.
 - **For a public entry:** its fork approval setting may go back to what
   it was.
 
