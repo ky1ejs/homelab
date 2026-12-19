@@ -1389,9 +1389,12 @@ Kyle's answer to Orca HOMELAB-D14, the record's D9):
   finds it as it was, older and never missing. `Package.resolved` pins
   what is built. The copy happens once: a slot that has Cut's folder keeps
   it, and no other entry is seeded.
-- A public entry's cache is never copied back: its job may be anyone's.
-  Nothing else writes its folder, so a public job always starts with an
-  empty cache.
+- A public entry's cache is never copied back by the runner: its job may
+  be anyone's. That does not make its folder empty. The folder is shared
+  into the VM read-write and nothing empties it between jobs, so a public
+  job can write it, and the entry's next job on that slot starts from what
+  an earlier one left. No public entry exists yet. HOMELAB-35 closes this
+  before one is added, so until it merges, adding one is unsafe.
 - Otherwise a finished job's cache is copied back to the entry's folder
   for its next job on that slot. Not when the copy in failed or was cut
   short (the folder is deleted), when the runner exited with an error, or

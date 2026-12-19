@@ -2523,8 +2523,10 @@ folder, so Cut's workflows skip it on the Mac Studio. A failed copy only
 costs the job its cache: it resolves from scratch, as before. The cache
 is the entry's own, `swiftpm-<entry>-<slot>`, so a job reads only what
 its own repository's earlier jobs left. A public repository's job never
-copies its cache back, since it may be anyone's, and nothing else writes
-its folder, so it always starts with an empty cache.
+copies its cache back, since it may be anyone's. That does not leave its
+folder empty: the job can write the shared folder, so the next job on that
+slot starts from what an earlier one left. No public entry exists yet, and
+HOMELAB-35 closes this before one is added.
 
 The VMs run in worker's session, not as a daemon: Apple's Virtualization
 framework refuses to run in one. So after a restart nothing runs until
@@ -2913,8 +2915,9 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   ```
 
   Another entry's is `swiftpm-<entry>-<slot>`. A public repository's job
-  never copies its cache back, and nothing else writes that folder, so it
-  always starts empty.
+  never has its cache copied back, but its job can write the shared folder,
+  so the next one on that slot can start from what an earlier job left. No
+  public entry exists yet; HOMELAB-35 closes this before one is added.
 
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
   iOS timeouts, so a VM that hangs in a job can't hold a slot. The clock
@@ -3177,7 +3180,9 @@ this order:
   connection as soon as it accepts it.
 - A job can change its slot's package cache, which the next job on that
   slot starts from, a TestFlight deploy included. Another repository's jobs
-  never read it, and a public repository's job never writes one back.
+  never read it, and the runner never copies a public repository's job's
+  cache back (until HOMELAB-35 lands, that job can still write the folder
+  itself).
   `Package.resolved` pins
   each package to a commit, so a changed clone can't change what is built,
   but a changed git config in one could run a command in the next job. Only
