@@ -54,7 +54,9 @@
 #   ENV, SHELLOPTS, BASHOPTS, PS4 and exported functions act before the
 #   first line, so no script can undo them: sudo removes them whatever its
 #   config, and key-holder.nix's rule keeps no variable (!env_keep).
-#   mac/ci/test-key-holder runs it with each of these set by the caller.
+#   mac/ci/test-key-holder runs every case with CDPATH and GLOBIGNORE set
+#   by the caller, and the tools' variables above; not the ones before the
+#   first line, which would act on the test's bash too.
 #
 # What it reads, all fixed in this file, never from the caller's
 # environment or the request:
