@@ -3612,7 +3612,12 @@ hidden user for it, `_cikeys` (uid 472), with no shell and no home, and
 makes `/var/db/ci-key-holder`, `_cikeys`'s, mode 700, which root never
 looks in. worker reaches it only through one sudo rule, for the key
 holder's store path, run as `_cikeys` and keeping none of worker's
-variables: the `ci-key-holder` command does exactly that. The key holder
+variables: the `ci-key-holder` command does exactly that, from `/`, so it
+works from any folder and prints only the key holder's answer. Before
+HOMELAB-74 it ran sudo from the caller's folder, and from worker's home,
+which `_cikeys` can't read, every answer came after two `shell-init` and
+`chdir` lines about `getcwd`. The scheduler and the slots never saw them:
+both already ran it from `/`. The key holder
 also starts from an environment of its own, whatever sudo passes, so
 worker's HOME, PATH or proxies can't change what it does.
 
@@ -4012,7 +4017,8 @@ cache, organisation-scope `jitconfig` and `delete`, and its trust and cleanup re
 openssl and GitHub. Not checked on the Studio: that the apply makes
 `_cikeys` and its folder as [The key holder](#the-key-holder) says, that
 `ci-key-holder` runs through the sudo rule with no password and keeps
-none of worker's variables, that a TERM the runner sends sudo reaches the
+none of worker's variables, that it prints no `getcwd` lines from
+worker's home, that a TERM the runner sends sudo reaches the
 key holder, that `tokens/` and its files are `_cikeys`'s, 700 and 600, and
 its requests against the real App: among them that the App's
 organisation permission on cut-watch serves the group lookup, the

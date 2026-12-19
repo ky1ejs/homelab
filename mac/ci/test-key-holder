@@ -23,7 +23,10 @@
 # beside others moving their files checks the folder whole and never
 # names their files; that no request
 # without a key changes anything; and that a TERM ends a request at once
-# with no child left. Every case runs in a hostile environment.
+# with no child left. Every case runs in a hostile environment. Last,
+# key-holder.nix's `ci-key-holder` lines, against a stand-in sudo: that
+# they start the key holder from /, so from a folder it can't reach it
+# prints no getcwd lines (HOMELAB-74).
 #
 # None of it can check that GitHub still answers as the stand-in does, that
 # sudo on macOS passes the arguments and the TERM on as Linux's would, or
@@ -1813,5 +1816,46 @@ rm -f "$T/curl.pid"; term_case "jobs, with its token cached" jobs ky1ejs/pr-bar 
 reset; term_case "member, minting its token" member cut-watch/cut someone
 reset; answered "a first runner list" "$studio_runners" runners cut-watch/cut
 rm -f "$T/curl.pid"; term_case "runners, with its token cached" runners cut-watch/cut
+
+# --- worker's command ---------------------------------------------------------------
+
+# key-holder.nix's `ci-key-holder` lines, run from a folder that is gone:
+# Linux's stand-in for one _cikeys can't read, where macOS's getcwd fails
+# and Linux's does not. A stand-in sudo starts the program, a bash script
+# like ./key-holder, with its stderr kept apart from the wrapper's own
+# shell's, so only what the key holder would print is checked (HOMELAB-74).
+reset
+wrapper="$(awk '/writeShellScriptBin "ci-key-holder"/ { on = 1; next } on && /^  '"''"';$/ { exit } on { sub(/^    /, ""); print }' "$here/key-holder.nix")"
+grep -qx 'cd / || exit 1' <<<"$wrapper" || fail "ci-key-holder no longer moves to / and stops if it can't: $wrapper"
+grep -qx 'exec /usr/bin/sudo -n -u ${user} -- ${program} "$@"' <<<"$wrapper" || fail "ci-key-holder no longer execs sudo as before: $wrapper"
+cat >"$T/sudo" <<EOF
+#!/bin/bash
+pwd -P >"$T/sudo.pwd"
+while [ "\$1" != -- ]; do shift; done
+shift
+exec "\$@" 2>"$T/program.err"
+EOF
+cat >"$T/program" <<'EOF'
+#!/bin/bash
+cd / || exit 1
+echo "answer $*"
+EOF
+chmod +x "$T/sudo" "$T/program"
+run_wrapper() {
+  printf '%s\n' "$1" | sed -e "s|/usr/bin/sudo|$T/sudo|" -e 's|${user}|_cikeys|' -e "s|\${program}|$T/program|" >"$T/wrapper"
+  rm -f "$T/sudo.pwd" "$T/program.err"
+  mkdir "$T/gone"
+  ( cd "$T/gone" && rmdir "$T/gone" && exec bash "$T/wrapper" runs ky1ejs/pr-bar queued ) >"$T/out" 2>/dev/null
+}
+run_wrapper "$wrapper" || fail "ci-key-holder failed from a folder that is gone: $(cat "$T/program.err" 2>/dev/null)"
+[ "$(cat "$T/out")" = "answer runs ky1ejs/pr-bar queued" ] || fail "ci-key-holder printed $(cat "$T/out")"
+[ "$(cat "$T/sudo.pwd")" = / ] || fail "ci-key-holder ran sudo in $(cat "$T/sudo.pwd"), not /"
+[ ! -s "$T/program.err" ] || fail "the key holder, started by ci-key-holder from a folder that is gone, printed: $(cat "$T/program.err")"
+# The same lines without the cd print what Kyle saw, so the check above can fail.
+run_wrapper "$(grep -vx 'cd / || exit 1' <<<"$wrapper")" || true
+if ! grep -q '^shell-init: .*getcwd' "$T/program.err" || ! grep -q '^chdir: .*getcwd' "$T/program.err"; then
+  fail "without its cd, ci-key-holder's key holder printed no getcwd lines, so this check proves nothing: $(cat "$T/program.err")"
+fi
+pass "ci-key-holder runs sudo from /, so the key holder prints no getcwd lines from a folder it can't reach"
 
 echo "all key holder checks passed"
