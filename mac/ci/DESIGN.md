@@ -422,9 +422,15 @@ App's key, he chose "Key holder only". So one GitHub App serves every
 owner the Studio serves, cut-watch and ky1ejs; only the key holder holds
 its key; worker holds no App key and asks the key holder for
 registrations, deletions and every read the scheduler makes (section 1,
-"The key holder's interface to worker"). Kyle made the App the same day
-(Orca HOMELAB-D10): `ci-der`, owned by `ky1ejs`, public, installed on
-cut-watch with `cut` selected and on ky1ejs with `pillar`. Cut moves off
+"The key holder's interface to worker"). Orca HOMELAB-D10 then asked
+Kyle to make the App, owned by `ky1ejs`, set to "Any account", with the
+permissions below, installed on cut-watch with `cut` selected and on
+ky1ejs with only the repositories to serve. He answered it "Done" the
+same day, in his words: "Made an app called "ci-der" and installed on
+both Pillar and Cut. I have the pem on my laptop." So the App is
+`ci-der`, installed on Pillar and on Cut; its owner, visibility and
+permissions are what D10 asked for, which his words do not confirm
+(section 12, item 15). Cut moves off
 `cut-mac-runners` to it (HOMELAB-31). Putting its key on the Studio (Orca
 HOMELAB-D11) and retiring `cut-mac-runners` (Orca HOMELAB-D13) stay open:
 Kyle takes both at deploy time, since moving Cut breaks its CI until the
@@ -454,7 +460,9 @@ read 2026-12-19 from `src/github-apps/data/fpt-2022-11-28/server-to-server-permi
   organisation scope (`POST /orgs/{org}/actions/runners/generate-jitconfig`,
   `GET` and `DELETE /orgs/{org}/actions/runners/{runner_id}`), and at read
   the group lookup (`GET /orgs/{org}/actions/runner-groups`) and the
-  organisation's `runners` (`GET /orgs/{org}/actions/runners`).
+  organisation's `runners` (`GET /orgs/{org}/actions/runners`), which
+  GitHub lists at read; whether a token narrowed to read serves them is
+  section 12, item 17.
 
 Not asked for now: organisation **Members: read**, which `member` needs
 for a public repository an organisation owns (`GET
@@ -472,8 +480,9 @@ read 2026-12-19).
 **What follows from one App on two accounts.**
 
 - **It must be public.** A private App "can only be installed on the
-  account that owns the app" (above); `ci-der` is owned by ky1ejs and
-  installed on cut-watch too, so it is set to **Any account** under
+  account that owns the app" (above); `ci-der` is installed on Cut, in
+  cut-watch, and on Pillar, in ky1ejs, so it must be set to **Any
+  account** under
   "Where can this GitHub App be installed?"
   ([Registering a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app),
   read 2026-12-19). A public App has "a landing page with an **Install**
@@ -526,9 +535,11 @@ exists, and its key is held by the key holder (section 1, HOMELAB-18), not
 by worker.
 
 *Written for two Apps. Since 2026-12-19 one App, `ci-der`, serves every
-entry, public or not, and holds Administration: write, which Kyle agreed
-to in Orca HOMELAB-D10; whether that write serves the read endpoints is
-still the open question below (section 12, item 17):*
+entry, public or not, and holds Administration: write. Kyle answered Orca
+HOMELAB-D10 "Done"; before asking, D10's text set out what Administration:
+write on `cut` means (whoever holds the key could delete `cut`, change
+its settings or add a deploy key). Whether that write serves the read
+endpoints is still the open question below (section 12, item 17):*
 
 **Public entries need Administration: read, for each App.** The fork-approval
 check of section 6 (`GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval`)
@@ -1121,7 +1132,12 @@ runners only (section 1), then `delete` for each one the rules above
 pick. `delete` is "delete unless busy": `deleted` and `gone` count as
 removed, and `busy` leaves the runner for the next cleanup. That is what
 removes a repository-scope runner the runner's exit path left registered
-(section 1).
+(section 1), but only once GitHub stops reporting it busy: whether GitHub
+still reports an offline runner busy, for example one whose VM a limit
+stopped mid-job, is **unverified** (section 1). If it does, cleanup leaves
+that runner registered. After HOMELAB-31 Cut's exit path also sends
+"delete unless busy", so it gains the busy check at organisation scope,
+and the same holds for Cut's runners.
 
 **Health, and Cut's fallback.** Cut's workflows go to GitHub's runners only
 when the *Mac CI* check is down, and the heartbeat before HOMELAB-8 counted
@@ -1530,7 +1546,9 @@ For Kyle, after the tasks merge:
 Added for the one App (Orca HOMELAB-D9, 2026-12-19), each before or with
 the task named:
 
-15. `ci-der` is installed on both accounts: on cut-watch with `cut`
+15. `ci-der` is as Orca HOMELAB-D10 asked, which Kyle's "Done" does not
+    spell out: owned by `ky1ejs`, set to "Any account", holding section
+    2's permissions and nothing else; installed on cut-watch with `cut`
     selected and its organisation permission, Self-hosted runners: write,
     approved; on ky1ejs with only the repositories to serve, never
     `homelab` or `kylejs-macOS-bootstrap`. The key holder's installation
@@ -1543,12 +1561,21 @@ the task named:
     `delete` answers `deleted`, `busy` or `gone`; both answer within the
     runner's 90 seconds, and a delete within cleanup's 12 (HOMELAB-29,
     HOMELAB-31).
-17. Whether Administration: write serves the Administration: read
-    endpoints: GitHub mints a token narrowed to Administration: read from
-    `ci-der`, which holds write, and that token gets the fork-approval
-    policy and a repository's runner list (section 2). If it does not, the
-    key holder narrows those two reads to Administration: write instead,
-    and this record says so (HOMELAB-28).
+17. Whether a write permission serves its read endpoints, for both
+    permissions the reads use. Administration: GitHub mints a token
+    narrowed to Administration: read from `ci-der`, which holds write,
+    and that token gets the fork-approval policy and a repository's
+    runner list (section 2). Self-hosted runners at organisation scope:
+    a token narrowed to Self-hosted runners: read gets the runner-group
+    list and the organisation's runner list, which GitHub lists at read.
+    Evidence, not proof, for the second: on main `mac/ci/runner` (the
+    group lookup, `/orgs/{org}/actions/runner-groups`, and its runner
+    reads) and the scheduler's `client.go` (`ListRunners`) already call
+    those GETs with a token narrowed to `organization_self_hosted_runners:
+    write`, so write serves them; that says nothing of a token narrowed
+    to read. If either narrowing to read is refused, the key holder
+    narrows those reads to write instead, and this record says so
+    (HOMELAB-28, HOMELAB-29).
 18. The token cache's modes: `/var/db/ci-key-holder/tokens` is
     `_cikeys`'s, mode 700, and each token file `_cikeys`'s, mode 600;
     worker can neither list nor read them; a cached token serves a second
