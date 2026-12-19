@@ -630,8 +630,9 @@ personal account, does not need it. Kyle answered Orca
 HOMELAB-D10 "Done"; before asking, D10's text set out what Administration:
 write on `cut` means (whoever holds the key could delete `cut`, change
 its settings or add a deploy key). Whether that write serves the read
-endpoints is still the open question below (section 12, item 17);
-until it is answered, the trust test holds Pillar's runs:*
+endpoints is still the open question below (section 12, item 17); if
+the narrowed read token does not get the fork-approval policy, the trust
+test holds Pillar's runs:*
 
 **Public entries need Administration: read, for each App.** The fork-approval
 check of section 6 (`GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval`)
