@@ -3129,11 +3129,13 @@ What worker can ask, and nothing more (DESIGN.md section 1 lists the rest
 of the interface, still to be built):
 
 - `ci-key-holder jitconfig <owner>/<repo> <runner name> <label>` registers a
-  just-in-time runner and prints its ID and encoded config. Repository
-  scope only, for now.
+  just-in-time runner and prints its ID and encoded config. For a
+  repository-scope entry it registers on the repository; for an
+  organisation-scope entry, such as Cut's, on the organisation, in the
+  runner group the entry names, whose ID it looks up itself.
 - `ci-key-holder delete <owner>/<repo> <runner ID>` deletes the runner unless
-  it is busy and prints `deleted`, `busy` or `gone`. Repository scope only,
-  for now.
+  it is busy, reading its status itself, and prints `deleted`, `busy` or
+  `gone`, at the entry's scope.
 - `ci-key-holder runs <owner>/<repo> queued|in_progress [<ETag>]` lists the
   repository's first 100 runs with that status: each run's ID, event,
   head repository, actor, triggering actor and whether it is private.
@@ -3160,12 +3162,13 @@ another account's runners.
 
 It refuses any other request, a repository off its allowlist,
 `ky1ejs/homelab` and `kylejs-macOS-bootstrap` whatever the allowlist says,
-a `jitconfig` or `delete` for an organisation-scope entry, a runner name
-other than this Studio's (`mac-studio-<slot>-<time>`), a label other than
+a runner name other than this Studio's (`mac-studio-<slot>-<time>`), a label other than
 the entry's, a status other than `queued` or `in_progress`, an ID that is
 not 1 to 19 digits, an ETag outside `(W/)?"<letters and digits>"`, a login
 outside GitHub's pattern (letters, digits and hyphens, with an optional
-`[bot]`), and a delete of a runner GitHub names as not this Studio's. The allowlist is
+`[bot]`), a delete of a runner GitHub names as not this Studio's, and an
+organisation's `jitconfig` when the organisation has no runner group of
+the entry's name. The allowlist is
 every entry of `repositories`, with its scope and group, written to the
 Nix store by the apply. It also refuses to run if anything in its folder
 can be read, written or entered by anyone but `_cikeys`, or is a symlink,
@@ -3173,8 +3176,10 @@ leaving out other requests' folders and tokens being written, which move
 as it looks and hold tokens; and fails, `could not check the key's
 files`, if it can't look.
 
-Each `jitconfig` and `delete` mints a token for that one repository and
-Administration: write alone, and keeps it only for that request. A read's
+Each `jitconfig` and `delete` mints a token for that request alone and
+keeps it only for that request: for the one repository and
+Administration: write, or at organisation scope for organisation
+Self-hosted runners: write and no repository. A read's
 token has only the read permissions its endpoint needs and no write: the
 one repository with Actions: read and Metadata: read (`runs`, `jobs`),
 Administration: read (`fork-approval`, a repository's `runners`) or
@@ -3195,17 +3200,22 @@ It is installed whenever `repositories` has an entry, so the Studio gets it
 with Cut's entry alone, and `CI_KEY_HOLDER` is set in the slots only once
 an entry has repository scope: Cut's slots still register with their own
 App, so they don't use it. Until the key is in its folder, every request
-that isn't refused fails with `no key at /var/db/ci-key-holder/app.pem` and
+that isn't refused fails with `no key installed` and
 changes nothing, and nothing asks it anything yet: the scheduler moves to
 its reads later (DESIGN.md section 1, HOMELAB-30). Setting
 `homelab.ci.keyHolder.enable = false` in `mac/hosts/mac-studio.nix` leaves
 it all out; an apply refuses that while an entry has repository scope.
 `allowRepositoryScope` refuses those until the scheduler's reads are
-decided (DESIGN.md section 1). DESIGN.md section 12, items 3 and 18, list
-the checks for the Studio's side (the user, the folder, the sudo rule and
-that it keeps none of worker's variables, the TERM relay, the token
-cache), and item 17 whether GitHub serves the reads to a token narrowed
-to read while `ci-der` holds write. Setting it up, in this order:
+decided (DESIGN.md section 1). An organisation-scope request, such as
+Cut's, needs `ci-der` installed on the organisation, which comes with
+HOMELAB-31: the App the steps below make is on `ky1ejs` alone, so until
+then the key holder fails such a request with `the App has no installation
+on the organisation <owner>`. DESIGN.md section 12, items 3, 16 and 18,
+list the checks for the Studio's side (the user, the folder, the sudo rule
+and that it keeps none of worker's variables, the TERM relay, the token
+cache, an organisation's registration and delete), and item 17 whether
+GitHub serves the reads to a token narrowed to read while `ci-der` holds
+write. Setting it up, in this order:
 
 1. **Make the App**, on GitHub as Kyle. These steps make the earlier
    second App, not `ci-der` (DESIGN.md section 2), whose setup comes with
@@ -3343,20 +3353,23 @@ entry, is granted without Members: read; only GitHub itself, how it answers
 a revoked token (401) and a reinstalled App (404). DESIGN.md section 12
 lists the rest.
 
-Not yet tested: the key holder (added 2026-12-17; its reads and token
-cache 2026-12-19, its trust and cleanup reads the same day). CI runs it on Linux against stand-ins for curl,
+Not yet tested: the key holder (added 2026-12-17; its reads, token
+cache, organisation-scope `jitconfig` and `delete`, and its trust and cleanup reads 2026-12-19). CI runs it on Linux against stand-ins for curl,
 openssl and GitHub. Not checked on the Studio: that the apply makes
 `_cikeys` and its folder as [The key holder](#the-key-holder) says, that
 `ci-key-holder` runs through the sudo rule with no password and keeps
 none of worker's variables, that a TERM the runner sends sudo reaches the
 key holder, that `tokens/` and its files are `_cikeys`'s, 700 and 600, and
-its requests against the real App: among them whether GitHub serves
-`fork-approval` and `runners` to a token narrowed to Administration: read,
-and an organisation's `runners` to one narrowed to Self-hosted runners:
-read, while the App holds write, and every answer for a personal
-account's repository. All but the last can be checked once
+its requests against the real App: among them that the App's
+organisation permission on cut-watch serves the group lookup, the
+registration and the delete, whether GitHub serves `fork-approval` and
+`runners` to a token narrowed to Administration: read, and an
+organisation's `runners` to one narrowed to Self-hosted runners: read,
+while the App holds write, every answer for a personal account's
+repository, and whether GitHub's delete refuses a busy runner. All but the
+last two can be checked once
 the apply has installed it, before the key is in. DESIGN.md section 12,
-items 3, 17 and 18, lists them.
+items 3, 16, 17 and 18, lists them.
 
 Not yet tested: image profiles (added 2026-12-17). CI builds each profile
 against a stand-in Tart, which can't show that Tart or macOS answer the

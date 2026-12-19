@@ -167,11 +167,16 @@ precedent in Softnet's rule.
   `mac-studio-<slot>-<14 digits>` with a slot the config has, and an ID of
   1 to 19 digits. GitHub's paths are built from the allowlist's spelling
   and the ID. A delete reads the runner first and refuses one whose name
-  GitHub gives is not this Studio's. `jitconfig` and `delete` still refuse
-  an organisation-scope entry (HOMELAB-29).
+  GitHub gives is not this Studio's. Since HOMELAB-29 `jitconfig` and
+  `delete` serve an organisation-scope entry too, as the interface below
+  sets out.
 - **GitHub**: the App's JWT, `GET /repos/{owner}/{repo}/installation`, an
   installation token narrowed to the one repository and Administration:
-  write, then the runner endpoints of the table above and no other; for a
+  write, then the runner endpoints of the table above and no other; at
+  organisation scope (HOMELAB-29) `GET /orgs/{org}/installation`, a token
+  narrowed to organisation Self-hosted runners: write and no repository,
+  the group list for a config, then the organisation's runner endpoints;
+  for a
   read, a token narrowed to the repository and Actions: read and
   Metadata: read, cached (below), then the read. A read's installation
   lookup is the repository's at either scope, since its token is narrowed
@@ -247,9 +252,9 @@ This replaces "two requests". Worker's whole surface on the key holder is
 the eight requests below, and the key holder refuses anything else. On
 main `jitconfig` and `delete` at repository scope (HOMELAB-18), the
 token cache, the allowlist of every entry and `runs` and `jobs`
-(HOMELAB-27), and `fork-approval`, `permission`, `member` and `runners`
-(HOMELAB-28) exist; the rest is **not yet built**: HOMELAB-29 `jitconfig`
-and `delete` at organisation scope. HOMELAB-30 moves the scheduler onto them and
+(HOMELAB-27), `fork-approval`, `permission`, `member` and `runners`
+(HOMELAB-28), and `jitconfig` and `delete` at organisation scope
+(HOMELAB-29) exist. HOMELAB-30 moves the scheduler onto them and
 HOMELAB-31 moves Cut's runner.
 
 Every request is arguments only, `ci-key-holder <request> <owner>/<repo>
@@ -423,8 +428,8 @@ leaves one too, whose ID the run never learns. Nothing removes such a
 runner yet. Section 7's cleanup, the record's backstop for a runner left
 registered, lists a repository's runners before it deletes one: the key
 holder's `runners` request, which Orca HOMELAB-D9 settled and HOMELAB-28
-built, followed by its `delete`, which serves organisation scope only once
-HOMELAB-29 is built, and which nothing calls yet (HOMELAB-30). That is why
+built, followed by its `delete`, which HOMELAB-29 extended to organisation
+scope, and which nothing calls yet (HOMELAB-30). That is why
 `allowRepositoryScope` stays refused now the key holder is built.
 
 ## 2. One App or two
@@ -1157,9 +1162,9 @@ any other phase, or holding an assignment, owns.
 
 Cleanup through the key holder is **not yet built**. On main the
 scheduler's client lists and deletes organisation runners only, with
-`cut-mac-runners`' key, and fails for a repository-scope target. Once
-HOMELAB-28 and HOMELAB-29 build the key holder's `runners` and its
-organisation-scope `delete`, and HOMELAB-30 moves the scheduler onto them,
+`cut-mac-runners`' key, and fails for a repository-scope target.
+HOMELAB-28 and HOMELAB-29 built the key holder's `runners` and its
+organisation-scope `delete`; once HOMELAB-30 moves the scheduler onto them,
 cleanup at either scope is a `runners` request, which lists this Studio's
 runners only (section 1), then `delete` for each one the rules above
 pick. `delete` is "delete unless busy": `deleted` and `gone` count as

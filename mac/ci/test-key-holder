@@ -8,7 +8,9 @@
 # section 1 and HOMELAB-18 name, one case each, with no call to GitHub;
 # the refusal of key files anyone else can read, write or enter, or that
 # are a symlink or someone else's; exactly which GitHub calls each request
-# makes and what each carries; the deleted, busy and gone answers; the
+# makes and what each carries, at repository and at organisation scope,
+# the organisation's registration body against mac/ci/runner's and its
+# runner group looked up by name; the deleted, busy and gone answers; the
 # reads' answers (ok, a 304, a rate limit, no installation), that they
 # print only the named fields, and their failures; the token cache:
 # mints counted across requests, an expired token, a 401, a cache file
@@ -161,6 +163,16 @@ else
   case "$method $bare" in
     "GET /repos/ky1ejs/pr-bar/installation") code=200; echo "{\"id\": 9, \"account\": {\"login\": \"ky1ejs\", \"type\": \"User\"}}" >"$out" ;;
     "GET /repos/cut-watch/cut/installation") code=200; echo "{\"id\": 8, \"account\": {\"login\": \"cut-watch\", \"type\": \"Organization\"}}" >"$out" ;;
+    "GET /orgs/cut-watch/installation") code=200; echo "{\"id\": 8, \"account\": {\"login\": \"cut-watch\", \"type\": \"Organization\"}}" >"$out" ;;
+    "GET /orgs/cut-watch/actions/runner-groups")
+      code=200
+      echo "{\"total_count\": 3, \"runner_groups\": [{\"id\": 1, \"name\": \"Default\", \"default\": true}, {\"id\": 42, \"name\": \"cut-runners\"}, {\"id\": 43, \"name\": \"cut-mac\"}]}" >"$out" ;;
+    "POST /orgs/cut-watch/actions/runners/generate-jitconfig")
+      code=201
+      name="$(printf "%s" "$body" | jq -r .name)"
+      echo "{\"runner\": {\"id\": 888, \"name\": \"$name\", \"os\": \"macOS\", \"runner_group_id\": 42}, \"encoded_jit_config\": \"ORGJITSECRET\"}" >"$out" ;;
+    "GET /orgs/cut-watch/actions/runners/888") code=200; echo "{\"id\": 888, \"name\": \"mac-studio-1-20261219120000\", \"busy\": false, \"status\": \"online\"}" >"$out" ;;
+    "DELETE /orgs/cut-watch/actions/runners/888") code=204; : >"$out" ;;
     "POST /app/installations/"*"/access_tokens")
       code=201
       n=$(($(cat "$T/minted" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/minted"
@@ -202,12 +214,14 @@ printf "%s" "$code"
 # The allowlist key-holder.nix would write for two slots, a
 # repository-scope entry and Cut's organisation-scope one. It also lists
 # ky1ejs/homelab, which the config never would, so the script's own
-# refusal is what refuses it.
+# refusal is what refuses it. Cut's group name differs from its label, and
+# a group named after the label sits beside it in the stand-in's list, so a
+# lookup by label finds the wrong group and the tests fail.
 cat >"$allowlist" <<'EOF'
 {
   "slots": 2,
   "repositories": [
-    { "owner": "cut-watch", "repo": "cut", "label": "cut-mac", "scope": "organization", "group": "cut-mac" },
+    { "owner": "cut-watch", "repo": "cut", "label": "cut-mac", "scope": "organization", "group": "cut-runners" },
     { "owner": "ky1ejs", "repo": "pr-bar", "label": "pr-bar-mac", "scope": "repository", "group": null },
     { "owner": "ky1ejs", "repo": "homelab", "label": "homelab-mac", "scope": "repository", "group": null },
     { "owner": "ky1ejs", "repo": "kylejs-macOS-bootstrap", "label": "bootstrap-mac", "scope": "repository", "group": null }
@@ -405,10 +419,20 @@ refused "a runner ID that is not a number" "not a runner ID: '77a'" delete ky1ej
 refused "a runner ID of 0" "not a runner ID: '0'" delete ky1ejs/pr-bar 0
 refused "a runner ID with a path after it" "not a runner ID: '777/..'" delete ky1ejs/pr-bar 777/..
 refused "a runner ID of 20 digits" "not a runner ID: '12345678901234567890'" delete ky1ejs/pr-bar 12345678901234567890
-# jitconfig and delete serve repository scope alone, for now (HOMELAB-29
-# builds organisation scope), though the allowlist holds Cut's entry.
-refused "a runner config for an organisation-scope entry" "cut-watch/cut registers at organisation scope: jitconfig serves repository scope only, for now" jitconfig cut-watch/cut "$name" cut-mac
-refused "a delete for an organisation-scope entry" "cut-watch/cut registers at organisation scope: delete serves repository scope only, for now" delete Cut-Watch/cut 777
+# Every refusal of the repository-scope requests holds at organisation
+# scope too, for Cut's entry, with no call to GitHub.
+refused "org: jitconfig with too few arguments" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig cut-watch/cut "$name"
+refused "org: delete with two IDs" "delete takes <owner>/<repo> <runner ID>" delete cut-watch/cut 888 889
+refused "org: another request" "unknown request 'groups': only jitconfig, delete, runs, jobs, fork-approval, permission, member and runners" groups cut-watch/cut
+refused "org: an owner off the allowlist" "someone/cut is not on the allowlist" jitconfig someone/cut "$name" cut-mac
+refused "org: another repository of the organisation" "cut-watch/other is not on the allowlist" delete cut-watch/other 888
+refused "org: a label not in the config" "label 'self-hosted' is not cut-watch/cut's" jitconfig cut-watch/cut "$name" self-hosted
+refused "org: another entry's label" "label 'pr-bar-mac' is not cut-watch/cut's" jitconfig Cut-Watch/cut "$name" pr-bar-mac
+refused "org: the group's name as the label" "label 'cut-runners' is not cut-watch/cut's" jitconfig cut-watch/cut "$name" cut-runners
+refused "org: a runner name not the Studio's" "not one of this Studio's runner names: 'laptop-1'" jitconfig cut-watch/cut laptop-1 cut-mac
+refused "org: a slot the config does not have" "not one of this Studio's runner names: 'mac-studio-3-20261217204500'" jitconfig cut-watch/cut mac-studio-3-20261217204500 cut-mac
+refused "org: a runner ID that is not a number" "not a runner ID: '88a'" delete cut-watch/cut 88a
+refused "org: a runner ID with a path after it" "not a runner ID: '888/..'" delete cut-watch/cut 888/..
 # The reads: a status from the fixed list, a run ID, an ETag in its
 # pattern, and nothing more.
 refused "runs with no status" "runs takes <owner>/<repo> queued|in_progress [<ETag>]" runs ky1ejs/pr-bar
@@ -456,9 +480,19 @@ reset; chmod 701 "$keydir"; key_refused "a key folder anyone can enter" "$expose
 reset; mv "$keydir/app.pem" "$tmp/app-moved.pem"; ln -s "$tmp/app-moved.pem" "$keydir/app.pem"
 key_refused "a key file that is a symlink" "$exposed (found: $keydir/app.pem)"
 rm -f "$tmp/app-moved.pem"
-reset; rm "$keydir/app.pem"; key_refused "no key file" "no key at $keydir/app.pem"
+reset; rm "$keydir/app.pem"; key_refused "no key file" "no key installed: the App's key is not in its folder"
+! grep -qF "$keydir" "$T/err" || fail "no key file: named the key's folder: $(cat "$T/err")"
 reset; : >"$keydir/client-id"; key_refused "an empty client ID" "no client ID in $keydir/client-id"
 reset; rm -rf "$keydir"; key_refused "no key folder" "no key folder $keydir"
+# A key openssl can't sign with: exit 1 before any call, and neither the
+# key holder nor openssl names the key's path.
+reset; printf 'not a key\n' >"$keydir/app.pem"
+run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac
+[ "$rc" -eq 1 ] || fail "a key that can't sign: exited $rc, not 1: $(cat "$T/err")"
+grep -qF "key-holder: could not sign with the App's key" "$T/err" || fail "a key that can't sign: $(cat "$T/err")"
+! grep -qF "$keydir" "$T/out" "$T/err" || fail "a key that can't sign: named the key's folder: $(cat "$T/err")"
+[ ! -e "$T/curl.calls" ] || fail "a key that can't sign: called GitHub: $(cat "$T/curl.calls")"
+pass "a key that can't sign: fails before any call, naming no path"
 if [ "$(id -u)" = 0 ]; then as_root=""; elif sudo -n true 2>/dev/null; then as_root="sudo -n"; else as_root=none; fi
 if [ "$as_root" != none ]; then
   reset; $as_root chown 65534 "$keydir/app.pem"
@@ -625,6 +659,130 @@ fails "a token answer that is not an object" "GitHub's installation token for ky
 reset; touch "$T/huge"
 fails "an answer over 64 KB" "GitHub answered GET /repos/ky1ejs/pr-bar/installation with over 65536 bytes" delete ky1ejs/pr-bar 777
 
+# --- organisation scope ---------------------------------------------------------------
+
+# A runner config for Cut's entry: the organisation's installation, a token
+# with organisation Self-hosted runners: write and no repository, the
+# group's ID looked up by the allowlist's name, then the registration.
+org_name=mac-studio-1-20261219120000
+reset
+run jitconfig Cut-Watch/CUT "$org_name" cut-mac
+[ "$rc" -eq 0 ] || fail "the organisation config request exited $rc: $(cat "$T/err")"
+[ "$(cat "$T/out")" = '{"runner_id":888,"encoded_jit_config":"ORGJITSECRET"}' ] ||
+  fail "the organisation config request printed $(cat "$T/out")"
+[ ! -s "$T/err" ] || fail "the organisation config request logged $(cat "$T/err")"
+printf '%s\n' \
+  "GET /orgs/cut-watch/installation" \
+  "POST /app/installations/8/access_tokens" \
+  "GET /orgs/cut-watch/actions/runner-groups?per_page=100" \
+  "POST /orgs/cut-watch/actions/runners/generate-jitconfig" >"$tmp/want"
+diff "$tmp/want" "$T/curl.calls" >&2 || fail "the organisation config request's calls, above"
+sed -n 1p "$T/curl.auth" | grep -q '^GET /orgs/cut-watch/installation Authorization: Bearer [A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]* 600$' ||
+  fail "the organisation lookup's header: $(sed -n 1p "$T/curl.auth")"
+[ "$(sed -n 3p "$T/curl.auth")" = "GET /orgs/cut-watch/actions/runner-groups?per_page=100 Authorization: Bearer ghs_SECRETTOKEN1 600" ] ||
+  fail "the group list's header: $(sed -n 3p "$T/curl.auth")"
+[ "$(sed -n 4p "$T/curl.auth")" = "POST /orgs/cut-watch/actions/runners/generate-jitconfig Authorization: Bearer ghs_SECRETTOKEN1 600" ] ||
+  fail "the organisation registration's header: $(sed -n 4p "$T/curl.auth")"
+# What the stand-in curl was asked to mint: organisation Self-hosted
+# runners: write, and nothing else, no repository.
+jq -e '. == {permissions: {organization_self_hosted_runners: "write"}}' >/dev/null \
+  <<<"$(sed -n 's|^POST /app/installations/8/access_tokens ||p' "$T/curl.bodies")" ||
+  fail "the organisation token request's body: $(cat "$T/curl.bodies")"
+# The body is the one mac/ci/runner sends on main for Cut's entry: its own
+# jq program, run with the runner's name, the group's ID and the label.
+runner_body="$(awk '/^request_jitconfig\(\) \{/,/^}/' "$here/runner" | grep -o "'{name: [^']*}'" | tr -d "'")"
+[ -n "$runner_body" ] || fail "mac/ci/runner's request_jitconfig no longer builds the organisation body this test compares"
+want_body="$(jq -cn --arg name "$org_name" --argjson group 42 --arg label cut-mac "$runner_body")"
+jq -e --argjson want "$want_body" '. == $want' >/dev/null \
+  <<<"$(sed -n 's|^POST /orgs/cut-watch/actions/runners/generate-jitconfig ||p' "$T/curl.bodies")" ||
+  fail "the organisation registration's body: $(cat "$T/curl.bodies"), not mac/ci/runner's $want_body"
+[ ! -e "$keydir/tokens" ] || [ -z "$(ls -A "$keydir/tokens")" ] || fail "an organisation write token was cached: $(ls -A "$keydir/tokens")"
+[ -z "$(find "$keydir" -mindepth 1 -name 'req.*')" ] || fail "the request's folder was left: $(ls "$keydir")"
+pass "an organisation config: the organisation's installation, a Self-hosted runners: write token, the group's ID by name, mac/ci/runner's body"
+
+# No group of the entry's name: refused, exit 2, nothing registered.
+reset
+printf '200\n{"total_count": 2, "runner_groups": [{"id": 1, "name": "Default"}, {"id": 43, "name": "cut-runners-old"}]}\n' >"$T/answer-GET-runner-groups"
+run jitconfig cut-watch/cut "$org_name" cut-mac
+[ "$rc" -eq 2 ] || fail "no group of the entry's name: exited $rc, not 2: $(cat "$T/err")"
+grep -qF "key-holder: refused: cut-watch has no runner group 'cut-runners': no config for cut-watch/cut" "$T/err" || fail "no group of the entry's name: $(cat "$T/err")"
+[ ! -s "$T/out" ] || fail "no group of the entry's name: printed $(cat "$T/out")"
+! grep -q 'generate-jitconfig' "$T/curl.calls" || fail "no group of the entry's name, yet it registered: $(cat "$T/curl.calls")"
+pass "refused: an organisation config when the organisation has no runner group of the entry's name"
+
+# A group list it can't use: an error, nothing registered or printed.
+for answer in \
+  '200\n{"runner_groups": [{"id": 42, "name": "cut-runners"}, {"id": 44, "name": "cut-runners"}]}' \
+  '200\n{"runner_groups": [{"id": "42", "name": "cut-runners"}]}' \
+  '200\n{"total_count": 0}' \
+  '200\nnot JSON'; do
+  reset
+  printf '%b\n' "$answer" >"$T/answer-GET-runner-groups"
+  check="the runner groups answered $answer" message="GitHub's runner groups of cut-watch are not a list with one group of each name"
+  run jitconfig cut-watch/cut "$org_name" cut-mac
+  [ "$rc" -eq 1 ] || fail "$check: exited $rc, not 1: $(cat "$T/err")"
+  grep -qF "$message" "$T/err" || fail "$check: $(cat "$T/err")"
+  [ ! -s "$T/out" ] || fail "$check: printed $(cat "$T/out")"
+  ! grep -q 'generate-jitconfig' "$T/curl.calls" || fail "$check: registered: $(cat "$T/curl.calls")"
+done
+reset; printf '500\n{"message": "Server Error"}\n' >"$T/answer-GET-runner-groups"
+fails "GitHub failing the group list" "could not list the runner groups of cut-watch" jitconfig cut-watch/cut "$org_name" cut-mac
+reset; printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-installation"
+fails "no installation on the organisation" "the App has no installation on the organisation cut-watch" jitconfig cut-watch/cut "$org_name" cut-mac
+[ "$(cat "$T/curl.calls")" = "GET /orgs/cut-watch/installation" ] || fail "calls after no organisation installation: $(cat "$T/curl.calls")"
+pass "an organisation group list with two of the name, an ID that is not one, or no list: an error, nothing registered"
+
+# Deletes at organisation scope: each answer, at the organisation's paths.
+org_delete_case() {
+  local check="$1" answer="$2"
+  shift 2
+  run delete cut-watch/cut 888
+  [ "$rc" -eq 0 ] || fail "$check: exited $rc: $(cat "$T/err")"
+  [ "$(cat "$T/out")" = "$answer" ] || fail "$check: printed $(cat "$T/out")"
+  printf '%s\n' "GET /orgs/cut-watch/installation" "POST /app/installations/8/access_tokens" "$@" >"$tmp/want"
+  diff "$tmp/want" "$T/curl.calls" >&2 || fail "$check: the calls, above"
+  jq -e '. == {permissions: {organization_self_hosted_runners: "write"}}' >/dev/null \
+    <<<"$(sed -n 's|^POST /app/installations/8/access_tokens ||p' "$T/curl.bodies")" ||
+    fail "$check: the token request's body: $(cat "$T/curl.bodies")"
+  pass "org: $check: $answer"
+}
+org_runner_answer() { printf '200\n{"id": 888, "name": "%s", "busy": %s, "status": "online"}\n' "$1" "$2" >"$T/answer-GET-888"; }
+reset
+org_delete_case "an idle runner of the Studio's" deleted "GET /orgs/cut-watch/actions/runners/888" "DELETE /orgs/cut-watch/actions/runners/888"
+grep -q '^DELETE /orgs/cut-watch/actions/runners/888 Authorization: Bearer ghs_SECRETTOKEN1 600$' "$T/curl.auth" ||
+  fail "the organisation delete's header: $(cat "$T/curl.auth")"
+reset; org_runner_answer "$org_name" true
+org_delete_case "a busy runner" busy "GET /orgs/cut-watch/actions/runners/888"
+reset; printf '404\n{"message": "Not Found"}\n' >"$T/answer-GET-888"
+org_delete_case "no such runner" gone "GET /orgs/cut-watch/actions/runners/888"
+reset; printf '404\n{"message": "Not Found"}\n' >"$T/answer-DELETE-888"
+org_delete_case "a runner gone between the read and the delete" gone "GET /orgs/cut-watch/actions/runners/888" "DELETE /orgs/cut-watch/actions/runners/888"
+for other in cut-mac-runner-7 mac-studio-3-20261217204500; do
+  reset; org_runner_answer "$other" false
+  run delete cut-watch/cut 888
+  [ "$rc" -eq 2 ] || fail "deleting the organisation's $other: exited $rc: $(cat "$T/err")"
+  grep -qF "key-holder: refused: runner 888 of the organisation cut-watch is not one of this Studio's: '$other'" "$T/err" || fail "deleting the organisation's $other: $(cat "$T/err")"
+  ! grep -q '^DELETE' "$T/curl.calls" || fail "deleted the organisation's $other"
+  [ ! -s "$T/out" ] || fail "deleting the organisation's $other printed $(cat "$T/out")"
+done
+pass "refused: an organisation delete of a runner whose name is not this Studio's, and no DELETE sent"
+reset; org_runner_answer "$org_name" null
+fails "org: GitHub not saying whether the runner is busy" "GitHub did not say whether runner 888 of the organisation cut-watch is busy" delete cut-watch/cut 888
+reset; printf '422\n{"message": "Runner is busy"}\n' >"$T/answer-DELETE-888"
+fails "org: GitHub refusing the delete" "GitHub refused to delete runner 888 of the organisation cut-watch" delete cut-watch/cut 888
+
+# An organisation-scope entry with no runner group in the allowlist is
+# malformed: a failure before anything is signed or called.
+cp "$allowlist" "$tmp/allowlist.saved"
+jq '(.repositories[] | select(.repo == "cut")).group = null' "$tmp/allowlist.saved" >"$allowlist"
+reset
+run jitconfig cut-watch/cut "$org_name" cut-mac
+cp "$tmp/allowlist.saved" "$allowlist"
+[ "$rc" -eq 1 ] || fail "an organisation entry with no group: exited $rc: $(cat "$T/err")"
+grep -qF "a malformed entry for cut-watch/cut in $allowlist: organisation scope with no runner group" "$T/err" || fail "an organisation entry with no group: $(cat "$T/err")"
+[ ! -e "$T/curl.calls" ] && [ ! -e "$T/openssl.log" ] || fail "an organisation entry with no group: called GitHub or signed"
+pass "an organisation-scope entry with no runner group: a failure, no call"
+
 # --- reads ------------------------------------------------------------------------------
 
 runs_ok='{"answer":"ok","runs":[{"id":30433642,"event":"push","head_repository":"ky1ejs/pr-bar","actor":"ky1ejs","triggering_actor":"ky1ejs","private":true},{"id":30433643,"event":"pull_request","head_repository":"","actor":"someone","triggering_actor":"dependabot[bot]","private":false}],"etag":"W/\"abc123\"","rate":{"remaining":4999,"limit":5000}}'
@@ -712,6 +870,25 @@ jq -e '. == {repositories: ["cut"], permissions: {actions: "read", metadata: "re
 ! grep -q 'SECRETSTEP\|steps\|runner_group\|html_url' "$T/out" || fail "jobs printed a field beyond the list: $(cat "$T/out")"
 [ -f "$keydir/tokens/cut-watch+cut+actions-read" ] || fail "no cached token for Cut: $(ls -A "$keydir/tokens")"
 pass "jobs at organisation scope: a token for the one repository, and no step, group or URL printed"
+
+# The organisation's write requests never use Cut's cached read token:
+# each mints its own Self-hosted runners: write token, never cached.
+: >"$T/curl.calls"; : >"$T/curl.auth"; : >"$T/curl.bodies"
+run jitconfig cut-watch/cut mac-studio-1-20261219120000 cut-mac
+[ "$rc" -eq 0 ] || fail "an organisation config after a read: exited $rc: $(cat "$T/err")"
+run delete cut-watch/cut 888
+[ "$rc" -eq 0 ] && [ "$(cat "$T/out")" = deleted ] || fail "an organisation delete after a read: exited $rc, $(cat "$T/out" "$T/err")"
+[ "$(mints)" = 2 ] || fail "the organisation's config and delete minted $(mints) tokens, not 2"
+[ "$(grep -c '^POST /app/installations/8/access_tokens {"permissions":{"organization_self_hosted_runners":"write"}}$' "$T/curl.bodies")" = 2 ] ||
+  fail "the organisation's write token requests: $(cat "$T/curl.bodies")"
+grep -q '^POST /orgs/cut-watch/actions/runners/generate-jitconfig Authorization: Bearer ghs_SECRETTOKEN2 600$' "$T/curl.auth" ||
+  fail "the organisation config's header: $(cat "$T/curl.auth")"
+grep -q '^DELETE /orgs/cut-watch/actions/runners/888 Authorization: Bearer ghs_SECRETTOKEN3 600$' "$T/curl.auth" ||
+  fail "the organisation delete's header: $(cat "$T/curl.auth")"
+! grep -q 'Bearer ghs_SECRETTOKEN1 ' "$T/curl.auth" || fail "an organisation write used the cached read token: $(cat "$T/curl.auth")"
+[ "$(sed -n 2p "$keydir/tokens/cut-watch+cut+actions-read")" = ghs_SECRETTOKEN1 ] || fail "a write token reached Cut's cache"
+[ "$(ls -A "$keydir/tokens")" = "cut-watch+cut+actions-read" ] || fail "the token cache holds $(ls -A "$keydir/tokens")"
+pass "the organisation's jitconfig and delete mint their own Self-hosted runners: write token, uncached, and never use the read token"
 
 # The hostile environment, for the reads: jq and openssl got only the key
 # holder's own, and no tool came from the caller's PATH.
@@ -1325,7 +1502,7 @@ for i in $(seq 1 100); do
     j=$((j + 1))
     rc=0; wait "$pid" || rc=$?
     if [ "$rc" -eq 1 ] && [ ! -s "$T/err.$j" ]; then silent=$((silent + 1)); continue; fi
-    if [ "$rc" -ne 1 ] || ! grep -qF "key-holder: no key at $keydir/app.pem" "$T/err.$j"; then
+    if [ "$rc" -ne 1 ] || ! grep -qF "key-holder: no key installed" "$T/err.$j"; then
       unchurn
       fail "a request beside others moving their files exited $rc: $(cat "$T/out.$j" "$T/err.$j")"
     fi
@@ -1354,6 +1531,7 @@ pass "another request's files are skipped and never named, a loose token file am
 # fails "no key" and leaves the folder as it was: no token cache, no
 # request folder, no call.
 for args in "runs ky1ejs/pr-bar queued" "jobs cut-watch/cut 29679449" "delete ky1ejs/pr-bar 777" "jitconfig ky1ejs/pr-bar $name pr-bar-mac" \
+  "delete cut-watch/cut 888" "jitconfig cut-watch/cut $name cut-mac" \
   "fork-approval ky1ejs/pr-bar" "permission ky1ejs/pr-bar someone" "member cut-watch/cut someone" "member ky1ejs/pr-bar someone" \
   "runners ky1ejs/pr-bar" "runners cut-watch/cut"; do
   reset
@@ -1361,7 +1539,8 @@ for args in "runs ky1ejs/pr-bar queued" "jobs cut-watch/cut 29679449" "delete ky
   # shellcheck disable=SC2086
   run $args
   [ "$rc" -eq 1 ] || fail "no key, $args: exited $rc, not 1: $(cat "$T/out" "$T/err")"
-  grep -qF "key-holder: no key at $keydir/app.pem: the App's key is not installed" "$T/err" || fail "no key, $args: $(cat "$T/err")"
+  grep -qF "key-holder: no key installed: the App's key is not in its folder" "$T/err" || fail "no key, $args: $(cat "$T/err")"
+  ! grep -qF "$keydir" "$T/err" || fail "no key, $args: named the key's folder: $(cat "$T/err")"
   [ ! -s "$T/out" ] || fail "no key, $args: printed $(cat "$T/out")"
   [ ! -e "$T/curl.calls" ] && [ ! -e "$T/openssl.log" ] || fail "no key, $args: called GitHub or signed"
   [ -z "$(ls -A "$keydir")" ] || fail "no key, $args: left $(ls -A "$keydir")"
@@ -1410,6 +1589,7 @@ term_case() {
   pass "a TERM mid-call, $check: exits 143 at once, its call killed, nothing printed or left"
 }
 reset; term_case "a delete" delete ky1ejs/pr-bar 777
+reset; term_case "an organisation config" jitconfig cut-watch/cut "$name" cut-mac
 reset; term_case "runs, minting its token" runs ky1ejs/pr-bar queued
 reset; answered "a first read" "$runs_ok" runs ky1ejs/pr-bar queued
 rm -f "$T/curl.pid"; term_case "jobs, with its token cached" jobs ky1ejs/pr-bar 29679449 'W/"abc123"'
