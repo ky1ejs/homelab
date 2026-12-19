@@ -18,12 +18,12 @@ import (
 // idle runners are released at once.
 //
 // Section 6 lists the events and the head repository test with the public
-// repositories, but section 10's copy-back rule applies "event and head
-// repository" to every run, and the actor check "for a public repository".
-// So: the event and head repository tests apply to every run, private
-// included; the flag, the fork-approval check and the actor check to every
-// run that reports itself public (repository.private false), whatever the
-// entry's own `public` says.
+// repositories, but also says "The event and head repository tests apply
+// to every run, private included", and gives the actor check under
+// serving a public repository. So: the event and head repository tests
+// apply to every run, private included; the flag, the fork-approval check
+// and the actor check to every run that reports itself public
+// (repository.private false), whatever the entry's own `public` says.
 
 // trustedEvents are the members' own events (section 6). Anything else,
 // pull_request_target and issue_comment among them, is untrusted.

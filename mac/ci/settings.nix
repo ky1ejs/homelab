@@ -84,7 +84,9 @@
   #   priority           breaks ties between entries that waited as long
   #   maxSlots           the most slots it takes while another entry has
   #                      demand; default slots - 1 (DESIGN.md section 7)
-  #   public             whether the repository is public; default false
+  #   public             whether the repository is public; default false. A
+  #                      public entry's jobs get no cache and no folder
+  #                      shared with the VM (DESIGN.md section 10)
   #   allowPublicRepositories
   #                      Kyle's per-entry permission for a public repository
   #                      (D2); default false, and must equal `public`

@@ -974,7 +974,7 @@ the event and head repository tests, not a replacement for them.
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
 | Internet only, no LAN or tailnet | VM (Softnet's default) | The VM reaches the Mac's bridge address, as today ("Accepted risks") |
 | No secrets in jobs from forks | GitHub | Secrets of trusted jobs are in the VM while they run |
-| Cache copied back only from trusted jobs | Runner, from the scheduler's record (section 10) | A trusted job's own dependencies can still poison the cache |
+| No cache for a public entry's job: its VM gets no shared folder, so the job starts with none and leaves nothing for the next | Runner (section 10) | A private entry's cache is copied back from every job it serves, so a served job's own dependencies can still poison that entry's cache |
 | No App key, token or credential in the VM | Runner | The JIT config is in the VM; it registers one runner once |
 
 **What the hold costs the consumer.** An untrusted queued job blocks its
@@ -1029,8 +1029,11 @@ the config can tell who wrote a line, so this is a review rule, not a check
 repository reports `false` without the flag, so a private repository made
 public stops being served at the next poll. "A public repository" in this
 record means a run that reports `repository.private: false`, whatever the
-entry's `public` or flag says: the fork-approval check, the actor check and
-section 10's push-only copy-back apply to every such run. An entry with the flag still
+entry's `public` or flag says: the fork-approval check and the actor check
+apply to every such run. Only an entry with the flag can be given one, and
+its `public` must equal the flag (section 8), so section 10's rule, no
+cache and no shared folder for a public entry's job, covers every such run
+too. An entry with the flag still
 stays on GitHub's runners when its repository cannot set "Require approval
 for all external contributors", or has a `pull_request_target` or
 comment-triggered workflow on the Studio's label, or on `self-hosted`,
@@ -1400,12 +1403,16 @@ Kyle's answer to Orca HOMELAB-D14, the record's D9):
   finds it as it was, older and never missing. `Package.resolved` pins
   what is built. The copy happens once: a slot that has Cut's folder keeps
   it, and no other entry is seeded.
-- A public entry's cache is never copied back by the runner: its job may
-  be anyone's. That does not make its folder empty. The folder is shared
-  into the VM read-write and nothing empties it between jobs, so a public
-  job can write it, and the entry's next job on that slot starts from what
-  an earlier one left. No public entry exists yet. HOMELAB-35 closes this
-  before one is added, so until it merges, adding one is unsafe.
+- A public entry's job starts with no SwiftPM cache, every time. Its job
+  may be anyone's, and a folder shared into the VM is one the job can
+  write, so the runner shares none: the VM boots without `--dir`, nothing
+  is copied in or back, and no `swiftpm-<entry>-<slot>` is made for it.
+  The job has no path to the Mac's disk, so it cannot change what the
+  entry's next job on that slot starts from (HOMELAB-35). A read-only share
+  of a folder nothing fills, or emptying the folder before each job, would
+  give the same empty start; not sharing at all also removes the job's
+  only write path to the Mac, and one less thing a later change could get
+  wrong. No public entry exists yet.
 - Otherwise a finished job's cache is copied back to the entry's folder
   for its next job on that slot. Not when the copy in failed or was cut
   short (the folder is deleted), when the runner exited with an error, or
@@ -1438,8 +1445,9 @@ folder is attached before the VM can report its Xcode. Nothing writes
 `job-<slot>.json`, and no task builds it; requiring it would stop Cut's
 cache from being saved at all. The SwiftPM cache holds mostly package
 source checkouts, which do not depend on the Xcode version, and the trust
-gate guards a cache a fork could poison, which on main only a public
-repository's job could write, and its cache is never copied back. If an
+gate guards a cache a fork could poison, which only a public repository's
+job could reach, and a public entry's job gets no cache and no shared
+folder (above). If an
 Xcode bump breaks a cache, deleting its folder is the fix.
 
 ## 11. No switch: the cutover and the rollback
@@ -1546,8 +1554,10 @@ For Kyle, after the tasks merge:
    slot with an assignment waits for the job.
 8. The `macos` profile image builds from its source, and both profiles with
    their `-prev`s leave more than 50 GB free.
-9. Cache folders appear per repository and profile; a job from an untrusted
-   run (a test fork PR, on a test repository) is not copied back.
+9. Cache folders appear per entry and slot, `swiftpm-<entry>-<slot>`; a
+   public entry's job (on a test public repository) boots with no shared
+   folder, `/Volumes/My Shared Files` holds no `swiftpm` in its VM, and no
+   folder appears for it.
 10. Softnet's checks from docs/mac-studio.md, step 7, pass in a `macos`
     profile VM too.
 11. Stopping the scheduler (`launchctl bootout` of
