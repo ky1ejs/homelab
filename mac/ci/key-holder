@@ -128,7 +128,9 @@
 # the read sent once more. A new one is written to a temporary name in
 # tokens/ and renamed over the old, so a request reads a whole token or
 # none; two requests that both miss each mint one, which costs a mint,
-# not a wrong answer.
+# not a wrong answer. A token it cannot write there serves its own read
+# alone, and the request logs "could not cache the token for <owner>/
+# <repo>", naming no file.
 #
 # Its time, and its contract with its callers. A config takes at most 3
 # calls, a delete 4; a read 1 with its token cached, 3 when it mints one,
@@ -413,8 +415,8 @@ pending=""
 cleanup() {
   local job
   for job in $(jobs -p); do kill "$job" 2>/dev/null || true; done
-  [ -z "$pending" ] || rm -f "$pending"
-  rm -rf "$work"
+  [ -z "$pending" ] || rm -f "$pending" 2>/dev/null
+  rm -rf "$work" 2>/dev/null
 }
 trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
@@ -556,12 +558,19 @@ mint() {
 
 # --- the token cache ----------------------------------------------------------------
 
+# Every command and redirection below that touches a cached token, or one
+# being written, sends its errors to /dev/null: another request can drop
+# or replace the file between a check and an open, and bash's or a tool's
+# message would name the token's path (PR 199's review). 2>/dev/null comes
+# before the redirection it covers, since bash applies them in order and
+# reports a failed open on the stderr it has then.
+
 # cached: the cached token for this request's file, in $token, if it is
 # whole and more than 5 minutes from its expiry.
 cached() {
   local until saved
   [ -f "$cache" ] && [ ! -L "$cache" ] || return 1
-  { IFS= read -r until && IFS= read -r saved; } <"$cache" || return 1
+  { IFS= read -r until && IFS= read -r saved; } 2>/dev/null <"$cache" || return 1
   digits "$until" 12 || return 1
   case "$saved" in '' | *[!A-Za-z0-9_]*) return 1 ;; esac
   [ "$(date +%s)" -lt $((10#$until - 300)) ] || return 1
@@ -571,6 +580,8 @@ cached() {
 # store: caches $token until $expires, or an hour from now if that is
 # sooner, written under a temporary name and renamed, so no request reads
 # half of it. A token GitHub gave no expiry for is used once, not cached.
+# A token it could not cache is still this request's: it says so, naming
+# the repository and not the file, and the request goes on.
 store() {
   local now until
   digits "$expires" 12 || return 0
@@ -578,12 +589,14 @@ store() {
   now="$(date +%s)"
   until=$((10#$expires))
   [ "$until" -le $((now + 3600)) ] || until=$((now + 3600))
-  pending="$(mktemp "$TOKENS/.new.XXXXXX")" || { pending=""; return 0; }
-  if printf '%s\n%s\n' "$until" "$token" >"$pending" && mv -f "$pending" "$cache"; then
+  if pending="$(mktemp "$TOKENS/.new.XXXXXX" 2>/dev/null)" &&
+    printf '%s\n%s\n' "$until" "$token" 2>/dev/null >"$pending" &&
+    mv -f "$pending" "$cache" 2>/dev/null; then
     pending=""
   else
-    rm -f "$pending"
+    [ -z "$pending" ] || rm -f "$pending" 2>/dev/null
     pending=""
+    printf 'key-holder: could not cache the token for %s/%s: used for this read alone\n' "$owner" "$repo" >&2
   fi
 }
 
@@ -592,8 +605,8 @@ store() {
 drop() {
   local until saved=""
   [ -f "$cache" ] && [ ! -L "$cache" ] || return 0
-  { IFS= read -r until && IFS= read -r saved; } <"$cache" || saved=""
-  [ "$saved" != "$token" ] || rm -f "$cache"
+  { IFS= read -r until && IFS= read -r saved; } 2>/dev/null <"$cache" || saved=""
+  [ "$saved" != "$token" ] || rm -f "$cache" 2>/dev/null || true
 }
 
 # --- the requests --------------------------------------------------------------------

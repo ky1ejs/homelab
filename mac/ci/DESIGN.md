@@ -371,7 +371,8 @@ HOMELAB-27:
   gave with it, held to an hour from the mint whatever GitHub says, so at
   most 55 minutes; replaced at once when GitHub answers 401 to it, and the
   read sent again once. A token with no `expires_at` that parses is used
-  for its request alone.
+  for its request alone, as is one the key holder cannot write to the
+  cache, which it logs as `could not cache the token for <owner>/<repo>`.
 - **Write tokens are never cached.** `jitconfig` and `delete` mint a fresh
   token each, Administration: write or Self-hosted runners: write, keep it
   only in the request's own temporary folder, as HOMELAB-18 does, and

@@ -3150,8 +3150,10 @@ Administration: write alone, and keeps it only for that request. A read's
 token is for the one repository and Actions: read and Metadata: read, and
 is cached in `/var/db/ci-key-holder/tokens`, one file per repository and
 permission set, `_cikeys`'s and mode 600, under the key's rule above, until
-5 minutes before it expires, or until GitHub answers 401 to it. No answer
-or log line carries a token or a path to one. Each request calls
+5 minutes before it expires, or until GitHub answers 401 to it. One it
+can't write there serves its own read alone, logged as `could not cache the
+token for <owner>/<repo>`. No answer or log line carries a token or a path
+to one. Each request calls
 `api.github.com` only, at most four times, 10 seconds each.
 [`mac/ci/test-key-holder`](../mac/ci/test-key-holder) tests each request
 and refusal against stand-ins for curl and openssl.

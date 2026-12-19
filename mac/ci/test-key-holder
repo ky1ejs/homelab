@@ -856,6 +856,43 @@ else
   echo "skipped: a cached token someone else owns (needs root or passwordless sudo to chown)"
 fi
 
+# A cached token that goes between a check and an open: another request's
+# drop() or store() can remove or replace it there, and no message about it
+# may name a token's path. The cache's functions, taken from the script with
+# their file checks left out, as if the file went just after them, run
+# against a cache file that is gone, a cache folder that is gone, a
+# temporary file that cannot be written and a rename that cannot happen.
+race="$tmp/race"
+mkdir -p "$race/tokens"
+cache_fn() { awk -v n="$1() {" '$0 == n { p = 1 } p { print } p && $0 == "}" { exit }' "$here/key-holder"; }
+{ cache_fn digits; cache_fn cached; cache_fn store; cache_fn drop; } >"$race/all"
+grep -v '^  \[ -f "\$cache" \] && \[ ! -L "\$cache" \] || return [01]$' "$race/all" >"$race/fns" || true
+[ "$(($(wc -l <"$race/all") - $(wc -l <"$race/fns")))" = 2 ] ||
+  fail "cached() and drop() no longer start with the file check this test takes out"
+# race_case <what> <commands>: the commands after the functions, with a
+# token and a cache in $race/tokens; their stderr in $race/err.
+race_case() {
+  "$BASH" -c '. "$1"; TOKENS="$2/tokens"; owner=ky1ejs; repo=pr-bar
+    token=ghs_SECRETTOKEN; expires=99999999999; pending=""; '"$2" _ "$race/fns" "$race" \
+    >/dev/null 2>"$race/err" || true
+  ! grep -qF "$race/" "$race/err" || fail "a token's path was printed when $1: $(cat "$race/err")"
+  ! grep -q ghs_SECRETTOKEN "$race/err" || fail "the token was printed when $1"
+}
+race_case "a cached token went before the read" 'cache="$TOKENS/gone"; ! cached || exit 1'
+[ ! -s "$race/err" ] || fail "a cached token that went logged $(cat "$race/err")"
+race_case "a cached token went before the drop" 'cache="$TOKENS/gone"; drop'
+[ ! -s "$race/err" ] || fail "a dropped token that went logged $(cat "$race/err")"
+stored='key-holder: could not cache the token for ky1ejs/pr-bar: used for this read alone'
+race_case "the cache folder went before the store" 'TOKENS="$TOKENS/gone"; cache="$TOKENS/x"; store'
+[ "$(cat "$race/err")" = "$stored" ] || fail "a store with no cache folder logged $(cat "$race/err")"
+race_case "a token's temporary file could not be written" \
+  'mktemp() { echo "$TOKENS/gone/.new.x"; }; cache="$TOKENS/x"; store'
+[ "$(cat "$race/err")" = "$stored" ] || fail "a store that could not write logged $(cat "$race/err")"
+race_case "a token could not be renamed into the cache" 'cache="$TOKENS/gone/x"; store; [ -z "$pending" ]'
+[ "$(cat "$race/err")" = "$stored" ] || fail "a store that could not rename logged $(cat "$race/err")"
+[ -z "$(ls -A "$race/tokens")" ] || fail "a store that could not rename left $(ls -A "$race/tokens")"
+pass "a cached token that goes between a check and an open: no path printed, and a store that fails says so"
+
 # Requests at once: eight reads with an empty cache, then eight with the
 # cache, each a whole answer, the cache whole after, and nothing left over.
 reset
