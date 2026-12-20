@@ -134,7 +134,8 @@ TOP_DISK = 10
 # run sooner adds none, so each line stands for about RUN_EVERY_S), kept for
 # CI_HISTORY_DAYS, judged over CI_TREND_HOURS. A queue line from a poll
 # older than CI_QUEUE_FRESH_S is the scheduler's failure, not a queue, so
-# the history leaves it out; mac/ci/heartbeat's 10-minute poll limit.
+# the history leaves it out: a copy of mac/ci/heartbeat's 10-minute poll
+# limit (max_poll_age_seconds), whose note lists this copy.
 CI_HISTORY_GAP_S = 240
 CI_HISTORY_DAYS = 8
 CI_TREND_HOURS = (24, 168)
@@ -391,13 +392,16 @@ def ci_queue(state_dir=CI_STATE, now=None):
 
 def ci_sample(now, queue, slots):
     """One line of CI_HISTORY: the time, each entry's queued jobs and oldest
-    wait in minutes from a fresh poll, and how many slots hold a job."""
+    wait in minutes from a fresh poll, and how many slots hold a job. A slot
+    holds one only while its runner agent is running: the runner's cleanup
+    leaves its last phase in the file, so a runner killed mid-job by a
+    logout or a crash still reads `registered` there."""
     q = {}
     for name, row in (queue or {}).items():
         if row.get("polled_seconds_ago", CI_QUEUE_FRESH_S + 1) <= CI_QUEUE_FRESH_S:
             q[name] = [row["queued"], row.get("oldest_wait_minutes", 0)]
     rows = slots if isinstance(slots, list) else []
-    busy = sum(1 for r in rows if r.get("phase") in CI_BUSY_PHASES)
+    busy = sum(1 for r in rows if r.get("phase") in CI_BUSY_PHASES and r.get("runner") == "running")
     return {"t": int(now.timestamp()), "q": q, "busy": busy, "slots": len(rows)}
 
 

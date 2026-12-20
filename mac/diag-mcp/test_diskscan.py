@@ -273,7 +273,7 @@ class UsageTests(unittest.TestCase):
         self.assertNotIn(SECRET_NAMES[0], json.dumps(u))
 
     def test_pick_usage_keeps_ci_numbers_and_repository_names(self):
-        summary = {"ci": {"mac-studio": {"jobs": 40, "minutes": 300, "failed": 3, "never_ran": 1,
+        summary = {"ci_age_hours": 0.4, "ci_stale": False, "ci": {"mac-studio": {"jobs": 40, "minutes": 300, "failed": 3, "never_ran": 1,
                                          "wait_median_s": 60, "wait_p90_s": 900, "wait_max_s": 2400,
                                          "hosted_minutes": 500.0},
                           "github-macos": {"jobs": 2, "minutes": 30, "failed": 0, "never_ran": 0,
@@ -296,7 +296,9 @@ class UsageTests(unittest.TestCase):
         self.assertNotIn("job_minutes_mean", ci["by_repository"]["ky1ejs/pillar"])
         self.assertEqual(sorted(ci["by_repository"]), ["cut-watch/cut", "ky1ejs/pillar"])
         self.assertNotIn(SECRET_NAMES[0], json.dumps(ci))
-        self.assertEqual(md.pick_usage({})["ci"], {"cut_by_runner": {}, "by_repository": {}})
+        self.assertEqual((ci["cut_data_age_hours"], ci["cut_data_stale"]), (0.4, False))
+        self.assertEqual(md.pick_usage({})["ci"], {"cut_by_runner": {}, "by_repository": {},
+                                                    "cut_data_age_hours": None, "cut_data_stale": None})
 
 
 if __name__ == "__main__":

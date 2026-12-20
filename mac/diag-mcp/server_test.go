@@ -50,7 +50,7 @@ func fixture(over map[string]any) map[string]any {
 			"collected": ts(30 * time.Minute),
 			"summary": map[string]any{"memory": "ok", "disk": "watch", "disk_why": "grew 20 GB a day",
 				"ci": map[string]any{"cut_by_runner": map[string]any{"github-macos": map[string]any{"jobs": 2.0}}}},
-			"days":      []any{},
+			"days": []any{},
 		},
 	}
 	for k, v := range over {

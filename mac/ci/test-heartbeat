@@ -12,8 +12,9 @@
 # ~/.config/ci are needed. Then the scheduler's own check: the same rules
 # for every entry, pinged only while the scheduler is installed, a missing
 # URL file only a note, and no URL ever on curl's command line. Last, the
-# queue check: a job waiting too long, too many queued, old or unreadable
-# figures, and that it moves neither of the other checks.
+# queue check: a job waiting too long, too many queued, the lower lines it
+# comes back up at, old or unreadable figures, and that it moves neither
+# of the other checks.
 #
 # Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
 # shellcheck disable=SC2016 # The stand-ins expand when they run.
@@ -425,6 +426,35 @@ queue "$((now - 5))" 5 "$((now - 40 * 60))" 4 "$((now - 120))"
 beat
 queue_down "9 queued and one waiting 40 minutes" "cut's oldest queued job has waited 40 minutes, over 30"
 grep -qF "9 jobs queued, 8 or more" "$T/queue-curl" || fail "both reasons are not in the body: $(cat "$T/queue-curl")"
+
+# Once down, the check comes back up only at 20 minutes' wait or less and
+# 5 or fewer queued, so a queue hovering at a line sends one email.
+reset
+queue "$((now - 5))" 0 - 3 "$((now - 31 * 60))"
+beat
+queue_down "down at 31 minutes" "app's oldest queued job has waited 31 minutes"
+[ -e "$state/queue-alert" ] || fail "down at 31 minutes: no queue-alert file"
+queue "$((now - 5))" 0 - 3 "$((now - 25 * 60))"
+beat
+queue_down "down, then 25 minutes" "still down until every wait is 20 minutes or less and 5 or fewer are queued"
+grep -qF "app 3 queued, oldest waited 25 minutes" "$T/queue-curl" || fail "25 minutes: the body: $(cat "$T/queue-curl")"
+queue "$((now - 5))" 0 - 3 "$((now - 19 * 60))"
+beat
+queue_up "down, then 19 minutes"
+[ ! -e "$state/queue-alert" ] || fail "19 minutes: queue-alert left behind"
+queue "$((now - 5))" 0 - 3 "$((now - 25 * 60))"
+beat
+queue_up "up, then 25 minutes"
+reset
+queue "$((now - 5))" 4 "$((now - 60))" 4 "$((now - 60))"
+beat
+queue_down "down at 8 queued" "8 jobs queued, 8 or more"
+queue "$((now - 5))" 3 "$((now - 60))" 3 "$((now - 60))"
+beat
+queue_down "down, then 6 queued" "still down until"
+queue "$((now - 5))" 3 "$((now - 60))" 2 "$((now - 60))"
+beat
+queue_up "down, then 5 queued"
 
 # Figures the check cannot judge are notes, never failures: an entry's
 # line from a poll over 10 minutes ago (the scheduler check's concern), a

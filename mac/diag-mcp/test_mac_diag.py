@@ -121,10 +121,18 @@ class CIQueue(unittest.TestCase):
         queue = {"cut": {"queued": 1, "polled_seconds_ago": 30, "oldest_wait_minutes": 12},
                  "pillar": {"queued": 0, "polled_seconds_ago": 60},
                  "stale": {"queued": 9, "polled_seconds_ago": 601, "oldest_wait_minutes": 90}}
-        slots = [{"slot": "1", "phase": "registered"}, {"slot": "2", "phase": "idle"},
-                 {"slot": "3", "phase": "saving"}, {"slot": "4"}]
+        slots = [{"slot": "1", "phase": "registered", "runner": "running"},
+                 {"slot": "2", "phase": "idle", "runner": "running"},
+                 {"slot": "3", "phase": "saving", "runner": "running"}, {"slot": "4", "runner": "running"}]
         self.assertEqual(mc.ci_sample(NOW, queue, slots),
                          {"t": int(NOW.timestamp()), "q": {"cut": [1, 12], "pillar": [0, 0]}, "busy": 2, "slots": 4})
+
+    def test_a_phase_left_by_a_stopped_runner_is_not_busy(self):
+        # worker logged out mid-job: the agents are gone, their last phase stays.
+        slots = [{"slot": "1", "phase": "registered", "runner": "not loaded"},
+                 {"slot": "2", "phase": "saving", "runner": "not running"},
+                 {"slot": "3", "phase": "starting"}]
+        self.assertEqual(mc.ci_sample(NOW, {}, slots)["busy"], 0)
         self.assertEqual(mc.ci_sample(NOW, None, {"error": "x"}),
                          {"t": int(NOW.timestamp()), "q": {}, "busy": 0, "slots": 0})
 

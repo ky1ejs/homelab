@@ -2730,8 +2730,13 @@ queued jobs and the oldest one's creation time at its last poll, and pings
 | Oldest wait | any entry's oldest queued job has waited over 30 minutes | A job takes 2 to 20 minutes on a slot, so 30 minutes' wait is at least a full turn of both slots spent behind other work |
 | Depth | the entries' queued jobs add up to 8 or more | About an hour's work for two slots, so the next push waits that long even if nothing has waited 30 minutes yet |
 
-Both are constants at the top of `mac/ci/heartbeat`, and
-`monitoring/README.md`'s mac studio table repeats them. Only lines from a
+Once down, the check comes back up only when every wait is 20 minutes or
+less and 5 or fewer jobs are queued, so a queue that hovers at a line sends
+one email rather than one each way every few runs. While it is down the
+heartbeat keeps an empty `queue-alert` file in `~worker/Library/Caches/ci`,
+the one thing a run remembers from the last. All four lines are constants
+at the top of `mac/ci/heartbeat`, and `monitoring/README.md`'s mac studio
+table repeats the first two. Only lines from a
 poll in the last 10 minutes count: an older one is the scheduler's failure,
 which its own check reports, and is a note here. Healthy or not, the body
 is each entry's count and oldest wait, so the check's log on

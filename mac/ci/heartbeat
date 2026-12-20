@@ -1,7 +1,7 @@
 #!/bin/bash
-# mac/ci/heartbeat - check the CI runners and the scheduler, and ping
-# Healthchecks.io's "Mac CI" and "Mac CI scheduler" checks. launchd runs
-# it in worker's session every 5 minutes.
+# mac/ci/heartbeat - check the CI runners, the scheduler and the queue, and
+# ping Healthchecks.io's "Mac CI", "Mac CI scheduler" and "Mac CI queue"
+# checks. launchd runs it in worker's session every 5 minutes.
 #
 # Cut's workflows read that check to pick a runner (docs/mac-studio.md, "iOS
 # CI"): up sends iOS jobs here, anything else sends them to GitHub's. So it
@@ -57,8 +57,13 @@
 # queued jobs and the oldest one's creation time at its last poll, and pings
 # /fail when any entry's oldest queued job has waited over
 # max_queue_wait_seconds, or when the entries' queued jobs add up to
-# max_queued_jobs or more. Only lines from a poll in the last 10 minutes
-# count: an older one is the scheduler check's problem, and is noted here.
+# max_queued_jobs or more. Once down it comes back up only when every wait
+# is at most clear_queue_wait_seconds and at most clear_queued_jobs are
+# queued, so a queue that hovers at a line sends one email, not one each
+# way every few runs: queue-alert in CI_STATE, there while the check is
+# down, is the one thing a run remembers. Only lines from a poll in the
+# last 10 minutes count: an older one is the scheduler check's problem,
+# and is noted here.
 # Healthy or not, its body is each entry's count and oldest wait, which
 # Healthchecks.io keeps in the check's log. It is an email alert, nothing
 # reads it: a long queue sends no job to GitHub's runners, which cost money.
@@ -90,14 +95,15 @@ state="$CI_STATE"
 tart_home="${TART_HOME:-$HOME/.tart}"
 health_file="$state/scheduler.health"
 queue_file="$state/scheduler.queue"
+queue_alert_file="$state/queue-alert"
 uid="$(id -u)"
 now="$(date +%s)"
 max_error_age_seconds=$((15 * 60))
 # DESIGN.md section 7: 3 intervals and at least 5 minutes for the pass, 10
 # minutes for Cut's poll. These three limits, the 3 intervals and the
 # 10-minute want below are copied by hand into mac/cli/homelab's
-# ci_status() (pass, poll) and ci_queue() (want): a change is a change
-# there.
+# ci_status() (pass, poll) and ci_queue() (want), and the poll limit into
+# mac/diag-mcp/mac-diag's CI_QUEUE_FRESH_S: a change is a change there.
 min_pass_age_seconds=$((5 * 60))
 max_poll_age_seconds=$((10 * 60))
 # How long Cut may want a runner while a slot sits idle.
@@ -109,6 +115,9 @@ max_want_age_seconds=$((10 * 60))
 # studio table give both: a change is a change there.
 max_queue_wait_seconds=$((30 * 60))
 max_queued_jobs=8
+# Where a check that went down comes back up.
+clear_queue_wait_seconds=$((20 * 60))
+clear_queued_jobs=5
 
 fatal=""
 notes=""
@@ -240,6 +249,7 @@ queue_summary=""
 queue_notes=""
 add_queue_fatal() { queue_fatal="${queue_fatal}$1"$'\n'; }
 queued_total=0
+queue_max_wait=0
 # num <word>: the word as a decimal number, if it is 1 to 12 digits;
 # nothing otherwise. A leading zero would read as octal in $(( )).
 num() {
@@ -279,6 +289,7 @@ else
     fi
     wait_s=$((now - oldest))
     [ "$wait_s" -ge 0 ] || wait_s=0
+    [ "$wait_s" -le "$queue_max_wait" ] || queue_max_wait="$wait_s"
     queue_summary="${queue_summary:+$queue_summary; }$name $jobs queued, oldest waited $((wait_s / 60)) minutes"
     if [ "$wait_s" -gt "$max_queue_wait_seconds" ]; then
       add_queue_fatal "$name's oldest queued job has waited $((wait_s / 60)) minutes, over $((max_queue_wait_seconds / 60))"
@@ -287,6 +298,15 @@ else
   if [ "$queued_total" -ge "$max_queued_jobs" ]; then
     add_queue_fatal "$queued_total jobs queued, $max_queued_jobs or more"
   fi
+  if [ -z "$queue_fatal" ] && [ -f "$queue_alert_file" ] &&
+    { [ "$queue_max_wait" -gt "$clear_queue_wait_seconds" ] || [ "$queued_total" -gt "$clear_queued_jobs" ]; }; then
+    add_queue_fatal "still down until every wait is $((clear_queue_wait_seconds / 60)) minutes or less and $clear_queued_jobs or fewer are queued"
+  fi
+fi
+if [ -n "$queue_fatal" ]; then
+  : >"$queue_alert_file"
+else
+  rm -f "$queue_alert_file"
 fi
 queue_body="${queue_fatal}${queue_summary:-no queue figures}${queue_notes:+; $queue_notes}"
 

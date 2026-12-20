@@ -462,7 +462,12 @@ def pick_ci(s):
                 r["job_minutes_mean"] = round((r["job_seconds"] or 0) / r["jobs"] / 60, 1)
                 r["provision_minutes_mean"] = round((r["provision_seconds"] or 0) / r["jobs"] / 60, 1)
             repos[name] = r
-    return {"cut_by_runner": kinds, "by_repository": repos}
+    # How old Cut's GitHub figures are: the collector that fetches them runs
+    # only while worker is logged in, so without these a stopped fetch
+    # would read as a quiet week.
+    return {"cut_by_runner": kinds, "by_repository": repos,
+            "cut_data_age_hours": number(s.get("ci_age_hours")),
+            "cut_data_stale": s.get("ci_stale") if isinstance(s.get("ci_stale"), bool) else None}
 
 
 def pick_usage(s):

@@ -272,8 +272,9 @@ header comments carry the rationale, not just the mechanics:
   A third check, *Mac CI queue*, from `~/.config/ci/queue-ping-url`, is
   an email alert too: `/fail` when an entry's oldest queued job in
   `scheduler.queue` has waited over 30 minutes or 8 or more are queued,
-  lines `docs/mac-studio.md`'s "The queue check" and
-  `monitoring/README.md`'s mac studio table repeat. It moves neither other
+  back up only at 20 minutes and 5 or fewer, lines `docs/mac-studio.md`'s
+  "The queue check" and `monitoring/README.md`'s mac studio table repeat.
+  Its `queue-alert` file in `CI_STATE` is the heartbeat's only state. It moves neither other
   check: a long queue must not send Cut to GitHub's runners.
   Its three log lines a run are what `hl status` reads.
   An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
