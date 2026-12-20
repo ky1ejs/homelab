@@ -9,9 +9,11 @@
 # refuses its reads (Cut's poll old or never), not assigning (Cut wanting
 # a runner while a slot idles), and the rules' edges. Then Cut's image,
 # and another entry's, which only notes, and that no App's files in
-# ~/.config/ci are needed. Last, the scheduler's own check: the same rules
+# ~/.config/ci are needed. Then the scheduler's own check: the same rules
 # for every entry, pinged only while the scheduler is installed, a missing
-# URL file only a note, and neither URL ever on curl's command line.
+# URL file only a note, and no URL ever on curl's command line. Last, the
+# queue check: a job waiting too long, too many queued, old or unreadable
+# figures, and that it moves neither of the other checks.
 #
 # Usage: mac/ci/test-heartbeat. Exits 1 on the first failed check.
 # shellcheck disable=SC2016 # The stand-ins expand when they run.
@@ -41,7 +43,8 @@ slot="${2##*ci-runner-}"
 exit 0'
 stub df 'printf "Filesystem 1G-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1800 900 %s 50%% /System/Volumes/Data\n" "$(cat "$T/free-gb")"'
 # curl: the URL it read from its config on standard input (-K -), then
-# the body, in $T/curl, or $T/sched-curl for the scheduler check's URL.
+# the body, in $T/curl, $T/sched-curl for the scheduler check's URL, or
+# $T/queue-curl for the queue check's.
 # Every command line it was given goes in $T/argv, which must never hold a
 # URL. $T/curl-fails makes it fail as curl does.
 stub curl '
@@ -56,6 +59,7 @@ done
 url="$(sed -n "s/^url = \"\(.*\)\"\$/\1/p")"
 case "$url" in
   */sched-uuid*) out="$T/sched-curl" ;;
+  */queue-uuid*) out="$T/queue-curl" ;;
   *) out="$T/curl" ;;
 esac
 printf "%s\n%s\n" "$url" "$body" >"$out"
@@ -87,8 +91,8 @@ cat >"$CI_REPOSITORIES" <<'EOF'
 EOF
 
 # A Studio that can serve Cut: both images, 500 GB free, both slots idle,
-# the two ping URLs and no App's files, and a scheduler that passed and
-# polled Cut a minute ago.
+# the three ping URLs and no App's files, and a scheduler that passed and
+# polled Cut a minute ago, with nothing queued.
 reset() {
   rm -rf "$T"
   mkdir -p "$state" "$home/.tart/vms/cut-ci" "$home/.tart/vms/ci-macos"
@@ -97,12 +101,20 @@ reset() {
   mkdir -p "$home/.config/ci"
   echo https://hc-ping.example/uuid >"$home/.config/ci/ping-url"
   echo https://hc-ping.example/sched-uuid >"$home/.config/ci/scheduler-ping-url"
+  echo https://hc-ping.example/queue-uuid >"$home/.config/ci/queue-ping-url"
   mkdir -p "$home/Library/LaunchAgents"
   echo "<plist/>" >"$home/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
   echo 500 >"$T/free-gb"
   now="$(date +%s)"
   for s in 1 2; do echo "idle $now" >"$state/runner-$s.phase"; done
   health "$((now - 5))" 15 "$((now - 60))"
+  queue "$((now - 5))" 0 - 0 -
+}
+
+# queue <poll epoch> <cut's jobs> <cut's oldest> <app's jobs> <app's oldest>,
+# as mac/ci/scheduler/queue.go's Format writes scheduler.queue.
+queue() {
+  printf 'queue app %s %s %s\nqueue cut %s %s %s\n' "$1" "$4" "$5" "$1" "$2" "$3" >"$state/scheduler.queue"
 }
 
 # health <pass epoch> <interval> [<cut's poll epoch> [<error>]]
@@ -231,7 +243,7 @@ grep -qF "no ci-macos image for app" "$T/curl" || fail "the other entry's missin
 # docs/mac-studio.md's "Retiring cut-mac-runners"; old ones left there
 # change nothing either.
 reset
-[ "$(ls "$home/.config/ci")" = "$(printf 'ping-url\nscheduler-ping-url')" ] ||
+[ "$(ls "$home/.config/ci")" = "$(printf 'ping-url\nqueue-ping-url\nscheduler-ping-url')" ] ||
   fail "the fixture's ~/.config/ci: $(ls "$home/.config/ci")"
 ok "no App's files in ~/.config/ci"
 [ "$(sed -n 2p "$T/curl")" = ok ] || fail "no App's files: the body: $(cat "$T/curl")"
@@ -354,5 +366,121 @@ touch "$T/curl-fails"
 beat
 grep -q '^[0-9TZ:-]* scheduler: ok; ping failed: curl: (6)' "$T/out" || fail "failed scheduler ping: $(cat "$T/out")"
 pass "a failed scheduler ping: on its line, and the run exits 0"
+
+# The queue check: its own URL and a line of its own, between the
+# scheduler's and Mac CI's. Its body is each entry's count and wait.
+queue_up() { # case
+  [ "$(sed -n 1p "$T/queue-curl")" = https://hc-ping.example/queue-uuid ] || fail "$1: the queue check got $(cat "$T/queue-curl" 2>&1)"
+  grep -q '^[0-9TZ:-]* queue: ok: ' "$T/out" || fail "$1: $(cat "$T/out")"
+  pass "$1: the queue check stays up"
+}
+queue_down() { # case text
+  [ "$(sed -n 1p "$T/queue-curl")" = https://hc-ping.example/queue-uuid/fail ] || fail "$1: the queue check got $(cat "$T/queue-curl" 2>&1)"
+  grep -qF -- "$2" "$T/queue-curl" || fail "$1: the queue body: $(cat "$T/queue-curl")"
+  grep -q '^[0-9TZ:-]* queue: fail: ' "$T/out" || fail "$1: $(cat "$T/out")"
+  grep -qF -- "$2" "$T/out" || fail "$1: the log: $(cat "$T/out")"
+  pass "$1: the queue check goes down"
+}
+
+reset
+beat
+queue_up "nothing queued"
+[ "$(sed -n 2p "$T/queue-curl")" = "cut 0 queued; app 0 queued" ] || fail "nothing queued: the body: $(cat "$T/queue-curl")"
+[ "$(sed -n 2p "$T/out" | cut -d' ' -f2-)" = "queue: ok: cut 0 queued; app 0 queued" ] ||
+  fail "the queue line is not second: $(cat "$T/out")"
+grep -q '^[0-9TZ:-]* ok, 2 of 2 slots healthy$' "$T/out" || fail "the Mac CI line after the queue's: $(cat "$T/out")"
+[ "$(sed -n 3p "$T/out" | cut -d' ' -f2-)" = "ok, 2 of 2 slots healthy" ] || fail "Mac CI's line is not last: $(cat "$T/out")"
+
+# A job waiting too long, at either entry: the queue check goes down, and
+# neither other check moves, since a long queue is no fault of the Studio's
+# and must not send Cut's jobs to GitHub's runners.
+reset
+queue "$((now - 5))" 0 - 3 "$((now - 31 * 60))"
+ok "app's oldest queued job waiting 31 minutes"
+queue_down "app's oldest queued job waiting 31 minutes" "app's oldest queued job has waited 31 minutes, over 30"
+grep -qF "app 3 queued, oldest waited 31 minutes" "$T/queue-curl" || fail "the counts are not in the body: $(cat "$T/queue-curl")"
+sched_up "app's oldest queued job waiting 31 minutes"
+reset
+queue "$((now - 5))" 2 "$((now - 45 * 60))" 0 -
+ok "Cut's oldest queued job waiting 45 minutes"
+queue_down "Cut's oldest queued job waiting 45 minutes" "cut's oldest queued job has waited 45 minutes, over 30"
+reset
+queue "$((now - 5))" 1 "$((now - 29 * 60))" 1 "$((now - 60))"
+beat
+queue_up "the oldest job waiting 29 minutes"
+[ "$(sed -n 2p "$T/queue-curl")" = "cut 1 queued, oldest waited 29 minutes; app 1 queued, oldest waited 1 minutes" ] ||
+  fail "29 minutes: the body: $(cat "$T/queue-curl")"
+
+# Too many queued, across the entries.
+reset
+queue "$((now - 5))" 4 "$((now - 60))" 4 "$((now - 120))"
+beat
+queue_down "8 jobs queued, none waiting long" "8 jobs queued, 8 or more"
+reset
+queue "$((now - 5))" 4 "$((now - 60))" 3 "$((now - 120))"
+beat
+queue_up "7 jobs queued"
+reset
+queue "$((now - 5))" 5 "$((now - 40 * 60))" 4 "$((now - 120))"
+beat
+queue_down "9 queued and one waiting 40 minutes" "cut's oldest queued job has waited 40 minutes, over 30"
+grep -qF "9 jobs queued, 8 or more" "$T/queue-curl" || fail "both reasons are not in the body: $(cat "$T/queue-curl")"
+
+# Figures the check cannot judge are notes, never failures: an entry's
+# line from a poll over 10 minutes ago (the scheduler check's concern), a
+# line that is not numbers, a missing line, no file. A name not in the
+# config is skipped, and a leading zero is no octal.
+reset
+queue "$((now - 700))" 0 - 9 "$((now - 3 * 3600))"
+beat
+queue_up "every line from a poll 11 minutes ago"
+grep -qF "cut's queue figures are 70" "$T/queue-curl" || fail "the old figures are not noted: $(cat "$T/queue-curl")"
+reset
+printf 'queue cut %s 1x -\nqueue app %s 2 %s\nqueue evil %s 99 %s\n' "$((now - 5))" "$((now - 5))" "$((now - 60))" "$((now - 5))" "$((now - 7200))" >"$state/scheduler.queue"
+beat
+queue_up "an unreadable line and an entry not in the config"
+[ "$(sed -n 2p "$T/queue-curl")" = "app 2 queued, oldest waited 1 minutes; no queue figures for cut" ] ||
+  fail "unreadable: the body: $(cat "$T/queue-curl")"
+reset
+printf 'queue cut %s 07 %s\nqueue app %s 0999999999999 -\n' "$((now - 5))" "$((now - 60))" "$((now - 5))" >"$state/scheduler.queue"
+beat
+queue_up "a leading zero, and a count of 13 digits"
+[ "$(sed -n 2p "$T/queue-curl")" = "cut 7 queued, oldest waited 1 minutes; no queue figures for app" ] ||
+  fail "leading zero: the body: $(cat "$T/queue-curl")"
+reset
+rm "$state/scheduler.queue"
+beat
+queue_up "no scheduler.queue"
+grep -qF "no queue figures; no $state/scheduler.queue yet" "$T/queue-curl" || fail "no file: the body: $(cat "$T/queue-curl")"
+
+# Not installed, no URL file, a URL with a quote, a failed ping: as the
+# scheduler check's.
+reset
+queue "$((now - 5))" 0 - 3 "$((now - 31 * 60))"
+rm "$home/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
+beat
+[ ! -e "$T/queue-curl" ] || fail "pinged the queue check with no scheduler installed"
+grep -q '^[0-9TZ:-]* queue: not installed, so not pinged$' "$T/out" || fail "queue, not installed: $(cat "$T/out")"
+pass "no scheduler installed: no ping to the queue check"
+for bad in none quote; do
+  reset
+  if [ "$bad" = none ]; then
+    rm "$home/.config/ci/queue-ping-url"
+  else
+    echo 'https://hc-ping.example/queue-uuid" -o "/tmp/x' >"$home/.config/ci/queue-ping-url"
+  fi
+  beat
+  [ ! -e "$T/queue-curl" ] || fail "$bad: pinged the queue check: $(cat "$T/queue-curl")"
+  grep -q "^[0-9TZ:-]* queue: ok: cut 0 queued; app 0 queued (not pinged: no $home/.config/ci/queue-ping-url)$" "$T/out" || fail "queue $bad: $(cat "$T/out")"
+  [ "$(sed -n 1p "$T/curl")" = https://hc-ping.example/uuid ] || fail "queue $bad: the Mac CI check was not pinged"
+  pass "queue URL file $bad: a logged note, and Mac CI still pinged"
+done
+reset
+queue "$((now - 5))" 0 - 3 "$((now - 31 * 60))"
+touch "$T/curl-fails"
+beat
+grep -q "^[0-9TZ:-]* queue: fail: app's oldest queued job has waited 31 minutes, over 30;cut 0 queued; app 3 queued, oldest waited 31 minutes; ping failed: curl: (6)" "$T/out" ||
+  fail "failed queue ping: $(cat "$T/out")"
+pass "a failed queue ping: on its line, and the run exits 0"
 
 echo "all heartbeat checks passed"

@@ -29,6 +29,8 @@ func fixture(over map[string]any) map[string]any {
 			"host":      map[string]any{"load": []any{1.5, 2.0, 2.5}, "mem": map[string]any{"used_gb": 40.1}, "uptime_days": 3.2},
 			"versions":  map[string]any{"macos": "27.2.1", "xcode": "27.1"},
 			"ci":        []any{map[string]any{"slot": 1, "phase": "idle"}},
+			"ci_queue":  map[string]any{"pillar": map[string]any{"queued": 3.0, "oldest_wait_minutes": 27.0}},
+			"ci_trend":  map[string]any{"last_24h": map[string]any{"samples": 288.0, "all_slots_busy_pct": 61.0}},
 			"colima":    map[string]any{"status": "Running"},
 			"docker":    map[string]any{"cut_postgres": map[string]any{"worktree": map[string]any{"count": 3, "gb": 1.2}}},
 		},
@@ -46,7 +48,8 @@ func fixture(over map[string]any) map[string]any {
 		},
 		"usage": map[string]any{
 			"collected": ts(30 * time.Minute),
-			"summary":   map[string]any{"memory": "ok", "disk": "watch", "disk_why": "grew 20 GB a day"},
+			"summary": map[string]any{"memory": "ok", "disk": "watch", "disk_why": "grew 20 GB a day",
+				"ci": map[string]any{"cut_by_runner": map[string]any{"github-macos": map[string]any{"jobs": 2.0}}}},
 			"days":      []any{},
 		},
 	}
@@ -215,13 +218,13 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"get_disk", "get_host", "get_overview", "get_services", "get_usage_trend", "request_refresh"}
+	want := []string{"get_ci", "get_disk", "get_host", "get_overview", "get_services", "get_usage_trend", "request_refresh"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
 
 	_, out := call(t, cs, "get_overview", nil)
-	for _, k := range []string{"host", "versions", "ci", "colima", "cut_postgres", "disk", "usage_verdicts", "as_of"} {
+	for _, k := range []string{"host", "versions", "ci", "ci_queue", "colima", "cut_postgres", "disk", "usage_verdicts", "as_of"} {
 		if _, ok := out[k]; !ok {
 			t.Errorf("get_overview has no %s", k)
 		}
@@ -250,6 +253,22 @@ func TestEndToEnd(t *testing.T) {
 	_, out = call(t, cs, "get_disk", nil)
 	if rows := out["categories"].([]any); len(rows) != 4 {
 		t.Errorf("all rows = %d, want 4", len(rows))
+	}
+
+	_, out = call(t, cs, "get_ci", nil)
+	for _, k := range []string{"slots", "queue", "trend", "last_week", "as_of"} {
+		if _, ok := out[k]; !ok {
+			t.Errorf("get_ci has no %s", k)
+		}
+	}
+	if q := out["queue"].(map[string]any)["pillar"].(map[string]any); q["oldest_wait_minutes"] != 27.0 {
+		t.Errorf("get_ci queue = %v", q)
+	}
+	if w := out["last_week"].(map[string]any)["cut_by_runner"].(map[string]any)["github-macos"].(map[string]any); w["jobs"] != 2.0 {
+		t.Errorf("get_ci last_week = %v", w)
+	}
+	if trend := out["trend"].(map[string]any)["last_24h"].(map[string]any); trend["all_slots_busy_pct"] != 61.0 {
+		t.Errorf("get_ci trend = %v", trend)
 	}
 
 	_, out = call(t, cs, "get_usage_trend", nil)

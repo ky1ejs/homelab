@@ -23,8 +23,10 @@ type Queue struct {
 }
 
 // Queues is scheduler.queue, which Serve writes after every pass beside
-// scheduler.health, for `hl ci queue` (mac/cli/homelab) to read
-// (DESIGN.md section 7, "Health, and Cut's fallback"). The file is lines
+// scheduler.health, for `hl ci queue` (mac/cli/homelab), the heartbeat's
+// queue check (mac/ci/heartbeat) and the diagnostics collector's ci_queue
+// (mac/diag-mcp/mac-diag) to read (DESIGN.md section 7, "Health, and
+// Cut's fallback"). The file is lines
 // of words, for a bash 3.2 reader, one per entry polled since the start:
 //
 //	queue <entry> <poll epoch> <jobs> <oldest job's creation epoch, or ->

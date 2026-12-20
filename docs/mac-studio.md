@@ -2383,7 +2383,7 @@ serves.
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
-| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler alone, an email alert no workflow reads |
+| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler alone, and the *Mac CI queue* check, about jobs waiting too long, email alerts no workflow reads |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut's and Pillar's entries |
 
 ### The repositories it serves
@@ -2700,7 +2700,7 @@ logged in. The heartbeat takes the scheduler's word for how many of Cut's
 jobs are queued: a scheduler that counts a queue as empty when it isn't
 is the scheduler's tests' to catch. It checks no App's files: the slots
 and the scheduler reach GitHub only through the key holder, so nothing in
-`~/.config/ci` but the two ping URLs is read.
+`~/.config/ci` but the three ping URLs is read.
 
 The heartbeat also pings a second check, *Mac CI scheduler*, about the
 scheduler alone, apart from the slots: Cut's routing reads *Mac CI*, which
@@ -2713,9 +2713,37 @@ workflow reads it: it is an email alert, so Kyle hears when the scheduler
 stops serving an entry and can set that repository's `MAC_CI_RUNNER` to
 `github`. Its ping URL is `~/.config/ci/scheduler-ping-url`. It is pinged
 whenever the scheduler's agent is installed; with no URL file the
-heartbeat logs that it did not ping, and nothing fails. Neither ping URL goes on curl's command
+heartbeat logs that it did not ping, and nothing fails. No ping URL goes on curl's command
 line, where `ps` would show it to every user: the heartbeat hands it to
 curl on standard input.
+
+#### The queue check
+
+A third check, *Mac CI queue*, says when jobs wait too long for a slot, as
+when Cut and Pillar push more than two slots can run. The heartbeat reads
+`scheduler.queue` ([The scheduler](#the-scheduler)), each entry's trusted
+queued jobs and the oldest one's creation time at its last poll, and pings
+`/fail` when either line is crossed:
+
+| Line | Fails when | Why there |
+|---|---|---|
+| Oldest wait | any entry's oldest queued job has waited over 30 minutes | A job takes 2 to 20 minutes on a slot, so 30 minutes' wait is at least a full turn of both slots spent behind other work |
+| Depth | the entries' queued jobs add up to 8 or more | About an hour's work for two slots, so the next push waits that long even if nothing has waited 30 minutes yet |
+
+Both are constants at the top of `mac/ci/heartbeat`, and
+`monitoring/README.md`'s mac studio table repeats them. Only lines from a
+poll in the last 10 minutes count: an older one is the scheduler's failure,
+which its own check reports, and is a note here. Healthy or not, the body
+is each entry's count and oldest wait, so the check's log on
+Healthchecks.io is a five-minute history of the queue. Like the scheduler
+check it is an email alert that nothing reads: a long queue sends no job
+to GitHub's runners, since they cost money. When it fires, the choices are
+to wait, to stop an agent loop that is pushing, or to set the busy
+repository's `MAC_CI_RUNNER` to `github` for a while. Its ping URL is
+`~/.config/ci/queue-ping-url`, pinged whenever the scheduler's agent is
+installed; with no URL file the heartbeat logs that it did not ping. The
+diagnostics connector's [`get_ci`](#diagnostics-connector) has the same
+figures over the last day and week.
 
 ### Setting it up
 
@@ -2759,6 +2787,14 @@ the rest in `ssh -t ms worker-shell`.
 
    ```sh
    (umask 077; printf 'scheduler ping URL: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/scheduler-ping-url)
+   ```
+
+   The *Mac CI queue* check, made the same way (slug `mac-ci-queue`),
+   takes a third URL. It is an email alert too ([The queue
+   check](#the-queue-check)):
+
+   ```sh
+   (umask 077; printf 'queue ping URL: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/queue-ping-url)
    ```
 
 5. **Build the image**, still in `worker-shell`:
@@ -3052,7 +3088,9 @@ last successful poll, a `want` line per entry that has had more queued jobs
 than runners waiting, or a hold, since that time, and the last error.
 Beside it, `scheduler.queue` holds a `queue <entry> <poll time> <jobs>
 <oldest job's creation time, or ->` line per entry, from its last
-successful poll, which `hl ci queue` shows.
+successful poll, which `hl ci queue` shows, the heartbeat's [queue
+check](#the-queue-check) judges, and the diagnostics connector keeps a
+week of.
 
 A slot drains as before: waiting `idle` it parks on a request, and
 `ci-drain` counts `idle` safe to restart, since it holds no VM and no
@@ -3926,8 +3964,8 @@ Then, in this order (Orca HOMELAB-D13):
    rm -f ~/.config/ci/github-app-client-id ~/.config/ci/github-app.pem
    ```
 
-   `ls ~/.config/ci` should then list only `ping-url` and
-   `scheduler-ping-url`.
+   `ls ~/.config/ci` should then list only `ping-url`, `queue-ping-url`
+   and `scheduler-ping-url`.
 4. Delete any copy of `cut-mac-runners`' `.pem` left on the laptop.
 
 After this, [rolling back](#rolling-back) past HOMELAB-31 or HOMELAB-30
@@ -4622,18 +4660,29 @@ PR 131) that would have mailed the same disk scan to the owner's inbox.
 
 The snapshot reuses the other collectors, not copies of them: the newest
 per-minute sample of [`mac/usage`](#usage-and-cost) (without its
-per-session part) and its week summary, the disk scan below, and the CI
-slots' phase files as `hl status` reads them. The host part is at most 5
-minutes old, the week summary an hour, the disk scan 6 hours. Cut's
+per-session part) and its week summary, the disk scan below, the CI
+slots' phase files as `hl status` reads them, and the scheduler's
+`scheduler.queue` as `hl ci queue` reads it. The host part is at most 5
+minutes old, the week summary an hour, the disk scan 6 hours.
+
+The one history it keeps itself is the CI queue's, since nothing else
+records it: each run of the 5-minute job adds a line to
+`/var/db/mac-diag/ci-history.jsonl`, root's alone, with the time, each
+entry's queued jobs and oldest wait in minutes from a poll in the last 10
+minutes, and how many slots hold a job (phase `starting`, `registered` or
+`saving`). A run asked for sooner than 4 minutes after the last line adds
+none, so a line stands for about 5 minutes. It keeps 8 days, about 2,300
+lines, and `get_ci`'s day and week figures are shares of those lines. Cut's
 Postgres databases are counted by kind, with the patterns
 `mac/claude/sweep-sessions` uses (homelab PR 133), never by name.
 
 | Tool | Answers |
 |---|---|
-| `get_overview` | Uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode, each CI slot's phase, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts |
+| `get_overview` | Uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode, each CI slot's phase and each CI entry's queue, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts |
 | `get_disk [category]` | APFS free space, snapshots and about twenty folder categories with growth since the scan before; one category and the rows inside it |
 | `get_host` | The newest sample in full: memory by kind, CPU and memory by process group, each CI VM's use, booted simulators, power and thermal state |
 | `get_services` | CI slots with runner state and drain holds, CI VM images, Colima's VM and its filesystems, Docker's disk use and what is reclaimable, containers per Compose project, Cut's databases |
+| `get_ci` | The CI slots' phases and each entry's queue now; over the last day and week, the share of time every slot was busy and the slots' mean use, and per entry the share of time a job waited, the most queued and the longest and 90th-percentile wait; then mac-usage's week of Cut's jobs by where they ran, with failures and queue waits, and each entry's jobs and mean job and VM start-up minutes |
 | `get_usage_trend` | mac-usage's week: headroom verdicts and why, disk per day, swap writes, the worst moment at memory pressure |
 | `request_refresh fast\|disk` | Asks for a run now, at most every 20 seconds, or 15 minutes for a disk scan. The only tool that is not read-only: it drops an empty file in that job's queue folder |
 

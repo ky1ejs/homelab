@@ -147,12 +147,15 @@ printf 'error %s under 50 GB free\033[2J\n' "$((now_s - 60))" >"$whome/Library/C
   echo "- swap over 8 GB"
   echo "$(date -d @$((now_s - 120)) '+%Y-%m-%d %H:%M:%S') ping failed"
 } >"$whome/Library/Logs/claude-rc-heartbeat.log"
-# mac/ci/heartbeat's two lines a run: the scheduler check's, then the Mac
-# CI check's, whose ping's curl writes its error unstamped after it.
+# mac/ci/heartbeat's three lines a run: the scheduler check's, the queue
+# check's, then the Mac CI check's, whose ping's curl writes its error
+# unstamped after it.
 {
   echo "$(date -u -d @$((now_s - 900)) +%Y-%m-%dT%H:%M:%SZ) scheduler: ok"
+  echo "$(date -u -d @$((now_s - 900)) +%Y-%m-%dT%H:%M:%SZ) queue: ok: cut 0 queued; app 0 queued"
   echo "$(date -u -d @$((now_s - 900)) +%Y-%m-%dT%H:%M:%SZ) fail: slot 1"
   echo "$(date -u -d @$((now_s - 180)) +%Y-%m-%dT%H:%M:%SZ) scheduler: fail: the scheduler last polled cut's queue 700 seconds ago; (not pinged: no /Users/worker/.config/ci/scheduler-ping-url)"
+  echo "$(date -u -d @$((now_s - 180)) +%Y-%m-%dT%H:%M:%SZ) queue: fail: app's oldest queued job has waited 31 minutes, over 30;cut 0 queued; app 3 queued, oldest waited 31 minutes"
   echo "$(date -u -d @$((now_s - 180)) +%Y-%m-%dT%H:%M:%SZ) ok, 2 of 2 slots healthy"
   echo "curl: (6) Could not resolve host: hc-ping.com"
 } >"$whome/Library/Logs/ci-heartbeat.log"
@@ -216,6 +219,7 @@ expect "rc heartbeat" '\[FAIL\] remote control +2m ago: problems: - cut server' 
 expect "host heartbeat" '\[FAIL\] host checks +2m ago: problems: - swap over 8 GB' "$out"
 expect "ci heartbeat ping" '\[warn\] CI +3m ago: ok, 2 of 2 slots healthy; ping failed: curl' "$out"
 expect "scheduler heartbeat" '\[FAIL\] CI scheduler +3m ago: fail: the scheduler last polled cut' "$out"
+expect "queue heartbeat" '\[FAIL\] CI queue +3m ago: fail: app.s oldest queued' "$out"
 expect "console heartbeat" '\[FAIL\] console check +4m ago: fail: wkr is not logged in' "$out"
 expect "console-heartbeat daemon" '\[ok  \] console-heartbeat +loaded, checks every 5 minutes' "$out"
 expect "tailscaled" '\[ok  \] tailscaled +running' "$out"
@@ -263,6 +267,7 @@ echo "parked $((now_s - 3))" >"$whome/Library/Caches/ci/runner-1.phase"
 echo "failed $((now_s - 4 * 86400))" >"$whome/Library/Caches/ci/runner-2.phase"
 {
   echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) scheduler: not installed, so not pinged"
+  echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) queue: not installed, so not pinged"
   echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) ok, 2 of 2 slots healthy"
 } >"$whome/Library/Logs/ci-heartbeat.log"
 out="$("$tmp/hl" --no-color status 2>&1)" || true
@@ -270,6 +275,7 @@ expect "parked" '\[warn\] slot 1 +parked$' "$out"
 expect "stale phase" '\[    \] slot 2 +failed, from before the restart$' "$out"
 expect "ci heartbeat stale" '\[FAIL\] CI +last ran 20m ago, so it has stopped' "$out"
 expect "scheduler not installed" '\[    \] CI scheduler +not installed, so not pinged' "$out"
+expect "queue not installed" '\[    \] CI queue +not installed, so not pinged' "$out"
 
 # A run that could not ping is a warning; one 20 minutes old has stopped.
 echo "$(date -u -d @$((now_s - 300)) +%Y-%m-%dT%H:%M:%SZ) ok: wkr is logged in (not pinged: no /var/db/console-heartbeat/ping-url)" >"$tmp/varlog/console-heartbeat.log"
