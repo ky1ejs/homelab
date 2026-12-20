@@ -1442,6 +1442,7 @@ today's.
       public = false;
       allowPublicRepositories = false;  # only Kyle sets it (section 6)
       # maxJobSeconds = ...;   # optional, its own job limit
+      # bootSimulator = true;  # optional, the image's simulator booted before the job (section 9)
       caches = [ "swiftpm" ];
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
     };
@@ -1555,8 +1556,21 @@ it carries an iOS simulator runtime, and which extra tools it bakes.
 | `macos` | per profile, e.g. 26.6 for a macOS app | none | Docker CLI, socat | none |
 
 Consumers install their own tools in their workflows; the image bakes only
-what every job of the profile needs, and `ios` keeps Cut's because Cut is
-its only user.
+what every job of the profile needs, and `ios` keeps Cut's because Cut was
+its first user.
+
+**The warm simulator** (Orca PILLAR-D49, 2026-12-20). The `ios-simulator`
+tool also builds the runtime's dyld shared cache and leaves one simulator,
+`CI iPhone`, booted once and shut down. Pillar's jobs waited 100 to 150 s
+from booting a simulator they had just created to their first unit test,
+against 11 to 12 s on the Studio outside a VM, which has booted that
+runtime before; the image's first boot, done once, is the guess at the
+difference. An entry with `bootSimulator = true` also has the runner boot
+`CI iPhone` before its runner registers, which moves whatever is left of
+the boot into the job's wait in the queue, so it no longer counts against
+the job's run time. The choice is per entry, not per profile: a booted
+simulator holds memory in an 8 GB VM, and Cut's jobs create their own.
+Cut's jobs find the simulator in the image, shut down.
 
 **Naming.** Each profile names its image in the config. The `ios`
 profile's image is `cut-ci`, today's: the cutover neither renames nor
