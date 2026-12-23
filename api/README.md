@@ -54,9 +54,9 @@ validates responses. No client here does: both decode with
 `TestCIFeedToleratesANewField` in `dashboard/` holds the dashboard to it.
 So `oasdiff-levels.txt` lowers that one check, `response-optional-property-added`,
 to a warning. Every other check stays an error. `check-api` reads the file
-from the pull request's base, so a pull request that changes it is judged
-by the levels before it, and lowering a level needs the `breaking-api`
-label too. The Studio's own server
+from the pull request's base, and counts any change to it as a break, so
+a pull request that changes a level needs the `breaking-api` label even
+when no schema changes. The Studio's own server
 does refuse a field it doesn't know, but it reads a feed written by the
 same commit, so a new field reaches it in the same apply.
 
