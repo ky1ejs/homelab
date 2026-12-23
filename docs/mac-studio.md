@@ -5073,7 +5073,18 @@ The dashboard's half is in
    ahead of the zone's block. [The network](#the-network) and
    [`unifi.md`](unifi.md) record it with both ports.
 
-3. **Apply on the mac studio:**
+3. **Apply, once from a desktop session.** Skip to the SSH apply below if
+   `id _cifeed` already shows uid 473. The first apply with the key in
+   `mac/keys/dashboard-ci.pub` creates `_cifeed`, which over SSH stops at
+   activation with *users cannot be created over SSH without Full Disk
+   Access*, as `_macdiag`'s did: apply from Terminal with Full Disk Access,
+   as step 1 of the [Diagnostics connector](#diagnostics-connector)'s
+   "Setting it up" says. nix-darwin never deletes `_cifeed` (uid 473)
+   either. It worked when the apply ends without an error, and over `ssh
+   ms`, `id _cifeed` shows uid 473 and `hl status` lists `mac-ci-feed` as
+   running.
+
+   Later applies run over SSH as usual:
 
    ```sh
    ssh ms
