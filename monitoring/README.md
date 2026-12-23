@@ -168,7 +168,7 @@ keeps them off the LAN. It runs as `nobody`.
 | Memory pressure, swap over 8 GB, disk under 150 GB free, the mac-usage sampler | `mac/claude/heartbeat` | Healthchecks.io, its host check |
 | Remote Control servers | `mac/claude/heartbeat` | Healthchecks.io, its Remote Control check |
 | CI runners | `mac/ci/heartbeat` | Healthchecks.io |
-| CI queue: a job waiting over 30 minutes for a slot, or 8 or more queued (clears at 20 minutes and 5 or fewer) | `mac/ci/heartbeat` | Healthchecks.io, its *Mac CI queue* check |
+| CI queue: a job waiting over 30 minutes for a slot, or 8 or more queued (clears at 20 minutes and 5 or fewer) | `mac/ci/heartbeat` | Healthchecks.io, its *Mac CI scheduler* check |
 | worker not logged in, as after a restart or a WindowServer crash | `mac/console-heartbeat`, as root | Healthchecks.io, its console check |
 | GPU, thermal pressure, compressed memory, what ran when | `mac-usage report` | nothing: you run it |
 

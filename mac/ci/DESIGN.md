@@ -1380,10 +1380,10 @@ number the demand count counts (trusted queued jobs on the entry's label)
 and the last field is the oldest of them's creation time. An entry on
 hold still counts its trusted jobs, all of them waiting on the hold, and
 leaves out only the untrusted run's. Two other readers came later: the
-heartbeat's *Mac CI queue* check, an email alert that fails when an
-entry's oldest queued job has waited over 30 minutes or 8 or more are
-queued, and moves no workflow's runner choice (D10 holds: no workflow
-reads it); and the diagnostics collector, which keeps a week's history of
+heartbeat, whose *Mac CI scheduler* check also fails when an entry's
+oldest queued job has waited over 30 minutes or 8 or more are queued
+(D11), which moves no workflow's runner choice (D10 holds: no workflow
+reads that check); and the diagnostics collector, which keeps a week's history of
 it for `get_ci`. Nothing fails on the file itself: a write that fails is
 logged. It holds
 no text from GitHub, only the configured entry name, which is left out
@@ -2230,3 +2230,30 @@ All other repos just assume that the Mac Studio is up." The template
 override, then picks the Studio, with no key and no curl call. `mac-ci`,
 `mac/ci/heartbeat` and Cut's workflow are unchanged; `mac-ci-scheduler`
 is still pinged, and section 7 records it as the alert no workflow reads.
+
+**D11. Where the queue alert goes.**
+PR 223 (2026-12-20) added a third Healthchecks.io check, *Mac CI queue*,
+for jobs that wait too long for a slot. That broke D10's third
+constraint, no growth in checks. Kyle, on 2026-12-23: "why are we making
+yet another healthcheck? I would like to avoid this, we can't keep just
+creating them for every little thing, we should ladder up into existing
+ones".
+
+Options. *Mac CI* is Cut's routing (D10): down sends Cut's iOS jobs to
+GitHub's runners, which cost money, so a long queue must not take it down.
+*Mac CI scheduler* is an email alert no workflow reads, pinged from the
+same script, about whether the scheduler serves every entry; a queue that
+grows past what the slots can run is the same question asked of the
+output.
+
+Decided 2026-12-23: the queue lines move onto *Mac CI scheduler*, with
+their thresholds and clear levels unchanged, and `queue-ping-url` goes.
+A failing body leads each line with `scheduler:` or `queue:` and ends with
+the queue's figures. The cost: Healthchecks.io emails only when a check
+changes state, so a scheduler fault that starts while the queue already
+has the check down sends no email of its own. It still shows in the
+check's log and `hl status`, and in *Mac CI*'s email when it touches Cut.
+The general rule is [decision record
+0001](../../docs/decisions/0001-extend-an-existing-health-check.md).
+Reopen if that missed email costs an outage, or if a second alert on the
+check makes its emails too vague to act on.

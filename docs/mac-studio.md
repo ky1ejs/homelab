@@ -2383,7 +2383,7 @@ serves.
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
-| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler alone, and the *Mac CI queue* check, about jobs waiting too long, email alerts no workflow reads |
+| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler and jobs waiting too long, an email alert no workflow reads |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut's and Pillar's entries |
 
 ### The repositories it serves
@@ -2700,7 +2700,7 @@ logged in. The heartbeat takes the scheduler's word for how many of Cut's
 jobs are queued: a scheduler that counts a queue as empty when it isn't
 is the scheduler's tests' to catch. It checks no App's files: the slots
 and the scheduler reach GitHub only through the key holder, so nothing in
-`~/.config/ci` but the three ping URLs is read.
+`~/.config/ci` but the two ping URLs is read.
 
 The heartbeat also pings a second check, *Mac CI scheduler*, about the
 scheduler alone, apart from the slots: Cut's routing reads *Mac CI*, which
@@ -2708,47 +2708,56 @@ goes down for a full disk or no healthy slot as much as for the scheduler.
 The scheduler check pings `/fail` when `scheduler.health` is missing, has
 no pass line or an old pass, when any entry's queue has not been polled in
 10 minutes or since the start, or when any entry has wanted a runner for 10
-minutes while a slot sat `idle`, with the last error in the body. No
+minutes while a slot sat `idle`, with the last error in the body, and when
+the queue crosses a line ([The queue lines](#the-queue-lines)). No
 workflow reads it: it is an email alert, so Kyle hears when the scheduler
 stops serving an entry and can set that repository's `MAC_CI_RUNNER` to
 `github`. Its ping URL is `~/.config/ci/scheduler-ping-url`. It is pinged
 whenever the scheduler's agent is installed; with no URL file the
-heartbeat logs that it did not ping, and nothing fails. No ping URL goes on curl's command
+heartbeat logs that it did not ping, and nothing fails. Neither ping URL goes on curl's command
 line, where `ps` would show it to every user: the heartbeat hands it to
 curl on standard input.
 
-#### The queue check
+#### The queue lines
 
-A third check, *Mac CI queue*, says when jobs wait too long for a slot, as
-when Cut and Pillar push more than two slots can run. The heartbeat reads
-`scheduler.queue` ([The scheduler](#the-scheduler)), each entry's trusted
-queued jobs and the oldest one's creation time at its last poll, and pings
-`/fail` when either line is crossed:
+The *Mac CI scheduler* check also says when jobs wait too long for a slot,
+as when Cut and Pillar push more than two slots can run. It is the
+existing check extended, not a check of its own (DESIGN.md, D11, and
+[decision record 0001](decisions/0001-extend-an-existing-health-check.md)).
+The heartbeat reads `scheduler.queue` ([The scheduler](#the-scheduler)),
+each entry's trusted queued jobs and the oldest one's creation time at its
+last poll, and fails the check when either line is crossed:
 
 | Line | Fails when | Why there |
 |---|---|---|
 | Oldest wait | any entry's oldest queued job has waited over 30 minutes | A job takes 2 to 20 minutes on a slot, so 30 minutes' wait is at least a full turn of both slots spent behind other work |
 | Depth | the entries' queued jobs add up to 8 or more | About an hour's work for two slots, so the next push waits that long even if nothing has waited 30 minutes yet |
 
-Once down, the check comes back up only when every wait is 20 minutes or
-less and 5 or fewer jobs are queued, so a queue that hovers at a line sends
-one email rather than one each way every few runs. While it is down the
-heartbeat keeps an empty `queue-alert` file in `~worker/Library/Caches/ci`,
-the one thing a run remembers from the last. All four lines are constants
-at the top of `mac/ci/heartbeat`, and `monitoring/README.md`'s mac studio
-table repeats the first two. Only lines from a
-poll in the last 10 minutes count: an older one is the scheduler's failure,
-which its own check reports, and is a note here. Healthy or not, the body
-is each entry's count and oldest wait, so the check's log on
-Healthchecks.io is a five-minute history of the queue. Like the scheduler
-check it is an email alert that nothing reads: a long queue sends no job
-to GitHub's runners, since they cost money. When it fires, the choices are
-to wait, to stop an agent loop that is pushing, or to set the busy
-repository's `MAC_CI_RUNNER` to `github` for a while. Its ping URL is
-`~/.config/ci/queue-ping-url`, pinged whenever the scheduler's agent is
-installed; with no URL file the heartbeat logs that it did not ping. The
-diagnostics connector's [`get_ci`](#diagnostics-connector) has the same
-figures over the last day and week.
+Once the queue has taken the check down, its part clears only when every
+wait is 20 minutes or less and 5 or fewer jobs are queued, so a queue that
+hovers at a line sends one email rather than one each way every few runs.
+While the queue's part is down the heartbeat keeps an empty `queue-alert`
+file in `~worker/Library/Caches/ci`, the one thing a run remembers from
+the last. All four lines are constants at the top of `mac/ci/heartbeat`,
+and `monitoring/README.md`'s mac studio table repeats the first two. Only
+lines from a poll in the last 10 minutes count: an older one is the
+scheduler's own failure, which the same check reports, and is a note on
+the queue.
+
+A failing body leads each line with `scheduler:` or `queue:`, so the email
+says which part failed, and ends with `queue now:` and each entry's count
+and oldest wait. A healthy body ends with the same figures, so the check's
+log on Healthchecks.io is a five-minute history of the queue.
+Healthchecks.io emails only when a check changes state, so **a scheduler
+fault that starts while the queue already has the check down sends no
+email of its own**: it shows in the check's log, in `hl status`, and in
+the *Mac CI* check's email when it touches Cut. The queue never moves
+*Mac CI*: a long queue sends no job to GitHub's runners, since they cost
+money. When the queue fires, the choices are to wait, to stop an agent
+loop that is pushing, or to set the busy repository's `MAC_CI_RUNNER` to
+`github` for a while. The diagnostics connector's
+[`get_ci`](#diagnostics-connector) has the same figures over the last day
+and week.
 
 ### Setting it up
 
@@ -2792,14 +2801,6 @@ the rest in `ssh -t ms worker-shell`.
 
    ```sh
    (umask 077; printf 'scheduler ping URL: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/scheduler-ping-url)
-   ```
-
-   The *Mac CI queue* check, made the same way (slug `mac-ci-queue`),
-   takes a third URL. It is an email alert too ([The queue
-   check](#the-queue-check)):
-
-   ```sh
-   (umask 077; printf 'queue ping URL: '; read -r v && printf '%s\n' "$v" > ~/.config/ci/queue-ping-url)
    ```
 
 5. **Build the image**, still in `worker-shell`:
@@ -3094,7 +3095,7 @@ than runners waiting, or a hold, since that time, and the last error.
 Beside it, `scheduler.queue` holds a `queue <entry> <poll time> <jobs>
 <oldest job's creation time, or ->` line per entry, from its last
 successful poll, which `hl ci queue` shows, the heartbeat's [queue
-check](#the-queue-check) judges, and the diagnostics connector keeps a
+lines](#the-queue-lines) judge, and the diagnostics connector keeps a
 week of.
 
 A slot drains as before: waiting `idle` it parks on a request, and
@@ -3969,8 +3970,8 @@ Then, in this order (Orca HOMELAB-D13):
    rm -f ~/.config/ci/github-app-client-id ~/.config/ci/github-app.pem
    ```
 
-   `ls ~/.config/ci` should then list only `ping-url`, `queue-ping-url`
-   and `scheduler-ping-url`.
+   `ls ~/.config/ci` should then list only `ping-url` and
+   `scheduler-ping-url`.
 4. Delete any copy of `cut-mac-runners`' `.pem` left on the laptop.
 
 After this, [rolling back](#rolling-back) past HOMELAB-31 or HOMELAB-30
