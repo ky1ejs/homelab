@@ -1,0 +1,104 @@
+name: check-api
+
+# The API schemas in api/ (api/README.md). Two checks:
+# - generated: every side's generated code is what its schema generates
+#   now, so the server and its clients cannot drift from the contract or
+#   from each other. Each side's own workflow (check-mac for mac/ci-feed,
+#   build-dashboard for dashboard/) builds and tests it, and both run on a
+#   change to api/.
+# - breaking: a pull request does not break a schema's contract unless a
+#   person has read it and added the `breaking-api` label. The NAS runs
+#   whatever dashboard it last deployed while the Studio takes each apply,
+#   so the two sides can run different versions of a schema for days.
+#
+# The types list below names all five events because a list replaces the
+# defaults, and labeled and unlabeled rerun this workflow alone when the
+# label changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'api/**'
+      - 'mac/ci-feed/**'
+      - 'dashboard/**'
+      - '.github/workflows/check-api.yml'
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - 'api/**'
+      - 'mac/ci-feed/**'
+      - 'dashboard/**'
+      - '.github/workflows/check-api.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: check-api-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  generated:
+    name: generated code matches its schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The Go api/tools/go.mod names, which pins the generator and the
+      # breaking-change tool.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: api/tools/go.mod
+          cache-dependency-path: api/tools/go.sum
+
+      - name: shellcheck
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt \
+            koalaman/shellcheck:v0.11.0 \
+            --severity=style --shell=bash \
+            api/generate
+
+      - name: regenerate and compare
+        run: api/generate --check
+
+  breaking:
+    name: no breaking change to a schema
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: api/tools/go.mod
+          cache-dependency-path: api/tools/go.sum
+
+      # Each schema against the pull request's base. A schema the base does
+      # not have yet is new, and breaks nothing.
+      - name: oasdiff breaking
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-api') }}
+        run: |
+          status=0
+          for schema in api/*.yaml; do
+            if ! git cat-file -e "$BASE:$schema" 2>/dev/null; then
+              echo "$schema is new"
+              continue
+            fi
+            git show "$BASE:$schema" > "$RUNNER_TEMP/base.yaml"
+            if ! go -C api/tools tool oasdiff breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR; then
+              status=1
+            fi
+          done
+          if [ "$status" -ne 0 ] && [ "$LABELLED" = true ]; then
+            echo "::warning::a breaking change, passed by the breaking-api label"
+            exit 0
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::a breaking change to a schema: add a field instead, or have a person add the breaking-api label (api/README.md)"
+          fi
+          exit "$status"

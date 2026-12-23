@@ -1,0 +1,113 @@
+{
+  "generated_at": "2026-11-28T15:00:00Z",
+  "last_week": {
+    "by_repository": [
+      {
+        "job_minutes_mean": 5.3,
+        "jobs": 40,
+        "minutes": 210.5,
+        "provision_minutes_mean": 1.0,
+        "repository": "cut-watch/cut"
+      },
+      {
+        "job_minutes_mean": 18.0,
+        "jobs": 12,
+        "minutes": 216,
+        "repository": "ky1ejs/pillar"
+      }
+    ],
+    "collected_at": "2026-11-28T14:00:00Z",
+    "cut_by_runner": [
+      {
+        "failed": 2,
+        "jobs": 40,
+        "minutes": 210.5,
+        "never_ran": 0,
+        "runner": "mac-studio",
+        "wait_max_s": 1900,
+        "wait_median_s": 30,
+        "wait_p90_s": 300
+      },
+      {
+        "failed": 0,
+        "jobs": 6,
+        "minutes": 48,
+        "runner": "github-macos"
+      }
+    ],
+    "cut_data_age_hours": 1.5,
+    "cut_data_stale": false
+  },
+  "queue": {
+    "collected_at": "2026-11-28T14:58:00Z",
+    "entries": [
+      {
+        "name": "app",
+        "oldest_wait_minutes": 31,
+        "polled_seconds_ago": 40,
+        "queued": 3
+      },
+      {
+        "name": "cut",
+        "polled_seconds_ago": 40,
+        "queued": 0
+      }
+    ]
+  },
+  "slots": {
+    "busy": 1,
+    "collected_at": "2026-11-28T14:58:00Z",
+    "items": [
+      {
+        "busy": true,
+        "held": false,
+        "phase": "registered",
+        "phase_minutes": 18,
+        "runner_running": true,
+        "slot": "1"
+      },
+      {
+        "busy": false,
+        "held": true,
+        "phase": "idle",
+        "phase_minutes": 3,
+        "runner_running": false,
+        "slot": "2"
+      },
+      {
+        "busy": false,
+        "held": false,
+        "slot": "3"
+      }
+    ],
+    "total": 3
+  },
+  "trend": {
+    "last_24h": {
+      "all_slots_busy_pct": 22,
+      "entries": [
+        {
+          "max_queued": 4,
+          "max_wait_minutes": 31,
+          "name": "app",
+          "p90_wait_minutes": 12,
+          "samples": 288,
+          "waiting_pct": 9
+        },
+        {
+          "max_queued": 0,
+          "name": "cut",
+          "samples": 288,
+          "waiting_pct": 0
+        }
+      ],
+      "first_sample": "2026-11-27T15:00:00Z",
+      "samples": 288,
+      "slots_busy_pct": 61
+    },
+    "last_7d": {
+      "entries": [],
+      "samples": 0
+    }
+  }
+}

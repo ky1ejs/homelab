@@ -1,0 +1,6 @@
+# The NAS dashboard's CI feed key: the ssh-ed25519 line
+# `homelab-dash -ci-feed-keygen` printed beside DASH_CI_FEED_KEY, which goes
+# in dashboard/.env on the NAS (docs/mac-studio.md, "CI feed"). The mac
+# studio's CI feed (mac/ci-feed) answers only the dashboard holding the
+# matching private key. Until a key is here the feed's server is not
+# installed. It is a public key.

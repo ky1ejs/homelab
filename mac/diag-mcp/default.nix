@@ -7,7 +7,8 @@
 # - mac-diag-collect, root: ./mac-diag `run` every 5 minutes, and whenever
 #   the connector drops a request in queue/fast. It runs every command,
 #   reuses mac/usage's samples, and writes one JSON snapshot that only root
-#   and _macdiag can read.
+#   and _macdiag can read, and beside it mac/ci-feed's feed.json, the CI
+#   figures cut to api/ci-feed.yaml, which anyone can read.
 # - mac-diag-disk, root: ./mac-diag `run-disk`, ./diskscan.py's disk scan
 #   every 6 hours and on request in queue/disk. Its own job, so a scan of
 #   several minutes holds up no host or CI figures.
@@ -33,6 +34,7 @@
 let
   q = lib.escapeShellArg;
   builds = import ../builds/settings.nix;
+  ciFeed = import ../ci-feed/settings.nix;
 
   user = "_macdiag";
   # Unused on macOS (which takes system accounts below 500) and checked
@@ -75,6 +77,7 @@ let
       --replace-fail '"@resource@"' ${q ''"${resource}"''} \
       --replace-fail '"@settings@"' ${q ''"${settings}"''} \
       --replace-fail '"@worker@"' '"worker"' \
+      --replace-fail '"@ciFeedDir@"' ${q ''"${ciFeed.feedDir}"''} \
       --replace-fail '"@dockerHost@"' ${q ''"${config.homelab.worker.environment.DOCKER_HOST}"''}
     if grep -n '"@[a-zA-Z]*@"' $out/bin/mac-diag; then
       echo "mac/diag-mcp: a placeholder in mac-diag is left unfilled" >&2
