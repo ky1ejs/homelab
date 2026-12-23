@@ -217,7 +217,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
       <tr><td colspan="4" class="{{if .QueueNote}}warn{{else}}muted{{end}}">{{if .QueueNote}}{{.QueueNote}}{{else}}The scheduler reported no entries.{{end}}</td></tr>
       {{end}}
     </table>
-    {{if .TrendNote}}<div class="meta warn">{{.TrendNote}}</div>{{end}}
+    {{if .TrendNote}}<div class="meta warn">{{.TrendNote}}</div>{{else}}
     {{range .Windows}}
     <table>
       <tr><th>{{.Label}}</th><th>waiting</th><th>p90 wait</th><th>longest</th><th>most queued</th></tr>
@@ -232,6 +232,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
       </tr>
       {{end}}
     </table>
+    {{end}}
     {{end}}
     {{if .Week}}
     <table>

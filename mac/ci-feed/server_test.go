@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -252,4 +253,61 @@ func TestKeylessFloodStillServesTheDashboard(t *testing.T) {
 		}
 		resp.Body.Close()
 	}
+}
+
+// The server's own ErrorLog, not just the limiter: a flood of refused
+// handshakes leaves a line or two in the log.
+func TestServerLogStaysShortUnderAFlood(t *testing.T) {
+	feed := filepath.Join(t.TempDir(), "feed.json")
+	if err := os.WriteFile(feed, fixture(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	priv, err := serverKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := tlsConfig(priv, []ed25519.PublicKey{pub}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf syncBuffer
+	logger := log.New(&buf, "", 0)
+	srv := newServer(&feedServer{path: feed, log: logger}, logger)
+	go func() { _ = srv.Serve(tls.NewListener(limitListener(ln, maxConns), cfg)) }()
+	defer srv.Close()
+
+	serverPub := priv.Public().(ed25519.PublicKey)
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	c := client(t, other, serverPub)
+	for i := 0; i < 200; i++ {
+		if resp, err := c.Get("https://" + ln.Addr().String() + "/v1/ci"); err == nil {
+			resp.Body.Close()
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := strings.Count(buf.String(), "\n"); n > 2 {
+		t.Fatalf("%d log lines from 200 refused callers:\n%s", n, buf.String())
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

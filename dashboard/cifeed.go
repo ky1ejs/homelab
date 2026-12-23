@@ -230,7 +230,9 @@ func describeFetchError(err error) error {
 	case strings.Contains(err.Error(), "remote error: tls"):
 		return errors.New("the Studio refused this dashboard's key: mac/keys/dashboard-ci.pub must hold its pair, then hl apply")
 	case errors.As(err, &ne) && ne.Timeout():
-		return errors.New("the Studio did not answer in time")
+		// A port the gateway blocks looks like this too: UniFi drops the
+		// packets, so the connection hangs rather than being refused.
+		return errors.New("the Studio did not answer in time: is mac-ci-feed running, and does the gateway let the NAS reach DASH_CI_FEED_ADDR?")
 	case strings.Contains(err.Error(), "connection refused"):
 		return errors.New("nothing is listening on DASH_CI_FEED_ADDR: is mac-ci-feed running on the Studio?")
 	case strings.Contains(err.Error(), "too large"):

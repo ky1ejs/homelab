@@ -325,6 +325,9 @@ func TestCIFeedQueueWithNoFigures(t *testing.T) {
 	if strings.Contains(sb.String(), "reported no entries") || !strings.Contains(sb.String(), "no queue figures") {
 		t.Fatal("a queue with no figures reads as an empty queue")
 	}
+	if strings.Contains(sb.String(), "no samples yet") {
+		t.Fatal("an unreadable trend still shows its empty windows")
+	}
 	feed.Queue.State = cifeed.QueueStateMissing
 	if v := buildCIView(&feed, "", testNow); !strings.Contains(v.QueueNote, "no queue file") {
 		t.Fatalf("missing: %q", v.QueueNote)
