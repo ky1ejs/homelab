@@ -8,11 +8,15 @@ on:
     paths:
       - 'dashboard/**'
       - '!dashboard/**.md'
+      # The schema the CI section's client is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/build-dashboard.yml'
   pull_request:
     paths:
       - 'dashboard/**'
       - '!dashboard/**.md'
+      # The schema the CI section's client is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/build-dashboard.yml'
   workflow_dispatch:
 
@@ -109,6 +113,18 @@ jobs:
       - name: test
         working-directory: dashboard
         run: go test -race ./...
+
+      # The dead code check (the engineering rules' required one). Run with
+      # `go run` at a pinned version rather than as a `tool` in go.mod, which
+      # would give this stdlib-only module a require block and fail the step
+      # above. It reports functions no program or test reaches, and leaves
+      # out cifeed/api.gen.go as generated code. It exits 0 with findings, so
+      # the step fails on any output.
+      - name: dead code
+        working-directory: dashboard
+        run: |
+          dead=$(go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test ./...)
+          test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
 
   build:
     needs: [test, shellcheck]

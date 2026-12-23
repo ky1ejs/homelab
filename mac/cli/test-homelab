@@ -221,6 +221,7 @@ expect "console-heartbeat daemon" '\[ok  \] console-heartbeat +loaded, checks ev
 expect "tailscaled" '\[ok  \] tailscaled +running' "$out"
 expect "lock-screen" '\[FAIL\] lock-screen +not running' "$out"
 expect "beszel absent" 'beszel-agent +not installed: mac/keys' "$out"
+expect "ci feed absent" 'mac-ci-feed +not installed: mac/keys/dashboard-ci.pub' "$out"
 expect "mac-diag-collect between runs" '\[ok  \] mac-diag-collect +loaded, collects every 5 minutes' "$out"
 expect "mac-diag-disk failed" '\[FAIL\] mac-diag-disk +last exit 1: hl logs daemon-mac-diag-disk' "$out"
 expect "mac-diag-mcp stopped" '\[    \] mac-diag-mcp +stopped: sudo mac-diag login' "$out"

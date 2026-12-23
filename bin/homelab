@@ -216,6 +216,12 @@ env_key_optional() {
         # Off when blank, and .env.example ships it blank: an .env from before
         # the monitoring stack has no line for it and is not misconfigured.
         dashboard:DASH_MONITORING_URL)    return 0 ;;
+        # The CI card's settings (dashboard/README.md, CI figures). All blank
+        # is a dashboard with no CI card, a working setup, and TTL has a
+        # default in cifeed.go. DASH_CI_FEED_KEY is not in .env.example.
+        dashboard:DASH_CI_FEED_ADDR)       return 0 ;;
+        dashboard:DASH_CI_FEED_SERVER_KEY) return 0 ;;
+        dashboard:DASH_CI_FEED_TTL)        return 0 ;;
         # The two dead-man's switches. Blank disables them, which is a choice
         # `homelab status monitoring` warns about rather than a broken stack.
         monitoring:MON_HEARTBEAT_URL)     return 0 ;;

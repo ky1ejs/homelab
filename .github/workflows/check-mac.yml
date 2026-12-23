@@ -15,12 +15,16 @@ on:
       - 'mac/**'
       # The hub's Beszel version, which the mac studio's agent must match.
       - 'monitoring/docker-compose.yml'
+      # The schema mac/ci-feed's server is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/check-mac.yml'
   pull_request:
     paths:
       - 'mac/**'
       # The hub's Beszel version, which the mac studio's agent must match.
       - 'monitoring/docker-compose.yml'
+      # The schema mac/ci-feed's server is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/check-mac.yml'
   workflow_dispatch:
 
@@ -117,11 +121,16 @@ jobs:
           mac/ci/test-config
 
       # mac/beszel installs nothing until mac/keys/beszel-hub.pub holds the
-      # hub's key, so the checks above never saw its daemon or its activation
-      # lines. Last, because it writes a made-up key into the checkout.
+      # hub's key, and mac/ci-feed nothing until mac/keys/dashboard-ci.pub
+      # holds the dashboard's, so the checks above never saw their daemons.
+      # Last, because it writes made-up keys into the checkout.
       - name: evaluate and shellcheck with a hub key
         run: |
           echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/beszel-hub.pub
+          echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/dashboard-ci.pub
+          nix eval --no-update-lock-file --json \
+            ./mac#darwinConfigurations.mac-studio.config.launchd.daemons.mac-ci-feed.serviceConfig.UserName \
+            | grep -qx '"_cifeed"'
           nix eval --no-update-lock-file --raw ./mac#darwinConfigurations.mac-studio.config.system.build.toplevel.drvPath
           echo
           nix eval --no-update-lock-file --raw \
@@ -133,7 +142,7 @@ jobs:
             --exclude=SC2016,SC1112 activate
 
   go:
-    name: the diagnostics connector and the CI scheduler in Go
+    name: the diagnostics connector, the CI scheduler and the CI feed in Go
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,13 +163,13 @@ jobs:
       # (vet, -race and darwin/arm64) is most of this job when they are cold.
       # -count=1 still runs every test; the caches only skip recompiling
       # packages whose inputs are unchanged. Keyed on the pinned Go (in the
-      # lock file) and both modules' go.sum, falling back to an older cache.
+      # lock file) and the modules' go.sum, falling back to an older cache.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum', 'mac/ci/scheduler/go.sum') }}
+          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum', 'mac/ci/scheduler/go.sum', 'mac/ci-feed/go.sum') }}
           restore-keys: |
             go-
 
@@ -204,6 +213,24 @@ jobs:
             GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/ci-scheduler
           '
 
+      # The CI feed's server (mac/ci-feed): the same checks, and the same
+      # pinned deadcode, which leaves out api.gen.go as generated code. Its
+      # tests serve testdata/feed.json, which the collector's tests check it
+      # writes, so a change to either side's shape fails one of them.
+      - name: test the CI feed's server
+        working-directory: mac/ci-feed
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          nix shell --no-update-lock-file --inputs-from .. nixpkgs#go_1_27 -c sh -ec '
+            test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
+            go vet ./...
+            go test -race -count=1 ./...
+            dead=$(go tool deadcode -test ./...)
+            test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
+            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+          '
+
   nix-build:
     name: the Go programs built with Nix
     runs-on: ubuntu-latest
@@ -233,6 +260,11 @@ jobs:
       - name: build the CI scheduler with Nix
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.ci-scheduler
+
+      # The CI feed's server through Nix, for the same reason.
+      - name: build the CI feed with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-ci-feed
 
       # The mac studio's Beszel agent, built from source with mac/beszel's
       # patches: checks its two hashes, that the patches still apply, and
