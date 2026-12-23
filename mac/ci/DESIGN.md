@@ -1357,11 +1357,11 @@ holder's own words, which can carry GitHub's), and Cut's poll line ages
 until the heartbeat fails, so Cut's jobs fall back to GitHub's runners.
 
 The heartbeat also pings a second check, *Mac CI scheduler*, about the
-scheduler alone (HOMELAB-10): *Mac CI* is Cut's routing, and a full disk
-or no healthy slot takes it down as much as the scheduler does. The
-scheduler check applies the pass, poll and want rules above to every
-entry, not only Cut, and nothing else, from its own ping URL in worker's
-home. It is pinged while the scheduler's agent is installed; with no URL
+scheduler (HOMELAB-10): *Mac CI* is Cut's routing, and a full disk or no
+healthy slot takes it down as much as the scheduler does. The scheduler
+check applies the pass, poll and want rules above to every entry, not
+only Cut, and, since D11, the queue's lines, from its own ping URL in
+worker's home. It is pinged while the scheduler's agent is installed; with no URL
 file the heartbeat logs that it did not ping, and nothing fails. No
 workflow reads it (D10): it is an email alert, so Kyle hears when the
 scheduler stops serving an entry. Only Cut's workflow reads a check, *Mac
@@ -2250,8 +2250,9 @@ Decided 2026-12-23: the queue lines move onto *Mac CI scheduler*, with
 their thresholds and clear levels unchanged, and `queue-ping-url` goes.
 A failing body leads each line with `scheduler:` or `queue:` and ends with
 the queue's figures. The cost: Healthchecks.io emails only when a check
-changes state, so a scheduler fault that starts while the queue already
-has the check down sends no email of its own. It still shows in the
+changes state, so a fault in one part that starts while the other already
+has the check down sends no email of its own, and neither does one part's
+recovery while the other stays down. It still shows in the
 check's log and `hl status`, and in *Mac CI*'s email when it touches Cut.
 The general rule is [decision record
 0001](../../docs/decisions/0001-extend-an-existing-health-check.md).

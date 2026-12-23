@@ -620,7 +620,7 @@ status_heartbeats() {
   done
 
   # mac/ci/heartbeat logs two lines a run. The scheduler check's, "<UTC
-  # time> scheduler: ok...", "... scheduler: fail: scheduler: a;queue:
+  # time> scheduler: ok...; queue: <figures>", "... scheduler: fail: scheduler: a;queue:
   # b;queue now: ..." or "... scheduler: not installed, so not pinged",
   # carries its ping's failure on the line; the queue rides on it.
   # Then the Mac CI check's, "<UTC time> ok, ..." or "<UTC time> fail: a;b",

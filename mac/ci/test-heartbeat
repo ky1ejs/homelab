@@ -292,7 +292,7 @@ reset
 beat
 sched_up "a scheduler that polled both entries"
 [ "$(sed -n 2p "$T/sched-curl")" = ok ] || fail "the scheduler's healthy body: $(cat "$T/sched-curl")"
-[ "$(sed -n 1p "$T/out" | cut -d' ' -f2-)" = "scheduler: ok" ] || fail "the scheduler line is not first: $(cat "$T/out")"
+[ "$(sed -n 1p "$T/out" | cut -d' ' -f2-)" = "scheduler: ok; queue: cut 0 queued; app 0 queued" ] || fail "the scheduler line is not first: $(cat "$T/out")"
 grep -q '^[0-9TZ:-]* ok, 2 of 2 slots healthy$' "$T/out" || fail "the Mac CI line: $(cat "$T/out")"
 
 reset
@@ -353,7 +353,7 @@ for bad in none quote; do
   fi
   beat
   [ ! -e "$T/sched-curl" ] || fail "$bad: pinged the scheduler check: $(cat "$T/sched-curl")"
-  grep -q "^[0-9TZ:-]* scheduler: ok (not pinged: no $home/.config/ci/scheduler-ping-url)$" "$T/out" || fail "$bad: $(cat "$T/out")"
+  grep -q "^[0-9TZ:-]* scheduler: ok; queue: cut 0 queued; app 0 queued (not pinged: no $home/.config/ci/scheduler-ping-url)$" "$T/out" || fail "$bad: $(cat "$T/out")"
   [ "$(sed -n 1p "$T/curl")" = https://hc-ping.example/uuid ] || fail "$bad: the Mac CI check was not pinged"
   pass "scheduler URL file $bad: a logged note, and Mac CI still pinged"
 done
@@ -362,7 +362,7 @@ done
 reset
 touch "$T/curl-fails"
 beat
-grep -q '^[0-9TZ:-]* scheduler: ok; ping failed: curl: (6)' "$T/out" || fail "failed scheduler ping: $(cat "$T/out")"
+grep -q '^[0-9TZ:-]* scheduler: ok; queue: cut 0 queued; app 0 queued; ping failed: curl: (6)' "$T/out" || fail "failed scheduler ping: $(cat "$T/out")"
 pass "a failed scheduler ping: on its line, and the run exits 0"
 
 # The queue, on the scheduler check (DESIGN.md, D11): its figures end
@@ -399,8 +399,18 @@ sed -i "s/^poll app .*/poll app $((now - 700))/" "$state/scheduler.health"
 beat
 sched_down "app polled 11 minutes ago and Cut waiting" "scheduler: the scheduler last polled app's queue 70"
 [ "$(sed -n 2p "$T/sched-curl" | cut -c1-11)" = "scheduler: " ] || fail "the scheduler's line is not first: $(cat "$T/sched-curl")"
+grep -qxF "queue: app's oldest queued job has waited 31 minutes, over 30" "$T/sched-curl" || fail "both down: the queue's line is missing: $(cat "$T/sched-curl")"
 if grep -qF "queue: cut's oldest queued job" "$T/sched-curl"; then fail "cut is not the waiting entry: $(cat "$T/sched-curl")"; fi
 grep -qxF "queue now: cut 0 queued; app 3 queued, oldest waited 31 minutes" "$T/sched-curl" || fail "both down: the figures: $(cat "$T/sched-curl")"
+
+# Only the queue failing keeps the scheduler's note, its last error.
+reset
+queue "$((now - 5))" 0 - 3 "$((now - 31 * 60))"
+echo "error app: a 502" >>"$state/scheduler.health"
+beat
+sched_down "the queue down, with a scheduler error noted" "queue: app's oldest queued job has waited 31 minutes"
+grep -qxF "note: the scheduler's last error: app: a 502" "$T/sched-curl" || fail "the note is lost: $(cat "$T/sched-curl")"
+[ "$(tail -n 1 "$T/sched-curl")" = "queue now: cut 0 queued; app 3 queued, oldest waited 31 minutes" ] || fail "the figures are not last: $(cat "$T/sched-curl")"
 
 # Too many queued, across the entries.
 reset

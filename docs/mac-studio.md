@@ -2703,7 +2703,7 @@ and the scheduler reach GitHub only through the key holder, so nothing in
 `~/.config/ci` but the two ping URLs is read.
 
 The heartbeat also pings a second check, *Mac CI scheduler*, about the
-scheduler alone, apart from the slots: Cut's routing reads *Mac CI*, which
+scheduler and the queue it serves, apart from the slots: Cut's routing reads *Mac CI*, which
 goes down for a full disk or no healthy slot as much as for the scheduler.
 The scheduler check pings `/fail` when `scheduler.health` is missing, has
 no pass line or an old pass, when any entry's queue has not been polled in
@@ -2748,10 +2748,12 @@ A failing body leads each line with `scheduler:` or `queue:`, so the email
 says which part failed, and ends with `queue now:` and each entry's count
 and oldest wait. A healthy body ends with the same figures, so the check's
 log on Healthchecks.io is a five-minute history of the queue.
-Healthchecks.io emails only when a check changes state, so **a scheduler
-fault that starts while the queue already has the check down sends no
-email of its own**: it shows in the check's log, in `hl status`, and in
-the *Mac CI* check's email when it touches Cut. The queue never moves
+Healthchecks.io emails only when a check changes state, so **a fault in
+one part that starts while the other already has the check down sends no
+email of its own**, and neither does one part's recovery while the other
+stays down. It shows in the check's log and in `hl status`, whose CI
+scheduler row carries the queue's figures, and a scheduler fault that
+touches Cut emails through *Mac CI* too. The queue never moves
 *Mac CI*: a long queue sends no job to GitHub's runners, since they cost
 money. When the queue fires, the choices are to wait, to stop an agent
 loop that is pushing, or to set the busy repository's `MAC_CI_RUNNER` to

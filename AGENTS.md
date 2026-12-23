@@ -32,6 +32,7 @@ a document still describes the old behaviour.
 | `dotfiles/profile.sh` | Login-shell setup that `homelab install` sources from the NAS profile: `PATH`, `hl`, `homelab cd`. POSIX sh, for busybox `ash` |
 | `docs/macos-signing.md` | Developer ID signing and notarization for macOS apps from the laptop: the two steps left on Apple's websites, the commands, the `release` environment's secrets, which `mac/macos-signing/release.yml` reads by name |
 | `docs/ci.md` | The per-stack workflows and what each publishes. A new workflow or a new published image belongs in its table |
+| `docs/decisions/` | Settled choices that hold across the repo, one numbered record each, listed in its `README.md`. A changed decision is a new record that supersedes the old |
 | `obsidian-vault/README.md` | Operating runbook — numbered setup steps, restore procedure, service table |
 | `obsidian-vault/ARCHITECTURE.md` | Mermaid diagrams, component tables, data flow |
 | `obsidian-vault/DECISIONS.md` | *Why* each choice was made, including rejected alternatives |

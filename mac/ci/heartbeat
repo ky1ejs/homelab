@@ -41,12 +41,14 @@
 #
 # The scheduler has a check of its own, "Mac CI scheduler", apart from the
 # slots. The Mac CI check is Cut's routing, and goes down for a full disk or
-# no healthy slot as much as for the scheduler; this one says only whether
-# the scheduler is serving every entry, not just Cut. It pings /fail when
+# no healthy slot as much as for the scheduler; this one says whether the
+# scheduler is serving every entry, not just Cut, and whether the queue it
+# serves has grown too long (below). It pings /fail when
 # scheduler.health is missing, has no pass line or an old pass (the rules
 # above), when any entry has not been polled in 10 minutes or since the
 # start, or when any entry has wanted a runner for 10 minutes while a slot
-# sat idle. The last error goes in its body. Its ping URL is
+# sat idle, or when the queue crosses a line. The last error goes in its
+# body. Its ping URL is
 # ~/.config/ci/scheduler-ping-url. It is pinged whenever the scheduler is
 # installed, its plist in ~/Library/LaunchAgents. With no URL file the run
 # logs that it did not ping: a note, never a failure of either check.
@@ -68,16 +70,19 @@
 # "queue:", so the email says which, and always ends with the queue's
 # figures; a healthy one ends with them too, so the check's log on
 # Healthchecks.io is a 5-minute history of the queue. Healthchecks.io
-# emails only when the check changes state: a scheduler fault that starts
-# while the queue already has it down sends no new email, and shows only
-# in the body, hl status and the Mac CI check if it touches Cut. The queue
+# emails only when the check changes state: a fault in one part that starts
+# while the other already has it down sends no new email, nor does one
+# part's recovery while the other stays down. Each shows only in the body
+# and hl status, and a scheduler fault also in the Mac CI check if it
+# touches Cut. The queue
 # never moves the Mac CI check: a long queue must not send Cut's jobs to
 # GitHub's runners, which cost money.
 #
 # Neither URL goes on curl's command line, where `ps` shows it to every user
 # of the Mac: ping() hands it to curl on standard input, as a config line.
 #
-# Each run logs two lines: the scheduler check's, "<time> scheduler: ok...",
+# Each run logs two lines: the scheduler check's, "<time> scheduler: ok...;
+# queue: <figures>",
 # "<time> scheduler: fail: ..." or "<time> scheduler: not installed...",
 # with "; ping failed: ..." or " (not pinged: ...)" on the same line; then
 # the Mac CI check's, "<time> ok, ..." or "<time> fail: ...", with its
@@ -372,7 +377,10 @@ else
   if [ -n "$sched_down" ]; then
     sched_body="$(printf '%s' "$sched_fatal" | sed 's/^/scheduler: /')"
     sched_body="${sched_body:+$sched_body$'\n'}$(printf '%s' "$queue_fatal" | sed 's/^/queue: /')"
-    sched_body="${sched_body%$'\n'}"$'\n'"queue now: $queue_line"
+    sched_body="${sched_body%$'\n'}"
+    # The scheduler's note, its last error, is kept when only the queue fails.
+    [ -n "$sched_fatal" ] || [ -z "$sched_notes" ] || sched_body="$sched_body"$'\n'"note: $sched_notes"
+    sched_body="$sched_body"$'\n'"queue now: $queue_line"
   else
     sched_body="${sched_notes:-ok}"$'\n'"queue: $queue_line"
   fi
@@ -386,7 +394,7 @@ else
   if [ -n "$sched_down" ]; then
     echo "$stamp scheduler: fail: $(printf '%s' "$sched_body" | tr '\n' ';')$sched_unsent"
   else
-    echo "$stamp scheduler: ok${sched_notes:+: $sched_notes}$sched_unsent"
+    echo "$stamp scheduler: ok${sched_notes:+: $sched_notes}; queue: $queue_line$sched_unsent"
   fi
 fi
 
