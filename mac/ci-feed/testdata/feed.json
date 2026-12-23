@@ -52,7 +52,8 @@
         "polled_seconds_ago": 40,
         "queued": 0
       }
-    ]
+    ],
+    "state": "ok"
   },
   "slots": {
     "busy": 1,
@@ -83,6 +84,7 @@
     "total": 3
   },
   "trend": {
+    "collected_at": "2026-11-28T14:58:00Z",
     "last_24h": {
       "all_slots_busy_pct": 22,
       "entries": [
@@ -108,6 +110,7 @@
     "last_7d": {
       "entries": [],
       "samples": 0
-    }
+    },
+    "state": "ok"
   }
 }

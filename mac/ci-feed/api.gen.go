@@ -15,6 +15,27 @@ import (
 	runtime "github.com/ky1ejs/homelab/mac/ci-feed/internal/oapiruntime"
 )
 
+// Defines values for QueueState.
+const (
+	QueueStateMissing    QueueState = "missing"
+	QueueStateOk         QueueState = "ok"
+	QueueStateUnreadable QueueState = "unreadable"
+)
+
+// Valid indicates whether the value is a known member of the QueueState enum.
+func (e QueueState) Valid() bool {
+	switch e {
+	case QueueStateMissing:
+		return true
+	case QueueStateOk:
+		return true
+	case QueueStateUnreadable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RunnerWeekRunner.
 const (
 	GithubLinux RunnerWeekRunner = "github-linux"
@@ -30,6 +51,24 @@ func (e RunnerWeekRunner) Valid() bool {
 	case GithubMacos:
 		return true
 	case MacStudio:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TrendState.
+const (
+	TrendStateOk         TrendState = "ok"
+	TrendStateUnreadable TrendState = "unreadable"
+)
+
+// Valid indicates whether the value is a known member of the TrendState enum.
+func (e TrendState) Valid() bool {
+	switch e {
+	case TrendStateOk:
+		return true
+	case TrendStateUnreadable:
 		return true
 	default:
 		return false
@@ -82,7 +121,13 @@ type LastWeek struct {
 type Queue struct {
 	CollectedAt time.Time    `json:"collected_at"`
 	Entries     []QueueEntry `json:"entries"`
+
+	// State ok when the scheduler's queue file was read. missing when there is none, as before the scheduler's first poll; unreadable when the collector could not read it. Either way entries is empty, which then means no figures, not an empty queue.
+	State QueueState `json:"state"`
 }
+
+// QueueState ok when the scheduler's queue file was read. missing when there is none, as before the scheduler's first poll; unreadable when the collector could not read it. Either way entries is empty, which then means no figures, not an empty queue.
+type QueueState string
 
 // QueueEntry defines model for QueueEntry.
 type QueueEntry struct {
@@ -144,12 +189,21 @@ type Slots struct {
 
 // Trend defines model for Trend.
 type Trend struct {
+	// CollectedAt When the collector worked these out, with the slots and the queue.
+	CollectedAt time.Time `json:"collected_at"`
+
 	// Last24h The collector's samples, one about every 5 minutes, so a share of samples is a share of the time it ran.
 	Last24h TrendWindow `json:"last_24h"`
 
 	// Last7d The collector's samples, one about every 5 minutes, so a share of samples is a share of the time it ran.
 	Last7d TrendWindow `json:"last_7d"`
+
+	// State ok, or unreadable when the collector could not work them out; then both windows hold no samples, which means no figures.
+	State TrendState `json:"state"`
 }
+
+// TrendState ok, or unreadable when the collector could not work them out; then both windows hold no samples, which means no figures.
+type TrendState string
 
 // TrendEntry defines model for TrendEntry.
 type TrendEntry struct {

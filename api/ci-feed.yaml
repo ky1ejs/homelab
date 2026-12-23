@@ -103,11 +103,19 @@ components:
     Queue:
       type: object
       additionalProperties: false
-      required: [collected_at, entries]
+      required: [collected_at, state, entries]
       properties:
         collected_at:
           type: string
           format: date-time
+        state:
+          description: >-
+            ok when the scheduler's queue file was read. missing when there
+            is none, as before the scheduler's first poll; unreadable when
+            the collector could not read it. Either way entries is empty,
+            which then means no figures, not an empty queue.
+          type: string
+          enum: [ok, missing, unreadable]
         entries:
           type: array
           maxItems: 20
@@ -136,8 +144,18 @@ components:
     Trend:
       type: object
       additionalProperties: false
-      required: [last_24h, last_7d]
+      required: [collected_at, state, last_24h, last_7d]
       properties:
+        collected_at:
+          description: When the collector worked these out, with the slots and the queue.
+          type: string
+          format: date-time
+        state:
+          description: >-
+            ok, or unreadable when the collector could not work them out;
+            then both windows hold no samples, which means no figures.
+          type: string
+          enum: [ok, unreadable]
         last_24h:
           $ref: "#/components/schemas/TrendWindow"
         last_7d:

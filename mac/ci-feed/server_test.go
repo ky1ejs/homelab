@@ -7,12 +7,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -193,5 +195,61 @@ func TestRunNeedsEverything(t *testing.T) {
 	}
 	if err := run("127.0.0.1:0", keys, "feed.json", t.TempDir(), log.New(io.Discard, "", 0)); err == nil {
 		t.Fatal("ran with no client key")
+	}
+}
+
+func TestRefusedHandshakesAreLoggedOnceAMinute(t *testing.T) {
+	var out strings.Builder
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	r := newRateLimited(&out, time.Minute, func() time.Time { return now })
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintln(r, "http: TLS handshake error")
+	}
+	if n := strings.Count(out.String(), "\n"); n != 1 {
+		t.Fatalf("%d lines within a minute", n)
+	}
+	now = now.Add(61 * time.Second)
+	fmt.Fprintln(r, "http: TLS handshake error")
+	if !strings.Contains(out.String(), "(999 more like it in the last 1m0s)") {
+		t.Fatalf("no count of the dropped lines: %q", out.String())
+	}
+}
+
+func TestKeylessFloodStillServesTheDashboard(t *testing.T) {
+	feed := filepath.Join(t.TempDir(), "feed.json")
+	if err := os.WriteFile(feed, fixture(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	addr, serverPub := serve(t, pub, feed)
+	// Twelve callers that open a connection and say nothing, again and
+	// again: each holds a place until handshakeTimeout.
+	stop := make(chan struct{})
+	defer close(stop)
+	for i := 0; i < 12; i++ {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				c, err := net.Dial("tcp", addr)
+				if err != nil {
+					continue
+				}
+				time.Sleep(handshakeTimeout + 100*time.Millisecond)
+				c.Close()
+			}
+		}()
+	}
+	time.Sleep(200 * time.Millisecond)
+	c := client(t, priv, serverPub)
+	for i := 0; i < 5; i++ {
+		resp, err := c.Get("https://" + addr + "/v1/ci")
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		resp.Body.Close()
 	}
 }

@@ -5036,7 +5036,9 @@ works this way, and what was turned down, is
 
 **The NAS pulls, as the Beszel hub does.**
 [`mac/ci-feed`](../mac/ci-feed/default.nix) runs `org.nixos.mac-ci-feed`
-as `nobody`, listening on `192.168.40.2:45877` alone. It serves one
+as `_cifeed` (uid 473, hidden, no shell), listening on
+`192.168.40.2:45877` alone. Not `nobody`, as Beszel's agent runs: the
+server's key is what the dashboard pins, so it is a user's of its own. It serves one
 read-only endpoint, `GET /v1/ci` ([`api/ci-feed.yaml`](../api/ci-feed.yaml)),
 over TLS 1.3, and only to a caller that proves the key in
 `mac/keys/dashboard-ci.pub`. Until that file holds a key, an apply warns
@@ -5048,9 +5050,9 @@ the NAS.
 | File | Owner | What |
 |---|---|---|
 | `/var/db/mac-ci-feed/feed.json` | root, 644 | The figures. The diagnostics collector writes it beside each snapshot: numbers, entry and repository names, runner phase words |
-| `/var/db/mac-ci-feed/key/server.key` | nobody, 600 | The server's own key, made on its first start. It never leaves the Studio |
-| `/var/db/mac-ci-feed/key/server.pub` | nobody, 644 | Its public half, the line the dashboard pins |
-| `/var/log/mac-ci-feed.log` | nobody:admin, 640 | Its log: each start, and each caller turned away |
+| `/var/db/mac-ci-feed/key/server.key` | `_cifeed`, 600 | The server's own key, made on its first start. It never leaves the Studio |
+| `/var/db/mac-ci-feed/key/server.pub` | `_cifeed`, 644 | Its public half, the line the dashboard pins |
+| `/var/log/mac-ci-feed.log` | `_cifeed`:admin, 640 | Its log: each start, and callers turned away, at most a line a minute with a count of the rest. Not rotated, and kept small that way, as the diagnostics server's is |
 
 The server decodes the file strictly into the schema's types and checks
 every name against its pattern again before it answers, so a field the

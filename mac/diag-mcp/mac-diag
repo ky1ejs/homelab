@@ -853,7 +853,9 @@ def feed_last_week(usage):
 def ci_feed(snap, now):
     """The snapshot's CI figures as api/ci-feed.yaml's CIFeed, or None
     before the fast section has slots in it. Only values this builds go
-    in: fixed keys, numbers, and names and words that pass a pattern."""
+    in: fixed keys, numbers, and names and words that pass a pattern. A
+    queue or trend the collector could not read says so in its state, so
+    a reader never takes no figures for an empty queue."""
     fast = snap.get("fast") if isinstance(snap.get("fast"), dict) else {}
     collected = parse_time(fast.get("collected"))
     if not collected or not isinstance(fast.get("ci"), list):
@@ -870,7 +872,13 @@ def ci_feed(snap, now):
         if isinstance(row.get("runner"), str):
             item["runner_running"] = row["runner"] == "running"
         items.append(item)
-    queue = fast.get("ci_queue") if isinstance(fast.get("ci_queue"), dict) and "error" not in fast["ci_queue"] else {}
+    raw_queue = fast.get("ci_queue")
+    if raw_queue is None:
+        queue_state, queue = "missing", {}
+    elif isinstance(raw_queue, dict) and "error" not in raw_queue:
+        queue_state, queue = "ok", raw_queue
+    else:
+        queue_state, queue = "unreadable", {}
     entries = []
     for name in sorted(queue)[:MAX_NAMES]:
         q = queue[name]
@@ -880,13 +888,16 @@ def ci_feed(snap, now):
                "polled_seconds_ago": feed_count(q.get("polled_seconds_ago")) or 0}
         set_if(row, "oldest_wait_minutes", feed_count(q.get("oldest_wait_minutes")))
         entries.append(row)
-    trend = fast.get("ci_trend") if isinstance(fast.get("ci_trend"), dict) else {}
+    raw_trend = fast.get("ci_trend")
+    trend_ok = isinstance(raw_trend, dict) and "error" not in raw_trend
+    trend = raw_trend if trend_ok else {}
     out = {
         "generated_at": iso(now),
         "slots": {"collected_at": iso(collected), "total": len(items),
                   "busy": sum(1 for i in items if i["busy"]), "items": items},
-        "queue": {"collected_at": iso(collected), "entries": entries},
-        "trend": {"last_24h": feed_window(trend.get("last_24h")),
+        "queue": {"collected_at": iso(collected), "state": queue_state, "entries": entries},
+        "trend": {"collected_at": iso(collected), "state": "ok" if trend_ok else "unreadable",
+                  "last_24h": feed_window(trend.get("last_24h")),
                   "last_7d": feed_window(trend.get("last_168h"))},
     }
     week = feed_last_week(snap.get("usage"))

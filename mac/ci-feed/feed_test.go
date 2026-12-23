@@ -52,6 +52,8 @@ func TestParseFeedRefuses(t *testing.T) {
 		"a second value":              good + "{}",
 		"a string where a number is":  strings.Replace(good, `"queued": 3`, `"queued": "3"`, 1),
 		"no generated_at":             strings.Replace(good, `"generated_at": "2026-11-28T15:00:00Z",`, ``, 1),
+		"an unknown queue state":      strings.Replace(good, `"state": "ok"`, `"state": "fine"`, 1),
+		"entries with no queue read":  strings.Replace(good, `"state": "ok"`, `"state": "missing"`, 1),
 	}
 	for name, text := range cases {
 		if text == good {
@@ -65,14 +67,14 @@ func TestParseFeedRefuses(t *testing.T) {
 
 func TestParseFeedCapsLists(t *testing.T) {
 	var b strings.Builder
-	b.WriteString(`{"generated_at":"2026-11-28T15:00:00Z","slots":{"collected_at":"2026-11-28T15:00:00Z","total":0,"busy":0,"items":[]},"queue":{"collected_at":"2026-11-28T15:00:00Z","entries":[`)
+	b.WriteString(`{"generated_at":"2026-11-28T15:00:00Z","slots":{"collected_at":"2026-11-28T15:00:00Z","total":0,"busy":0,"items":[]},"queue":{"collected_at":"2026-11-28T15:00:00Z","state":"ok","entries":[`)
 	for i := 0; i < 21; i++ {
 		if i > 0 {
 			b.WriteString(",")
 		}
 		b.WriteString(`{"name":"e","queued":0,"polled_seconds_ago":0}`)
 	}
-	b.WriteString(`]},"trend":{"last_24h":{"samples":0,"entries":[]},"last_7d":{"samples":0,"entries":[]}}}`)
+	b.WriteString(`]},"trend":{"collected_at":"2026-11-28T15:00:00Z","state":"ok","last_24h":{"samples":0,"entries":[]},"last_7d":{"samples":0,"entries":[]}}}`)
 	if _, err := parseFeed([]byte(b.String())); err == nil {
 		t.Fatal("21 queue entries accepted")
 	}

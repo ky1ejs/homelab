@@ -446,8 +446,8 @@ header comments carry the rationale, not just the mechanics:
   deploy apart, so add a field and remove the old one later
 - `mac/ci-feed/` — the CI feed's server, which the NAS dashboard pulls
   from as the Beszel hub pulls `mac/beszel`'s agent (decision 0002). It
-  listens on the LAN address alone, runs as `nobody`, reads only
-  `feed.json` and answers only callers whose key is in
+  listens on the LAN address alone, runs as `_cifeed` (uid 473), reads
+  only `feed.json` and answers only callers whose key is in
   `mac/keys/dashboard-ci.pub`, over TLS 1.3 with pinned keys on both sides;
   nothing is installed while that file holds no key. A change that widens
   any of these, or a schema field that could carry free text, is a change
