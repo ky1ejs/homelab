@@ -18,11 +18,13 @@
 #                              IPHONE_UDID set to its UDID. Waits up to S
 #                              seconds (default 1800) for another session to
 #                              let it go, then exits 75. When this session
-#                              already holds it, runs CMD at once
+#                              already holds it, runs CMD at once, and keeps
+#                              the phone until CMD ends even if the hold ends
 #   iphone hold [S]            holds it for S seconds (default 1800, at most
 #                              3600), or until stopped, between a session's
 #                              commands. Start it as a background task, and
-#                              stop that task when done
+#                              stop that task when done. The next holder still
+#                              waits for the session's runs that are going
 #   iphone held                exits 0 when this session holds the phone
 #
 # "This session" is the holder's session ID: NAME/X for a worktree
@@ -53,6 +55,9 @@ xcrun="/usr/bin/xcrun"
 state="$HOME/Library/Application Support/dev.kylejs.iphone"
 lock="$state/lock"
 holder="$state/holder"
+# Shared-locked by each run that went ahead inside its session's own hold,
+# for as long as its command runs, so the next holder waits for it too.
+inside="$state/inside"
 default_wait_seconds=1800
 max_hold_seconds=3600
 # `hold`'s sleep, which the exit stops.
@@ -69,7 +74,8 @@ Usage:
 
 `run` sets IPHONE_UDID for CMD and waits up to S seconds (default 1800) for
 another session to let the phone go, then exits 75. When this session already
-holds the phone, it runs CMD at once. Run several steps in one hold with
+holds the phone, it runs CMD at once, and keeps the phone until CMD ends,
+even if the hold ends first. Run several steps in one hold with
 `iphone run -- sh -c '...'`, or start `iphone hold` (at most 3600 seconds) as
 a background task, run each step with `iphone run`, and stop the hold when
 done.
@@ -187,9 +193,10 @@ holds_it() {
 }
 
 # Takes the phone on file descriptor 9, waiting up to $1 seconds, and records
-# the holder. Exits 75 when the wait runs out.
+# the holder. Then waits, within the same $1 seconds, for any run still going
+# inside the last holder's session. Exits 75 when the wait runs out.
 take() {
-  local wait_seconds="$1" what="$2" who
+  local wait_seconds="$1" what="$2" who start="$SECONDS" left
   mkdir -p "$state"
   exec 9>>"$lock"
   if ! "$flock" -n 9 2>/dev/null; then
@@ -205,6 +212,34 @@ take() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  exec 7>>"$inside"
+  if ! "$flock" -n 7 2>/dev/null; then
+    left=$((wait_seconds - (SECONDS - start)))
+    [ "$left" -ge 1 ] || left=1
+    echo "iphone: waiting up to $left seconds for a run in the last holder's session to end" >&2
+    if ! "$flock" -w "$left" 7; then
+      echo "iphone: a run in the last holder's session was still going after $wait_seconds seconds" >&2
+      exit 75
+    fi
+  fi
+  exec 7>&-
+}
+
+# Keeps the phone for a run inside this session's own hold: a shared lock on
+# file descriptor 7, which take waits out. True when this session still holds
+# the phone once the lock is taken, since a new holder may have come in
+# between.
+join() {
+  local wait_seconds="$1"
+  mkdir -p "$state"
+  exec 7>>"$inside"
+  if ! "$flock" -s -w "$wait_seconds" 7; then
+    exec 7>&-
+    return 1
+  fi
+  if holds_it; then return 0; fi
+  exec 7>&-
+  return 1
 }
 
 cmd_run() {
@@ -221,13 +256,13 @@ cmd_run() {
   [ $# -gt 0 ] || { usage >&2; exit 2; }
   dev="$(device_json)"
   check_ready "$dev"
-  if holds_it; then
-    echo "iphone: this session already holds the iPhone, so this runs at once" >&2
+  if holds_it && join "$wait_seconds"; then
+    echo "iphone: this session already holds the iPhone, so this runs at once and keeps it until CMD ends" >&2
   else
     take "$wait_seconds" "$*"
   fi
   set +e
-  IPHONE_UDID="$udid" "$@" 9>&-
+  IPHONE_UDID="$udid" "$@" 7>&- 9>&-
   status=$?
   set -e
   return "$status"

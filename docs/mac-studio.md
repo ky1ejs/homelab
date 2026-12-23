@@ -2534,7 +2534,7 @@ build first and hold the phone only to install, launch and test.
 |---|---|
 | `iphone status` | The phone's model, iOS version, pairing and Developer Mode, and which session holds it. Exits 1 when it is missing, not paired or not in Developer Mode |
 | `iphone udid` | Prints its UDID |
-| `iphone run [--wait S] -- CMD` | Holds the phone while CMD runs, with `IPHONE_UDID` set. Waits up to S seconds (30 minutes by default) for another session to let it go, then exits 75. Runs CMD at once when this session already holds the phone |
+| `iphone run [--wait S] -- CMD` | Holds the phone while CMD runs, with `IPHONE_UDID` set. Waits up to S seconds (30 minutes by default) for another session to let it go, then exits 75. Runs CMD at once when this session already holds the phone, and keeps the phone until CMD ends, even if the hold ends first |
 | `iphone hold [S]` | Holds it for S seconds (30 minutes by default, at most an hour) or until stopped, as a background task that keeps the phone between a session's `iphone run`s |
 | `iphone held` | Exits 0 when this session holds the phone |
 
@@ -2545,6 +2545,9 @@ reviewer goes by the same iPhone and signing rules as Claude's auto mode
 ([`mac/codex/requirements.toml`](../mac/codex/requirements.toml)). So an `iphone run`
 inside the session's own hold, or inside another `iphone run`, runs at once
 instead of waiting on itself, and one inside another session's hold waits.
+A run that went ahead takes a shared lock on `inside`, beside the main lock,
+for as long as its command runs, and the next holder waits for it: a hold
+that times out or is stopped mid-run doesn't hand the phone over early.
 Outside a session's folder, only a command inside `iphone run` counts as the
 holder's.
 

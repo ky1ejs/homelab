@@ -218,6 +218,41 @@ set -e
 [ "$other" -eq 75 ] || fail "another session's run did not wait for the hold: $other"
 kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
 
+# A run that went ahead inside its session's hold keeps the phone after the
+# hold ends: another session waits for it.
+rm -f "$tmp/a-end" "$tmp/b-early" "$tmp/b-ok"
+(cd "$wt" && exec "$script" hold 2) >"$tmp/hold" 2>&1 &
+hold=$!; pids="$pids $hold"
+await "$tmp/hold" "holding the iPhone for 2 seconds"
+(cd "$wt" && "$script" run -- sh -c "echo started >'$tmp/a-start'; sleep 4; touch '$tmp/a-end'") >"$tmp/inner" 2>&1 &
+inner=$!; pids="$pids $inner"
+await "$tmp/a-start" started
+(cd "$HOME/code/any/sessions/s1" && "$script" run --wait 20 -- sh -c "if [ -e '$tmp/a-end' ]; then touch '$tmp/b-ok'; else touch '$tmp/b-early'; fi") >"$out" 2>&1 ||
+  fail "another session's run after the hold failed: $(cat "$out")"
+[ ! -e "$tmp/b-early" ] || fail "another session got the phone while a run inside the ended hold was still going"
+[ -e "$tmp/b-ok" ] || fail "another session's run did not run after the hold: $(cat "$out")"
+grep -q "for a run in the last holder's session to end" "$out" || fail "inside-wait message: $(cat "$out")"
+wait "$inner" || fail "the run inside the hold failed: $(cat "$tmp/inner")"
+wait "$hold" 2>/dev/null || true
+rm -f "$tmp/a-start"
+
+# Two runs from one session folder: the second keeps the phone after the
+# first ends.
+rm -f "$tmp/a-end" "$tmp/b-early" "$tmp/b-ok"
+(cd "$wt" && "$script" run -- sh -c "echo started >'$tmp/first-start'; sleep 1") >/dev/null 2>&1 &
+first=$!; pids="$pids $first"
+await "$tmp/first-start" started
+(cd "$wt" && "$script" run -- sh -c "echo started >'$tmp/a-start'; sleep 4; touch '$tmp/a-end'") >"$tmp/inner" 2>&1 &
+inner=$!; pids="$pids $inner"
+await "$tmp/a-start" started
+(cd "$HOME/code/any/sessions/s1" && "$script" run --wait 20 -- sh -c "if [ -e '$tmp/a-end' ]; then touch '$tmp/b-ok'; else touch '$tmp/b-early'; fi") >"$out" 2>&1 ||
+  fail "another session's run after two runs failed: $(cat "$out")"
+[ ! -e "$tmp/b-early" ] || fail "another session got the phone while the session's second run was still going"
+[ -e "$tmp/b-ok" ] || fail "another session's run did not run after two runs: $(cat "$out")"
+wait "$first" || true
+wait "$inner" || fail "the session's second run failed: $(cat "$tmp/inner")"
+rm -f "$tmp/a-start" "$tmp/first-start"
+
 # A Codex chat is known by its ID, codex/DATE.X, in either of its folders,
 # and its own hold lets its runs through.
 chat="$HOME/code/codex/2026-12-23/fix-login/repo"
