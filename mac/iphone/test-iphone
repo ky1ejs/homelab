@@ -261,6 +261,30 @@ for waiter in no yes; do
   rm -f "$tmp/a-start"
 done
 
+# A nested run that outlives its outer run still keeps the phone.
+rm -f "$tmp/a-end" "$tmp/b-early" "$tmp/b-ok"
+(cd "$wt" && "$script" run -- sh -c "( '$script' run -- sh -c \"echo started >'$tmp/a-start'; sleep 4; touch '$tmp/a-end'\" ) >/dev/null 2>&1 & sleep 1") >/dev/null 2>&1 &
+outer=$!; pids="$pids $outer"
+await "$tmp/a-start" started
+(cd "$HOME/code/any/sessions/s1" && "$script" run --wait 20 -- sh -c "if [ -e '$tmp/a-end' ]; then touch '$tmp/b-ok'; else touch '$tmp/b-early'; fi") >"$out" 2>&1 ||
+  fail "another session's run after an outlived outer run failed: $(cat "$out")"
+[ ! -e "$tmp/b-early" ] || fail "another session got the phone while a nested run that outlived its outer run was still going"
+[ -e "$tmp/b-ok" ] || fail "another session's run did not run after the nested run: $(cat "$out")"
+wait "$outer" || true
+rm -f "$tmp/a-start"
+
+# IPHONE_RUN_PID naming a process that is not an iphone run lets nothing
+# skip the queue.
+(cd "$wt" && exec "$script" hold 60) >"$tmp/hold" 2>&1 &
+hold=$!; pids="$pids $hold"
+await "$tmp/hold" "holding the iPhone for 60 seconds"
+set +e
+(cd "$HOME/code/any/sessions/s1" && IPHONE_UDID="$("$script" udid)" IPHONE_RUN_PID=$$ "$script" run --wait 1 -- touch "$tmp/skipped") >"$out" 2>&1; code=$?
+set -e
+[ "$code" -eq 75 ] || fail "a forged IPHONE_RUN_PID skipped the queue: $code $(cat "$out")"
+[ ! -e "$tmp/skipped" ] || fail "a forged IPHONE_RUN_PID ran its command"
+kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
+
 # CMD gets neither lock's descriptor, on the take path or the join path.
 fds='ls -l /proc/$$/fd 2>/dev/null | grep -c dev.kylejs.iphone || true'
 if [ -d /proc/self/fd ]; then

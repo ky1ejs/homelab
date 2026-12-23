@@ -179,12 +179,17 @@ cmd_status() {
 }
 
 # True when this runs inside an `iphone run`'s CMD: IPHONE_RUN_PID, which
-# run sets for CMD, names a live ancestor of this process. That run keeps the
-# phone until CMD ends, through the main lock or its shared lock on `inside`.
+# run sets for CMD, names a live ancestor of this process that is an
+# `iphone run`. That run keeps the phone until CMD ends, through the main
+# lock or its shared lock on `inside`.
 under_run() {
   local pid="$$" i=0
   [ "${IPHONE_UDID:-}" = "$udid" ] || return 1
   is_seconds "${IPHONE_RUN_PID:-}" || return 1
+  case " $(ps -ww -o args= -p "$IPHONE_RUN_PID" 2>/dev/null) " in
+    *"/iphone run "* | *" iphone run "*) ;;
+    *) return 1 ;;
+  esac
   while [ "$i" -lt 64 ]; do
     pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
     is_seconds "$pid" || return 1
@@ -276,6 +281,12 @@ cmd_run() {
   dev="$(device_json)"
   check_ready "$dev"
   if under_run; then
+    # Shared, like join's, so a nested run that outlives its outer one still
+    # keeps the phone. It cannot block: the outer run holds the main lock or
+    # a shared lock on `inside`, so no one holds `inside` exclusively.
+    mkdir -p "$state"
+    exec 7>>"$inside"
+    "$flock" -s -n 7 || exec 7>&-
     echo "iphone: this runs inside an iphone run that keeps the iPhone, so it runs at once" >&2
   elif holds_it && join "$wait_seconds"; then
     echo "iphone: this session already holds the iPhone, so this runs at once and keeps it until CMD ends" >&2
