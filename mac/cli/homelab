@@ -619,20 +619,25 @@ status_heartbeats() {
     fi
   done
 
-  # mac/ci/heartbeat logs two lines a run. The scheduler check's, "<UTC
+  # mac/ci/heartbeat logs three lines a run. The scheduler check's, "<UTC
   # time> scheduler: ok...", "... scheduler: fail: a;b" or "... scheduler:
-  # not installed, so not pinged", carries its ping's failure on the line.
-  # Then the Mac CI check's, "<UTC time> ok, ..." or "<UTC time> fail: a;b",
-  # whose ping's curl writes to the same log, unstamped, only when the ping
+  # not installed, so not pinged", and the queue check's, "<UTC time>
+  # queue: ok: ...", "... queue: fail: a;b" or "... queue: not installed,
+  # so not pinged", each carry their ping's failure on the line. Then the
+  # Mac CI check's, "<UTC time> ok, ..." or "<UTC time> fail: a;b", whose
+  # ping's curl writes to the same log, unstamped, only when the ping
   # fails. Each result is the last stamped line of its kind; an unstamped
-  # line after a Mac CI line is that failure.
+  # line after a Mac CI line is that failure. A log from before the queue
+  # check has no queue line, and shows no queue row.
   out="$(as_worker tail -n 50 "$logs/ci-heartbeat.log" 2>/dev/null | awk '
     /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z / {
-      if (index($0, " scheduler: ") == 21) { s = $0; k = "s" } else { r = $0; d = ""; k = "r" }
+      if (index($0, " scheduler: ") == 21) { s = $0; k = "s" }
+      else if (index($0, " queue: ") == 21) { q = $0; k = "q" }
+      else { r = $0; d = ""; k = "r" }
       next
     }
     k == "r" && d == "" && $0 != "" { d = "ping failed: " $0 }
-    END { print r; print d; print s }' || true)"
+    END { print r; print d; print s; print q }' || true)"
   line="$(printf '%s\n' "$out" | sed -n 3p)"
   if [ -z "$line" ]; then
     row warn "CI scheduler" "no runs logged"
@@ -641,6 +646,14 @@ status_heartbeats() {
     case "$rest" in
       "not installed"*) row info "CI scheduler" "$rest" ;;
       *) heartbeat_row "CI scheduler" "$(to_epoch utc "${line%% *}")" "$rest" "" ;;
+    esac
+  fi
+  line="$(printf '%s\n' "$out" | sed -n 4p)"
+  if [ -n "$line" ]; then
+    rest="${line#* queue: }"
+    case "$rest" in
+      "not installed"*) row info "CI queue" "$rest" ;;
+      *) heartbeat_row "CI queue" "$(to_epoch utc "${line%% *}")" "$rest" "" ;;
     esac
   fi
   line="$(printf '%s\n' "$out" | sed -n 1p)"

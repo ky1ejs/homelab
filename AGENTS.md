@@ -269,7 +269,14 @@ header comments carry the rationale, not just the mechanics:
   hands it to curl on standard input. A change to that file's lines
   (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
   `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
-  Its two log lines a run are what `hl status` reads.
+  A third check, *Mac CI queue*, from `~/.config/ci/queue-ping-url`, is
+  an email alert too: `/fail` when an entry's oldest queued job in
+  `scheduler.queue` has waited over 30 minutes or 8 or more are queued,
+  back up only at 20 minutes and 5 or fewer, lines `docs/mac-studio.md`'s
+  "The queue check" and `monitoring/README.md`'s mac studio table repeat.
+  Its `queue-alert` file in `CI_STATE` is the heartbeat's only state. It moves neither other
+  check: a long queue must not send Cut to GitHub's runners.
+  Its three log lines a run are what `hl status` reads.
   An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
   plain name in `repositories.nix` and the runner both (`test-config` and
   `test-runner` have a case per bad name); a public entry's is never copied
@@ -324,9 +331,10 @@ header comments carry the rationale, not just the mechanics:
   switch (DESIGN.md section 11). It writes `scheduler.health` after every
   pass, which `mac/ci/heartbeat` and `hl ci` read, and `scheduler.queue`
   (`queue.go`), each entry's queued job count and oldest job's creation
-  time, which `hl ci queue` reads. A change to either file's lines is a
-  change to their readers and to `test-homelab`'s or `test-heartbeat`'s
-  fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
+  time, which `hl ci queue`, `mac/ci/heartbeat`'s queue check and
+  `mac/diag-mcp/mac-diag`'s `ci_queue` read. A change to either file's
+  lines is a change to their readers and to `test-homelab`'s,
+  `test-heartbeat`'s or `test_mac_diag.py`'s fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s
@@ -401,7 +409,10 @@ header comments carry the rationale, not just the mechanics:
   them, and its Cut database patterns copy `mac/claude/sweep-sessions`'s.
   `diskscan.py`, which it loads as a module, is the disk scan, and
   `ROUTINE.md` the standing instructions for the scheduled agent that turns
-  the figures into a PR here. The scan's categories and ROUTINE.md's table
+  the figures into a PR here. The one history the collector keeps of its
+  own is `ci-history.jsonl` beside the snapshot, root's alone, a line of
+  numbers and entry names a fast run, trimmed to 8 days; `get_ci`'s day
+  and week figures come from it. The scan's categories and ROUTINE.md's table
   are one list, and its tests fail when a category has no row. It names only
   folders whose names are not session or branch names, so a new category
   that lists children needs that check. Its `WORKTREE_REPOS` copies

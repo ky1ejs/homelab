@@ -1379,8 +1379,13 @@ since it started, from that entry's last successful poll. `jobs` is the
 number the demand count counts (trusted queued jobs on the entry's label)
 and the last field is the oldest of them's creation time. An entry on
 hold still counts its trusted jobs, all of them waiting on the hold, and
-leaves out only the untrusted run's. Nothing else
-reads it, and nothing fails on it: a write that fails is logged. It holds
+leaves out only the untrusted run's. Two other readers came later: the
+heartbeat's *Mac CI queue* check, an email alert that fails when an
+entry's oldest queued job has waited over 30 minutes or 8 or more are
+queued, and moves no workflow's runner choice (D10 holds: no workflow
+reads it); and the diagnostics collector, which keeps a week's history of
+it for `get_ci`. Nothing fails on the file itself: a write that fails is
+logged. It holds
 no text from GitHub, only the configured entry name, which is left out
 unless it is one plain word, and numbers; `hl` reads it as untrusted all
 the same, using a line only for a configured entry and only when its
