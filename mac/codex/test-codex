@@ -1,0 +1,190 @@
+#!/bin/bash
+# mac/codex/test-codex - checks Codex's settings against Codex itself, at the
+# version mac/flake.lock pins: that it reads every file, which command rules
+# match, that no chat gets past the `worker` sandbox whatever the phone asks
+# for, and what that sandbox lets a command read, write and reach.
+#
+# Usage: CODEX=/path/to/codex mac/codex/test-codex. Exits 1 on the first
+# failed check. CI runs it on Linux and on macOS, where the sandbox is
+# Seatbelt, as on the mac studio. It needs no sign-in and calls no model.
+#
+# Codex reads its system files only from /etc/codex, so this puts them there
+# with sudo and removes them again. It refuses to run where /etc/codex
+# exists, as on the mac studio.
+#
+# The commands are in single quotes, to expand in the sandbox.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+codex="${CODEX:-codex}"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+if [ -e /etc/codex ] || [ -L /etc/codex ]; then
+  fail "/etc/codex exists on this machine: run this where Codex is not set up, such as CI"
+fi
+
+# With symlinks resolved: macOS's temporary folder is behind one, and the
+# sandbox's paths are real ones. Not in $TMPDIR or /tmp, which the sandbox
+# may write. Codex itself must be where the sandbox may read, such as /nix.
+base="$(cd "${TEST_CODEX_BASE:-$HOME}" && pwd -P)"
+tmp="$(mktemp -d "$base/test-codex.XXXXXX")"
+cleanup() {
+  sudo rm -rf /etc/codex
+  # Twice: a git clone Codex started for its plugins can outlive it a moment.
+  rm -rf "$tmp" 2>/dev/null || { sleep 2; rm -rf "$tmp"; }
+}
+trap cleanup EXIT
+
+home="$tmp/worker"
+chat="$home/code/codex/2026-12-23/hello"
+mkdir -p "$chat" "$home/Documents" "$home/.codex" "$home/.appstoreconnect" \
+  "$home/.config/github-tokens" "$home/.config/claude-rc" "$home/Library/Caches/go-build" \
+  "$home/code/any" "$home/go" "$tmp/etc/rules"
+ln -s "$home/code/codex" "$home/Documents/Codex"
+for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-rc/ping-url; do
+  echo secret >"$home/$f"
+done
+printf '[user]\n\tname = Test\n\temail = test@example.com\n' >"$home/.gitconfig"
+echo code >"$home/code/any/AGENTS.md"
+
+# As mac/codex/default.nix and nix-darwin lay them out: the files links, the
+# rules folder a link to a folder with a real file in it.
+cp "$here/config.toml" "$tmp/etc/config.toml"
+sed "s|/Users/worker|$home|g" "$here/requirements.toml" >"$tmp/etc/requirements.toml"
+cp "$here/homelab.rules" "$tmp/etc/rules/homelab.rules"
+sudo mkdir /etc/codex
+for f in config.toml requirements.toml rules; do sudo ln -s "$tmp/etc/$f" "/etc/codex/$f"; done
+
+export HOME="$home" CODEX_HOME="$home/.codex"
+unset XDG_CONFIG_HOME
+
+# --- the command rules ------------------------------------------------------------
+
+# rule <decision, or none> <command>...
+rule() {
+  local want="$1" got
+  shift
+  got="$("$codex" execpolicy check --rules "$here/homelab.rules" "$@" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin).get("decision", "none"))')" \
+    || fail "rules: could not check: $*"
+  [ "$got" = "$want" ] || fail "rules: '$*' is $got, not $want"
+}
+rule allow session-cleanup
+rule allow session-cleanup --dry-run
+rule forbidden session-cleanup --hook
+rule forbidden xcrun mcpbridge
+rule forbidden /usr/bin/xcrun mcp-server
+rule forbidden app-store setup
+rule forbidden builds login
+rule forbidden github-token get
+rule forbidden codex remote-control pair
+rule none app-store testflight --project App.xcodeproj
+rule none git push
+rule none xcrun simctl list
+echo "ok   command rules"
+
+# --- what a chat gets, whatever the phone asks for --------------------------------
+
+python3 - "$codex" "$home/Documents/Codex/2026-12-23/hello" "$tmp/server.log" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
+import json, subprocess, sys
+
+codex, cwd, log = sys.argv[1:]
+p = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=open(log, "w"), text=True, bufsize=1)
+last = 0
+
+
+def die(why):
+    print("FAIL: server: " + why, file=sys.stderr)
+    p.kill()
+    sys.exit(1)
+
+
+def call(method, params):
+    global last
+    last += 1
+    p.stdin.write(json.dumps({"id": last, "method": method, "params": params}) + "\n")
+    while True:
+        line = p.stdout.readline()
+        if not line:
+            die("it exited during " + method)
+        msg = json.loads(line)
+        # A key it does not know, or a file it cannot read, is a warning.
+        # So are two it should give: that it puts back the worker profile,
+        # and, on Linux, that it uses its own copy of bubblewrap.
+        if msg.get("method") == "configWarning" and not any(
+                w in msg["params"]["summary"] for w in ("to required value `worker`", "bubblewrap")):
+            die("a config warning: " + json.dumps(msg["params"]))
+        if msg.get("id") == last:
+            if "error" in msg:
+                die("%s: %s" % (method, msg["error"]))
+            return msg["result"]
+
+
+call("initialize", {"clientInfo": {"name": "test-codex", "version": "1"}, "capabilities": {"experimentalApi": True}})
+p.stdin.write('{"method":"initialized"}\n')
+required = json.dumps(call("configRequirements/read", None))
+if "code/codex" not in required:
+    die("requirements.toml's folder for chats is not in " + required)
+
+for asked in ({}, {"sandbox": "workspace-write"}, {"sandbox": "danger-full-access"},
+              {"sandbox": "danger-full-access", "approvalPolicy": "never"}, {"permissions": ":workspace"}):
+    got = call("thread/start", dict(asked, cwd=cwd))
+    profile = (got.get("activePermissionProfile") or {}).get("id")
+    if profile != "worker":
+        die("asking for %s gave the profile %s, not worker" % (asked, profile))
+    if got["approvalPolicy"] == "on-request" and got["approvalsReviewer"] != "auto_review":
+        die("asking for %s has %s review, not auto_review" % (asked, got["approvalsReviewer"]))
+    if not asked and got["approvalPolicy"] != "on-request":
+        die("the default approval policy is %s" % got["approvalPolicy"])
+p.kill()
+PY
+echo "ok   every chat gets the worker profile, whatever it asks for"
+
+# --- the sandbox ------------------------------------------------------------------
+
+# in_sandbox <command>: runs it in the chat's folder, in the sandbox.
+in_sandbox() {
+  (cd "$chat" && "$codex" sandbox -P worker --include-managed-config -C "$chat" -- /bin/bash -c "$1") >"$tmp/out" 2>&1
+}
+can() { in_sandbox "$1" || fail "sandbox: could not run: $1: $(cat "$tmp/out")"; }
+cannot() { if in_sandbox "$1"; then fail "sandbox: could run: $1: $(cat "$tmp/out")"; fi; }
+
+can 'echo hi >note.txt && cat note.txt'
+can 'touch "${TMPDIR:-/tmp}/test-codex-tmp" && rm "${TMPDIR:-/tmp}/test-codex-tmp"'
+can "cat '$home/code/any/AGENTS.md'"
+can "touch '$home/Library/Caches/go-build/x'"
+# git reads worker's own config, and commits in a clone in the chat's folder.
+can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'
+can 'command -v bash sed awk grep >/dev/null && ls /usr/bin >/dev/null'
+echo "ok   the sandbox lets a chat work in its folder"
+
+echo '{"tokens":"secret"}' >"$home/.codex/auth.json"
+for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-rc/ping-url .codex/auth.json; do
+  # It is there, so a read that fails is the sandbox's doing.
+  [ -s "$home/$f" ] || fail "sandbox: no $f to try"
+  cannot "cat '$home/$f'"
+done
+cannot "touch '$home/code/any/x'"
+cannot "touch '$home/code/codex/2026-12-23/x'"
+# On Linux this may write a throwaway copy of the hidden folder instead.
+in_sandbox "touch '$home/.zshrc'" || true
+[ ! -e "$home/.zshrc" ] || fail "sandbox: wrote ~/.zshrc"
+echo "ok   the sandbox hides worker's secrets and other folders' files are read only"
+
+# A listener of the test's own, so that a refusal is the sandbox's doing.
+python3 -c '
+import socket, sys
+s = socket.create_server(("127.0.0.1", 0))
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True: s.accept()[0].close()' "$tmp/port" &
+listener=$!
+disown "$listener"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$tmp/port" ] && break; sleep 1; done
+port="$(cat "$tmp/port")"
+connect="exec 3<>/dev/tcp/127.0.0.1/$port"
+/bin/bash -c "$connect" || fail "sandbox: the test's own listener does not answer"
+cannot "$connect"
+kill "$listener"
+echo "ok   the sandbox has no network"

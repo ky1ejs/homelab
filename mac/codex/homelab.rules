@@ -1,0 +1,64 @@
+# What Codex may run without review, and what it may never run, on this Mac:
+# /etc/codex/rules/homelab.rules, put there by mac/codex/default.nix. The
+# strictest matching rule wins, so a rule Codex saves for itself in
+# ~/.codex/rules cannot undo a "forbidden" here. Codex checks the match and
+# not_match lines when it loads this file. mac/claude/default.nix's
+# sessionSettings holds the same rules for Claude's sessions.
+#
+# A rule sees a command as written, so it stops the plain forms. The
+# reviewer's policy (requirements.toml) covers the others.
+
+# Allowed means outside the sandbox, which it needs to see and stop
+# processes. It touches only the chat's own folder and simulators.
+prefix_rule(
+    pattern = ["session-cleanup"],
+    decision = "allow",
+    justification = "Stops only what this chat started.",
+    match = ["session-cleanup", "session-cleanup --dry-run"],
+)
+prefix_rule(
+    pattern = ["session-cleanup", "--hook"],
+    decision = "forbidden",
+    justification = "Only for Claude Code's end-of-session hook. Run plain `session-cleanup` from the chat's folder.",
+    match = ["session-cleanup --hook"],
+    not_match = ["session-cleanup --dry-run"],
+)
+
+# One XcodeService serves every session on the Mac, and Codex has no limits
+# on its tools here, unlike Claude's xcode plugin.
+prefix_rule(
+    pattern = [["xcrun", "/usr/bin/xcrun"], ["mcpbridge", "mcp-server"]],
+    decision = "forbidden",
+    justification = "Xcode's MCP service is shared by every session on this Mac. Use the repo's own build scripts.",
+    match = ["xcrun mcpbridge", "/usr/bin/xcrun mcp-server --help"],
+    not_match = ["xcrun simctl list"],
+)
+
+# For the Mac's owner: keys, sign-ins and tokens.
+prefix_rule(
+    pattern = ["app-store", "setup"],
+    decision = "forbidden",
+    justification = "It asks for the App Store Connect key, so the Mac's owner runs it.",
+    match = ["app-store setup"],
+    not_match = ["app-store testflight --project App.xcodeproj"],
+)
+prefix_rule(
+    pattern = ["builds", "login"],
+    decision = "forbidden",
+    justification = "The builds server's sign-in is the Mac's owner's.",
+    match = ["builds login"],
+    not_match = ["builds status"],
+)
+prefix_rule(
+    pattern = ["github-token"],
+    decision = "forbidden",
+    justification = "It prints a GitHub token. `gh` and git call it themselves.",
+    match = ["github-token get"],
+)
+prefix_rule(
+    pattern = ["codex", ["login", "logout", "remote-control", "app-server"]],
+    decision = "forbidden",
+    justification = "Codex's sign-in, its paired phones and its server on this Mac are the owner's.",
+    match = ["codex login", "codex remote-control pair"],
+    not_match = ["codex --version"],
+)

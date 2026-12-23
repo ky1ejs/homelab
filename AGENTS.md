@@ -173,6 +173,21 @@ header comments carry the rationale, not just the mechanics:
   `disabledAppleAgents`, the Apple agents the apply disables in worker's
   session, and `heartbeat`'s `watched_apple_agents`, which it checks, are
   one list; change both
+- `mac/codex/` — Codex's Remote Control server for `worker`, beside Claude's.
+  `requirements.toml`'s sandbox lists what may be read, and never what may
+  not: a deny entry there stops Codex running anything outside the sandbox.
+  Never add worker's home, `~/.config` or `~/.codex` whole to it. The
+  reviewer's policy there and `homelab.rules` carry the same limits as
+  `mac/claude/default.nix`'s `sessionSettings`; a change to one is a change
+  to the other. Codex skips a rules file that is a link without saying so,
+  which is why `default.nix` links the folder. `chat-AGENTS.md` goes before
+  `mac/claude/worker-CLAUDE.md` in every chat's guidance, so a change to the
+  shared file has to hold for Codex too, or be put right in the first. Its
+  chats' folders, `~/code/codex/DATE/NAME`, are known to `sweep-sessions`,
+  `session-cleanup`, `heartbeat`, `mac-usage` and `diskscan.py`. The server
+  listens on a socket file only: never give it a port. `test-codex` runs the
+  pinned Codex, on a macOS runner in CI; `start` runs under macOS's
+  `/bin/bash` 3.2
 - `mac/ci/` — the Studio's shared CI, Cut's iOS jobs and any repository
   onboarded since: worker's runner slots, the VM image script, the CI
   heartbeat and the workflow template consumers copy. Its agents go in `homelab.worker.agents`, which

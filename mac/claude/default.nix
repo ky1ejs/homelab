@@ -156,6 +156,10 @@ let
   # from mac/colima.
   workerEnv = config.homelab.worker.environment;
 
+  # What the servers give every session's commands. mac/codex gives its own
+  # the same.
+  sessionEnv = gitEnv // workerEnv // { PATH = path; };
+
   # Apple's launchd agents that the activation script below disables in
   # worker's session (docs/mac-studio.md, "Diagnostics Reporter").
   # ./heartbeat reports one that is not disabled, and watches its relaunches,
@@ -237,8 +241,7 @@ let
       "${sessionSettings}"
     ];
     WorkingDirectory = dir;
-    EnvironmentVariables = gitEnv // workerEnv // {
-      PATH = path;
+    EnvironmentVariables = sessionEnv // {
       CLAUDE_CODE_PLUGIN_DIRS = "${xcodePlugin}";
     };
     StandardOutPath = logFile name;
@@ -571,7 +574,15 @@ in
   options.homelab.worker.environment = lib.mkOption {
     type = lib.types.attrsOf lib.types.str;
     default = { };
-    description = "Environment variables for worker's Claude servers, their sessions, worker-shell, the heartbeat, sync and sweep.";
+    description = "Environment variables for worker's Claude and Codex servers, their sessions, worker-shell, the heartbeat, sync and sweep.";
+  };
+
+  options.homelab.worker.sessionEnvironment = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str;
+    readOnly = true;
+    default = sessionEnv;
+    defaultText = "worker's git config, homelab.worker.environment and PATH";
+    description = "The whole environment a coding agent's server gives its sessions' commands, for mac/codex to share.";
   };
 
   # Agents whose restart can kill work (mac/ci's runner slots). Before an
@@ -593,8 +604,8 @@ in
 
   config = {
     assertions = [{
-      assertion = !(repos ? any);
-      message = "mac/claude: \"any\" is the any-repo server's name, so no repo in `repos` can use it";
+      assertion = !(repos ? any) && !(repos ? codex);
+      message = "mac/claude: \"any\" is the any-repo server's folder in ~/code and \"codex\" is mac/codex's, so no repo in `repos` can use either name";
     }];
 
     # The CA bundle that nix-darwin gives login shells, for the launchd

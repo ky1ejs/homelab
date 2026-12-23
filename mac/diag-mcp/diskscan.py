@@ -100,7 +100,7 @@ WORKTREES = (WORKER + "/code", ".claude/worktrees")
 # session can make a folder under ~/code.
 WORKTREE_REPOS = ("cut",)
 # ~/code's children the scan may name; the rest are one "(other)" line.
-CODE_NAMES = WORKTREE_REPOS + ("any", "salvage", ".builds", ".builds-config")
+CODE_NAMES = WORKTREE_REPOS + ("any", "codex", "salvage", ".builds", ".builds-config")
 # Names the scan passes on at all. A session can name a folder anything,
 # up to an instruction to the agent that reads the snapshot, so anything
 # else is folded into "(other)".

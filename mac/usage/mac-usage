@@ -499,9 +499,11 @@ def read_small_plist(path, max_bytes=256 * 1024, root=None):
 
 
 # A session's ID, as worker-CLAUDE.md and session-cleanup name it: NAME/X for
-# a worktree ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X.
+# a worktree ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X,
+# and codex/DATE.X for a Codex chat's ~/code/codex/DATE/X.
 SESSION_PATH_RES = (re.compile(r"/code/([^/\s\"']+)/\.claude/worktrees/([^/\s\"']+)"),
                     re.compile(r"/code/(any)/sessions/([^/\s\"']+)"))
+CODEX_PATH_RE = re.compile(r"/(?:code/codex|Documents/Codex)/(\d{4}-\d\d-\d\d)/([^/\s\"']+)")
 UDID = r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}"
 # A simulator's folder: CoreSimulator/Devices for the default set, and
 # XCTestDevices for the clones xcodebuild makes to test in parallel.
@@ -519,7 +521,8 @@ def session_id_of(path):
         m = r.search(path)
         if m:
             return "%s/%s" % m.groups()
-    return None
+    m = CODEX_PATH_RE.search(path)
+    return "codex/%s.%s" % m.groups() if m else None
 
 
 def parse_lsof_cwds(s):
@@ -1078,7 +1081,8 @@ def log_manifests():
     whose info.plist names the project. sweep-sessions deletes a session's
     DerivedData a day after its last use; the cache keeps what was read."""
     code = os.path.join(WORKER_HOME, "code")
-    roots = [os.path.join(code, "*", ".claude", "worktrees", "*"), os.path.join(code, "any", "sessions", "*")]
+    roots = [os.path.join(code, "*", ".claude", "worktrees", "*"), os.path.join(code, "any", "sessions", "*"),
+             os.path.join(code, "codex", "*", "*")]
     paths = set()
     for root in roots:
         for mid in ("", "*"):

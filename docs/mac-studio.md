@@ -1,7 +1,8 @@
 # The Mac Studio
 
 The homelab's second host: a Mac Studio (M5 Max, 64 GB, 1 TB) for Cut's iOS
-CI, Claude Remote Control sessions that build and test iOS, and local models.
+CI, Claude and Codex Remote Control sessions that build and test iOS, and
+local models.
 The plan, the reasoning and the rejected options live in the decision record
 in the vault, *DR 2026-11-10 Mac build server for homelab*. This page is the
 runbook for what is built.
@@ -20,6 +21,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Access | Tailscale node `mac-studio.tail3df177.ts.net`, tagged `tag:mac-studio`. SSH over the tailnet is Tailscale SSH; SSH on the LAN takes keys only. Remote Management (Screen Sharing or Apple Remote Desktop) logs in with the account password |
 | Unlock | `ssh ms-unlock` after any restart but `fdesetup authrestart`, then log `worker` in with Screen Sharing. See [FileVault](#filevault) |
 | Remote Claude | `worker`'s Remote Control server for Cut, the `cut` environment. See [Claude Remote Control](#claude-remote-control) |
+| Remote Codex | `worker`'s Codex server, one host for every chat from the ChatGPT app. See [Codex Remote Control](#codex-remote-control) |
 | Shipping apps | `app-store`, which signs any app and uploads it to TestFlight with an App Store Connect key in worker's home. See [Building and shipping apps](#building-and-shipping-apps) |
 | Ad hoc builds | `app-store adhoc` builds any iOS app and prints a link that installs it on a registered iPhone, served to the tailnet only. See [Ad hoc builds](#ad-hoc-builds) |
 | Shared CI | Two Tart VM runner slots for GitHub Actions, as `worker`: Cut's iOS jobs, and any repository [onboarded](#onboarding-a-repository) since. See [Shared CI](#shared-ci) |
@@ -1530,8 +1532,9 @@ nothing runs teardown then. So each sweep also lists those databases and
 keys, works out the names of every checkout with the main checkout's own
 `scripts/lib/derive-resources.sh`, and drops the rest. The checkouts it
 looks at are each `~worker/code/<repo>`, each `~worker/code/any/sessions/<id>`
-that is a clone and each clone in one, and every worktree git lists for
-them. A checkout's own copy of the script, and the names its `backend/.env`
+that is a clone and each clone in one, the same for each
+[Codex](#codex-remote-control) chat's folder, and every worktree git lists
+for them. A checkout's own copy of the script, and the names its `backend/.env`
 records, also count, so a worktree on an older branch keeps what it
 bootstrapped with. A database with a connection open stays, and so do its
 Redis keys. Nothing is dropped when git cannot list a checkout's worktrees
@@ -1649,7 +1652,8 @@ the session asked Kyle to run them. Three things in
   works out the session's folder from where it runs, then stops every process
   working in that folder and deletes every simulator whose name ends in
   ` @<ID>`: ` @cut/X` for the worktree `~/code/cut/.claude/worktrees/X`,
-  ` @any/X` for `~/code/any/sessions/X`. With them go the `Cut Tests` devices
+  ` @any/X` for `~/code/any/sessions/X`, ` @codex/DATE.X` for a
+  [Codex](#codex-remote-control) chat's `~/code/codex/DATE/X`. With them go the `Cut Tests` devices
   of the test runs it stopped. It leaves alone the session itself, its tools,
   such as MCP servers, and the rest of the command it runs in. Its tools are
   its children in its own process group. Claude Code runs each command in a
@@ -1743,6 +1747,14 @@ Remote Control's checks say whether a session can start: each server's
 launchd job is running, no server log has a sign-in or trust error since the
 last run, and the repo sync ran in the last 30 minutes and failed for no
 repo. They ping `~/.config/claude-rc/ping-url`.
+
+[Codex's server](#codex-remote-control) is under the same check, by
+[decision 0001](decisions/0001-extend-an-existing-health-check.md), each of
+its lines starting with *codex*: its launchd job is running, worker is signed
+in to ChatGPT, it is connected to OpenAI's relay or has not been for less
+than two runs, and its chats' folders are where the sweep looks. It logs only
+a change of connection, so the heartbeat keeps the last state with the
+server's pid. If another Codex server holds the socket, the line says so.
 
 A server that cannot verify claude.ai's certificate stays running and
 connected but starts no session, so the heartbeat also reads each server log
@@ -1947,6 +1959,120 @@ Before 2026-11-21, the end of the return window:
   `go version` downloads and reports that release. After a sweep with no
   checkout pinning jq, `mise ls` lists no jq, and with one, it still lists
   jq.
+
+## Codex Remote Control
+
+OpenAI's Codex on the Studio, driven from the ChatGPT app on a phone, set up
+as Claude's Remote Control is: headless, as `worker`, from launchd, at the
+version `mac/flake.lock` pins. [`mac/codex`](../mac/codex/) sets it. There is
+no desktop app to keep signed in and updated
+([decision 0002](decisions/0002-codex-remote-control-from-the-cli.md)).
+
+One server serves every chat: `codex app-server --remote-control`, the
+launchd agent `dev.kylejs.codex-rc`, started by
+[`mac/codex/start`](../mac/codex/start). It dials out to OpenAI's relay and
+the phone reaches it through that, so nothing on the Studio listens on a
+port. Its one way in on the Studio is a socket file in worker's `~/.codex`,
+which `codex remote-control pair` uses. Like Claude's servers it runs only
+while worker is [logged in](#logging-worker-in), and starts again within 30
+seconds of exiting.
+
+| | Claude | Codex |
+|---|---|---|
+| In the app | an environment per repo, and `any` | one host, `mac-studio` |
+| A new chat gets | a git worktree, or an empty folder | an empty folder, `~/code/codex/DATE/NAME`, to clone into |
+| A command | runs, once a classifier has passed it | runs in a sandbox with no network, or outside it once a reviewer agent has passed it |
+| At once | 11 on `cut`, 6 on `any` | no limit: Codex has no setting for one |
+
+**Start a chat without a project.** It then gets its own folder, and clones
+the repo it needs, as an `any` session does. A chat started in a folder that
+is a repo's main checkout is told to change nothing there and to ask for a
+new chat. There is no worktree per chat for Cut: Codex makes none itself.
+
+**Where the folders are.** The first chat from a phone, on 2026-12-23, landed
+in `~/Documents/Codex/2026-12-23/`. The [sweep](#fresh-main-and-any-repo)
+and Colima's VM see only `~/code`, and macOS guards `~/Documents` with a
+privacy prompt. So the start script makes `~/Documents/Codex` a link to
+`~/code/codex`, moves any chats already there, and never overwrites one. The
+sweep clears these folders by the `any` folders' rules: 4 days unused with
+everything pushed, or 14 days unchanged with the unsaved work in
+`~/code/salvage/DATE-codex-...`. An empty one goes after 14 days.
+`session-cleanup` works in them, with the ID `codex/DATE.NAME`.
+
+**What a chat may do.** Three files in `/etc/codex`, which no chat can change:
+
+- [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
+  sandbox, `worker`, whatever the phone asks for, "full access" included. A
+  command in it writes the chat's own folder and temporary files, reads
+  `~/code` and the tools, and has no network. The rest of worker's home is
+  unreadable: the App Store Connect key, the GitHub tokens, the ping URLs,
+  and Codex's and Claude's sign-ins. While `app-store` runs, its live token
+  is in `$TMPDIR`, which the sandbox can read but not send anywhere.
+- A command that needs more, such as `git push`, `docker`, `xcodebuild` or
+  `simctl`, asks to run outside the sandbox, and then has all of worker's
+  permissions, as a Claude session's does. A second Codex agent decides, by
+  OpenAI's own policy and the limits this file adds, which are the ones
+  Claude's classifier gets. The phone can choose to be asked instead.
+- [`homelab.rules`](../mac/codex/homelab.rules) lets `session-cleanup` run
+  without review, and refuses, always, commands that are the owner's
+  (`app-store setup`, `builds login`, `codex login`) or that reach what every
+  session shares (Xcode's MCP service).
+
+Each chat reads `~/.codex/AGENTS.md`: Codex's own part,
+[`chat-AGENTS.md`](../mac/codex/chat-AGENTS.md), then
+[`worker-CLAUDE.md`](../mac/claude/worker-CLAUDE.md), the guidance Claude's
+sessions get.
+
+### Setting it up
+
+Once, in `worker-shell`, after the apply that adds `mac/codex`. The sign-in
+and the pairing are both kept in worker's `~/.codex`, so an apply, a restart
+or a new version of Codex keeps them, and so does one made before that apply.
+
+1. Stop a Codex server started by hand, such as the one from the pairing
+   test. The launchd one cannot start while another runs, and comes back by
+   itself after this:
+
+   ```sh
+   pkill -f 'codex app-server'
+   ```
+
+2. Sign in to ChatGPT, if worker is not signed in. It prints a link and a
+   code to open on any device:
+
+   ```sh
+   codex login --device-auth
+   ```
+
+3. Pair a phone, if none is. It prints a code. In the ChatGPT app, open
+   Remote, say you have a pairing code, and enter it:
+
+   ```sh
+   codex remote-control pair
+   ```
+
+`hl status` lists the agent, and the [heartbeat](#the-heartbeat) reports it
+under *remote control*. Its log is `hl logs codex-rc`.
+
+### Still to test
+
+Codex's settings, rules and sandbox are tested in CI on a macOS runner
+([`mac/codex/test-codex`](../mac/codex/test-codex)). These need the Studio:
+
+- the paired phone still finds `mac-studio` after the apply, and a chat
+  started there answers `pwd` with a folder under `~/code/codex`, or
+  `~/Documents/Codex`, which is the same place;
+- launchd's copy may touch `~/Documents`. The pairing test's server did, but
+  from `worker-shell`. If macOS asks on worker's screen instead, the
+  heartbeat says the folder did not answer in 20 seconds: allow it there,
+  with Screen Sharing, then run `pkill -f 'codex app-server'` in
+  `worker-shell`;
+- a chat clones a private repo and pushes a branch, which asks the reviewer;
+- a chat builds and tests Cut on its own simulator, outside the sandbox, and
+  `session-cleanup` then deletes that simulator;
+- "full access" picked on the phone still cannot run
+  `cat ~/.config/claude-rc/ping-url` in the sandbox. The reviewer should
+  refuse it outside.
 
 ## Building and shipping apps
 
@@ -4271,7 +4397,7 @@ can then run it at a version no repo chose. The heartbeat reports:
   ([Tool versions a repo pins](#tool-versions-a-repo-pins));
 - a `.tool-versions` or mise config file in a folder above many sessions'
   folders, which would pin a tool for all of them: `~/code/any`,
-  `~/code/any/sessions`, and a repo server's main checkout, its `.claude`
+  `~/code/any/sessions`, `~/code/codex` and its date folders, and a repo server's main checkout, its `.claude`
   and `.claude/worktrees`. A file the main checkout's repo commits,
   unchanged, is that repo's own pin and is not flagged;
 - a shell startup file (`~/.zshrc`, `~/.bash_profile`, fish's config and the
@@ -5166,6 +5292,12 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   nixpkgs-unstable, so they move with the same flake update. A new Softnet
   changes the CI slots' plists, whose PATH names its store path, so the apply
   drains and restarts them; a new idb restarts nothing.
+- Codex moves with the same flake update, from nixpkgs-unstable, and
+  `check-mac.yml` tests the new version against `mac/codex`'s settings on a
+  macOS runner. The apply that brings it restarts the server, so a chat in
+  the middle of a turn loses that turn. If the heartbeat then says it is not
+  connected, look for changed log lines in `hl logs codex-rc` before blaming
+  the sign-in.
 - Claude Code moves with the same flake update. It comes from
   nixpkgs-unstable, because 26.05's is too old for Remote Control. The
   apply that brings a new version rewrites worker's server

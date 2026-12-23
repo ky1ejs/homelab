@@ -550,6 +550,10 @@ class SessionDetail(unittest.TestCase):
     def test_session_ids_from_folders(self):
         self.assertEqual(mu.session_id_of(WT + "/ios"), "cut/otter")
         self.assertEqual(mu.session_id_of("/Users/worker/code/any/sessions/fox/repo"), "any/fox")
+        # A Codex chat's folder, by either path (mac/codex/start).
+        self.assertEqual(mu.session_id_of("/Users/worker/code/codex/2026-12-23/fix-login/cut/ios"), "codex/2026-12-23.fix-login")
+        self.assertEqual(mu.session_id_of("/Users/worker/Documents/Codex/2026-12-23/fix-login"), "codex/2026-12-23.fix-login")
+        self.assertIsNone(mu.session_id_of("/Users/worker/code/codex/2026-12-23"))
         self.assertIsNone(mu.session_id_of("/Users/worker/code/cut"))
         self.assertIsNone(mu.session_id_of(None))
 
