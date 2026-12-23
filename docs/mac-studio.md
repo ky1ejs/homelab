@@ -681,8 +681,9 @@ while a second desktop session was logged in:
 The first row is from the count at the end and worker's login on 9 December at
 about 02:40 UTC: four days to the limit. The samples of those days hold no
 port count, but they do hold who was in front (`console`), which nobody has
-read yet. So that climb may have had another cause. At 1,370 an hour the limit
-is about nine days away. After desktop work as kylejs, choose **Log Out** from the Apple menu rather than
+read yet. So that climb may have had another cause. At 1,370 an hour a new
+WindowServer reaches the limit in about nine days, and one at 100,000 ports in
+six. After desktop work as kylejs, choose **Log Out** from the Apple menu rather than
 closing the Screen Sharing window, which leaves the session logged in. Then
 run this, which prints who is in front, then each logged-in desktop's user:
 
@@ -699,8 +700,8 @@ window. `hl status`'s *console* row warns of both.
 23 December `sudo lsmp -p` on it showed 53,600 dead names, 15,400 send
 rights to no process it could name, 13,800 ports of its own and 13,800
 identity tokens of tasks that no longer exist. No running program holds
-them, so stopping one frees nothing; only a new WindowServer does (inferred:
-no count has been seen to fall far without one).
+them, so stopping one frees nothing (inferred). A new WindowServer does: when
+it restarted on 23 December at 17:40 EST the count went from 100,812 to 1,835.
 
 **What leaves them behind is not known.** Two of Apple's agents ran in a
 [relaunch loop](#relaunch-loops) while worker was in the background, and
@@ -713,12 +714,11 @@ when the ports' growth did not change. The other way, Diagnostics Reporter's
 launches from 9 to 12 December nearly match that climb, one port each.
 
 WindowServer also logged *SecTaskLoadEntitlements: failed to get cs_flags* 1,360
-times a second on 23 December, with 55,808 different pids in one minute. That
-is close to its 53,600 dead names, so it is most likely looking up every program
-that has exited, one after another. It fills the unified log, which then
-reached back 15 hours. Those pids, matched against the pids in launchd's
-*Successfully spawned* lines, may name the program; pids are reused, so compare
-each program's share of matches with the share of all pids listed.
+times a second on 23 December, each with a pid. That is most likely it looking up
+programs that have exited, and the next WindowServer logged none in a minute
+soon after it started. The lines fill the unified log, which then reached back
+15 hours. Those pids, matched against the pids in launchd's *Successfully
+spawned* lines, may name the program; pids are reused, so some match by chance.
 
 Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
 WindowServer's port count from `top -stats pid,ports` into its host sample as
@@ -766,7 +766,7 @@ over. Three of Apple's have done it in worker's session:
 
 | Agent | What it is for | Its loop |
 |---|---|---|
-| `com.apple.DiagnosticsReporter` | Offers to send crash reports to Apple | About 56 times a minute from 9 December until WindowServer was killed on the 12th. launchd starts it while `/var/db/DiagnosticsReporter/` holds a file, and it left a `current.watchdog` marker from the 8 December crash there, probably because the marker is root's and worker is a standard user |
+| `com.apple.DiagnosticsReporter` | Offers to send crash reports to Apple | About 56 times a minute from 9 December until WindowServer was killed on the 12th, inferred from the unified log. launchd starts it while `/var/db/DiagnosticsReporter/` holds a file, and it left a `current.watchdog` marker from the 8 December crash there, probably because the marker is root's and worker is a standard user |
 | `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again |
 | `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, each exiting with code 0 |
 
@@ -1925,8 +1925,9 @@ Before 2026-11-21, the end of the return window:
 - worker's heartbeat reads its own jobs' `runs = N` lines with `launchctl
   print`, and kylejs's `loginwindow` process with `ps`. Both were read as
   root on 2026-12-23;
-- logging both users out starts a new WindowServer and brings its count back
-  to a few thousand ([WindowServer's ports](#windowservers-ports));
+- logging both users out starts a new WindowServer
+  ([WindowServer's ports](#windowservers-ports)). One started on 23 December
+  as worker's session ended; that a logout ended it is inferred;
 - after the apply, `pmset -g | grep displaysleep` reads `0`: the config sets
   it with `systemsetup -setDisplaySleep never`;
 - `sysadminctl -screenLock` takes worker's own password without admin rights;
