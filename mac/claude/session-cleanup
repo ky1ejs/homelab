@@ -10,6 +10,8 @@
 #
 # A session's folder is its git worktree, ~/code/NAME/.claude/worktrees/X,
 # or its any-repo folder, ~/code/any/sessions/X. Its ID is NAME/X, or any/X.
+# A Codex chat's (mac/codex) is ~/code/codex/DATE/X or
+# ~/Documents/Codex/DATE/X, and its ID codex/DATE.X.
 # Anywhere else, such as a standing session's main checkout, this does
 # nothing: it exits 1, or 0 with --hook.
 #
@@ -72,6 +74,8 @@ fi
 folder=""
 id=""
 rel="${dir#"$code"/}"
+codex_date=""
+case "$dir" in "$HOME/Documents/Codex/"*) rel="codex/${dir#"$HOME/Documents/Codex/"}" ;; esac
 base=""
 server=""
 case "$dir/" in
@@ -82,6 +86,11 @@ case "$dir/" in
       any/sessions/*)
         base="$code/any/sessions"
         server=any
+        ;;
+      codex/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/*)
+        server=codex
+        codex_date="${rel:6:10}"
+        base="${dir%"/${rel#codex/}"}/$codex_date"
         ;;
       [!/]*/.claude/worktrees/*)
         server="${rel%%/*}"
@@ -100,6 +109,7 @@ if [ -n "$base" ]; then
         ?*/?*)
           folder="$base/$tag"
           id="$server/$tag"
+          if [ "$server" = codex ]; then id="codex/$codex_date.$tag"; fi
           ;;
       esac
       ;;
@@ -108,7 +118,7 @@ fi
 
 if [ -z "$folder" ]; then
   if [ "$mode" = hook ]; then exit 0; fi
-  echo "session-cleanup: $dir is not in a session's folder (~/code/NAME/.claude/worktrees/X or ~/code/any/sessions/X), so there is nothing of a session's to stop" >&2
+  echo "session-cleanup: $dir is not in a session's folder (~/code/NAME/.claude/worktrees/X, ~/code/any/sessions/X or ~/code/codex/DATE/X, or ~/Documents/Codex/DATE/X), so there is nothing of a session's to stop" >&2
   exit 1
 fi
 
@@ -126,8 +136,8 @@ is_shell() {
 }
 
 # This script and the processes that started it, up to launchd, and the
-# session among them: the nearest one running Claude Code, or failing that
-# the nearest one that is not a shell. near: the ones below the session.
+# session among them: the nearest one running Claude Code or Codex's server,
+# or failing that the nearest one that is not a shell. near: the ones below the session.
 ancestors=" "
 near=" "
 session=""
@@ -141,7 +151,7 @@ while [ -n "$pid" ] && [ "$pid" != 0 ] && [ "$pid" != 1 ]; do
       */claude | claude) session="$pid" ;;
       *)
         case "$args" in
-          *claude-code*) session="$pid" ;;
+          *claude-code* | *codex*" app-server "*) session="$pid" ;;
           *) [ -n "$first_command" ] || first_command="$pid" ;;
         esac
         ;;
