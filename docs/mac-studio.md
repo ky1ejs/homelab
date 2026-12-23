@@ -2028,7 +2028,11 @@ was held to. For the same reason it runs no script from a chat's folder.
   `simctl`, asks to run outside the sandbox, and then has all of worker's
   permissions, as a Claude session's does. A second Codex agent decides, by
   OpenAI's own policy and the limits this file adds, which are the ones
-  Claude's classifier gets. The phone can choose to be asked instead.
+  Claude's classifier gets. The phone can choose to be asked instead. Then
+  answer each command once, never "don't ask again" or the like: that can
+  save a rule in worker's `~/.codex/rules` that runs matching commands in
+  every later chat with no sandbox and no reviewer. The
+  [heartbeat](#the-heartbeat) reports a saved rule until it is deleted.
 - [`homelab.rules`](../mac/codex/homelab.rules) refuses, always, commands that are the owner's
   (`app-store setup`, `builds login`, `codex login`) or that reach what every
   session shares (Xcode's MCP service).

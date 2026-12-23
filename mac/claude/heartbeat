@@ -25,7 +25,8 @@
 #   claude.ai's certificate stays running and connected but starts no
 #   session, so its job alone looks healthy;
 # - Codex's server (mac/codex) is running, signed in, and connected to
-#   OpenAI's relay, or not yet disconnected for two runs in a row;
+#   OpenAI's relay, or not yet disconnected for two runs in a row, and has
+#   saved no rule that lets commands past its sandbox;
 # - the last repo sync (./sync-repos) ran in the last 30 minutes, and failed
 #   for no repo, since each session starts from the synced checkout.
 #
@@ -269,6 +270,13 @@ if [ -e "$HOME/Library/LaunchAgents/dev.kylejs.codex-rc.plist" ]; then
     touch "$codex_down"
   fi
   rm -f "$codex_new"
+
+  # An answer of "don't ask again" to a command on the phone can save one,
+  # and it then holds for every chat (mac/codex/homelab.rules).
+  codex_saved="$(cat "$HOME"/.codex/rules/*.rules 2>/dev/null | grep -cE '^[[:space:]]*[^#[:space:]]' || true)"
+  if [ "$codex_saved" != 0 ]; then
+    add_rc_problem "codex: a saved rule in ~/.codex/rules lets commands run in every chat with no sandbox and no reviewer. Read it in worker-shell, then delete it: ls ~/.codex/rules"
+  fi
 fi # Codex's server
 
 # sync-repos and sweep-sessions each write when they last ran, and a line
