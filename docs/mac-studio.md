@@ -2039,13 +2039,19 @@ launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
   Claude's classifier gets.
 
   It is always that agent, never the phone, by `allowed_approvals_reviewers`
-  in this file. The ChatGPT app still greys out "Approve for me", since that
+  and `allowed_approval_policies` in this file. The ChatGPT app still greys out "Approve for me", since that
   choice is for Codex's own sandboxes, and shows `worker` instead: that is
   the automatic mode here. A default was not enough. On 2026-12-23 the app's
-  chats came with the user as reviewer and asked about each `gh` command. If
-  a message ever fails with "`User` is not in the allowed set", the app has
-  asked for that again, and Codex refuses it in a chat already open: start a
-  new chat.
+  chats came with the user as reviewer and asked about each `gh` command.
+
+  Codex puts a new chat right whatever the app asks for, but refuses a
+  message that asks for the user again, with "`User` is not in the allowed
+  set" (or `Never`, for the policy). If that happens once, start a new chat.
+  If a new chat's messages fail too, the app sends it with each one, and no
+  chat works: take the two settings out of `requirements.toml`, put
+  `approval_policy = "on-request"` and `approvals_reviewer = "auto_review"`
+  in `config.toml` as defaults, run `hl apply`, restart the server, and
+  expect to be asked.
 
   When the reviewer refuses a command you want, say in the chat that you
   approve that exact command, and the chat asks again. The reviewer then
@@ -2113,6 +2119,8 @@ Codex's settings, rules and sandbox are tested in CI on a macOS runner
   sweep's first run after the apply tries, because that test left a chat
   there. If it cannot, the heartbeat says so within the hour: allow it on
   worker's screen, with Screen Sharing;
+- a new chat's first and second message both go through, since the app now
+  may not ask for the user as reviewer;
 - a chat clones a private repo and pushes a branch with no question on the
   phone, and commits as Kyle. The app may say that the reviewer passed each
   command;

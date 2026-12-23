@@ -3,9 +3,5 @@
 # itself writes, and what the phone picks for a chat come over it. What they
 # may not change is in requirements.toml beside this.
 
-# A command the sandbox stops may ask to run outside it. requirements.toml
-# says who answers.
-approval_policy = "on-request"
-
 # Nix pins the version (mac/flake.lock).
 check_for_update_on_startup = false
