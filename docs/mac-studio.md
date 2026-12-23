@@ -30,6 +30,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Usage | `mac-usage report`: CI minutes, agent hours, host load and power, and what they would have cost hosted. See [Usage and cost](#usage-and-cost) |
 | Diagnostics connector | A read-only MCP server that answers an agent's questions about disk, memory, CI and Docker from a snapshot root collects, through Funnel behind WorkOS sign-in. A scheduled agent reads it too and turns what takes the disk into PRs here. See [Diagnostics connector](#diagnostics-connector) |
 | Monitoring | The NAS's Beszel hub reads its agent: alerts when it is off or its disk fills, and a weekly email. See [Monitoring](#monitoring) |
+| CI feed | The CI figures the NAS dashboard shows, served read-only on the LAN to the dashboard's key alone, as Beszel's agent is to the hub's. See [CI feed](#ci-feed) |
 | LAN | Its own VLAN and firewall zone, *Mac Studio*: `192.168.40.2`, `mac-studio.lan`. See [The network](#the-network) |
 
 ## The homelab command
@@ -48,7 +49,7 @@ ssh -t ms hl status
 
 | Command | Runs | As |
 |---|---|---|
-| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's, the CI scheduler check's among them), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
+| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's, the CI scheduler check's among them), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`, `mac-ci-feed`) | either |
 | `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
 | `hl ci status` | The scheduler (its agent, its last pass against 3 of its intervals and at least 5 minutes, each entry's last poll against 10 minutes and how long it has wanted a runner, holds, the last error), each slot's phase and drain hold with its job's repository and runner name on a row of its own, each entry's images and their `-prev`, and free disk. Read from [the scheduler](#the-scheduler)'s and the runners' files. Exits 1 when a row says FAIL, as `hl status` does | either |
@@ -1134,11 +1135,11 @@ Installed versions stay in `~worker/.local/share/mise`. The hourly sweep
 runs `mise prune`, which deletes the versions no config file that still
 exists names, so a version goes once the last checkout pinning it is swept
 ([Fresh main, and any repo](#fresh-main-and-any-repo)). A later session that
-needs it installs it again. `mise prune` reads only config files it trusts,
-so the sweep tells it to trust the `.tool-versions` files mise recorded that
-still exist. Not a `mise.toml`, nor a `.tool-versions` with template syntax
-(`{{`): to read one, mise renders its templates, which can run commands, so
-their versions are pruned and installed again when needed.
+needs it installs it again. To read a config file, mise renders its
+templates, which can run commands, so the sweep lets it read none of them. It
+copies the plain lines of the `.tool-versions` files mise recorded into one
+file of its own, and mise reads that. A version only a `mise.toml` or a
+template (`{{`) names is pruned, and installed again when needed.
 
 Go's module cache and the toolchains it downloads (`~worker/go`) and uv's
 Pythons and cache (`~worker/.local/share/uv`, `~worker/.cache/uv`) are not
@@ -1966,7 +1967,7 @@ OpenAI's Codex on the Studio, driven from the ChatGPT app on a phone, set up
 as Claude's Remote Control is: headless, as `worker`, from launchd, at the
 version `mac/flake.lock` pins. [`mac/codex`](../mac/codex/) sets it. There is
 no desktop app to keep signed in and updated
-([decision 0002](decisions/0002-codex-remote-control-from-the-cli.md)).
+([decision 0003](decisions/0003-codex-remote-control-from-the-cli.md)).
 
 One server serves every chat: `codex app-server --remote-control`, the
 launchd agent `dev.kylejs.codex-rc`. It dials out to OpenAI's relay and the
@@ -5162,6 +5163,86 @@ A listen error at boot is the LAN address not being up yet; launchd restarts
 the agent 30 seconds later. If the agent runs, the hub's side is in
 `homelab logs monitoring` on the NAS. A restored hub has a new key: repeat
 step 1, replacing the old key line rather than adding a second, then apply.
+
+## CI feed
+
+The NAS dashboard's CI section reads its figures from here: the slots and
+their phases, each scheduler entry's queue, the queue and the slots over
+the last day and week, and the last week's jobs by where they ran. Why it
+works this way, and what was turned down, is
+[decision 0002](decisions/0002-ci-feed-pulled-over-the-lan.md).
+
+**The NAS pulls, as the Beszel hub does.**
+[`mac/ci-feed`](../mac/ci-feed/default.nix) runs `org.nixos.mac-ci-feed`
+as `_cifeed` (uid 473, hidden, no shell), listening on
+`192.168.40.2:45877` alone. Not `nobody`, as Beszel's agent runs: the
+server's key is what the dashboard pins, so it is a user's of its own. It serves one
+read-only endpoint, `GET /v1/ci` ([`api/ci-feed.yaml`](../api/ci-feed.yaml)),
+over TLS 1.3, and only to a caller that proves the key in
+`mac/keys/dashboard-ci.pub`. Until that file holds a key, an apply warns
+and installs nothing. **That key check is the one control that keeps
+others out:** the gateway lets only the NAS reach the port, but the NAS
+also routes the tailnet to `192.168.40.2`, so a tailnet device arrives as
+the NAS.
+
+| File | Owner | What |
+|---|---|---|
+| `/var/db/mac-ci-feed/feed.json` | root, 644 | The figures. The diagnostics collector writes it beside each snapshot: numbers, entry and repository names, runner phase words |
+| `/var/db/mac-ci-feed/key/server.key` | `_cifeed`, 600 | The server's own key, made on its first start. It never leaves the Studio |
+| `/var/db/mac-ci-feed/key/server.pub` | `_cifeed`, 644 | Its public half, the line the dashboard pins |
+| `/var/log/mac-ci-feed.log` | `_cifeed`:admin, 640 | Its log: each start, and callers turned away, at most a line a minute with a count of the rest. Not rotated, and kept small that way, as the diagnostics server's is |
+
+The server decodes the file strictly into the schema's types and checks
+every name against its pattern again before it answers, so a field the
+schema does not hold never leaves the Studio.
+
+### Turning the feed on
+
+The dashboard's half is in
+[`dashboard/README.md`](../dashboard/README.md), "CI figures". In order:
+
+1. **The dashboard's key.** On the NAS, deploy the dashboard and make the key pair as
+   `dashboard/README.md` says. Put its `ssh-ed25519` line in
+   `mac/keys/dashboard-ci.pub` and merge it. It is a public key.
+
+2. **The gateway.** In UniFi, add TCP 45877 to the policy from
+   `192.168.3.2` to the *Mac Studio* zone that Beszel's port uses (*NAS to
+   Mac Studio monitoring*, [Turning it on](#turning-it-on)), with replies,
+   ahead of the zone's block. Then record it in [The network](#the-network)
+   and [`unifi.md`](unifi.md).
+
+3. **Apply on the mac studio:**
+
+   ```sh
+   ssh ms
+   ```
+
+   ```sh
+   ~/homelab/mac/apply --pull
+   ```
+
+4. **The server's key, for the dashboard to pin.** On the mac studio:
+
+   ```sh
+   cat /var/db/mac-ci-feed/key/server.pub
+   ```
+
+   That line goes in the dashboard's `.env`, as `dashboard/README.md`
+   says, then deploy the dashboard.
+
+### When the dashboard cannot reach it
+
+`hl status` lists `mac-ci-feed` with the other root daemons. Its log:
+
+```sh
+sudo tail -n 20 /var/log/mac-ci-feed.log
+```
+
+A listen error at boot is the LAN address not being up yet; launchd
+restarts it 30 seconds later. *the client's key is not allowed* means
+`mac/keys/dashboard-ci.pub` and the dashboard's key are not a pair. A new
+server key, after `/var/db/mac-ci-feed/key` is lost, is a new line to pin:
+repeat step 4.
 
 ## The network
 

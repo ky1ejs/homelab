@@ -42,7 +42,7 @@ in
   # simulators, and `sim-full` turns one back to full. mac/diag-mcp answers
   # an agent's questions about the host directly, as a read-only connector.
   # mac/codex is phase 3's other half, Codex Remote Control.
-  imports = [ ../app-store ../beszel ../builds ../ci ../claude ../cli ../codex ../colima ../diag-mcp ../idb ../periphery ../simslim ../usage ];
+  imports = [ ../app-store ../beszel ../builds ../ci ../ci-feed ../claude ../cli ../codex ../colima ../diag-mcp ../idb ../periphery ../simslim ../usage ];
 
   nixpkgs.hostPlatform = "aarch64-darwin";
 

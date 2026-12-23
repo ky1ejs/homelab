@@ -34,6 +34,9 @@
 #   VM images by name, Colima and Docker's disk use, and Cut's Postgres
 #   databases by kind, counted the way mac/claude/sweep-sessions names them.
 # - versions: macOS's and the selected Xcode's.
+# - the CI feed: the same CI figures, cut to api/ci-feed.yaml's schema, in
+#   CI_FEED_DIR for mac/ci-feed to serve to the NAS dashboard. Numbers,
+#   entry and repository names and runner phase words only.
 # - ci_queue and ci_trend: each CI entry's queued jobs and its oldest job's
 #   wait, from the scheduler's scheduler.queue (as `hl ci queue` reads it),
 #   and how the queue and the slots went over the last day and week, from
@@ -118,6 +121,10 @@ CI_STATE = WORKER_HOME + "/Library/Caches/ci"
 HOST_DIR = "/var/log/mac-usage"
 # The CI queue's history, root's alone (0600), in DIR beside the snapshot.
 CI_HISTORY = DIR + "/ci-history.jsonl"
+# The CI feed mac/ci-feed serves to the NAS dashboard, written beside each
+# snapshot (write_ci_feed). Its folder is root's and mac/ci-feed's
+# default.nix makes it; the file is readable by anyone, nobody included.
+CI_FEED_DIR = "@ciFeedDir@"
 
 # --- How often ---------------------------------------------------------------
 
@@ -748,6 +755,180 @@ def usage_due(snap, now):
     return age is None or age >= USAGE_EVERY_MIN * 60
 
 
+# --- The CI feed -------------------------------------------------------------
+
+# api/ci-feed.yaml's caps and patterns. mac/ci-feed checks them all again,
+# so a feed that breaks one is refused there rather than served.
+CI_FEED_MAX_SLOTS = 16
+SLOT_RE = re.compile(r"^[0-9]{1,3}$")
+PHASE_RE = re.compile(r"^[a-z-]{1,24}$")
+REPOSITORY_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$")
+CI_FEED_RUNNERS = ("mac-studio", "github-macos", "github-linux")
+
+
+def feed_count(v):
+    """A whole number of at least 0, or None."""
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v >= 10 ** 12:
+        return None
+    return v
+
+
+def feed_number(v):
+    """A finite number of at least 0, or None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        return None
+    return v
+
+
+def feed_pct(v):
+    v = feed_count(v)
+    return v if v is not None and v <= 100 else None
+
+
+def set_if(out, key, v):
+    if v is not None:
+        out[key] = v
+
+
+def feed_window(w):
+    w = w if isinstance(w, dict) and "error" not in w else {}
+    out = {"samples": feed_count(w.get("samples")) or 0, "entries": []}
+    first = parse_time(w.get("first_sample"))
+    if first:
+        out["first_sample"] = iso(first)
+    set_if(out, "slots_busy_pct", feed_pct(w.get("slots_busy_pct")))
+    set_if(out, "all_slots_busy_pct", feed_pct(w.get("all_slots_busy_pct")))
+    entries = w.get("entries") if isinstance(w.get("entries"), dict) else {}
+    for name in sorted(entries)[:MAX_NAMES]:
+        e = entries[name]
+        if not (isinstance(name, str) and NAME_RE.match(name) and isinstance(e, dict)):
+            continue
+        row = {"name": name, "samples": feed_count(e.get("samples")) or 0,
+               "waiting_pct": feed_pct(e.get("waiting_pct")) or 0,
+               "max_queued": feed_count(e.get("max_queued")) or 0}
+        set_if(row, "max_wait_minutes", feed_count(e.get("max_wait_minutes")))
+        set_if(row, "p90_wait_minutes", feed_count(e.get("p90_wait_minutes")))
+        out["entries"].append(row)
+    return out
+
+
+def feed_last_week(usage):
+    """mac-usage's week from the usage section, or None with no report."""
+    usage = usage if isinstance(usage, dict) else {}
+    collected = parse_time(usage.get("collected"))
+    summary = usage.get("summary") if isinstance(usage.get("summary"), dict) else {}
+    ci = summary.get("ci")
+    if not collected or not isinstance(ci, dict):
+        return None
+    out = {"collected_at": iso(collected), "cut_by_runner": [], "by_repository": []}
+    set_if(out, "cut_data_age_hours", feed_number(ci.get("cut_data_age_hours")))
+    if isinstance(ci.get("cut_data_stale"), bool):
+        out["cut_data_stale"] = ci["cut_data_stale"]
+    kinds = ci.get("cut_by_runner") if isinstance(ci.get("cut_by_runner"), dict) else {}
+    for kind in CI_FEED_RUNNERS:
+        k = kinds.get(kind)
+        if not isinstance(k, dict):
+            continue
+        row = {"runner": kind}
+        for key in ("jobs", "failed", "never_ran"):
+            set_if(row, key, feed_count(k.get(key)))
+        for key in ("minutes", "wait_median_s", "wait_p90_s", "wait_max_s"):
+            set_if(row, key, feed_number(k.get(key)))
+        out["cut_by_runner"].append(row)
+    repos = ci.get("by_repository") if isinstance(ci.get("by_repository"), dict) else {}
+    for name in sorted(repos):
+        r = repos[name]
+        if len(out["by_repository"]) >= MAX_NAMES:
+            break
+        if not (isinstance(name, str) and REPOSITORY_RE.match(name) and ".." not in name and isinstance(r, dict)):
+            continue
+        row = {"repository": name}
+        set_if(row, "jobs", feed_count(r.get("jobs")))
+        for key in ("minutes", "job_minutes_mean", "provision_minutes_mean"):
+            set_if(row, key, feed_number(r.get(key)))
+        out["by_repository"].append(row)
+    return out
+
+
+def ci_feed(snap, now):
+    """The snapshot's CI figures as api/ci-feed.yaml's CIFeed, or None
+    before the fast section has slots in it. Only values this builds go
+    in: fixed keys, numbers, and names and words that pass a pattern. A
+    queue or trend the collector could not read says so in its state, so
+    a reader never takes no figures for an empty queue."""
+    fast = snap.get("fast") if isinstance(snap.get("fast"), dict) else {}
+    collected = parse_time(fast.get("collected"))
+    if not collected or not isinstance(fast.get("ci"), list):
+        return None
+    items = []
+    for row in fast["ci"][:CI_FEED_MAX_SLOTS]:
+        if not (isinstance(row, dict) and isinstance(row.get("slot"), str) and SLOT_RE.match(row["slot"])):
+            continue
+        item = {"slot": row["slot"], "held": row.get("held") is True,
+                "busy": row.get("phase") in CI_BUSY_PHASES and row.get("runner") == "running"}
+        if isinstance(row.get("phase"), str) and PHASE_RE.match(row["phase"]):
+            item["phase"] = row["phase"]
+        set_if(item, "phase_minutes", feed_count(row.get("phase_minutes")))
+        if isinstance(row.get("runner"), str):
+            item["runner_running"] = row["runner"] == "running"
+        items.append(item)
+    raw_queue = fast.get("ci_queue")
+    if raw_queue is None:
+        queue_state, queue = "missing", {}
+    elif isinstance(raw_queue, dict) and "error" not in raw_queue:
+        queue_state, queue = "ok", raw_queue
+    else:
+        queue_state, queue = "unreadable", {}
+    entries = []
+    for name in sorted(queue)[:MAX_NAMES]:
+        q = queue[name]
+        if not (isinstance(name, str) and NAME_RE.match(name) and isinstance(q, dict)):
+            continue
+        row = {"name": name, "queued": feed_count(q.get("queued")) or 0,
+               "polled_seconds_ago": feed_count(q.get("polled_seconds_ago")) or 0}
+        set_if(row, "oldest_wait_minutes", feed_count(q.get("oldest_wait_minutes")))
+        entries.append(row)
+    raw_trend = fast.get("ci_trend")
+    trend_ok = isinstance(raw_trend, dict) and "error" not in raw_trend
+    trend = raw_trend if trend_ok else {}
+    out = {
+        "generated_at": iso(now),
+        "slots": {"collected_at": iso(collected), "total": len(items),
+                  "busy": sum(1 for i in items if i["busy"]), "items": items},
+        "queue": {"collected_at": iso(collected), "state": queue_state, "entries": entries},
+        "trend": {"collected_at": iso(collected), "state": "ok" if trend_ok else "unreadable",
+                  "last_24h": feed_window(trend.get("last_24h")),
+                  "last_7d": feed_window(trend.get("last_168h"))},
+    }
+    week = feed_last_week(snap.get("usage"))
+    if week is not None:
+        out["last_week"] = week
+    return out
+
+
+def write_ci_feed(snap, now, folder=CI_FEED_DIR):
+    """CI_FEED_DIR/feed.json, whole or not at all, readable by anyone. Its
+    folder is root's, so nobody else can place a file or link in it; a
+    missing folder means mac/ci-feed is not applied yet, and nothing is
+    written."""
+    feed = ci_feed(snap, now)
+    if feed is None or not os.path.isdir(folder):
+        return False
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".feed.")
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w") as f:
+            json.dump(feed, f, sort_keys=True, separators=(",", ":"))
+        os.replace(tmp, os.path.join(folder, "feed.json"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
 # --- The files ---------------------------------------------------------------
 
 
@@ -813,6 +994,12 @@ def update_snapshot(change, path=SNAPSHOT, lock=LOCK, gid=None):
         snap["host_name"] = "mac-studio"
         change(snap)
         write_snapshot(snap, path, gid=gid)
+        # The feed follows each snapshot. A failure costs the dashboard its
+        # figures, never the snapshot.
+        try:
+            write_ci_feed(snap, utcnow())
+        except Exception as e:  # noqa: BLE001
+            print("could not write the CI feed (%s)" % type(e).__name__, file=sys.stderr)
         return snap
     finally:
         os.close(fd)

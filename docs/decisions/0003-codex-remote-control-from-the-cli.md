@@ -1,4 +1,4 @@
-# 0002. Codex Remote Control from the CLI, under launchd
+# 0003. Codex Remote Control from the CLI, under launchd
 
 Date: 2026-12-23
 

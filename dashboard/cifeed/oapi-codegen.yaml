@@ -1,0 +1,13 @@
+# The dashboard's client for the Mac Studio's CI feed, from
+# api/ci-feed.yaml: its types and a typed client. api/generate runs it.
+package: cifeed
+output: api.gen.go
+generate:
+  models: true
+  client: true
+additional-imports:
+  - alias: runtime
+    package: github.com/ky1ejs/homelab/dashboard/internal/oapiruntime
+output-options:
+  user-templates:
+    imports.tmpl: ../../api/oapi/imports.tmpl

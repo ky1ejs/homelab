@@ -48,6 +48,11 @@
     packages.x86_64-linux.ci-scheduler =
       nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci/scheduler/package.nix { };
 
+    # The CI feed's server (mac/ci-feed), for the same check. The mac
+    # studio builds the same package.nix for its mac-ci-feed daemon.
+    packages.x86_64-linux.mac-ci-feed =
+      nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci-feed/package.nix { };
+
     # The Beszel agent (mac/beszel), for the same check: both of its hashes,
     # that its patches apply and that its CPU tests pass. The mac studio
     # builds the same package.nix for its beszel-agent daemon.

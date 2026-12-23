@@ -3,7 +3,7 @@
 #
 # Like Claude's servers it runs headless as `worker`, in worker's own login
 # session, from launchd, at the version mac/flake.lock pins. No desktop app
-# is installed (docs/decisions/0002-codex-remote-control-from-the-cli.md).
+# is installed (docs/decisions/0003-codex-remote-control-from-the-cli.md).
 #
 # What this sets, on every apply once worker exists:
 # - `codex` on PATH, for the one-time sign-in and pairing in worker-shell;

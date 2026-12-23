@@ -178,6 +178,82 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
   {{end}}
 {{end}}
 
+{{with .CI}}{{if or .Configured .ConfigErr}}
+<section class="card" data-ci>
+  <div class="head">
+    <h2>mac studio CI</h2>
+    {{if .ConfigErr}}<span class="badge bad">not set up</span>
+    {{else if not .Feed}}<span class="badge bad">no figures</span>
+    {{else if .Stale}}<span class="badge warn" title="Figures older than 15 minutes, or the newest fetch failed">stale</span>
+    {{else}}<span class="badge {{if ge .Busy .Total}}warn{{else}}ok{{end}}">{{.Busy}} of {{.Total}} slots busy</span>{{end}}
+  </div>
+  {{if .ConfigErr}}
+    <div class="meta">The CI feed's settings are wrong: {{.ConfigErr}}. See README.md, CI figures.</div>
+  {{else}}
+    {{if .Err}}<div class="meta {{if .Feed}}warn{{else}}bad{{end}}">{{.Err}}{{if .Feed}}. Showing the figures from {{.Age}}.{{end}}</div>{{end}}
+    {{if .Feed}}
+    <div class="meta">Written on the Studio {{.Age}}{{if .Stale}}: <span class="warn">stale</span>{{end}}</div>
+    <table>
+      <tr><th>slot</th><th>phase</th><th>for</th><th></th></tr>
+      {{range .Slots}}
+      <tr>
+        <td><code>{{.Slot}}</code></td>
+        <td class="{{if .Busy}}ok{{else if .RunnerDown}}bad{{else}}muted{{end}}"><span class="dot"></span>{{if .Phase}}{{.Phase}}{{else}}&mdash;{{end}}</td>
+        <td class="muted">{{with .Minutes}}{{.}}m{{end}}</td>
+        <td>{{if .Held}}<span class="badge muted" title="A drain hold: it takes no new job until the hold ends">held</span>{{end}}{{if .RunnerDown}} <span class="badge bad">runner down</span>{{end}}</td>
+      </tr>
+      {{end}}
+    </table>
+    <table>
+      <tr><th>queue</th><th>queued</th><th>oldest waited</th><th></th></tr>
+      {{range .Queue}}
+      <tr>
+        <td><code>{{.Name}}</code></td>
+        <td class="{{if .Queued}}warn{{else}}muted{{end}}">{{.Queued}}</td>
+        <td class="muted">{{with .Oldest}}{{.}}m{{else}}&mdash;{{end}}</td>
+        <td>{{if .Stale}}<span class="badge warn" title="The scheduler last polled this entry {{.PollAge}}">count is old</span>{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="4" class="{{if .QueueNote}}warn{{else}}muted{{end}}">{{if .QueueNote}}{{.QueueNote}}{{else}}The scheduler reported no entries.{{end}}</td></tr>
+      {{end}}
+    </table>
+    {{if .TrendNote}}<div class="meta warn">{{.TrendNote}}</div>{{else}}
+    {{range .Windows}}
+    <table>
+      <tr><th>{{.Label}}</th><th>waiting</th><th>p90 wait</th><th>longest</th><th>most queued</th></tr>
+      <tr class="muted"><td colspan="5">{{if .NoSamplesNote}}{{.NoSamplesNote}}{{else}}every slot busy {{with .AllBusyPct}}{{.}}%{{else}}&mdash;{{end}} of the time, slots {{with .SlotsBusyPct}}{{.}}%{{else}}&mdash;{{end}} used, {{.Samples}} samples{{end}}</td></tr>
+      {{range .Entries}}
+      <tr>
+        <td><code>{{.Name}}</code></td>
+        <td>{{.WaitingPct}}%</td>
+        <td>{{with .P90WaitMinutes}}{{.}}m{{else}}&mdash;{{end}}</td>
+        <td>{{with .MaxWaitMinutes}}{{.}}m{{else}}&mdash;{{end}}</td>
+        <td>{{.MaxQueued}}</td>
+      </tr>
+      {{end}}
+    </table>
+    {{end}}
+    {{end}}
+    {{if .Week}}
+    <table>
+      <tr><th>last week, Cut</th><th>jobs</th><th>minutes</th><th>failed</th></tr>
+      {{range .Runners}}
+      <tr><td><code>{{.Name}}</code></td><td>{{.Jobs}}</td><td>{{.Minutes}}</td><td class="{{if .Failed}}bad{{end}}">{{.Third}}</td></tr>
+      {{end}}
+    </table>
+    <table>
+      <tr><th>last week on the Studio</th><th>jobs</th><th>minutes</th><th>mean job</th></tr>
+      {{range .Repos}}
+      <tr><td><code>{{.Name}}</code></td><td>{{.Jobs}}</td><td>{{.Minutes}}</td><td>{{.Third}}</td></tr>
+      {{end}}
+    </table>
+    {{end}}
+    {{if .Week}}<div class="meta">Last week's figures read {{.WeekAge}}{{if .WeekStale}}: <span class="warn">stale</span>, as Cut's GitHub figures or the weekly report are old{{end}}</div>{{end}}
+    {{end}}
+  {{end}}
+</section>
+{{end}}{{end}}
+
 {{range .State.Stacks}}
 <section class="card" data-stack="{{.Name}}">
   <div class="head">

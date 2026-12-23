@@ -83,6 +83,7 @@ that cost an afternoon each the first time round.
 | [`docs/macos-signing.md`](docs/macos-signing.md) | Signing and notarizing a macOS app's GitHub releases, set up from the laptop with `mac/macos-signing` |
 | [`docs/ci.md`](docs/ci.md) | The per-stack workflows and what each publishes |
 | [`docs/decisions/`](docs/decisions/README.md) | Settled choices that hold across the repo, one record each |
+| [`api/`](api/README.md) | The schemas the services call each other over, and the generator both sides' code comes from |
 | [`AGENTS.md`](AGENTS.md) | For agents working in this repo: the rule that a change carries its own documentation |
 
 Each stack has its own README. The vault stack splits three ways:
