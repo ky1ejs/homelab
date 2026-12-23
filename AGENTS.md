@@ -2,6 +2,10 @@
 
 Instructions for agents working in this repository.
 
+Settled choices that hold across the repo are records in
+[`docs/decisions/`](docs/decisions/README.md): read its index and open the
+records your change touches.
+
 ## Every code change must carry its documentation with it
 
 Before finishing any change to code or configuration, **check what documentation
@@ -28,6 +32,7 @@ a document still describes the old behaviour.
 | `dotfiles/profile.sh` | Login-shell setup that `homelab install` sources from the NAS profile: `PATH`, `hl`, `homelab cd`. POSIX sh, for busybox `ash` |
 | `docs/macos-signing.md` | Developer ID signing and notarization for macOS apps from the laptop: the two steps left on Apple's websites, the commands, the `release` environment's secrets, which `mac/macos-signing/release.yml` reads by name |
 | `docs/ci.md` | The per-stack workflows and what each publishes. A new workflow or a new published image belongs in its table |
+| `docs/decisions/` | Settled choices that hold across the repo, one numbered record each, listed in its `README.md`. A changed decision is a new record that supersedes the old |
 | `obsidian-vault/README.md` | Operating runbook — numbered setup steps, restore procedure, service table |
 | `obsidian-vault/ARCHITECTURE.md` | Mermaid diagrams, component tables, data flow |
 | `obsidian-vault/DECISIONS.md` | *Why* each choice was made, including rejected alternatives |
@@ -269,14 +274,14 @@ header comments carry the rationale, not just the mechanics:
   hands it to curl on standard input. A change to that file's lines
   (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
   `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
-  A third check, *Mac CI queue*, from `~/.config/ci/queue-ping-url`, is
-  an email alert too: `/fail` when an entry's oldest queued job in
-  `scheduler.queue` has waited over 30 minutes or 8 or more are queued,
-  back up only at 20 minutes and 5 or fewer, lines `docs/mac-studio.md`'s
-  "The queue check" and `monitoring/README.md`'s mac studio table repeat.
-  Its `queue-alert` file in `CI_STATE` is the heartbeat's only state. It moves neither other
-  check: a long queue must not send Cut to GitHub's runners.
-  Its three log lines a run are what `hl status` reads.
+  The scheduler check also fails on the queue (DESIGN.md, D11): an
+  entry's oldest queued job in `scheduler.queue` waiting over 30 minutes,
+  or 8 or more queued, its part clearing only at 20 minutes and 5 or
+  fewer, lines `docs/mac-studio.md`'s "The queue lines" and
+  `monitoring/README.md`'s mac studio table repeat. Its `queue-alert`
+  file in `CI_STATE` is the heartbeat's only state. The queue never moves
+  *Mac CI*: a long queue must not send Cut to GitHub's runners.
+  Its two log lines a run are what `hl status` reads.
   An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
   plain name in `repositories.nix` and the runner both (`test-config` and
   `test-runner` have a case per bad name); a public entry's is never copied
@@ -331,7 +336,7 @@ header comments carry the rationale, not just the mechanics:
   switch (DESIGN.md section 11). It writes `scheduler.health` after every
   pass, which `mac/ci/heartbeat` and `hl ci` read, and `scheduler.queue`
   (`queue.go`), each entry's queued job count and oldest job's creation
-  time, which `hl ci queue`, `mac/ci/heartbeat`'s queue check and
+  time, which `hl ci queue`, `mac/ci/heartbeat`'s queue lines and
   `mac/diag-mcp/mac-diag`'s `ci_queue` read. A change to either file's
   lines is a change to their readers and to `test-homelab`'s,
   `test-heartbeat`'s or `test_mac_diag.py`'s fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
