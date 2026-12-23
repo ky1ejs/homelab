@@ -28,7 +28,7 @@ Commands run in a sandbox that can write your folder and `$TMPDIR`, can read the
 - Your session's ID is `codex/DATE.NAME`: for `~/code/codex/2026-12-23/fix-login` it is `codex/2026-12-23.fix-login`, so a simulator is named `"Tests @codex/2026-12-23.fix-login"`. `session-cleanup --dry-run` prints it.
 - Nothing runs `session-cleanup` when a chat ends. Run it yourself, from your folder, when you are done with your servers and simulators.
 - Tool versions a repo pins are not put on `PATH` for you. After `mise install`, run commands as `mise exec -- COMMAND` from inside the clone.
-- You have no Xcode MCP tools, so skip "Xcode's tools".
+- In "Xcode's tools", the plugin is the configured `xcode` MCP server here. Use only the inspection tools it offers. Skip previews and use the workspace ID returned when you open your own project.
 - For services and tools, read the "Services" and "Tools" lists in `~/code/any/AGENTS.md`. They hold for you too. In short: databases run only in Docker, from the repo's own Compose file, and nothing is ever installed for every session.
 - Where it names `~/.claude/CLAUDE.md`, read this file.
 

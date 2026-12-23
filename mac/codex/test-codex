@@ -62,6 +62,20 @@ export HOME="$home" CODEX_HOME="$home/.codex" TMPDIR="$home/Library/Caches/codex
 export TMPPREFIX="$TMPDIR/zsh"
 unset XDG_CONFIG_HOME
 
+# Verify the effective tool list without starting Xcode on CI.
+"$codex" mcp get xcode --json | python3 -c '
+import json, sys
+server = json.load(sys.stdin)
+transport = server["transport"]
+assert server["enabled"] and transport["command"] == "/usr/bin/xcrun"
+assert transport["args"] == ["mcpbridge"]
+assert set(server["enabled_tools"]) == {
+    "XcodeOpenWorkspace", "XcodeCloseWorkspace", "DocumentationSearch",
+    "XcodeRefreshCodeIssuesInFile", "XcodeListNavigatorIssues",
+    "XcodeRead", "XcodeLS", "XcodeGlob", "XcodeGrep",
+}
+' || fail "Xcode MCP configuration"
+
 # --- the command rules ------------------------------------------------------------
 
 # rule <decision, or none> <command>...

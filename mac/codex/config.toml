@@ -5,3 +5,14 @@
 
 # Nix pins the version (mac/flake.lock).
 check_for_update_on_startup = false
+
+# Shared XcodeService. Only expose inspection and workspace lifecycle tools.
+# Keep new tools out until reviewed. A missing bridge must not block chats.
+[mcp_servers.xcode]
+command = "/usr/bin/xcrun"
+args = ["mcpbridge"]
+enabled_tools = [
+  "XcodeOpenWorkspace", "XcodeCloseWorkspace",
+  "DocumentationSearch", "XcodeRefreshCodeIssuesInFile",
+  "XcodeListNavigatorIssues", "XcodeRead", "XcodeLS", "XcodeGlob", "XcodeGrep",
+]
