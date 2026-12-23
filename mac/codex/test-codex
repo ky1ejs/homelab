@@ -217,12 +217,17 @@ kill "$listener"
 # On macOS, no way out through a program that already runs outside: launchd,
 # or a socket file in /tmp, such as the one of worker-shell's tmux.
 if [ "$(uname)" = Darwin ]; then
-  nc -lkU /tmp/test-codex.sock >/dev/null 2>&1 &
+  python3 -c '
+import socket
+s = socket.socket(socket.AF_UNIX)
+s.bind("/tmp/test-codex.sock")
+s.listen()
+while True: s.accept()[0].close()' &
   listener=$!
   disown "$listener"
   for _ in 1 2 3 4 5; do [ -S /tmp/test-codex.sock ] && break; sleep 1; done
-  nc -zU /tmp/test-codex.sock || bad "the test's own socket file does not answer"
-  cannot 'nc -zU /tmp/test-codex.sock'
+  nc -U /tmp/test-codex.sock </dev/null || bad "the test's own socket file does not answer"
+  cannot 'nc -U /tmp/test-codex.sock </dev/null'
   kill "$listener"
   rm -f /tmp/test-codex.sock
   in_sandbox "launchctl submit -l test-codex -- /usr/bin/touch '$home/escaped'" || true
