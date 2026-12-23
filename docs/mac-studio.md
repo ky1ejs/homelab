@@ -5074,8 +5074,8 @@ The dashboard's half is in
    [`unifi.md`](unifi.md) record it with both ports.
 
 3. **Apply, once from a desktop session.** Skip to the SSH apply below if
-   `id _cifeed` already shows uid 473. The first apply with the key in
-   `mac/keys/dashboard-ci.pub` creates `_cifeed`, which over SSH stops at
+   `id _cifeed` already shows uid 473. The first apply after `mac/ci-feed` was
+   merged creates `_cifeed`, with or without a key, which over SSH stops at
    activation with *users cannot be created over SSH without Full Disk
    Access*, as `_macdiag`'s did: apply from Terminal with Full Disk Access,
    as step 1 of the [Diagnostics connector](#diagnostics-connector)'s
