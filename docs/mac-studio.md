@@ -1752,9 +1752,10 @@ repo. They ping `~/.config/claude-rc/ping-url`.
 [Codex's server](#codex-remote-control) is under the same check, by
 [decision 0001](decisions/0001-extend-an-existing-health-check.md), each of
 its lines starting with *codex*: its launchd job is running, worker is signed
-in to ChatGPT, and it is connected to OpenAI's relay, or has not been for
-less than two runs. It logs only
-a change of connection, so the heartbeat keeps the last state with the
+in to ChatGPT, it is connected to OpenAI's relay, or has not been for less
+than two runs, and it holds no saved rule in `~/.codex/rules` that lets
+commands past its sandbox ([What a chat may do](#codex-remote-control)). It
+logs only a change of connection, so the heartbeat keeps the last state with the
 server's pid. If another Codex server holds the socket, the line says so.
 
 A server that cannot verify claude.ai's certificate stays running and
@@ -2032,7 +2033,10 @@ was held to. For the same reason it runs no script from a chat's folder.
   answer each command once, never "don't ask again" or the like: that can
   save a rule in worker's `~/.codex/rules` that runs matching commands in
   every later chat with no sandbox and no reviewer. The
-  [heartbeat](#the-heartbeat) reports a saved rule until it is deleted.
+  [heartbeat](#the-heartbeat) reports a saved rule until it is deleted and
+  the server has restarted, since a chat already open keeps the rules it
+  started with. The report has the commands. The restart ends any chat's
+  turn in progress.
 - [`homelab.rules`](../mac/codex/homelab.rules) refuses, always, commands that are the owner's
   (`app-store setup`, `builds login`, `codex login`) or that reach what every
   session shares (Xcode's MCP service).

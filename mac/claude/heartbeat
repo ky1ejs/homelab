@@ -272,10 +272,21 @@ if [ -e "$HOME/Library/LaunchAgents/dev.kylejs.codex-rc.plist" ]; then
   rm -f "$codex_new"
 
   # An answer of "don't ask again" to a command on the phone can save one,
-  # and it then holds for every chat (mac/codex/homelab.rules).
+  # and it then holds for every chat (mac/codex/homelab.rules). A chat reads
+  # the rules once, so one started before the rule was deleted keeps it until
+  # the server restarts: noted here is the server that last had one.
+  codex_rule_pid_file="$state_dir/codex-rc-saved-rule"
+  codex_restart="launchctl kickstart -k gui/$uid/dev.kylejs.codex-rc"
   codex_saved="$(cat "$HOME"/.codex/rules/*.rules 2>/dev/null | grep -cE '^[[:space:]]*[^#[:space:]]' || true)"
   if [ "$codex_saved" != 0 ]; then
-    add_rc_problem "codex: a saved rule in ~/.codex/rules lets commands run in every chat with no sandbox and no reviewer. Read it in worker-shell, then delete it: ls ~/.codex/rules"
+    echo "$codex_pid" >"$codex_rule_pid_file"
+    add_rc_problem "codex: a saved rule lets commands run in every chat with no sandbox and no reviewer. In worker-shell, read it with: cat ~/.codex/rules/*.rules. Then delete it, and restart the server, since open chats keep it: $codex_restart"
+  elif [ -f "$codex_rule_pid_file" ]; then
+    if [ -n "$codex_pid" ] && [ "$(cat "$codex_rule_pid_file")" = "$codex_pid" ]; then
+      add_rc_problem "codex: a saved rule was deleted, but chats started before that still run commands by it. In worker-shell, restart the server: $codex_restart"
+    else
+      rm -f "$codex_rule_pid_file"
+    fi
   fi
 fi # Codex's server
 
