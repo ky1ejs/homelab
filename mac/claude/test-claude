@@ -823,7 +823,7 @@ echo "ok   heartbeat keeps stop notes and new findings until a ping carries them
 # holds. $la/jobs has a line a job: "<domain>/<label> <runs>".
 part="$tmp/heartbeat-apple"
 {
-  sed -n '/^min_windowserver_ports=/p;/^windowserver_ports_step=/p;/^max_background_seconds=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
+  sed -n '/^min_windowserver_ports=/p;/^windowserver_ports_step=/p;/^windowserver_ports_margin=/p;/^max_background_seconds=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
   sed -n '/^lasting_notes=""$/,/^}$/p' "$here/heartbeat"
   echo 'reading="$state_dir/none"'
   sed -n "/^# WindowServer's Mach ports, and what fills them/,/^done # Apple's agents\$/p" "$here/heartbeat"
@@ -902,7 +902,7 @@ disabled_list() { # label to leave enabled, if any
 disabled_list
 sample ',"windowserver_ports":4210'
 desktops worker worker
-: >"$la/jobs"
+echo 'gui/502/dev.kylejs.steady 1' >"$la/jobs"
 at 1000
 quiet "flagged a quiet host"
 [ -e "$la/state/background-since" ] && fail "heartbeat: worker alone in front kept a background time"
@@ -922,6 +922,15 @@ says problem "WindowServer holds over 150000 Mach ports" "150,200 ports after a 
 rm "$la/lost"
 says problem "WindowServer holds over 150000 Mach ports" "150,200 ports after two lost pings"
 says note "WindowServer holds over 150000 Mach ports" "150,200 ports once reported"
+# Wavering at a step pings once; a new WindowServer starts over.
+sample ',"windowserver_ports":149990'
+says note "WindowServer holds over 150000 Mach ports" "149,990 ports after 150,200"
+sample ',"windowserver_ports":139999'
+says problem "WindowServer holds over 100000 Mach ports" "139,999 ports after 150,200"
+sample ',"windowserver_ports":3118'
+quiet "flagged a new WindowServer"
+sample ',"windowserver_ports":100010'
+says problem "WindowServer holds over 100000 Mach ports" "100,010 ports in a new WindowServer"
 sample ',"windowserver_ports":null'
 says problem "could not read WindowServer's Mach ports" "unread ports"
 says problem "could not read WindowServer's Mach ports" "ports still unread"
@@ -950,6 +959,9 @@ at 243200
 says problem "kylejs is still logged in at the desktop, in the background" "kylejs behind worker for 12 hours"
 desktops root worker root
 says problem "worker's desktop session is in the background, behind the login window" "worker behind the login window"
+# root's loginwindow, the login window's, is not another user's desktop.
+desktops worker worker root
+quiet "flagged root's loginwindow behind worker"
 # An unreadable console is not worker in the background.
 desktops "" worker
 quiet "flagged an unreadable console"
@@ -969,6 +981,9 @@ disabled_list
 # runs a minute twice in a row is a problem once, then a note; 6 a minute is
 # launchd's usual loop. 3 a minute is not one, nor is a single busy window. A
 # lower count, a new login, is only recorded.
+rm -f "$la/state/launchd-runs"
+: >"$la/jobs"
+says problem "launchctl listed none of worker's jobs" "no jobs listed"
 rm -f "$la/state/launchd-runs"
 jobs() { printf 'gui/502/com.apple.loop %s\ngui/502/dev.kylejs.steady %s\nuser/502/com.apple.agent %s\n' "$@" >"$la/jobs"; }
 jobs 50 50 50; at 301000
@@ -998,6 +1013,26 @@ for n in 1 2 3; do
   jobs 5 126 $((171 + n * 40 - 20)); at $((302800 + n * 600 - 300)); quiet "flagged a job busy on and off, window $n"
   jobs 5 126 $((171 + n * 40 - 20)); at $((302800 + n * 600)); quiet "flagged a job quiet in window $n"
 done
+
+# Low disk: the same rule, a problem until a ping carried it, then a note.
+part="$tmp/heartbeat-disk"
+{
+  sed -n '/^min_free_gb=/p;/^critical_free_gb=/p' "$here/heartbeat"
+  echo 'reported_files=""; reading="$state_dir/none"'
+  sed -n "/^# df -g's fourth column/,/^reported_files=.*disk_level_file/p" "$here/heartbeat"
+  echo 'printf "%s" "$problems"; printf "%s" "$disk_note" | sed "s/^/note: /"'
+  echo 'sent=1; if [ -e "$state_dir/../lost" ]; then sent=0; fi'
+  sed -n '/^if \[ "\$sent" = 1 \]; then$/,/^fi$/p' "$here/heartbeat"
+} >"$part"
+la_stub df 'printf "h\n/dev/disk 1 1 %s\n" "$(cat '"$la"'/free)"'
+echo 400 >"$la/free"; quiet "flagged 400 GB free"
+echo 149 >"$la/free"; touch "$la/lost"
+says problem "only 149 GB free" "149 GB free"
+says problem "only 149 GB free" "149 GB free after a lost ping"
+rm "$la/lost"
+says problem "only 149 GB free" "149 GB free after two lost pings"
+says note "only 149 GB free" "149 GB free once reported"
+echo 74 >"$la/free"; says problem "only 74 GB free" "74 GB free"
 
 # The heartbeat watches the same agents the apply disables.
 nix_list="$(sed -n 's/^ *disabledAppleAgents = \[ \(.*\) \];$/\1/p' "$here/default.nix" | tr -d '"')"

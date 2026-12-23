@@ -794,8 +794,8 @@ in
         # worker's session from 2026-12-09, and on 2026-12-12 macOS killed
         # WindowServer for a full Mach port space, which logged worker out.
         # The other two looped from 2026-12-19, while worker's session was in
-        # the background and the ports climbed again. That the relaunches
-        # leak the ports is inferred. Crash reports are still written. A
+        # the background and the ports climbed again. Whether the
+        # relaunches are what leaves the ports behind is not shown. Crash reports are still written. A
         # disable lasts across logins and
         # restarts, so this only checks it. A loaded copy is booted out, so
         # the disable counts now rather than at the next login. A refusal is

@@ -97,6 +97,7 @@ max_sample_age_seconds=$((10 * 60))
 # launchd job's relaunches a minute: see their checks below.
 min_windowserver_ports=100000
 windowserver_ports_step=50000
+windowserver_ports_margin=10000
 max_background_seconds=$((12 * 60 * 60))
 max_relaunches_per_minute=3
 min_relaunch_window_seconds=240
@@ -658,14 +659,25 @@ ws_findings=""
 # The count, which mac/usage's root sampler reads with top into each host
 # sample: worker cannot read another user's process's ports. Only a restart
 # of WindowServer brings it down, so it is reported in steps of 50,000: one
-# failed ping at each, days apart. A sample that holds null means top's output
+# failed ping at each, days apart. A step holds until the count is 10,000
+# under it, so a count wavering at one pings once. A sample that holds null means top's output
 # was not read, which would leave this check blind; a sample with no key is
 # from before the sampler read ports.
 if [ -n "$newest_sample" ]; then
   sample="$(tail -n 1 "$newest_sample")"
   ws_ports="$(printf '%s\n' "$sample" | sed -n 's/.*"windowserver_ports":\([0-9][0-9]*\).*/\1/p')"
-  if [ -n "$ws_ports" ] && [ "$ws_ports" -ge "$min_windowserver_ports" ]; then
-    ws_findings="${ws_findings}WindowServer holds over $((ws_ports / windowserver_ports_step * windowserver_ports_step)) Mach ports. macOS killed it at 305,834 on 2026-12-12, which logged worker out. See docs/mac-studio.md, WindowServer's ports"$'\n'
+  step_file="$state_dir/windowserver-ports-step"
+  ws_step=0
+  if [ -f "$step_file" ]; then ws_step="$(cat "$step_file")"; fi
+  case "$ws_step" in '' | *[!0-9]*) ws_step=0 ;; esac
+  if [ -n "$ws_ports" ]; then
+    if [ "$ws_ports" -ge "$ws_step" ] || [ "$ws_ports" -lt $((ws_step - windowserver_ports_margin)) ]; then
+      ws_step=$((ws_ports / windowserver_ports_step * windowserver_ports_step))
+    fi
+    echo "$ws_step" >"$step_file"
+  fi
+  if [ -n "$ws_ports" ] && [ "$ws_step" -ge "$min_windowserver_ports" ]; then
+    ws_findings="${ws_findings}WindowServer holds over $ws_step Mach ports. macOS killed it at 305,834 on 2026-12-12, which logged worker out. See docs/mac-studio.md, WindowServer's ports"$'\n'
   fi
   case "$sample" in
     *'"windowserver_ports":null'*)
@@ -734,6 +746,9 @@ busy_file="$state_dir/launchd-busy" # over the limit at the last record
 touch "$loops_file" "$busy_file"
 if [ -z "$runs_at" ] || [ $((runs_now - runs_at)) -ge "$min_relaunch_window_seconds" ]; then
   { echo "at $runs_now"; job_runs; } >"$runs_file.new"
+  if [ "$(wc -l <"$runs_file.new")" -lt 2 ]; then
+    add_problem "launchctl listed none of worker's jobs, so nothing would warn of a relaunch loop. See docs/mac-studio.md, Relaunch loops"
+  fi
   : >"$busy_file.new"
   if [ -n "$runs_at" ]; then
     awk -v max="$max_relaunches_per_minute" -v seconds="$((runs_now - runs_at))" '
@@ -746,7 +761,7 @@ if [ -z "$runs_at" ] || [ $((runs_now - runs_at)) -ge "$min_relaunch_window_seco
   mv "$runs_file.new" "$runs_file"
 fi
 while IFS= read -r job; do
-  ws_findings="${ws_findings}launchd relaunches $job more than $max_relaunches_per_minute times a minute. Loops like this came before WindowServer's Mach ports filled. See docs/mac-studio.md, Relaunch loops"$'\n'
+  ws_findings="${ws_findings}launchd relaunches $job more than $max_relaunches_per_minute times a minute. Loops like this came with both climbs of WindowServer's Mach ports. See docs/mac-studio.md, Relaunch loops"$'\n'
 done <"$loops_file"
 report_lasting "$state_dir/windowserver-reported" "$ws_findings"
 

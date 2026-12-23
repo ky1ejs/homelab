@@ -697,9 +697,22 @@ rights to no process it could name, 13,800 ports of its own and 13,800
 identity tokens of tasks that no longer exist: about seven ports for each of
 13,800 past connections. No running program holds them, so stopping one frees
 nothing; only a new WindowServer does (inferred: no count has been seen to
-fall far without one). What connects and exits that often is most likely an
-Apple agent in a [relaunch loop](#relaunch-loops). That is inferred from the
-timing: neither looping agent's run count matches 13,800.
+fall far without one).
+
+**What leaves them behind is not known.** Two of Apple's agents ran in a
+[relaunch loop](#relaunch-loops) while worker was in the background, and
+stopped when it came to the front, as the fast growth did. Neither explains the
+climb by itself. `cloudpairing`'s run count is what its rate on 23 December,
+357 an hour, gives over all 98 hours, so it probably never changed, while the
+ports went from 700 to 1,370 an hour. `heard`'s is 78 hours of its rate that
+day, 3,383 an hour, so its loop probably began about 20 hours into the climb,
+when the ports' growth did not change.
+
+WindowServer also logged *SecTaskLoadEntitlements: failed to get cs_flags* 1,360
+times a second on 23 December, each with a pid. That is most likely it looking up
+the programs that have exited, each about every 10 seconds. It fills the unified
+log, which then reached back 15 hours. Those pids, matched against the pids in
+launchd's *Successfully spawned* lines, are the way to name the program.
 
 Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
 WindowServer's port count from `top -stats pid,ports` into its host sample as
@@ -714,8 +727,10 @@ success ping, so a later failure still emails:
   12 hours;
 - a launchd job of worker's relaunching over 3 times a minute, twice in a row.
 
-A finding whose ping was lost pings `/fail` again. It also pings `/fail` on every run while the sample holds `null`, because
-top's output could not be read and the check would be blind.
+A step holds until the count is 10,000 under it. A finding whose ping was
+lost pings `/fail` again. It also pings `/fail` on every run while the check
+would be blind: the sample holds `null`, because top's output could not be
+read, or `launchctl` lists none of worker's jobs.
 
 To read the count yourself, as kylejs:
 
@@ -738,16 +753,16 @@ count, [restart the Mac](#restarting), which always starts a new one.
 
 ### Relaunch loops
 
-launchd starts an agent again as soon as something needs it, and at most once
-every 10 seconds, 6 times a minute, unless the agent says otherwise. An agent
+launchd starts an agent again as soon as something needs it, at most once
+every 10 seconds, 6 times a minute, or about once a second for some. An agent
 that exits at once without doing what it was started for is started over and
 over. Three of Apple's have done it in worker's session:
 
 | Agent | What it is for | Its loop |
 |---|---|---|
 | `com.apple.DiagnosticsReporter` | Offers to send crash reports to Apple | About 56 times a minute from 9 December until WindowServer was killed on the 12th. launchd starts it while `/var/db/DiagnosticsReporter/` holds a file, and it left a `current.watchdog` marker from the 8 December crash there, probably because the marker is root's and worker is a standard user |
-| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour |
-| `com.apple.accessibility.heard` | Settings of hearing devices | 265,552 runs by 23 December, with none in ten minutes of launchd's log once worker was in front |
+| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again |
+| `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, each exiting with code 0 |
 
 The apply disables all three in worker's session, the same as
 `sudo launchctl disable gui/<worker's uid>/<label>`, and boots out a running
@@ -1897,7 +1912,10 @@ Before 2026-11-21, the end of the return window:
   copy is refused under System Integrity Protection is unknown: the apply
   only warns, and the disable counts from worker's next login;
 - with those two disabled, WindowServer's count grows no faster while worker
-  is in the background than in front. That they leak the ports is inferred;
+  is in the background than in front. Whether they are what leaves the ports
+  behind is not known ([WindowServer's ports](#windowservers-ports)). To
+  test it, leave worker behind kylejs for an hour, then read the count's
+  growth: a few ports means they were, and hundreds that something else is;
 - worker's heartbeat reads its own jobs' `runs = N` lines with `launchctl
   print`, and kylejs's `loginwindow` process with `ps`. Both were read as
   root on 2026-12-23;
