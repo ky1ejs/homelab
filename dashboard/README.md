@@ -155,15 +155,21 @@ seconds at most.
 **Stale figures say so.** The badge reads *stale* when the figures are more
 than 15 minutes old (the collector writes every 5) or the newest fetch
 failed, and the card then shows the last figures it had with their age and
-why the fetch failed, in words that name the fix. An entry the scheduler
+why the fetch failed, in words that name the fix. A queue or trend the
+Studio could not read says *no queue figures* or *no trend figures*, never
+an empty queue. An entry the scheduler
 last polled over 10 minutes before is marked *count is old*, and last
 week's tables are marked stale over 3 hours old or when Cut's GitHub
 figures are.
 
 Reading the card needs no identity, like the rest of the page: it is
 numbers and names, the same for every tailnet visitor. **The key reads
-these figures and nothing else**, and `docker-compose.yml` blanks it in the
-agent's environment.
+these figures and nothing else.** It is the web role's: `docker-compose.yml`
+blanks it in the agent's environment, and the agent refuses to start if it
+is there anyway. It is still a line in `dashboard/.env`, in the checkout
+that the agent and the updater mount, so those two can read it as they can
+every other secret in that file; keeping it out of their environments only
+stops it being handed to them by default.
 
 ### Turning the figures on
 
@@ -174,7 +180,14 @@ interleave with these. On the NAS, from the checkout:
 cd dashboard
 ```
 
-1. **Make the key pair.** This appends the `DASH_CI_FEED_KEY=` line to
+1. **Deploy the image that has the CI card,** with the three
+   `DASH_CI_FEED_*` settings still blank, so the next step's flag exists:
+
+   ```sh
+   homelab deploy dashboard
+   ```
+
+2. **Make the key pair.** This appends the `DASH_CI_FEED_KEY=` line to
    `.env` and prints its public half:
 
    ```sh
@@ -184,11 +197,11 @@ cd dashboard
    It refuses if `.env` already sets the key. The printed `ssh-ed25519`
    line goes in `mac/keys/dashboard-ci.pub`, through a merge.
 
-2. **Pin the Studio's key and set the address,** once the Studio is
+3. **Pin the Studio's key and set the address,** once the Studio is
    applied: in `.env`, `DASH_CI_FEED_ADDR=192.168.40.2:45877` and
    `DASH_CI_FEED_SERVER_KEY=` the line the Studio's `server.pub` holds.
 
-3. **Deploy:**
+4. **Deploy again,** so the web role reads them:
 
    ```sh
    homelab deploy dashboard
@@ -201,7 +214,7 @@ docker compose -p dashboard run --rm --no-deps -T homelab-dash /usr/local/bin/ho
 ```
 
 To make a new pair, delete the `DASH_CI_FEED_KEY=` line and start again at
-step 1, replacing the line in `mac/keys/dashboard-ci.pub`, not adding one.
+step 2, replacing the line in `mac/keys/dashboard-ci.pub`, not adding one.
 
 ## Who can press the buttons
 
@@ -327,7 +340,7 @@ token blank".
 | Reachable from `homelab-dash` | — | yes | **no**, separate network |
 | Holds `/var/run/docker.sock` | **no** | yes | **no** |
 | Holds the checkout | **no** | yes, read-only | yes, **read-write** |
-| Holds the CI feed's key | yes, [read-only figures](#ci-figures) | **no**, blanked | **no** |
+| Holds the CI feed's key in its environment | yes, [read-only figures](#ci-figures) | **no**: blanked, and it refuses to start with it | **no**: no `env_file` |
 | Runs as | `1002:100` | `0:0` | the checkout's owner, never root |
 
 The third column is new, and [Updating the checkout](#updating-the-checkout)

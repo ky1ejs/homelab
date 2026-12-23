@@ -214,9 +214,10 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
         <td>{{if .Stale}}<span class="badge warn" title="The scheduler last polled this entry {{.PollAge}}">count is old</span>{{end}}</td>
       </tr>
       {{else}}
-      <tr><td colspan="4" class="muted">The scheduler reported no entries.</td></tr>
+      <tr><td colspan="4" class="{{if .QueueNote}}warn{{else}}muted{{end}}">{{if .QueueNote}}{{.QueueNote}}{{else}}The scheduler reported no entries.{{end}}</td></tr>
       {{end}}
     </table>
+    {{if .TrendNote}}<div class="meta warn">{{.TrendNote}}</div>{{end}}
     {{range .Windows}}
     <table>
       <tr><th>{{.Label}}</th><th>waiting</th><th>p90 wait</th><th>longest</th><th>most queued</th></tr>

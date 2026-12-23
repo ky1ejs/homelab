@@ -527,8 +527,8 @@ header comments carry the rationale, not just the mechanics:
   the cache and the staleness rules. `cifeed/api.gen.go` is generated from
   `api/ci-feed.yaml` and never edited by hand. The key it holds reads the
   CI figures alone and is the web role's; the agent's environment blanks
-  it, so a change that hands it to another container is a change to
-  `README.md`'s trust table and decision 0002. The module stays standard
+  it and refuses to start with it, so a change that hands it to another
+  container is a change to `README.md`'s trust table and decision 0002. The module stays standard
   library only: `internal/oapiruntime` stands in for oapi-codegen's
   runtime, and the dead code check runs by `go run` at a pinned version,
   not as a `tool` in `go.mod`

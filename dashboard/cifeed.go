@@ -178,9 +178,15 @@ func (f *ciFeed) get(ctx context.Context, now time.Time) (*cifeed.CIFeed, string
 	if !f.fetchedAt.IsZero() && now.Sub(f.fetchedAt) < f.ttl {
 		return f.last, f.lastErr
 	}
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
+	// The answer is kept for every visitor, so the fetch outlives the
+	// request that started it: a visitor closing the tab must not leave a
+	// cancelled fetch cached as everyone's error. The timeout still holds.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.timeout)
 	defer cancel()
 	feed, err := f.fetch(ctx)
+	if errors.Is(err, context.Canceled) {
+		return f.last, f.lastErr
+	}
 	f.fetchedAt = now
 	if err != nil {
 		f.lastErr = err.Error()
@@ -192,6 +198,9 @@ func (f *ciFeed) get(ctx context.Context, now time.Time) (*cifeed.CIFeed, string
 
 func (f *ciFeed) fetch(ctx context.Context) (*cifeed.CIFeed, error) {
 	resp, err := f.client.GetCIWithResponse(ctx)
+	if errors.Is(err, context.Canceled) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, describeFetchError(err)
 	}
@@ -229,10 +238,18 @@ func describeFetchError(err error) error {
 	}
 	var syn *json.SyntaxError
 	var typ *json.UnmarshalTypeError
-	if errors.As(err, &syn) || errors.As(err, &typ) {
+	var tp *time.ParseError
+	if errors.As(err, &syn) || errors.As(err, &typ) || errors.As(err, &tp) {
 		return errors.New("the Studio answered something that is not the CI feed")
 	}
-	return errors.New("could not reach the Studio: check the gateway lets the NAS reach DASH_CI_FEED_ADDR")
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return errors.New("could not reach the Studio: check the gateway lets the NAS reach DASH_CI_FEED_ADDR")
+	}
+	// Anything else is not the network's: say the call failed without
+	// guessing at a cause, and log the error for whoever looks.
+	log.Printf("CI feed: %v", err)
+	return errors.New("the call to the Studio failed: homelab logs dashboard has the error")
 }
 
 // --- what the page shows ------------------------------------------------------
@@ -248,12 +265,16 @@ type ciView struct {
 
 	// Stale: the figures are older than the collector's interval allows, or
 	// the newest fetch failed.
-	Stale     bool
-	Age       string
-	Slots     []ciSlotRow
-	Busy      int
-	Total     int
-	Queue     []ciQueueRow
+	Stale bool
+	Age   string
+	Slots []ciSlotRow
+	Busy  int
+	Total int
+	Queue []ciQueueRow
+	// QueueNote and TrendNote say why there are no figures, "" when there
+	// are: the Studio could not read them, which is not an empty queue.
+	QueueNote string
+	TrendNote string
 	Windows   []ciWindow
 	Week      bool
 	Runners   []ciWeekRow
@@ -326,6 +347,16 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 	}
 	sort.Slice(v.Slots, func(i, j int) bool { return v.Slots[i].Slot < v.Slots[j].Slot })
 
+	switch feed.Queue.State {
+	case cifeed.QueueStateOk:
+	case cifeed.QueueStateMissing:
+		v.QueueNote = "no queue figures: the scheduler has written no queue file"
+	default:
+		v.QueueNote = "no queue figures: the Studio could not read the scheduler's queue"
+	}
+	if feed.Trend.State != cifeed.TrendStateOk {
+		v.TrendNote = "no trend figures: the Studio could not work them out"
+	}
 	queueAge := now.Sub(feed.Queue.CollectedAt)
 	for _, e := range feed.Queue.Entries {
 		polled := queueAge + time.Duration(e.PolledSecondsAgo)*time.Second

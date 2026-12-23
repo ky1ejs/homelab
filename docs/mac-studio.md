@@ -5063,7 +5063,7 @@ schema does not hold never leaves the Studio.
 The dashboard's half is in
 [`dashboard/README.md`](../dashboard/README.md), "CI figures". In order:
 
-1. **The dashboard's key.** On the NAS, make the key pair as
+1. **The dashboard's key.** On the NAS, deploy the dashboard and make the key pair as
    `dashboard/README.md` says. Put its `ssh-ed25519` line in
    `mac/keys/dashboard-ci.pub` and merge it. It is a public key.
 

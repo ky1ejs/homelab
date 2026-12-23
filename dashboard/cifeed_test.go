@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,10 +28,10 @@ const testFeed = `{"generated_at":"2026-11-28T15:00:00Z",
 "slots":{"collected_at":"2026-11-28T14:58:00Z","total":2,"busy":1,"items":[
  {"slot":"2","phase":"idle","phase_minutes":3,"busy":false,"held":true,"runner_running":false},
  {"slot":"1","phase":"registered","phase_minutes":18,"busy":true,"held":false,"runner_running":true}]},
-"queue":{"collected_at":"2026-11-28T14:58:00Z","entries":[
+"queue":{"collected_at":"2026-11-28T14:58:00Z","state":"ok","entries":[
  {"name":"cut","queued":0,"polled_seconds_ago":40},
  {"name":"app<b>","queued":3,"oldest_wait_minutes":31,"polled_seconds_ago":40}]},
-"trend":{"last_24h":{"samples":288,"slots_busy_pct":61,"all_slots_busy_pct":22,"entries":[
+"trend":{"collected_at":"2026-11-28T14:58:00Z","state":"ok","last_24h":{"samples":288,"slots_busy_pct":61,"all_slots_busy_pct":22,"entries":[
  {"name":"app","samples":288,"waiting_pct":9,"max_queued":4,"max_wait_minutes":31,"p90_wait_minutes":12}]},
  "last_7d":{"samples":0,"entries":[]}},
 "last_week":{"collected_at":"2026-11-28T14:00:00Z","cut_data_stale":false,
@@ -304,3 +306,74 @@ func TestPageRendersCI(t *testing.T) {
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func TestCIFeedQueueWithNoFigures(t *testing.T) {
+	var feed cifeed.CIFeed
+	if err := json.Unmarshal([]byte(testFeed), &feed); err != nil {
+		t.Fatal(err)
+	}
+	feed.Queue.State, feed.Queue.Entries = cifeed.QueueStateUnreadable, nil
+	feed.Trend.State = cifeed.TrendStateUnreadable
+	v := buildCIView(&feed, "", testNow)
+	if !strings.Contains(v.QueueNote, "could not read") || !strings.Contains(v.TrendNote, "could not work") {
+		t.Fatalf("notes %q, %q", v.QueueNote, v.TrendNote)
+	}
+	var sb strings.Builder
+	if err := mustTemplate(t).Execute(&sb, pageData{Now: testNow, CI: v}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sb.String(), "reported no entries") || !strings.Contains(sb.String(), "no queue figures") {
+		t.Fatal("a queue with no figures reads as an empty queue")
+	}
+	feed.Queue.State = cifeed.QueueStateMissing
+	if v := buildCIView(&feed, "", testNow); !strings.Contains(v.QueueNote, "no queue file") {
+		t.Fatalf("missing: %q", v.QueueNote)
+	}
+}
+
+// A visitor whose page load is cancelled must not leave the cancellation
+// cached as every visitor's error.
+func TestCIFeedCancelledLoadIsNotCached(t *testing.T) {
+	pub, key := newKey(t)
+	s := newStudio(t, pub)
+	f := feedFor(t, s, key)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	v := f.view(ctx, testNow)
+	if v.Err != "" || v.Feed == nil {
+		t.Fatalf("a cancelled request's fetch: feed %v, err %q", v.Feed != nil, v.Err)
+	}
+}
+
+// A Studio that accepts and never answers costs the page the timeout and
+// no more.
+func TestCIFeedStalledStudio(t *testing.T) {
+	pub, key := newKey(t)
+	s := newStudio(t, pub)
+	release := make(chan struct{})
+	s.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	s.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	defer close(release)
+	f := feedFor(t, s, key)
+	f.timeout = 300 * time.Millisecond
+	start := time.Now()
+	v := f.view(context.Background(), testNow)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if !strings.Contains(v.Err, "did not answer in time") {
+		t.Fatalf("err %q", v.Err)
+	}
+}
+
+func TestAgentRefusesTheCIFeedKey(t *testing.T) {
+	t.Setenv("DASH_CI_FEED_KEY", "x")
+	if _, err := newAgentServer(); err == nil || !strings.Contains(err.Error(), "DASH_CI_FEED_KEY") {
+		t.Fatalf("the agent started holding the CI feed key: %v", err)
+	}
+}
