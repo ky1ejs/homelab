@@ -540,7 +540,8 @@ jobs:
       - name: test codex's settings and sandbox
         run: |
           codex="$(nix build --no-update-lock-file --no-link --print-out-paths --inputs-from ./mac nixpkgs-unstable#codex)"
-          CODEX="$codex/bin/codex" /bin/bash mac/codex/test-codex
+          nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#git nixpkgs#go_1_27 \
+            -c env CODEX="$codex/bin/codex" /bin/bash mac/codex/test-codex
 
   # One check that passes only when every job above passed, under the
   # job name the workflow had when it was one job, so a required status

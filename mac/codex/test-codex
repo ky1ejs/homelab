@@ -4,7 +4,8 @@
 # match, that no chat gets past the `worker` sandbox whatever the phone asks
 # for, and what that sandbox lets a command read, write and reach.
 #
-# Usage: CODEX=/path/to/codex mac/codex/test-codex. Exits 1 on the first
+# Usage: CODEX=/path/to/codex mac/codex/test-codex, with Nix's git and Go
+# first on PATH, as on the mac studio. Exits 1 on the first
 # failed check. CI runs it on Linux and on macOS, where the sandbox is
 # Seatbelt, as on the mac studio. It needs no sign-in and calls no model.
 #
@@ -97,12 +98,10 @@ p = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subpro
                      stderr=open(log, "w"), text=True, bufsize=1)
 last = 0
 
-
 def die(why):
     print("FAIL: server: " + why, file=sys.stderr)
     p.kill()
     sys.exit(1)
-
 
 def call(method, params):
     global last
@@ -123,7 +122,6 @@ def call(method, params):
             if "error" in msg:
                 die("%s: %s" % (method, msg["error"]))
             return msg["result"]
-
 
 call("initialize", {"clientInfo": {"name": "test-codex", "version": "1"}, "capabilities": {"experimentalApi": True}})
 p.stdin.write('{"method":"initialized"}\n')
@@ -149,22 +147,28 @@ echo "ok   every chat gets the worker profile, whatever it asks for"
 
 # --- the sandbox ------------------------------------------------------------------
 
-# in_sandbox <command>: runs it in the chat's folder, in the sandbox.
+# in_sandbox <command>: runs it in the chat's folder, in the sandbox, and
+# keeps what it printed in $out. Through a pipe, as Codex reads it: macOS
+# refuses some writes to an open file the sandbox could not have opened.
 in_sandbox() {
-  (cd "$chat" && "$codex" sandbox -P worker --include-managed-config -C "$chat" -- /bin/bash -c "$1") >"$tmp/out" 2>&1
+  out="$(cd "$chat" && "$codex" sandbox -P worker --include-managed-config -C "$chat" -- /bin/bash -c "$1" 2>&1)"
 }
-can() { in_sandbox "$1" || fail "sandbox: could not run: $1: $(cat "$tmp/out")"; }
-cannot() { if in_sandbox "$1"; then fail "sandbox: could run: $1: $(cat "$tmp/out")"; fi; }
+# Every one runs before the script fails, so that one run on a CI Mac shows
+# all that is wrong.
+wrong=0
+bad() { echo "FAIL: sandbox: $*" >&2; wrong=1; }
+can() { in_sandbox "$1" || bad "could not run: $1: $out"; }
+cannot() { if in_sandbox "$1"; then bad "could run: $1: $out"; fi; }
 
 can 'echo hi >note.txt && cat note.txt'
 can 'touch "${TMPDIR:-/tmp}/test-codex-tmp" && rm "${TMPDIR:-/tmp}/test-codex-tmp"'
 can "cat '$home/code/any/AGENTS.md'"
 # git reads worker's own config, and commits in a clone in the chat's folder.
 can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'
-# Where chat-AGENTS.md puts Go's build cache.
-can 'cd clone && mkdir "$(git rev-parse --absolute-git-dir)/go-build"'
+# Go builds, with its cache where chat-AGENTS.md puts it.
+can 'cd clone && printf "module x\n" >go.mod && printf "package main\nfunc main() { println(1) }\n" >main.go \
+  && export GOCACHE="$(git rev-parse --absolute-git-dir)/go-build" && go build -o x.bin . && ./x.bin'
 can 'command -v bash sed awk grep >/dev/null && ls /usr/bin >/dev/null'
-echo "ok   the sandbox lets a chat work in its folder"
 
 echo '{"tokens":"secret"}' >"$home/.codex/auth.json"
 for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-rc/ping-url .codex/auth.json; do
@@ -178,9 +182,8 @@ cannot "touch '$home/code/codex/2026-12-23/x'"
 # go-build is the build cache every session's builds trust.
 for f in .zshrc Library/Caches/go-build/x; do
   in_sandbox "touch '$home/$f'" || true
-  [ ! -e "$home/$f" ] || fail "sandbox: wrote ~/$f"
+  [ ! -e "$home/$f" ] || bad "wrote ~/$f"
 done
-echo "ok   the sandbox hides worker's secrets and other folders' files are read only"
 
 # A listener of the test's own, so that a refusal is the sandbox's doing.
 python3 -c '
@@ -196,4 +199,5 @@ connect="exec 3<>/dev/tcp/127.0.0.1/$port"
 /bin/bash -c "$connect" || fail "sandbox: the test's own listener does not answer"
 cannot "$connect"
 kill "$listener"
-echo "ok   the sandbox has no network"
+[ "$wrong" = 0 ] || exit 1
+echo "ok   the sandbox lets a chat work in its folder, and hides worker's secrets, other sessions' files and the network"
