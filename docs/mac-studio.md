@@ -2548,14 +2548,15 @@ the repository (`owner`, `repo`), on which `ci-der` is installed, the
 `group`, the `label` its workflows name, its image `profile`, its
 `priority`, `maxSlots`, `public` and `allowPublicRepositories`, its
 `caches`, `services`, the Docker VM's ports and Compose file, or null, and
-optionally `maxJobSeconds`, its own job limit. It names no App: there is
+optionally `maxJobSeconds`, its own job limit, and `bootSimulator`, which
+has the runner boot the image's simulator before the job. It names no App: there is
 one, `ci-der`, and the config refuses an entry that sets `app` (Orca
 HOMELAB-D9).
 There are two entries. Cut's: `cut-watch/cut`, organisation scope, group
 and label `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and
 the services below. Pillar's: `ky1ejs/pillar`, public, repository scope,
 label `pillar-mac`, profile `ios`, priority 5, `maxSlots` 1, an hour's job
-limit, no cache and no services. Kyle's go-ahead for Pillar's entry and for
+limit, no cache, no services, and `bootSimulator` (Orca PILLAR-D49). Kyle's go-ahead for Pillar's entry and for
 the two flags it needs, `allowRepositoryScope` and
 `allowPublicRepositories`, is Orca HOMELAB-D18 option B: the entry went in
 before [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 12 items 13 and
@@ -2575,7 +2576,12 @@ An image profile, in `profiles` beside the entries
 clone: its Tart `image`, its `xcode` version, its `source` (null for Cirrus
 Labs' Xcode image for the host's macOS) and the `tools` it bakes in beyond
 the common macOS tooling. Each profile has its own Xcode. `ios` is Cut's:
-`cut-ci`, Xcode from `mac/xcode-version`, and all five tools. `macos` is for
+`cut-ci`, Xcode from `mac/xcode-version`, and all five tools.
+`ios-simulator` installs the iOS runtime, builds its dyld shared cache, and
+leaves one simulator, `CI iPhone` (the newest iPhone on the newest iOS
+runtime), booted once and shut down, so a clone doesn't pay the runtime's
+first boot. A job finds it shut down, or booted for an entry with
+`bootSimulator`. `macos` is for
 a macOS app: `ci-macos`, Xcode 26.6 from Cirrus Labs' Tahoe image, no
 simulator runtime and no consumer's tools. No entry uses it yet, and it is
 not built until someone runs `build-image macos`; whether Cirrus Labs
@@ -2633,7 +2639,8 @@ and an apply stops on any of these:
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
-  whole number over 0, a cache other than `swiftpm`;
+  whole number over 0, a cache other than `swiftpm`, a `bootSimulator`
+  that isn't true or false, or true on a profile without `ios-simulator`;
 - `services` other than `ports` and `composeFile`, with no port or an empty
   Compose file; `services` on any entry but Cut's (each entry's Docker
   image is its own, `<entry>-services`, but a second one is still a decision
@@ -2662,8 +2669,8 @@ that can't work (no image, a full disk, the key holder refusing or failing)
 logs the error, waits 2 minutes and tries again.
 
 The run reads the assigned entry's owner, repository, scope, group, label,
-image (its profile's), services and `maxJobSeconds`, if it sets one,
-from the slots' `CI_REPOSITORIES` file. Before it registers it checks the
+image (its profile's), services, and `maxJobSeconds` and `bootSimulator`,
+if it sets them, from the slots' `CI_REPOSITORIES` file. Before it registers it checks the
 assignment again: a repository on hold, an assignment the scheduler
 released, or a drain request that arrived as it took it ends the run with
 no runner registered.
@@ -2741,6 +2748,14 @@ An entry with `services = null` gets no Linux VM, no forwarders and no
 `DOCKER_HOST` ([Docker for a job](#docker-for-a-job)). An entry's
 `maxJobSeconds` replaces the slots' 2-hour job limit for its jobs; an entry
 without one uses the slots'.
+
+An entry with `bootSimulator = true` gets `CI iPhone` booted once the VM's
+guest agent answers and before its runner registers: `xcrun simctl boot`,
+then `bootstatus -b`, under a 10-minute limit. The boot then counts against
+the job's wait in the queue rather than its run time. A boot that fails
+or runs past the limit logs a warning, and the job boots or creates its
+own simulator, as it did before. Pillar's `scripts/test-ios` uses it once
+its `test-ios` job sets `PILLAR_TEST_SIMULATOR` to `CI iPhone`.
 
 The slots' plists name the runner's store path, so any change to
 `mac/ci/runner` changes both plists, and the next apply drains each slot
@@ -4190,6 +4205,19 @@ with `removed idle runner` in `ci-runner-1.log`; `ci-drain release
 dev.kylejs.ci-runner-1` then lets it take jobs again. While a job runs on a
 slot, the same wait on it should print a line a minute and return once the
 job ends, with the job passing.
+
+Not yet tested: the warm simulator (Orca PILLAR-D49, added 2026-12-20).
+`hl image build ios` should log `== simulator CI iPhone`, then `waited <n>
+seconds after the boot`, and fail on neither `dyld_shared_cache` nor the
+boot. Whether `simctl runtime dyld_shared_cache update --all` exists in
+Xcode 27 is unchecked: a warning there means the image's own boot built
+the cache. Then a Pillar job on the Studio should log `simulator CI iPhone
+booted in <n> seconds` in `ci-runner-<slot>.log`, and, once Pillar names
+it in `PILLAR_TEST_SIMULATOR`, its wait from the boot to the first unit
+test should fall from PILLAR-141's 103 to 157 s. The cause in the image's
+comment, the runtime's first boot, is a guess: if a fresh clone still
+waits, the cost comes with each VM boot, and only the runner's early boot
+moves it off the job's clock.
 
 Not yet tested: the package cache. After the apply that adds it, each slot's
 second job should log `SwiftPM cache copied in` with a size near 1.2 GB, and

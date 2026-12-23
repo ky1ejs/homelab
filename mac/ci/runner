@@ -44,7 +44,9 @@
 #    below). An entry with no services gets neither that VM nor Docker.
 # 3. Once the VM's guest agent answers, copies the entry's SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
-#    cloning every package again.
+#    cloning every package again. For an entry with bootSimulator, it then
+#    boots the image's simulator, so the job finds it booted (see
+#    "simulator" below).
 # 4. Asks the key holder for a just-in-time runner config with the entry's
 #    label: for the entry's organisation, in its runner group, at
 #    organisation scope; for its repository at repository scope. That runner
@@ -122,8 +124,8 @@
 #
 # Usage: runner <slot>. The rest comes from the environment, set by
 # mac/ci/default.nix. The assigned entry's owner, repo, scope, group, label,
-# image (its profile's), services and job limit come from the slots' JSON
-# file, CI_REPOSITORIES, and its services VM is cloned from
+# image (its profile's), services, job limit and bootSimulator come from
+# the slots' JSON file, CI_REPOSITORIES, and its services VM is cloned from
 # <entry>-services. No entry names an App: the key holder holds the one
 # App's key (Orca HOMELAB-D9). Every entry shares CI_CPU,
 # CI_MEMORY_MB, CI_MIN_FREE_GB, CI_MAX_JOB_SECONDS (an entry's
@@ -193,6 +195,11 @@ guest_share="/Volumes/My Shared Files/swiftpm"
 guest_store="$guest_share/cache"
 # shellcheck disable=SC2016 # $HOME expands in the VM's shell.
 guest_cache='$HOME/Library/Caches/org.swift.swiftpm'
+# The simulator ./image-setup leaves in the ios-simulator profiles' images,
+# booted once and shut down. An entry with bootSimulator gets it booted
+# before its runner registers, so the boot is off the job's clock (Orca
+# PILLAR-D49). ./test-build-image checks image-setup names the same.
+simulator="CI iPhone"
 
 # The scheduler's files for this slot (DESIGN.md section 7, and "The
 # scheduler's assignment" in the header).
@@ -336,7 +343,8 @@ provisioned_at=""
 job_ended=""
 
 # The entry this run serves: owner, repo, scope, group, label, image,
-# svc_image (empty for no services), svc_ports, max_job and public.
+# svc_image (empty for no services), svc_ports, max_job, public and
+# boot_sim.
 [ -r "${CI_REPOSITORIES:-}" ] || fail "entry $entry: CI_REPOSITORIES names no file to read it from"
 # One field a line; a missing one reads as an empty line. The last line,
 # "end", keeps the empty ones before it, which $(...) would strip.
@@ -346,11 +354,13 @@ fields="$(jq -r --arg e "$entry" '
   ($profiles[.profile // ""].image // ""),
   (if .services == null then "" else "yes" end),
   ((.services.ports // []) | map(tostring) | join(" ")),
-  (.maxJobSeconds // "" | tostring), (.public == true | tostring), "end"' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
+  (.maxJobSeconds // "" | tostring), (.public == true | tostring),
+  (.bootSimulator == true | tostring), "end"' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
 [ -n "$fields" ] || fail "no entry $entry in $CI_REPOSITORIES"
 {
   read -r owner; read -r repo; read -r scope; read -r group; read -r label
-  read -r image; read -r services; read -r svc_ports; read -r max_job; read -r public; read -r end
+  read -r image; read -r services; read -r svc_ports; read -r max_job; read -r public
+  read -r boot_sim; read -r end
 } <<<"$fields"
 [ "$end" = end ] || fail "entry $entry: a value in $CI_REPOSITORIES spans lines"
 [ -n "$max_job" ] || max_job="$CI_MAX_JOB_SECONDS"
@@ -984,6 +994,21 @@ else
   else
     log "warning: copying the SwiftPM cache in failed ($status): no cache for this job"
     in_vm "rm -rf \"$guest_cache\"" || fail "could not clear $vm's SwiftPM cache"
+  fi
+fi
+
+# The simulator, for an entry that asks for it. A boot that fails or runs
+# past its limit leaves the job to boot or create its own, as it would
+# without this. The limit is the copy's 10 minutes; a boot took 34 to 45
+# seconds in Pillar's jobs.
+if [ "$boot_sim" = true ]; then
+  started="$(date +%s)"
+  with_timeout 600 tart exec "$vm" /bin/zsh -l -c "xcrun simctl boot '$simulator' && xcrun simctl bootstatus '$simulator' -b >/dev/null" &&
+    status=0 || status=$?
+  if [ "$status" -eq 0 ]; then
+    log "simulator $simulator booted in $(($(date +%s) - started)) seconds"
+  else
+    log "warning: booting simulator $simulator failed ($status): the job boots its own"
   fi
 fi
 

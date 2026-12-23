@@ -99,6 +99,11 @@
   #                      slot stops its VM; default the slots' maxJobSeconds
   #   caches             kinds of cache kept between its jobs: "swiftpm";
   #                      must be [ ] for a public entry
+  #   bootSimulator      optional: true has ./runner boot the image's
+  #                      simulator, "CI iPhone", before the entry's runner
+  #                      registers, so its jobs find it booted (Orca
+  #                      PILLAR-D49). Its profile's tools must include
+  #                      "ios-simulator"
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker
   #                      (./runner, for a named entry). Its image is
@@ -164,6 +169,10 @@
       maxJobSeconds = 60 * 60;
       # A public entry keeps none (DESIGN.md section 10).
       caches = [ ];
+      # ci.yml's test-ios waited 100 to 150 s on a simulator it created
+      # and booted itself (Orca PILLAR-D49); its scripts/test-ios uses
+      # this one when PILLAR_TEST_SIMULATOR names it.
+      bootSimulator = true;
       services = null;
     };
   };

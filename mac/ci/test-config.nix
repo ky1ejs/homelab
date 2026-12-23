@@ -89,6 +89,24 @@ let
       change = withEntry "pr-bar" other;
       expect = null;
     };
+    # Orca PILLAR-D49: the runner boots the image's simulator, which only
+    # a profile with "ios-simulator" has.
+    "bootSimulator on Cut's profile passes" = {
+      change = withCut (e: e // { bootSimulator = true; });
+      expect = null;
+    };
+    "bootSimulator false passes" = {
+      change = withCut (e: e // { bootSimulator = false; });
+      expect = null;
+    };
+    "bootSimulator not a boolean" = {
+      change = withCut (e: e // { bootSimulator = "yes"; });
+      expect = "bootSimulator must be true or false (cut)";
+    };
+    "bootSimulator on a profile with no simulator" = {
+      change = withEntry "pr-bar" (other // { profile = "macos"; bootSimulator = true; });
+      expect = ''bootSimulator needs a profile whose tools include "ios-simulator", which makes the simulator (pr-bar)'';
+    };
     "an entry's own job limit passes" = {
       change = withCut (e: e // { maxJobSeconds = 3600; });
       expect = null;

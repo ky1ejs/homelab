@@ -13,8 +13,10 @@
 #    home and /Users (each with its mode and contents, over a home that
 #    already held an older Periphery and runner) match
 #    testdata/image-setup-ios.files. Both were taken from main's
-#    build-image and image-setup before the profiles existed, so a change to
-#    what Cut's image gets shows here. The versions come from the config
+#    build-image and image-setup before the profiles existed, and the log
+#    since gained the warm simulator (Orca PILLAR-D49), so a change to
+#    what Cut's image gets shows here. The simulator's name is the one
+#    ./runner boots. The versions come from the config
 #    (mac/ci/default.nix, mac/periphery/release.nix), so a version moved
 #    there fails this until the testdata moves with it; Xcode's, which
 #    moves monthly, is the one written as @xcode@.
@@ -219,12 +221,25 @@ case "$1" in
   -version) [ ! -e "$T/fail-setup" ] || exit 1 ;;
 esac'
 # Neither the Metal toolchain nor the iOS runtime is there until
-# xcodebuild downloads it.
+# xcodebuild downloads it. simctl's JSON lists two runtimes and three
+# device types, so the setup must pick the available iOS runtime and the
+# last iPhone; its devices hold one "CI iPhone" an older setup left, which
+# the setup must delete before it creates its own.
 stub "$guest/xcrun" "$log_line"'
-case "$1 $2" in
-  "metal --version") [ -e "$T/metal" ] ;;
-  "simctl list") if [ -e "$T/runtime" ]; then echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0"; else echo "== Runtimes =="; fi ;;
+case "$1 $2 $3 $4" in
+  "metal --version  ") [ -e "$T/metal" ] ;;
+  "simctl list -j runtimes")
+    echo "{\"runtimes\": [{\"platform\": \"iOS\", \"isAvailable\": true, \"identifier\": \"com.apple.CoreSimulator.SimRuntime.iOS-27-0\"}, {\"platform\": \"watchOS\", \"isAvailable\": true, \"identifier\": \"com.apple.CoreSimulator.SimRuntime.watchOS-27-0\"}]}" ;;
+  "simctl list -j devicetypes")
+    echo "{\"devicetypes\": [{\"productFamily\": \"iPhone\", \"identifier\": \"com.apple.CoreSimulator.SimDeviceType.iPhone-17\"}, {\"productFamily\": \"iPhone\", \"identifier\": \"com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro\"}, {\"productFamily\": \"iPad\", \"identifier\": \"com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13\"}]}" ;;
+  "simctl list -j devices")
+    echo "{\"devices\": {\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\": [{\"name\": \"CI iPhone\", \"udid\": \"OLD-UDID\"}, {\"name\": \"Other\", \"udid\": \"OTHER-UDID\"}]}}" ;;
+  "simctl create "*) echo NEW-UDID ;;
+  "simctl list runtimes "*) if [ -e "$T/runtime" ]; then echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0"; else echo "== Runtimes =="; fi ;;
 esac'
+# The VM's load is low at once, so the setup waits nothing after the boot.
+stub "$guest/sysctl" "$log_line"'
+echo "{ 0.50 0.40 0.30 }"'
 stub "$guest/curl" "$log_line"'
 out=""
 while [ $# -gt 0 ]; do
@@ -345,6 +360,11 @@ grep -qx "wait dev.kylejs.ci-runner-2 150 build-image" "$T/drain.log" || fail "t
 grep -qx "release dev.kylejs.ci-runner-2 build-image" "$T/drain.log" || fail "the build did not release slot 2"
 pass "it borrows and releases the last slot, as before"
 
+# The simulator the image leaves is the one ./runner boots, by one name.
+sim_line() { grep -x 'simulator="[^"]*"' "$1" || echo "no simulator= line in $1"; }
+[ "$(sim_line "$here/image-setup")" = "$(sim_line "$here/runner")" ] ||
+  fail "image-setup's $(sim_line "$here/image-setup") is not runner's $(sim_line "$here/runner")"
+pass "image-setup and runner name the same simulator: $(sim_line "$here/image-setup")"
 if diff -u "$here/testdata/image-setup-ios.log" <(guest_log); then
   pass "Cut's setup runs the commands and versions in testdata/image-setup-ios.log"
 else
