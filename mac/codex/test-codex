@@ -69,6 +69,7 @@ server = json.load(sys.stdin)
 transport = server["transport"]
 assert server["enabled"] and transport["command"] == "/usr/bin/xcrun"
 assert transport["args"] == ["mcpbridge"]
+assert not server["disabled_tools"], server["disabled_tools"]
 assert set(server["enabled_tools"]) == {
     "XcodeOpenWorkspace", "XcodeCloseWorkspace", "DocumentationSearch",
     "XcodeRefreshCodeIssuesInFile", "XcodeListNavigatorIssues",
