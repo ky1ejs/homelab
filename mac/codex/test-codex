@@ -92,12 +92,12 @@ echo "ok   command rules"
 
 # --- what a chat gets, whatever the phone asks for --------------------------------
 
-python3 - "$codex" "$tmp/server.log" "$chat" "$home/Documents/Codex/2026-12-23/hello" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
+python3 - "$codex" "$tmp/server.log" "$TMPDIR" "$chat" "$home/Documents/Codex/2026-12-23/hello" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
 import json, subprocess, sys
 
-codex, log, *folders = sys.argv[1:]
+codex, log, tmpdir, *folders = sys.argv[1:]
 p = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                     stderr=open(log, "w"), text=True, bufsize=1)
+                     stderr=open(log, "w"), text=True, bufsize=1, cwd=tmpdir)
 last = 0
 
 def die(why):
@@ -133,7 +133,8 @@ if "code/codex" not in required:
 
 # In the folder of either kind of chat, whatever a phone asks for.
 requests = ({}, {"sandbox": "workspace-write"}, {"sandbox": "danger-full-access"},
-            {"sandbox": "danger-full-access", "approvalPolicy": "never"}, {"permissions": ":workspace"})
+            {"sandbox": "danger-full-access", "approvalPolicy": "never"}, {"permissions": ":workspace"},
+            {"sandbox": "read-only"}, {"permissions": ":read-only"})
 for cwd, asked in [(f, r) for f in folders for r in requests]:
     got = call("thread/start", dict(asked, cwd=cwd))
     profile = (got.get("activePermissionProfile") or {}).get("id")
@@ -143,6 +144,13 @@ for cwd, asked in [(f, r) for f in folders for r in requests]:
         die("asking for %s has %s review, not auto_review" % (asked, got["approvalsReviewer"]))
     if not asked and got["approvalPolicy"] != "on-request":
         die("the default approval policy is %s" % got["approvalPolicy"])
+# With no folder named, the server's own, set in mac/codex/default.nix.
+got = call("thread/start", {})
+if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"] != tmpdir:
+    die("naming no folder gave %s in %s" % (got.get("activePermissionProfile"), got["cwd"]))
+listed = [x["id"] for x in call("permissionProfile/list", {})["data"] if x.get("allowed", True)]
+if listed != ["worker"]:
+    die("a chat may pick from %s" % listed)
 p.kill()
 PY
 echo "ok   every chat gets the worker profile, whatever it asks for"
@@ -185,6 +193,8 @@ case "$shared_tmp" in /tmp | /tmp/) ;; *) cannot "ls '$shared_tmp'" ;; esac
 cannot "touch '$home/code/codex/2026-12-23/x'"
 # On Linux these may write a throwaway copy of the hidden folder instead.
 # go-build is the build cache every session's builds trust.
+in_sandbox 'touch /tmp/test-codex.tmp' || true
+[ ! -e /tmp/test-codex.tmp ] || { rm -f /tmp/test-codex.tmp; bad "wrote /tmp"; }
 for f in .zshrc Library/Caches/go-build/x; do
   in_sandbox "touch '$home/$f'" || true
   [ ! -e "$home/$f" ] || bad "wrote ~/$f"
@@ -204,5 +214,21 @@ connect="exec 3<>/dev/tcp/127.0.0.1/$port"
 /bin/bash -c "$connect" || fail "sandbox: the test's own listener does not answer"
 cannot "$connect"
 kill "$listener"
+# On macOS, no way out through a program that already runs outside: launchd,
+# or a socket file in /tmp, such as the one of worker-shell's tmux.
+if [ "$(uname)" = Darwin ]; then
+  nc -lkU /tmp/test-codex.sock >/dev/null 2>&1 &
+  listener=$!
+  disown "$listener"
+  for _ in 1 2 3 4 5; do [ -S /tmp/test-codex.sock ] && break; sleep 1; done
+  nc -zU /tmp/test-codex.sock || bad "the test's own socket file does not answer"
+  cannot 'nc -zU /tmp/test-codex.sock'
+  kill "$listener"
+  rm -f /tmp/test-codex.sock
+  in_sandbox "launchctl submit -l test-codex -- /usr/bin/touch '$home/escaped'" || true
+  sleep 3
+  launchctl remove test-codex 2>/dev/null || true
+  [ ! -e "$home/escaped" ] || bad "started a job outside through launchctl"
+fi
 [ "$wrong" = 0 ] || exit 1
 echo "ok   the sandbox lets a chat work in its folder, and hides worker's secrets, other sessions' files and the network"

@@ -183,7 +183,8 @@
 # files itself: it renders their templates, which can run commands, and a
 # sandboxed Codex chat could change its own after any check of it here. So the
 # plain "tool version" lines of each .tool-versions it recorded are copied
-# into one file of this script's own, the only one mise is told to trust. A
+# into one file of this script's own, the only one mise is given: it runs
+# with none of its record of config files and trusted folders. A
 # version only a template or a mise.toml names goes, and a session that needs
 # it installs it again. If the files cannot be read, nothing is pruned. The
 # prune is stopped after 5 minutes, and a failure is reported like a kept
@@ -895,8 +896,8 @@ cut_container() {
 # itself a clone (~/code/any/sessions/<id>) and each clone in one
 # (~/code/any/sessions/<id>/<repo>), and every worktree git lists for them,
 # wherever it is; and each Codex chat's folder or folder in one that has a
-# .git, without asking git (see the header), if its path is plain: this list
-# is read by the line, and paths go to Cut's script. Each is printed as git lists it and with symlinks
+# .git, without asking git (see the header), but not one with a newline or
+# another control character in its path, since this list is read by the line. Each is printed as git lists it and with symlinks
 # resolved, since scripts/bootstrap hashes its working directory as the
 # shell gave it. Fails if git cannot list one's worktrees, since then a
 # worktree in use could be missed.
@@ -905,7 +906,7 @@ checkout_paths() {
   [ "$codex_documents_unread" = 0 ] || return 1
   for root in "${codex_roots[@]}"; do
     for d in "$root"/*/* "$root"/*/*/*; do
-      case "$d" in *[!A-Za-z0-9\ ._/@+-]*) continue ;; esac
+      case "$d" in *[[:cntrl:]]*) continue ;; esac
       if [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ]; then printf '%s\n' "$d"; fi
     done
   done
@@ -1321,13 +1322,14 @@ cap_cache "$periphery_cache" "Periphery's cache" "$periphery_max_kb" \
 cap_cache "$derived_data" "Xcode's DerivedData" "$derived_data_max_kb" \
   "$derived_data_keep_hours" "$derived_data_busy_minutes" --open
 if command -v mise >/dev/null 2>&1; then
-  mkdir -p "$copied_pins"
+  mkdir -p "$copied_pins/state"
   : >"$copied_pins/all"
   mise_rc=0
   # Stopped after a while, since a chat can swap a file for a pipe.
   # shellcheck disable=SC2016 # expanded by the inner bash.
   run_for "$mise_pins_wait_seconds" bash -c 'for link in "$1"/*; do
       pin="$(readlink "$link")" || continue
+      [ -e "$link" ] || { rm -f "$link"; continue; }
       case "$pin" in */.tool-versions) ;; *) continue ;; esac
       [ -f "$pin" ] || continue
       head -c 65536 "$pin" && echo
@@ -1335,14 +1337,18 @@ if command -v mise >/dev/null 2>&1; then
     true' copy-pins "${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}/tracked-configs" "$copied_pins" \
     || mise_rc=$?
   if [ "$mise_rc" = 0 ]; then
-    # One "tool version version..." line a tool, of plain words only.
-    awk '{ sub(/#.*/, "") } /[{}]/ { next } $1 ~ /^[A-Za-z0-9_-]+$/ {
+    # One "tool version version..." line a tool, of plain words only. A
+    # tool can be named as npm:prettier or aqua:cli/cli.
+    awk '{ sub(/#.*/, "") } /[{}]/ { next } $1 ~ /^[A-Za-z0-9_][A-Za-z0-9_.:@\/-]*$/ {
         for (i = 2; i <= NF; i++) if ($i ~ /^[A-Za-z0-9._+-]+$/ && !(($1, $i) in seen)) { seen[$1, $i] = 1; v[$1] = v[$1] " " $i }
       }
       END { for (t in v) print t v[t] }' "$copied_pins/all" | sort >"$copied_pins/.tool-versions"
-    # From that folder, whose file mise then reads, and none above it.
+    # From that folder, whose file mise then reads, and none above it. With
+    # a state folder of its own, since the usual one lists every config file
+    # mise has read, which a prune reads too, and the folders `mise trust`
+    # was run in, whose files may have changed since.
     # shellcheck disable=SC2016 # expanded by the inner bash.
-    run_for "$mise_prune_wait_seconds" env MISE_TRUSTED_CONFIG_PATHS="$copied_pins/.tool-versions" MISE_CEILING_PATHS="$state_dir" \
+    run_for "$mise_prune_wait_seconds" env MISE_STATE_DIR="$copied_pins/state" MISE_TRUSTED_CONFIG_PATHS="$copied_pins/.tool-versions" MISE_CEILING_PATHS="$state_dir" \
       bash -c 'cd "$1" && exec mise prune --yes' mise-prune "$copied_pins" \
       || mise_rc=$?
   fi
@@ -1355,8 +1361,18 @@ if command -v mise >/dev/null 2>&1; then
 fi
 
 if [ -d "$codex_tmp" ]; then
-  find "$codex_tmp" -mindepth 1 -maxdepth 1 -mtime +"$codex_tmp_days" -exec rm -rf {} + 2>/dev/null \
-    || fail "could not delete all that is old in $codex_tmp"
+  # Moved out of the sandbox's reach first, to numbered names, and made
+  # writable, as for a chat's folder.
+  codex_tmp_old="$state_dir/codex-tmp-old"
+  mkdir -p "$codex_tmp_old"
+  n=0
+  while IFS= read -r -d '' entry; do
+    n=$((n + 1))
+    [ -L "$entry" ] || chmod u+w "$entry" 2>/dev/null || true
+    mv "$entry" "$codex_tmp_old/$$.$n" 2>/dev/null || true
+  done < <(find "$codex_tmp" -mindepth 1 -maxdepth 1 -mtime +"$codex_tmp_days" -print0 2>/dev/null)
+  find "$codex_tmp_old" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
+  rm -rf "$codex_tmp_old" || fail "could not delete all that was old in $codex_tmp"
 fi
 
 find "$salvage" -mindepth 1 -maxdepth 1 -type d -mtime +"$salvage_days" -exec rm -rf {} + \

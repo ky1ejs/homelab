@@ -1987,7 +1987,11 @@ seconds of exiting.
 **Start a chat without a project.** It then gets its own folder, and clones
 the repo it needs, as an `any` session does. A chat started in a folder that
 is a repo's main checkout is told to change nothing there and to ask for a
-new chat. There is no worktree per chat for Cut: Codex makes none itself.
+new chat. Never start one in worker's home itself, or in a hidden folder
+there. The sandbox lets a chat read and write the folder it starts in, so in
+`~` it could read worker's secrets and change what runs at login; only its
+guidance tells it not to. A chat that names no folder at all starts in
+Codex's temporary folder, which holds nothing of worker's. There is no worktree per chat for Cut: Codex makes none itself.
 
 **Where the folders are.** `requirements.toml` asks for `~/code/codex`, since
 Colima's VM mounts only `~/code` and macOS guards `~/Documents` with a prompt
@@ -2009,12 +2013,13 @@ was held to. For the same reason it runs no script from a chat's folder.
 **What a chat may do.** Three files in `/etc/codex`, which no chat can change:
 
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
-  sandbox, `worker`, whatever the phone asks for, "full access" included. A
-  command in it writes the chat's own folder and temporary files, reads
+  sandbox, `worker`, whatever the phone asks for, "full access" and "read
+  only" included. A
+  command in it writes the chat's own folder and Codex's temporary one, reads
   `~/code` and the tools, and has no network. Go's shared build cache is
   closed to it, since a changed entry there would reach every session's
   builds; a chat keeps one in its clone. The rest of worker's home is
-  unreadable: the App Store Connect key, the GitHub tokens, the ping URLs,
+  unreadable, unless the chat was started in it: the App Store Connect key, the GitHub tokens, the ping URLs,
   and Codex's and Claude's sign-ins. Codex has a `$TMPDIR` of its own,
   `~/Library/Caches/codex-tmp`, which its chats share with each other but not
   with Claude's sessions. While a chat runs `app-store`, the live token is in

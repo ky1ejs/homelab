@@ -71,7 +71,9 @@ let
     # remote-control start` would leave a daemon that updates itself, and
     # `codex remote-control --no-daemon` uses a socket `pair` cannot find.
     ProgramArguments = [ "${codex}/bin/codex" "app-server" "--remote-control" "--listen" "unix://" ];
-    WorkingDirectory = home;
+    # The folder of a chat that names none, which its sandbox may read and
+    # write whole. So not ~, which would open worker's secrets to it.
+    WorkingDirectory = tmpDir;
     # What Claude's sessions get: worker's git config, PATH, Docker's socket,
     # the CA bundle and mise's limits. Codex passes it on to each command.
     EnvironmentVariables = config.homelab.worker.sessionEnvironment // {

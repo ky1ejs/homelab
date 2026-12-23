@@ -148,7 +148,7 @@ stub xcrun 'exit 1'
 # Docker, which the sweep must not touch.
 stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
-stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls; printf "%s\n" "${MISE_TRUSTED_CONFIG_PATHS-unset}" >>'"$tmp"'/mise-trust'
+stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls; printf "%s\n" "${MISE_TRUSTED_CONFIG_PATHS-unset}" "${MISE_STATE_DIR-unset}" >>'"$tmp"'/mise-trust'
 stub sleep 'exec '"$real_sleep"' 0.1'
 
 # The config files mise recorded: the prune trusts none of them, only a copy
@@ -156,7 +156,7 @@ stub sleep 'exec '"$real_sleep"' 0.1'
 pins="$tmp/pins"
 mkdir -p "$pins/a" "$pins/b" "$pins/c" "$pins/d" "$HOME/.local/state/mise/tracked-configs"
 echo "jq 1.7.1" >"$pins/a/.tool-versions"
-printf 'go 1.26.1 # why\njq 1.7.1\n' >"$pins/b/.tool-versions"
+printf 'go 1.26.1 # why\njq 1.7.1\nnpm:prettier 3.7.0\n' >"$pins/b/.tool-versions"
 echo 'go {{ exec(command="true") }}' >"$pins/c/.tool-versions"
 printf '[tools]\njq = "1.7.1"\n' >"$pins/d/mise.toml"
 for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.tool-versions; do
@@ -164,9 +164,9 @@ for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.to
 done
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
-[ "$(cat "$tmp/mise-trust")" = "$caches/copied-pins/.tool-versions" ] \
+[ "$(cat "$tmp/mise-trust")" = "$caches/copied-pins/.tool-versions"$'\n'"$caches/copied-pins/state" ] \
   || fail "sweep: mise trusted the wrong files: $(cat "$tmp/mise-trust")"
-[ "$(cat "$caches/copied-pins/.tool-versions")" = "go 1.26.1"$'\n'"jq 1.7.1" ] \
+[ "$(cat "$caches/copied-pins/.tool-versions")" = "go 1.26.1"$'\n'"jq 1.7.1"$'\n'"npm:prettier 3.7.0" ] \
   || fail "sweep: mise was given the wrong pins: $(cat "$caches/copied-pins/.tool-versions")"
 
 running() { kill -0 "$1" 2>/dev/null && ! "$real_ps" -o stat= -p "$1" | qgrep Z; }
@@ -325,6 +325,8 @@ printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex
   >"$HOME/.codex/sessions/2026/12/02/rollout-2.jsonl"
 backdate "$HOME/Documents" "20 days ago"
 mkdir -p "$HOME/Library/Caches/codex-tmp/old/x" "$HOME/Library/Caches/codex-tmp/new"
+touch "$HOME/Library/Caches/codex-tmp/old/x/f"
+chmod a-w "$HOME/Library/Caches/codex-tmp/old/x"
 backdate "$HOME/Library/Caches/codex-tmp/old" "5 days ago"
 backdate "$chats/2026-12-01" "20 days ago"
 backdate "$chats/2026-12-03" "1 day ago"
@@ -534,17 +536,17 @@ git clone -q "$code/cut" "$code/any/sessions/s1/cut"
 # A session folder that is itself a clone.
 git clone -q "$code/cut" "$code/any/sessions/s2"
 # Clones in two Codex chats, one in each place Codex keeps them.
-git clone -q "$code/cut" "$code/codex/2026-12-23/c1/cut"
+git clone -q "$code/cut" "$code/codex/2026-12-23/c1, [x]/cut"
 git clone -q "$code/cut" "$HOME/Documents/Codex/2026-12-23/c2/cut"
 mkdir -p "$HOME/.codex/sessions"
 printf '{"payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-23/c2" >"$HOME/.codex/sessions/r.jsonl"
-trap_clone "$code/codex/2026-12-23/c1/cut"
+trap_clone "$code/codex/2026-12-23/c1, [x]/cut"
 trap_clone "$HOME/Documents/Codex/2026-12-23/c2/cut"
 # A clone whose name, read by the line, would name a folder of the chat's
 # choosing, taken from where the sweep runs.
 git init -q "$tmp/planted"
 trap_clone "$tmp/planted"
-mkdir -p "$code/codex/2026-12-23/c1/x"$'\n'"planted/.git"
+mkdir -p "$code/codex/2026-12-23/c1, [x]/x"$'\n'"planted/.git"
 rm -f "$tmp/escaped"
 # A worktree on an older branch, whose own copy of the script hashed a
 # different string.
@@ -563,7 +565,7 @@ h_any="$(hash_of "$code/any/sessions/s1/cut")"
 h_gone="$(hash_of "$wts/gone")"
 h_s2="$(hash_of "$code/any/sessions/s2")"
 h_old="$(hash_of "v1:$wts/old")"
-h_chat="$(hash_of "$code/codex/2026-12-23/c1/cut")"
+h_chat="$(hash_of "$code/codex/2026-12-23/c1, [x]/cut")"
 h_docs="$(hash_of "$HOME/Documents/Codex/2026-12-23/c2/cut")"
 h_sym="$(hash_of "$tmp/linkwts/sym")"
 mkdir -p "$tmp/realwts/sym/backend"
