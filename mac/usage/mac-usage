@@ -50,7 +50,7 @@
 #   of them is active, up to one per session.
 # - Host: load, CPU, memory, swap and swap writes, memory pressure and free
 #   memory percentage, free disk, booted simulators, and the CPU and memory of
-#   the VMs, Claude, Xcode and the simulators, from ps, top, vm_stat and
+#   the VMs, Claude, Codex, Xcode and the simulators, from ps, top, vm_stat and
 #   sysctl. WindowServer's Mach port count, from top, for the heartbeat's
 #   alert (mac/claude/heartbeat). Memory by group is top's physical
 #   footprint (parse_top_mem), not ps's resident size, which counts shared
@@ -365,6 +365,9 @@ def classify_process(args):
         return "tart"
     if "claude" in a and ("claude-code" in a or re.search(r"(^|/)claude( |$)", a)):
         return "claude"
+    # Codex's server and its helpers, by the program (mac/codex).
+    if re.match(r"(\S*/)?codex(-code-mode-host)?( |$)", a):
+        return "codex"
     if "xcodebuild" in a or "swift-frontend" in a or "/swift-build" in a:
         return "xcode"
     if "coresimulator" in a or "launchd_sim" in a or "simulator.app" in a:
@@ -1671,7 +1674,7 @@ def breakdown(r):
         "free_pct": r.get("mem_free_pct"),
         "swap_gb": r.get("swap_gb"),
         "pressure": r.get("pressure"),
-        "groups_gb": {g: round(_get(groups, g, key) or 0.0, 1) for g in ("vm", "claude", "xcode", "simulator")},
+        "groups_gb": {g: round(_get(groups, g, key) or 0.0, 1) for g in ("vm", "claude", "codex", "xcode", "simulator")},
         "groups_source": source,
         "ci_vms": max(0, (_get(groups, "vm", "n") or 0) - (1 if "colima" in groups else 0)),
         "colima": "colima" in groups,
@@ -2019,6 +2022,7 @@ def render_breakdown(label, p):
     g = p["groups_gb"]
     parts = ["VMs %s GB (%d CI%s)" % (g["vm"], p["ci_vms"], ", Colima" if p["colima"] else ""),
              "Claude %s GB (%s)" % (g["claude"], plural(p["claude_procs"], "process")),
+             "Codex %s GB" % g["codex"],
              "Xcode %s GB" % g["xcode"],
              "simulators %s GB (%s booted)" % (g["simulator"], fmt(p["sims_booted"]))]
     if p["groups_source"] == "footprint":

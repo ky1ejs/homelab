@@ -25,8 +25,7 @@
 #   claude.ai's certificate stays running and connected but starts no
 #   session, so its job alone looks healthy;
 # - Codex's server (mac/codex) is running, signed in, and connected to
-#   OpenAI's relay, or not yet disconnected for two runs in a row; and its
-#   chats' folder is the one the sweep clears;
+#   OpenAI's relay, or not yet disconnected for two runs in a row;
 # - the last repo sync (./sync-repos) ran in the last 30 minutes, and failed
 #   for no repo, since each session starts from the synced checkout.
 #
@@ -270,11 +269,6 @@ if [ -e "$HOME/Library/LaunchAgents/dev.kylejs.codex-rc.plist" ]; then
     touch "$codex_down"
   fi
   rm -f "$codex_new"
-
-  # What mac/codex/start could not do about ~/Documents/Codex.
-  if [ -s "$state_dir/codex-folder-failed" ]; then
-    add_rc_problem "codex: chats' folders are not in ~/code/codex, so the sweep and Docker miss them: $(cat "$state_dir/codex-folder-failed")"
-  fi
 fi # Codex's server
 
 # sync-repos and sweep-sessions each write when they last ran, and a line

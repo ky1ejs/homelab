@@ -205,10 +205,13 @@
 # A Codex chat's folder (mac/codex), ~/code/codex/DATE/NAME, is swept as an
 # any-repo folder is, by the same rules. Codex makes one for every chat, and
 # one that only answered questions leaves it empty: an empty folder goes after
-# the 14 days with no salvage, and a DATE folder once nothing is in it. Codex
-# reaches these folders as ~/Documents/Codex/DATE/NAME too, a link
-# (mac/codex/start), so its transcripts, and what a script made of its working
-# directory, can name either. A server a chat left running is still Codex's
+# the 14 days with no salvage, and a DATE folder once nothing is in it.
+# A phone may put chats in ~/Documents/Codex/DATE/NAME instead: the first one
+# did, before mac/codex asked for ~/code/codex. macOS guards ~/Documents with
+# a prompt on worker's screen, which holds up a command until someone answers
+# it. So this looks there only once a transcript of Codex's names it, and
+# then first asks for a listing, stopped after 20 seconds; if that fails, the
+# folders there are left alone, and it is reported. A server a chat left running is still Codex's
 # child, not launchd's, so it reads as a command at work and keeps the folder
 # until Codex's server restarts.
 #
@@ -220,9 +223,12 @@ set -uo pipefail
 
 code="$HOME/code"
 sessions="$code/any/sessions"
-# Codex's chats, and the link Codex reaches them by.
-codex_chats="$code/codex"
-codex_link="$HOME/Documents/Codex"
+# Codex's chats, one DATE/NAME folder each. codex_documents, where a phone may
+# put them instead, joins codex_roots below once it is known to be in use.
+codex_documents="$HOME/Documents/Codex"
+codex_roots=("$code/codex")
+codex_documents_unread=0
+codex_documents_wait_seconds="${SWEEP_CODEX_DOCUMENTS_WAIT_SECONDS:-20}"
 salvage="$code/salvage"
 state_dir="$HOME/Library/Caches/claude-rc"
 periphery_cache="$HOME/Library/Caches/com.github.peripheryapp"
@@ -303,14 +309,8 @@ done
 # does. A path a transcript would write with escapes (a quote or backslash)
 # matches nothing, so nothing is stopped there.
 folder_idle() {
-  local names=(-e "\"cwd\":\"$1\"" -e "\"cwd\":\"$1/") linked
+  local names=(-e "\"cwd\":\"$1\"" -e "\"cwd\":\"$1/")
   [ "${#transcripts[@]}" -gt 0 ] || return 1
-  case "$1" in
-    "$codex_chats"/*)
-      linked="$codex_link${1#"$codex_chats"}"
-      names+=(-e "\"cwd\":\"$linked\"" -e "\"cwd\":\"$linked/")
-      ;;
-  esac
   [ -z "$(find "${transcripts[@]}" -name '*.jsonl' -mmin -$((session_idle_days * 24 * 60)) \
     -exec grep -lF "${names[@]}" {} + 2>/dev/null | head -n 1)" ] || return 1
   [ -n "$(find "${transcripts[@]}" -name '*.jsonl' \
@@ -470,10 +470,9 @@ if stat -c %Y / >/dev/null 2>&1; then mtime_args=(-c %Y); else mtime_args=(-f %m
 read_session_cwds() {
   local live_dir="$HOME/.claude/sessions" all="" recent="" live="" f pid cwd
   if [ "${#transcripts[@]}" -gt 0 ]; then
-    # "<transcript>:"cwd":"<path>"" lines, a Codex chat's by its own path.
+    # "<transcript>:"cwd":"<path>"" lines.
     all="$(find "${transcripts[@]}" -name '*.jsonl' -mmin -"$session_done_minutes" \
-      -exec grep -Ho '"cwd":"[^"]*"' {} + 2>/dev/null \
-      | sed "s|:\"cwd\":\"$codex_link/|:\"cwd\":\"$codex_chats/|" | sort -u)"
+      -exec grep -Ho '"cwd":"[^"]*"' {} + 2>/dev/null | sort -u)"
     recent="$(find "${transcripts[@]}" -name '*.jsonl' -mmin -"$subagent_done_minutes" 2>/dev/null)"
   fi
   if [ -d "$live_dir" ]; then
@@ -673,12 +672,16 @@ simctl_in() {
 # True when the session folder for ID $1 exists: any/X for an any-repo
 # folder, codex/DATE.X for a Codex chat's, NAME/X for a worktree of repo NAME.
 session_folder_exists() {
-  local chat
+  local chat root
   case "$1" in
     any/*) [ -d "$sessions/${1#any/}" ] ;;
     codex/*.*)
       chat="${1#codex/}"
-      [ -d "$codex_chats/${chat%%.*}/${chat#*.}" ]
+      for root in "${codex_roots[@]}"; do
+        if [ -d "$root/${chat%%.*}/${chat#*.}" ]; then return 0; fi
+      done
+      # One that could not be read may hold it.
+      [ "$codex_documents_unread" = 1 ]
       ;;
     *) [ -d "$code/${1%%/*}/.claude/worktrees/${1#*/}" ] ;;
   esac
@@ -871,21 +874,22 @@ cut_container() {
 # repo's main checkout (~/code/<repo>), each any-repo session folder that is
 # itself a clone (~/code/any/sessions/<id>) and each clone in one
 # (~/code/any/sessions/<id>/<repo>), the same two for each Codex chat's folder
-# (~/code/codex/<date>/<name>), and every worktree git lists for them,
+# (<codex root>/<date>/<name>), and every worktree git lists for them,
 # wherever it is. Each is printed as git lists it and with symlinks
-# resolved, and one under ~/code/codex also by the ~/Documents/Codex link,
-# since scripts/bootstrap hashes its working directory as the shell gave it. Fails if git cannot list one's worktrees, since then a
+# resolved, since scripts/bootstrap hashes its working directory as the
+# shell gave it. Fails if git cannot list one's worktrees, since then a
 # worktree in use could be missed.
 checkout_paths() {
-  local d p list
-  for d in "$code"/* "$sessions"/* "$sessions"/*/* "$codex_chats"/*/* "$codex_chats"/*/*/*; do
+  local d p list root dirs=("$code"/* "$sessions"/* "$sessions"/*/*)
+  [ "$codex_documents_unread" = 0 ] || return 1
+  for root in "${codex_roots[@]}"; do dirs+=("$root"/*/* "$root"/*/*/*); done
+  for d in "${dirs[@]}"; do
     [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ] || continue
     list="$(git -C "$d" worktree list --porcelain 2>/dev/null)" || return 1
     while IFS= read -r p; do
       [ -d "$p" ] || continue
       printf '%s\n' "$p"
       (cd "$p" 2>/dev/null && pwd -P)
-      case "$p" in "$codex_chats"/*) printf '%s\n' "$codex_link${p#"$codex_chats"}" ;; esac
     done < <(printf '%s\n' "$list" | sed -n 's/^worktree //p')
   done
 }
@@ -1064,7 +1068,7 @@ sweep_cut_services() {
 sweep_session() {
   local dir="$1" name out entry base others=()
   name="any-$(basename "$dir")"
-  case "$dir" in "$codex_chats"/*) name="codex-$(basename "$(dirname "$dir")")-$(basename "$dir")" ;; esac
+  case "$dir" in "$sessions"/*) ;; *) name="codex-$(basename "$(dirname "$dir")")-$(basename "$dir")" ;; esac
   if [ "${2:-}" = quick ]; then
     for entry in "$dir"/*; do
       [ ! -L "$entry" ] && [ -d "$entry/.git" ] && teardown_checkout "$entry"
@@ -1129,6 +1133,24 @@ sweep_worktree() {
   if [ -n "$out" ]; then log "swept $wt into $out"; else log "swept $wt: everything in it is on a remote"; fi
 }
 
+# Whether Codex has put chats in ~/Documents/Codex, from its transcripts, and
+# whether they can be read (see the header). Remembered, because Codex
+# compresses a transcript after a week, and grep then finds nothing in it.
+codex_documents_seen="$state_dir/codex-documents"
+if [ ! -e "$codex_documents_seen" ] && [ -d "$HOME/.codex/sessions" ] \
+  && [ -n "$(find "$HOME/.codex/sessions" -name '*.jsonl' \
+    -exec grep -lF -e "\"cwd\":\"$codex_documents/" {} + 2>/dev/null | head -n 1)" ]; then
+  : >"$codex_documents_seen"
+fi
+if [ -e "$codex_documents_seen" ]; then
+  if run_for "$codex_documents_wait_seconds" ls "$HOME/Documents"; then
+    codex_roots+=("$codex_documents")
+  else
+    codex_documents_unread=1
+    fail "could not read ~/Documents, where some of Codex's chats are: macOS may be asking on worker's screen whether to allow it. Until then nothing sweeps them"
+  fi
+fi
+
 if [ -z "$live_procs" ]; then
   # This script's own process always has one, so lsof failed: without it a
   # folder in use cannot be told from an idle one.
@@ -1136,7 +1158,9 @@ if [ -z "$live_procs" ]; then
 else
   read_session_cwds
 
-  for dir in "$sessions"/* "$codex_chats"/*/*; do
+  folders=("$sessions"/*)
+  for root in "${codex_roots[@]}"; do folders+=("$root"/*/*); done
+  for dir in "${folders[@]}"; do
     [ -d "$dir" ] && [ ! -L "$dir" ] || continue
     look_in "$dir"
     [ "$running" = 0 ] || continue
@@ -1159,9 +1183,10 @@ else
   done
   # Codex's DATE folders, once empty. Not one just made, whose chat's own
   # folder may be about to go in it.
-  if [ -d "$codex_chats" ]; then
-    find "$codex_chats" -mindepth 1 -maxdepth 1 -type d -empty -mmin +"$trim_minutes" -exec rmdir {} + 2>/dev/null
-  fi
+  for root in "${codex_roots[@]}"; do
+    [ -d "$root" ] || continue
+    find "$root" -mindepth 1 -maxdepth 1 -type d -empty -mmin +"$trim_minutes" -exec rmdir {} + 2>/dev/null
+  done
 
   for name in "$@"; do
     main="$code/$name"

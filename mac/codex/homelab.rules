@@ -1,21 +1,18 @@
-# What Codex may run without review, and what it may never run, on this Mac:
-# /etc/codex/rules/homelab.rules, put there by mac/codex/default.nix. The
-# strictest matching rule wins, so a rule Codex saves for itself in
-# ~/.codex/rules cannot undo a "forbidden" here. Codex checks the match and
-# not_match lines when it loads this file. mac/claude/default.nix's
-# sessionSettings holds the same rules for Claude's sessions.
+# What Codex may never run on this Mac: /etc/codex/rules/homelab.rules, put
+# there by mac/codex/default.nix. The strictest matching rule wins, so a rule
+# Codex saves for itself in ~/.codex/rules cannot undo one here. Codex checks
+# the match and not_match lines when it loads this file. mac/claude/
+# default.nix's sessionSettings holds the same limits for Claude's sessions.
 #
-# A rule sees a command as written, so it stops the plain forms. The
-# reviewer's policy (requirements.toml) covers the others.
+# A rule sees a command as written, so it stops the plain forms, by name or
+# by any path that ends in the name. The reviewer's policy
+# (requirements.toml) covers the others.
+#
+# Nothing is allowed here, not even `session-cleanup`, which Claude's sessions
+# run without review. An "allow" skips the reviewer and the sandbox, for any
+# file of that name, one the chat wrote included, and in any folder, another
+# session's included.
 
-# Allowed means outside the sandbox, which it needs to see and stop
-# processes. It touches only the chat's own folder and simulators.
-prefix_rule(
-    pattern = ["session-cleanup"],
-    decision = "allow",
-    justification = "Stops only what this chat started.",
-    match = ["session-cleanup", "session-cleanup --dry-run"],
-)
 prefix_rule(
     pattern = ["session-cleanup", "--hook"],
     decision = "forbidden",

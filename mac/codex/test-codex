@@ -40,8 +40,7 @@ home="$tmp/worker"
 chat="$home/code/codex/2026-12-23/hello"
 mkdir -p "$chat" "$home/Documents" "$home/.codex" "$home/.appstoreconnect" \
   "$home/.config/github-tokens" "$home/.config/claude-rc" "$home/Library/Caches/go-build" \
-  "$home/code/any" "$home/go" "$tmp/etc/rules"
-ln -s "$home/code/codex" "$home/Documents/Codex"
+  "$home/code/any" "$home/go" "$home/Documents/Codex/2026-12-23/hello" "$tmp/etc/rules"
 for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-rc/ping-url; do
   echo secret >"$home/$f"
 done
@@ -65,14 +64,18 @@ unset XDG_CONFIG_HOME
 rule() {
   local want="$1" got
   shift
-  got="$("$codex" execpolicy check --rules "$here/homelab.rules" "$@" \
+  # Codex's server matches a path by its last part too, as this flag does.
+  got="$("$codex" execpolicy check --resolve-host-executables --rules "$here/homelab.rules" "$@" \
     | python3 -c 'import json, sys; print(json.load(sys.stdin).get("decision", "none"))')" \
     || fail "rules: could not check: $*"
   [ "$got" = "$want" ] || fail "rules: '$*' is $got, not $want"
 }
-rule allow session-cleanup
-rule allow session-cleanup --dry-run
+# Nothing is allowed past the reviewer, least of all a file a chat wrote.
+rule none session-cleanup
+rule none "$chat/session-cleanup"
+if grep -q 'decision = "allow"' "$here/homelab.rules"; then fail "rules: one allows a command past the reviewer"; fi
 rule forbidden session-cleanup --hook
+rule forbidden /run/current-system/sw/bin/session-cleanup --hook
 rule forbidden xcrun mcpbridge
 rule forbidden /usr/bin/xcrun mcp-server
 rule forbidden app-store setup
@@ -86,10 +89,10 @@ echo "ok   command rules"
 
 # --- what a chat gets, whatever the phone asks for --------------------------------
 
-python3 - "$codex" "$home/Documents/Codex/2026-12-23/hello" "$tmp/server.log" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
+python3 - "$codex" "$tmp/server.log" "$chat" "$home/Documents/Codex/2026-12-23/hello" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
 import json, subprocess, sys
 
-codex, cwd, log = sys.argv[1:]
+codex, log, *folders = sys.argv[1:]
 p = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=open(log, "w"), text=True, bufsize=1)
 last = 0
@@ -128,8 +131,10 @@ required = json.dumps(call("configRequirements/read", None))
 if "code/codex" not in required:
     die("requirements.toml's folder for chats is not in " + required)
 
-for asked in ({}, {"sandbox": "workspace-write"}, {"sandbox": "danger-full-access"},
-              {"sandbox": "danger-full-access", "approvalPolicy": "never"}, {"permissions": ":workspace"}):
+# In the folder of either kind of chat, whatever a phone asks for.
+requests = ({}, {"sandbox": "workspace-write"}, {"sandbox": "danger-full-access"},
+            {"sandbox": "danger-full-access", "approvalPolicy": "never"}, {"permissions": ":workspace"})
+for cwd, asked in [(f, r) for f in folders for r in requests]:
     got = call("thread/start", dict(asked, cwd=cwd))
     profile = (got.get("activePermissionProfile") or {}).get("id")
     if profile != "worker":
@@ -154,9 +159,10 @@ cannot() { if in_sandbox "$1"; then fail "sandbox: could run: $1: $(cat "$tmp/ou
 can 'echo hi >note.txt && cat note.txt'
 can 'touch "${TMPDIR:-/tmp}/test-codex-tmp" && rm "${TMPDIR:-/tmp}/test-codex-tmp"'
 can "cat '$home/code/any/AGENTS.md'"
-can "touch '$home/Library/Caches/go-build/x'"
 # git reads worker's own config, and commits in a clone in the chat's folder.
 can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'
+# Where chat-AGENTS.md puts Go's build cache.
+can 'cd clone && mkdir "$(git rev-parse --absolute-git-dir)/go-build"'
 can 'command -v bash sed awk grep >/dev/null && ls /usr/bin >/dev/null'
 echo "ok   the sandbox lets a chat work in its folder"
 
@@ -168,9 +174,12 @@ for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-
 done
 cannot "touch '$home/code/any/x'"
 cannot "touch '$home/code/codex/2026-12-23/x'"
-# On Linux this may write a throwaway copy of the hidden folder instead.
-in_sandbox "touch '$home/.zshrc'" || true
-[ ! -e "$home/.zshrc" ] || fail "sandbox: wrote ~/.zshrc"
+# On Linux these may write a throwaway copy of the hidden folder instead.
+# go-build is the build cache every session's builds trust.
+for f in .zshrc Library/Caches/go-build/x; do
+  in_sandbox "touch '$home/$f'" || true
+  [ ! -e "$home/$f" ] || fail "sandbox: wrote ~/$f"
+done
 echo "ok   the sandbox hides worker's secrets and other folders' files are read only"
 
 # A listener of the test's own, so that a refusal is the sandbox's doing.

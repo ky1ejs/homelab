@@ -10,8 +10,8 @@
 #
 # A session's folder is its git worktree, ~/code/NAME/.claude/worktrees/X,
 # or its any-repo folder, ~/code/any/sessions/X. Its ID is NAME/X, or any/X.
-# A Codex chat's (mac/codex) is ~/code/codex/DATE/X, which
-# ~/Documents/Codex/DATE/X also leads to, and its ID codex/DATE.X.
+# A Codex chat's (mac/codex) is ~/code/codex/DATE/X or
+# ~/Documents/Codex/DATE/X, and its ID codex/DATE.X.
 # Anywhere else, such as a standing session's main checkout, this does
 # nothing: it exits 1, or 0 with --hook.
 #
@@ -69,14 +69,13 @@ if [ "$mode" = hook ]; then
   [ -n "$dir" ] || dir="$PWD"
 fi
 
-# A Codex chat can be in its folder by way of the link to it.
-case "$dir" in "$HOME/Documents/Codex/"*) dir="$code/codex${dir#"$HOME/Documents/Codex"}" ;; esac
-
 # The session's folder and ID, from $dir. Each part of the ID is a folder
 # name: letters, digits, '-', '_' and '.', not hidden.
 folder=""
 id=""
 rel="${dir#"$code"/}"
+codex_date=""
+case "$dir" in "$HOME/Documents/Codex/"*) rel="codex/${dir#"$HOME/Documents/Codex/"}" ;; esac
 base=""
 server=""
 case "$dir/" in
@@ -90,7 +89,8 @@ case "$dir/" in
         ;;
       codex/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/*)
         server=codex
-        base="$code/codex/${rel:6:10}"
+        codex_date="${rel:6:10}"
+        base="${dir%"/${rel#codex/}"}/$codex_date"
         ;;
       [!/]*/.claude/worktrees/*)
         server="${rel%%/*}"
@@ -109,7 +109,7 @@ if [ -n "$base" ]; then
         ?*/?*)
           folder="$base/$tag"
           id="$server/$tag"
-          if [ "$server" = codex ]; then id="codex/${rel:6:10}.$tag"; fi
+          if [ "$server" = codex ]; then id="codex/$codex_date.$tag"; fi
           ;;
       esac
       ;;
@@ -118,7 +118,7 @@ fi
 
 if [ -z "$folder" ]; then
   if [ "$mode" = hook ]; then exit 0; fi
-  echo "session-cleanup: $dir is not in a session's folder (~/code/NAME/.claude/worktrees/X, ~/code/any/sessions/X or ~/code/codex/DATE/X), so there is nothing of a session's to stop" >&2
+  echo "session-cleanup: $dir is not in a session's folder (~/code/NAME/.claude/worktrees/X, ~/code/any/sessions/X or ~/code/codex/DATE/X, or ~/Documents/Codex/DATE/X), so there is nothing of a session's to stop" >&2
   exit 1
 fi
 

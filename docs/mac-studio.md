@@ -1969,9 +1969,8 @@ no desktop app to keep signed in and updated
 ([decision 0002](decisions/0002-codex-remote-control-from-the-cli.md)).
 
 One server serves every chat: `codex app-server --remote-control`, the
-launchd agent `dev.kylejs.codex-rc`, started by
-[`mac/codex/start`](../mac/codex/start). It dials out to OpenAI's relay and
-the phone reaches it through that, so nothing on the Studio listens on a
+launchd agent `dev.kylejs.codex-rc`. It dials out to OpenAI's relay and the
+phone reaches it through that, so nothing on the Studio listens on a
 port. Its one way in on the Studio is a socket file in worker's `~/.codex`,
 which `codex remote-control pair` uses. Like Claude's servers it runs only
 while worker is [logged in](#logging-worker-in), and starts again within 30
@@ -1980,7 +1979,7 @@ seconds of exiting.
 | | Claude | Codex |
 |---|---|---|
 | In the app | an environment per repo, and `any` | one host, `mac-studio` |
-| A new chat gets | a git worktree, or an empty folder | an empty folder, `~/code/codex/DATE/NAME`, to clone into |
+| A new chat gets | a git worktree, or an empty folder | an empty folder, `DATE/NAME`, to clone into |
 | A command | runs, once a classifier has passed it | runs in a sandbox with no network, or outside it once a reviewer agent has passed it |
 | At once | 11 on `cut`, 6 on `any` | no limit: Codex has no setting for one |
 
@@ -1989,22 +1988,27 @@ the repo it needs, as an `any` session does. A chat started in a folder that
 is a repo's main checkout is told to change nothing there and to ask for a
 new chat. There is no worktree per chat for Cut: Codex makes none itself.
 
-**Where the folders are.** The first chat from a phone, on 2026-12-23, landed
-in `~/Documents/Codex/2026-12-23/`. The [sweep](#fresh-main-and-any-repo)
-and Colima's VM see only `~/code`, and macOS guards `~/Documents` with a
-privacy prompt. So the start script makes `~/Documents/Codex` a link to
-`~/code/codex`, moves any chats already there, and never overwrites one. The
-sweep clears these folders by the `any` folders' rules: 4 days unused with
-everything pushed, or 14 days unchanged with the unsaved work in
-`~/code/salvage/DATE-codex-...`. An empty one goes after 14 days.
-`session-cleanup` works in them, with the ID `codex/DATE.NAME`.
+**Where the folders are.** `requirements.toml` asks for `~/code/codex`, since
+Colima's VM mounts only `~/code` and macOS guards `~/Documents` with a prompt
+on worker's screen. OpenAI documents that setting for its desktop app, not
+for phones, and the first chat from a phone, on 2026-12-23 and before the
+setting, landed in `~/Documents/Codex/2026-12-23/`. So the
+[sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
+looks in `~/Documents` only once one of Codex's transcripts names it, and
+reports it if the folder does not answer in 20 seconds. Both places go by the
+`any` folders' rules: 4 days unused with everything pushed, or 14 days
+unchanged with the unsaved work in `~/code/salvage/DATE-codex-...`. An empty
+folder goes after 14 days. `session-cleanup` knows a chat by the ID
+`codex/DATE.NAME`.
 
 **What a chat may do.** Three files in `/etc/codex`, which no chat can change:
 
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
   sandbox, `worker`, whatever the phone asks for, "full access" included. A
   command in it writes the chat's own folder and temporary files, reads
-  `~/code` and the tools, and has no network. The rest of worker's home is
+  `~/code` and the tools, and has no network. Go's shared build cache is
+  closed to it, since a changed entry there would reach every session's
+  builds; a chat keeps one in its clone. The rest of worker's home is
   unreadable: the App Store Connect key, the GitHub tokens, the ping URLs,
   and Codex's and Claude's sign-ins. While `app-store` runs, its live token
   is in `$TMPDIR`, which the sandbox can read but not send anywhere.
@@ -2013,8 +2017,7 @@ everything pushed, or 14 days unchanged with the unsaved work in
   permissions, as a Claude session's does. A second Codex agent decides, by
   OpenAI's own policy and the limits this file adds, which are the ones
   Claude's classifier gets. The phone can choose to be asked instead.
-- [`homelab.rules`](../mac/codex/homelab.rules) lets `session-cleanup` run
-  without review, and refuses, always, commands that are the owner's
+- [`homelab.rules`](../mac/codex/homelab.rules) refuses, always, commands that are the owner's
   (`app-store setup`, `builds login`, `codex login`) or that reach what every
   session shares (Xcode's MCP service).
 
@@ -2059,15 +2062,18 @@ under *remote control*. Its log is `hl logs codex-rc`.
 Codex's settings, rules and sandbox are tested in CI on a macOS runner
 ([`mac/codex/test-codex`](../mac/codex/test-codex)). These need the Studio:
 
-- the paired phone still finds `mac-studio` after the apply, and a chat
-  started there answers `pwd` with a folder under `~/code/codex`, or
-  `~/Documents/Codex`, which is the same place;
-- launchd's copy may touch `~/Documents`. The pairing test's server did, but
-  from `worker-shell`. If macOS asks on worker's screen instead, the
-  heartbeat says the folder did not answer in 20 seconds: allow it there,
-  with Screen Sharing, then run `pkill -f 'codex app-server'` in
-  `worker-shell`;
-- a chat clones a private repo and pushes a branch, which asks the reviewer;
+- the paired phone still finds `mac-studio` after the apply, and a new chat
+  started there without a project answers `pwd`. A folder under
+  `~/code/codex` means phones follow the setting. One under
+  `~/Documents/Codex` means they don't: chats work there all the same, but a
+  container cannot mount their files;
+- macOS lets launchd's copies of the server and the sweep read
+  `~/Documents`. The pairing test's server could, from `worker-shell`. The
+  sweep's first run after the apply tries, because that test left a chat
+  there. If it cannot, the heartbeat says so within the hour: allow it on
+  worker's screen, with Screen Sharing;
+- a chat clones a private repo and pushes a branch, which asks the reviewer,
+  and commits as Kyle;
 - a chat builds and tests Cut on its own simulator, outside the sandbox, and
   `session-cleanup` then deletes that simulator;
 - "full access" picked on the phone still cannot run

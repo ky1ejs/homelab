@@ -7,8 +7,8 @@
 #
 # What this sets, on every apply once worker exists:
 # - `codex` on PATH, for the one-time sign-in and pairing in worker-shell;
-# - the server, one launchd agent for every chat (./start). It dials out to
-#   OpenAI's relay, and listens only on a socket file in worker's home. The
+# - the server, one launchd agent for every chat. It dials out to OpenAI's
+#   relay, and listens only on a socket file in worker's home. The
 #   agent goes through homelab.worker.agents, so mac/claude's activation
 #   script installs and restarts it;
 # - /etc/codex: the settings (./config.toml), what no chat can change
@@ -17,6 +17,14 @@
 #   they are for worker's Codex whatever it writes in ~/.codex;
 # - ~/.codex/AGENTS.md, the guidance every chat reads: ./chat-AGENTS.md, then
 #   the shared mac/claude/worker-CLAUDE.md.
+#
+# A chat with no project gets a folder of its own. requirements.toml asks for
+# ~/code/codex/DATE/NAME, because Colima's VM mounts only ~/code and macOS
+# guards ~/Documents with a prompt nobody is there to answer. The first chat
+# from a phone, before that, got ~/Documents/Codex/DATE/NAME, and no document
+# of OpenAI's says that phones follow the setting, so the scripts below know
+# both. A link from one to the other would not do: Codex 0.167.1 starts no
+# chat on macOS in a folder reached through a link.
 #
 # Elsewhere, extended rather than copied: mac/claude/heartbeat checks the
 # server under the Remote Control check, mac/claude/sweep-sessions clears old
@@ -38,12 +46,6 @@ let
   # than its `remote-control` commands. The monthly flake update moves it.
   codex = nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.codex;
 
-  start = pkgs.runCommand "codex-start" { } ''
-    install -Dm755 ${./start} $out/bin/codex-start
-    substituteInPlace $out/bin/codex-start \
-      --replace-fail '@codex@' '${codex}/bin/codex'
-  '';
-
   # A folder holding the file itself: Codex skips a rules file that is a
   # link, without a word, and /etc's entries are links to the store.
   rules = pkgs.runCommand "codex-rules" { } ''
@@ -58,8 +60,12 @@ let
 
   serverAgent = {
     Label = "dev.kylejs.codex-rc";
-    ProgramArguments = [ "${start}/bin/codex-start" ];
-    # A chat with no folder of its own gets this one.
+    # In the foreground, for launchd, and on Codex's default control socket, a
+    # file in ~/.codex that only worker can open, so that `codex
+    # remote-control pair` in worker-shell reaches this server. `codex
+    # remote-control start` would leave a daemon that updates itself, and
+    # `codex remote-control --no-daemon` uses a socket `pair` cannot find.
+    ProgramArguments = [ "${codex}/bin/codex" "app-server" "--remote-control" "--listen" "unix://" ];
     WorkingDirectory = home;
     # What Claude's sessions get: worker's git config, PATH, Docker's socket,
     # the CA bundle and mise's limits. Codex passes it on to each command.
@@ -95,11 +101,13 @@ in
 
   # mkBefore: in place before mac/claude's script starts the server.
   system.activationScripts.postActivation.text = lib.mkBefore ''
-    # worker's Codex guidance (mac/codex).
-    if id -u ${user} >/dev/null 2>&1 && ! cmp -s ${guidance} ${home}/.codex/AGENTS.md; then
-      echo "installing ${home}/.codex/AGENTS.md for ${user}" >&2
-      sudo --user=${user} -- mkdir -p ${home}/.codex
-      sudo --user=${user} -- install -m 644 ${guidance} ${home}/.codex/AGENTS.md
+    # worker's Codex guidance, and its chats' folder (mac/codex).
+    if id -u ${user} >/dev/null 2>&1; then
+      sudo --user=${user} -- mkdir -p ${home}/.codex ${home}/code/codex
+      if ! cmp -s ${guidance} ${home}/.codex/AGENTS.md; then
+        echo "installing ${home}/.codex/AGENTS.md for ${user}" >&2
+        sudo --user=${user} -- install -m 644 ${guidance} ${home}/.codex/AGENTS.md
+      fi
     fi
   '';
 }

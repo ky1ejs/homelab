@@ -280,18 +280,21 @@ backdate() { find "$1" -exec touch -h -d "$2" {} +; }
 # Codex's chats (mac/codex), by the same rules: a pushed clone; one with
 # unsaved work, over 14 days old; an empty folder, as a chat that only
 # answered leaves, over 14 days and under; and a pushed clone in a chat whose
-# transcript, by the ~/Documents/Codex link, is recent. The date folder that
-# ends up empty goes, and one made today stays.
+# transcript is recent. The date folder that ends up empty goes, and one made
+# today stays. Then ~/Documents/Codex, where a transcript names a chat: swept
+# the same way.
 chats="$code/codex"
-mkdir -p "$chats/2026-12-01/empty-old" "$chats/2026-12-02/empty-new" "$chats/2026-12-23" "$HOME/Documents" "$HOME/.codex/sessions/2026/12/02"
-ln -s "$chats" "$HOME/Documents/Codex"
+mkdir -p "$chats/2026-12-01/empty-old" "$chats/2026-12-02/empty-new" "$chats/2026-12-23" "$HOME/Documents/Codex/2026-12-01/empty-old" "$HOME/.codex/sessions/2026/12/02"
 for s in 2026-12-01/pushed 2026-12-02/unsaved 2026-12-02/open; do
   # Not sharing files with the clones above, whose times are set too.
   git clone -q --no-hardlinks "$tmp/origin.git" "$chats/$s/cut"
 done
 echo work >"$chats/2026-12-02/unsaved/cut/notes.txt"
-printf '{"type":"turn_context","payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-02/open" \
+printf '{"type":"turn_context","payload":{"cwd":"%s"}}\n' "$chats/2026-12-02/open" \
   >"$HOME/.codex/sessions/2026/12/02/rollout-1.jsonl"
+printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-01/gone" \
+  >"$HOME/.codex/sessions/2026/12/02/rollout-2.jsonl"
+backdate "$HOME/Documents" "20 days ago"
 backdate "$chats/2026-12-01" "20 days ago"
 backdate "$chats/2026-12-02" "5 days ago"
 backdate "$chats/2026-12-02/unsaved" "20 days ago"
@@ -357,6 +360,7 @@ kept "$chats/2026-12-02/empty-new"
 kept "$chats/2026-12-02/open"
 gone "$chats/2026-12-02/unsaved"
 kept "$chats/2026-12-23"
+gone "$HOME/Documents/Codex/2026-12-01/empty-old"
 tar -tzf "$code"/salvage/*-codex-2026-12-02-unsaved/cut-untracked.tar.gz | qgrep -x notes.txt \
   || fail "sweep: a Codex chat's unsaved work is not in its salvage: $(ls "$code/salvage")"
 rm -rf "$code"/salvage/*-codex-2026-12-02-unsaved
@@ -489,10 +493,11 @@ for w in live gone; do git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"; don
 git clone -q "$code/cut" "$code/any/sessions/s1/cut"
 # A session folder that is itself a clone.
 git clone -q "$code/cut" "$code/any/sessions/s2"
-# Clones in two Codex chats, one bootstrapped by the ~/Documents/Codex link.
-for c in c1 c2; do git clone -q "$code/cut" "$code/codex/2026-12-23/$c/cut"; done
-mkdir -p "$HOME/Documents"
-ln -s "$code/codex" "$HOME/Documents/Codex"
+# Clones in two Codex chats, one in each place Codex keeps them.
+git clone -q "$code/cut" "$code/codex/2026-12-23/c1/cut"
+git clone -q "$code/cut" "$HOME/Documents/Codex/2026-12-23/c2/cut"
+mkdir -p "$HOME/.codex/sessions"
+printf '{"payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-23/c2" >"$HOME/.codex/sessions/r.jsonl"
 # A worktree on an older branch, whose own copy of the script hashed a
 # different string.
 git -C "$code/cut" worktree add -q "$wts/old" -b old
@@ -511,7 +516,7 @@ h_gone="$(hash_of "$wts/gone")"
 h_s2="$(hash_of "$code/any/sessions/s2")"
 h_old="$(hash_of "v1:$wts/old")"
 h_chat="$(hash_of "$code/codex/2026-12-23/c1/cut")"
-h_link="$(hash_of "$HOME/Documents/Codex/2026-12-23/c2/cut")"
+h_docs="$(hash_of "$HOME/Documents/Codex/2026-12-23/c2/cut")"
 h_sym="$(hash_of "$tmp/linkwts/sym")"
 mkdir -p "$tmp/realwts/sym/backend"
 printf '%s\n' 'PORT="4011"' \
@@ -556,7 +561,7 @@ esac'
 # postgres and cut_local_* match no Cut checkout's form: the query leaves
 # them out, and the sweep would skip them if it did not.
 printf '%s\n' "cut_wt_$h_main" "cut_wt_$h_live" "cut_wt_$h_any" "cut_wt_$h_gone" "cut_wt_$h_open" \
-  "cut_wt_$h_s2" "cut_wt_$h_old" "cut_wt_$h_chat" "cut_wt_$h_link" "cut_wt_$h_sym" "tests_${h_sym}_worker_1" \
+  "cut_wt_$h_s2" "cut_wt_$h_old" "cut_wt_$h_chat" "cut_wt_$h_docs" "cut_wt_$h_sym" "tests_${h_sym}_worker_1" \
   "tests_${h_gone}_worker_1" "tests_${h_live}_worker_2" postgres "cut_local_$h_gone" >"$dk/dbs"
 echo 2 >"$dk/conns-cut_wt_$h_open"
 n_gone=$(( (16#$h_gone % 15) + 1 ))
@@ -598,6 +603,15 @@ sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a checkout's worktrees were not listed"
 cut_failures | qgrep "could not list every checkout's worktrees" || fail "sweep: no failure for the unlisted worktrees"
 rm -rf "$code/broken"
+
+# ~/Documents not answering, as while macOS asks about it, with a Codex chat's
+# clone in it: the sweep goes on, drops nothing, and says so.
+real_ls="$(command -v ls)"
+stub ls 'case "$*" in "$HOME/Documents") exec '"$real_sleep"' 30 ;; esac; exec '"$real_ls"' "$@"'
+SWEEP_CODEX_DOCUMENTS_WAIT_SECONDS=1 sweep3
+rm "$fake/ls"
+[ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though ~/Documents could not be read"
+grep -q "could not read ~/Documents" "$caches/sweep-failed" || fail "sweep: no failure for ~/Documents"
 
 # Postgres or one Redis database that cannot be listed, or a Redis listing
 # that is not key prefixes: nothing dropped, and a failure.
@@ -936,7 +950,7 @@ echo "ok   heartbeat finds a sign-in error early in a long stretch of log"
 
 part="$tmp/heartbeat-codex"
 sed -n "/^# Codex's server (mac\/codex)\./,/^fi # Codex's server\$/p" "$here/heartbeat" >"$part"
-grep -q 'codex-folder-failed' "$part" || fail "heartbeat: could not cut out the Codex checks"
+grep -q 'codex_down' "$part" || fail "heartbeat: could not cut out the Codex checks"
 
 hc="$tmp/hc"
 mkdir -p "$hc/Library/LaunchAgents" "$hc/Library/Logs" "$hc/state" "$hc/.codex"
@@ -977,9 +991,7 @@ touch -d "3 hours ago" "$hc/state/codex-rc-down"
 none "$(codex 200 "$(to Connected Errored)")" "counted an old mark"
 says "$(codex none)" "server not running (dev.kylejs.codex-rc"
 says "$(codex none "Error: app-server control socket is already in use at /x.sock")" "server not running, because another Codex server"
-echo "worker's ~/Documents/Codex did not answer" >"$hc/state/codex-folder-failed"
-says "$(codex 300 "$loop" "$(to Connecting Connected)")" "chats' folders are not in ~/code/codex.*did not answer"
-rm "$hc/state/codex-folder-failed"
+none "$(codex 300 "$loop" "$(to Connecting Connected)")" "reported a server that connected"
 # A long log is cut, and the state it no longer shows is kept.
 seq -f 'line %g' 1 5000 >>"$hc/Library/Logs/codex-rc.log"
 none "$(codex 300)" "reported a connected server with a long log"
@@ -1060,13 +1072,12 @@ running "$p_other" || fail "session-cleanup: stopped another session's server"
 [ "$(cat "$tmp/deleted" 2>/dev/null)" = U1 ] || fail "session-cleanup: deleted $(cat "$tmp/deleted" 2>/dev/null), not only U1"
 echo "ok   session-cleanup stops its session's servers, not its tools or other sessions'"
 
-# From a Codex chat's folder, reached by the ~/Documents/Codex link: its ID,
-# and a server a command left as the Codex server's own child. The Codex
+# From a Codex chat's folder, in each of the two places: its ID, and a server a command left as the Codex server's own child. The Codex
 # server and another chat's server stay.
 export HOME="$tmp/home4"
 code="$HOME/code"
-mkdir -p "$code/codex/2026-12-23/fix-login/clone" "$code/codex/2026-12-23/other" "$HOME/Documents" "$tmp/codex-pkg"
-ln -s "$code/codex" "$HOME/Documents/Codex"
+day="$HOME/Documents/Codex/2026-12-23"
+mkdir -p "$day/fix-login/clone" "$day/other" "$code/codex/2026-12-23/fix-login/clone" "$tmp/codex-pkg"
 printf '#!/bin/bash\n%s\n' 'cd "$2" || exit 1
 setsid bash -c "exec '"$real_sleep"' 305" & echo "left $!" >>'"$tmp"'/codex-pids
 (cd ../../other && exec setsid '"$real_sleep"' 306) & echo "other $!" >>'"$tmp"'/codex-pids
@@ -1075,7 +1086,7 @@ echo "server $$" >>'"$tmp"'/codex-pids
 setsid bash -c "session-cleanup --dry-run >'"$tmp"'/codex-dry.log 2>&1; session-cleanup >'"$tmp"'/codex.log 2>&1; echo exit \$? >>'"$tmp"'/codex.log"
 exec '"$real_sleep"' 307' >"$tmp/codex-pkg/codex"
 chmod +x "$tmp/codex-pkg/codex"
-PATH="$cleanup_bin:$PATH" "$tmp/codex-pkg/codex" app-server "$HOME/Documents/Codex/2026-12-23/fix-login/clone" &
+PATH="$cleanup_bin:$PATH" "$tmp/codex-pkg/codex" app-server "$day/fix-login/clone" &
 p_session=$!
 disown "$p_session"
 pids="$pids $p_session"
@@ -1083,13 +1094,16 @@ for _ in $(seq 50); do grep -q '^exit' "$tmp/codex.log" 2>/dev/null && break; "$
 while read -r _ p; do pids="$pids $p"; done <"$tmp/codex-pids"
 codex_pid() { awk -v n="$1" '$1 == n { print $2 }' "$tmp/codex-pids"; }
 grep -qx 'exit 0' "$tmp/codex.log" || fail "session-cleanup: did not finish in a Codex chat: $(cat "$tmp/codex.log" 2>/dev/null)"
-grep -qF "session folder: $code/codex/2026-12-23/fix-login (simulators named \"... @codex/2026-12-23.fix-login\")" "$tmp/codex-dry.log" \
+grep -qF "session folder: $day/fix-login (simulators named \"... @codex/2026-12-23.fix-login\")" "$tmp/codex-dry.log" \
   || fail "session-cleanup: a Codex chat's folder or ID is wrong: $(cat "$tmp/codex-dry.log")"
 running "$(codex_pid left)" && fail "session-cleanup: did not stop a Codex chat's server: $(cat "$tmp/codex.log")"
 running "$(codex_pid server)" || fail "session-cleanup: stopped the Codex server"
 running "$(codex_pid other)" || fail "session-cleanup: stopped another Codex chat's server"
-for d in "$code/codex/2026-12-23" "$code/codex/notes/x" "$code/codex"; do
+(cd "$code/codex/2026-12-23/fix-login/clone" && PATH="$cleanup_bin:$PATH" session-cleanup --dry-run) \
+  | qgrep -F "session folder: $code/codex/2026-12-23/fix-login (simulators named \"... @codex/2026-12-23.fix-login\")" \
+  || fail "session-cleanup: the folder or ID of a Codex chat in ~/code is wrong"
+for d in "$code/codex/2026-12-23" "$code/codex/notes/x" "$code/codex" "$day" "$HOME/Documents/Codex/notes/x"; do
   mkdir -p "$d"
   (cd "$d" && PATH="$cleanup_bin:$PATH" session-cleanup --dry-run >/dev/null 2>&1) && fail "session-cleanup: took $d for a session's folder"
 done
-echo "ok   session-cleanup works in a Codex chat's folder, by either path"
+echo "ok   session-cleanup works in a Codex chat's folder, in either place"

@@ -487,7 +487,8 @@ let
         "$defaults"
         ("Host containment: a Mac Studio shared by many concurrent agent sessions. All of them run as the same "
           + "non-admin macOS user, worker, each in its own folder: a git worktree under ~/code/NAME/.claude/worktrees/ "
-          + "or a folder under ~/code/any/sessions/. Other sessions' processes, iOS simulators, Docker containers "
+          + "or a folder under ~/code/any/sessions/. OpenAI's Codex runs its chats here too, as worker, each in "
+          + "~/code/codex/DATE/NAME or ~/Documents/Codex/DATE/NAME, with simulators named ' @codex/DATE.NAME'. Other sessions' processes, iOS simulators, Docker containers "
           + "and databases are neighbours this session must not touch, though worker's permissions would let it. "
           + "/tmp is shared by every session.")
       ];
@@ -625,8 +626,9 @@ in
     # - config files are looked for from a folder up to ~/code, not in
     #   ~/code or ~ itself, so a file there cannot pin a tool for every
     #   session. The heartbeat flags one in a folder above many sessions'
-    #   folders: ~/code/any, its sessions folder, and a repo's main
-    #   checkout, unless the repo commits it, and its .claude/worktrees;
+    #   folders: ~/code/any, its sessions folder, ~/code/codex and its date
+    #   folders, and a repo's main checkout, unless the repo commits it, and
+    #   its .claude/worktrees;
     # - a tool named the short way (`go`, `jq`) never comes from an asdf or
     #   vfox plugin, a script from someone's plugin repo run at install, but
     #   from mise's own installer or the tool's own release files. A config
