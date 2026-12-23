@@ -72,8 +72,9 @@ let
     # `codex remote-control --no-daemon` uses a socket `pair` cannot find.
     ProgramArguments = [ "${codex}/bin/codex" "app-server" "--remote-control" "--listen" "unix://" ];
     # The folder of a chat that names none, which its sandbox may read and
-    # write whole. So not ~, which would open worker's secrets to it.
-    WorkingDirectory = tmpDir;
+    # write whole. So not ~, which would open worker's secrets to it, nor
+    # one where another chat could leave it an AGENTS.md.
+    WorkingDirectory = "${pkgs.emptyDirectory}";
     # What Claude's sessions get: worker's git config, PATH, Docker's socket,
     # the CA bundle and mise's limits. Codex passes it on to each command.
     EnvironmentVariables = config.homelab.worker.sessionEnvironment // {
@@ -83,6 +84,9 @@ let
       RUST_LOG = "error,codex_app_server_transport::transport::remote_control=info";
       NO_COLOR = "1";
       TMPDIR = tmpDir;
+      # Where zsh, worker's shell, writes each here-document: not in $TMPDIR
+      # by itself but in /tmp, which the sandbox may not write.
+      TMPPREFIX = "${tmpDir}/zsh";
     };
     StandardOutPath = log;
     StandardErrorPath = log;

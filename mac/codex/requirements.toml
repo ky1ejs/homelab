@@ -64,6 +64,7 @@ description = "The chat's folder, the tools on this Mac, and no network."
 ":tmpdir" = "write"
 # Not written: every session's scripts, run outside the sandbox, use it.
 ":slash_tmp" = "read"
+"/private/var/tmp" = "read"
 "/nix" = "read"
 # /run is a link to it, and holds the link to the current system.
 "/private/var/run" = "read"

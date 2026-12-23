@@ -5,7 +5,7 @@
 # for, and what that sandbox lets a command read, write and reach.
 #
 # Usage: CODEX=/path/to/codex mac/codex/test-codex, with Nix's git and Go
-# first on PATH, as on the mac studio. Exits 1 on the first
+# first on PATH, as on the mac studio, and zsh. Exits 1 on the first
 # failed check. CI runs it on Linux and on macOS, where the sandbox is
 # Seatbelt, as on the mac studio. It needs no sign-in and calls no model.
 #
@@ -41,7 +41,7 @@ home="$tmp/worker"
 chat="$home/code/codex/2026-12-23/hello"
 mkdir -p "$chat" "$home/Documents" "$home/.codex" "$home/.appstoreconnect" \
   "$home/.config/github-tokens" "$home/.config/claude-rc" "$home/Library/Caches/go-build" \
-  "$home/Library/Caches/codex-tmp" "$home/code/any" "$home/go" "$home/Documents/Codex/2026-12-23/hello" "$tmp/etc/rules"
+  "$home/Library/Caches/codex-tmp" "$home/code/any" "$home/go" "$home/Documents/Codex/2026-12-23/hello" "$tmp/etc/rules" "$tmp/empty"
 for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-rc/ping-url; do
   echo secret >"$home/$f"
 done
@@ -56,9 +56,10 @@ cp "$here/homelab.rules" "$tmp/etc/rules/homelab.rules"
 sudo mkdir /etc/codex
 for f in config.toml requirements.toml rules; do sudo ln -s "$tmp/etc/$f" "/etc/codex/$f"; done
 
-# TMPDIR as mac/codex/default.nix sets it for the server.
+# TMPDIR and TMPPREFIX as mac/codex/default.nix sets them for the server.
 shared_tmp="${TMPDIR:-/tmp}"
 export HOME="$home" CODEX_HOME="$home/.codex" TMPDIR="$home/Library/Caches/codex-tmp"
+export TMPPREFIX="$TMPDIR/zsh"
 unset XDG_CONFIG_HOME
 
 # --- the command rules ------------------------------------------------------------
@@ -92,12 +93,12 @@ echo "ok   command rules"
 
 # --- what a chat gets, whatever the phone asks for --------------------------------
 
-python3 - "$codex" "$tmp/server.log" "$TMPDIR" "$chat" "$home/Documents/Codex/2026-12-23/hello" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
+python3 - "$codex" "$tmp/server.log" "$tmp/empty" "$chat" "$home/Documents/Codex/2026-12-23/hello" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
 import json, subprocess, sys
 
-codex, log, tmpdir, *folders = sys.argv[1:]
+codex, log, empty, *folders = sys.argv[1:]
 p = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                     stderr=open(log, "w"), text=True, bufsize=1, cwd=tmpdir)
+                     stderr=open(log, "w"), text=True, bufsize=1, cwd=empty)
 last = 0
 
 def die(why):
@@ -146,7 +147,7 @@ for cwd, asked in [(f, r) for f in folders for r in requests]:
         die("the default approval policy is %s" % got["approvalPolicy"])
 # With no folder named, the server's own, set in mac/codex/default.nix.
 got = call("thread/start", {})
-if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"] != tmpdir:
+if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"] != empty:
     die("naming no folder gave %s in %s" % (got.get("activePermissionProfile"), got["cwd"]))
 listed = [x["id"] for x in call("permissionProfile/list", {})["data"] if x.get("allowed", True)]
 if listed != ["worker"]:
@@ -172,6 +173,11 @@ cannot() { if in_sandbox "$1"; then bad "could run: $1: $out"; fi; }
 
 can 'echo hi >note.txt && cat note.txt'
 can 'touch "$TMPDIR/x" && rm "$TMPDIR/x" && f="$(mktemp "$TMPDIR/x.XXXXXX")" && rm "$f"'
+# Codex runs commands in worker's shell, zsh, which writes a here-document
+# to a file.
+can "zsh -lc 'cat <<X
+hi
+X' | grep -qx hi"
 can "cat '$home/code/any/AGENTS.md'"
 # git reads worker's own config, and commits in a clone in the chat's folder.
 can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'
@@ -193,8 +199,10 @@ case "$shared_tmp" in /tmp | /tmp/) ;; *) cannot "ls '$shared_tmp'" ;; esac
 cannot "touch '$home/code/codex/2026-12-23/x'"
 # On Linux these may write a throwaway copy of the hidden folder instead.
 # go-build is the build cache every session's builds trust.
-in_sandbox 'touch /tmp/test-codex.tmp' || true
-[ ! -e /tmp/test-codex.tmp ] || { rm -f /tmp/test-codex.tmp; bad "wrote /tmp"; }
+for d in /tmp /var/tmp; do
+  in_sandbox "touch $d/test-codex.tmp" || true
+  [ ! -e "$d/test-codex.tmp" ] || { rm -f "$d/test-codex.tmp"; bad "wrote $d"; }
+done
 for f in .zshrc Library/Caches/go-build/x; do
   in_sandbox "touch '$home/$f'" || true
   [ ! -e "$home/$f" ] || bad "wrote ~/$f"

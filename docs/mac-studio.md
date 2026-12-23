@@ -1990,8 +1990,8 @@ is a repo's main checkout is told to change nothing there and to ask for a
 new chat. Never start one in worker's home itself, or in a hidden folder
 there. The sandbox lets a chat read and write the folder it starts in, so in
 `~` it could read worker's secrets and change what runs at login; only its
-guidance tells it not to. A chat that names no folder at all starts in
-Codex's temporary folder, which holds nothing of worker's. There is no worktree per chat for Cut: Codex makes none itself.
+guidance tells it not to. A chat that names no folder at all starts in an
+empty one that it cannot write, and is told to ask for a new chat too. There is no worktree per chat for Cut: Codex makes none itself.
 
 **Where the folders are.** `requirements.toml` asks for `~/code/codex`, since
 Colima's VM mounts only `~/code` and macOS guards `~/Documents` with a prompt
