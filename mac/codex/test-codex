@@ -178,6 +178,9 @@ can 'touch "$TMPDIR/x" && rm "$TMPDIR/x" && f="$(mktemp "$TMPDIR/x.XXXXXX")" && 
 can "zsh -lc 'cat <<X
 hi
 X' | grep -qx hi"
+# A script's bash, 3.2 on macOS, uses neither $TMPPREFIX nor $TMPDIR for
+# one: with /tmp closed, it writes the file in the current folder.
+can '/bin/bash -c "cat <<<hi" | grep -qx hi'
 can "cat '$home/code/any/AGENTS.md'"
 # git reads worker's own config, and commits in a clone in the chat's folder.
 can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'

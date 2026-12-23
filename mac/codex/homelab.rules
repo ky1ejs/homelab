@@ -1,6 +1,9 @@
 # What Codex may never run on this Mac: /etc/codex/rules/homelab.rules, put
 # there by mac/codex/default.nix. The strictest matching rule wins, so a rule
-# Codex saves for itself in ~/.codex/rules cannot undo one here. Codex checks
+# Codex saves for itself in ~/.codex/rules cannot undo one here. A saved one
+# can still "allow" anything else, as the last paragraph says, in every later
+# chat. Saving one takes the owner's answer, "don't ask again", so don't give
+# it: mac/claude/heartbeat reports a saved rule until it is deleted and Codex restarted. Codex checks
 # the match and not_match lines when it loads this file. mac/claude/
 # default.nix's sessionSettings holds the same limits for Claude's sessions.
 #
