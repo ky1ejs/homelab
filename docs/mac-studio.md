@@ -5112,7 +5112,7 @@ Decided 2026-11-12. Day one put the Studio on the Trusted VLAN, beside the
 laptop and phone. It moved to its own before phase 2 runs CI jobs and agents
 there. Both the VLAN and the firewall live in UniFi, not in this repo, so this
 section is their record. It was read back from UniFi Network 10.6.109's
-Integration API.
+Integration API, apart from the NAS's two monitoring ports, added later.
 
 | | |
 |---|---|

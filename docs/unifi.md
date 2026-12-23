@@ -4,7 +4,8 @@ The gateway's configuration lives in UniFi, not in this repo. This page is its
 record: the networks, the firewall zones, the policies added by hand, and how
 to change them through UniFi's local Network Integration API without breaking
 the house. As with [`host.md`](host.md), correct it only against the gateway.
-The state below was read back from the API on 2026-11-13.
+The state below was read back from the API on 2026-11-13, apart from the
+*NAS to Mac Studio monitoring* policy, which was added later.
 
 | | |
 |---|---|
