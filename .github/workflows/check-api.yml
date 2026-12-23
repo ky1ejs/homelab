@@ -74,7 +74,10 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: api/tools/go.mod
-          cache-dependency-path: api/tools/go.sum
+          # No module cache: the generated job runs the pull request's own
+          # code with a cache under the same key, which could leave a
+          # changed oasdiff in it for this job to build.
+          cache: false
 
       # Each schema against the pull request's base. A schema the base does
       # not have yet is new, and breaks nothing. One the base has and the
@@ -95,22 +98,20 @@ jobs:
           mkdir "$RUNNER_TEMP/tools"
           git archive "$BASE" api/tools | tar -x -C "$RUNNER_TEMP/tools"
           GOWORK=off go -C "$RUNNER_TEMP/tools/api/tools" build -o "$RUNNER_TEMP/oasdiff" github.com/oasdiff/oasdiff
-          # Which schema each side is generated from is part of the
-          # contract: pointing a side at a new copy is a break.
-          if [ "$(git show "$BASE:api/generate" | sed -n '/^targets=(/,/^)/p')" != \
-               "$(sed -n '/^targets=(/,/^)/p' api/generate)" ]; then
-            echo "api/generate's targets changed: a side reads another schema"
+          # What turns a schema into each side's code, and what judges a
+          # change to it, decide what the contract is as much as the schema
+          # does: the generator and its targets, its templates and each
+          # side's config, the tools, and the levels below. A change to any
+          # of them is a person's call, so it needs the label even when no
+          # schema changes (api/README.md).
+          if ! git diff --quiet "$BASE" HEAD -- api/generate api/oapi api/tools \
+              api/oasdiff-levels.txt ':(glob)**/oapi-codegen.yaml'; then
+            echo "the code generation or the check itself changed:"
+            git diff --name-only "$BASE" HEAD -- api/generate api/oapi api/tools \
+              api/oasdiff-levels.txt ':(glob)**/oapi-codegen.yaml'
             status=1
           fi
-          # The severity levels come from the base, never the pull request,
-          # so a pull request that lowers a level is judged by the old ones
-          # and needs the breaking-api label itself (api/README.md).
-          # A change to the levels themselves is a break, whatever the
-          # schemas do, so it needs the label even when no schema changes.
-          if ! git diff --quiet "$BASE" HEAD -- api/oasdiff-levels.txt; then
-            echo "api/oasdiff-levels.txt changed: what counts as breaking is a person's call"
-            status=1
-          fi
+          # The severity levels come from the base, never the pull request.
           levels=()
           if git cat-file -e "$BASE:api/oasdiff-levels.txt" 2>/dev/null; then
             git show "$BASE:api/oasdiff-levels.txt" > "$RUNNER_TEMP/levels.txt"

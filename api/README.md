@@ -61,14 +61,16 @@ commit, so a new field reaches it in the same apply.
 
 These count as a break too, whatever oasdiff says:
 
-- a change to `oasdiff-levels.txt`, which `check-api` reads from the base;
-- a schema the base has and the pull request doesn't, deleted or renamed;
-- a change to `api/generate`'s targets, which say which schema each side
-  is generated from.
+- a change to how code is generated or the check is made: `api/generate`,
+  `api/oapi/`, `api/tools/` (oapi-codegen's and oasdiff's versions
+  included), any `oapi-codegen.yaml`, and `oasdiff-levels.txt`, which
+  `check-api` reads from the base;
+- a schema the base has and the pull request doesn't, deleted or renamed.
 
 `check-api` also builds oasdiff from the base's `api/tools`, outside any
-`go.work`, and points `OASDIFF_CONFIG` at an empty file, so neither a
-`replace` nor an `.oasdiff.yaml` in a pull request changes the check.
+`go.work` and with no module cache, and points `OASDIFF_CONFIG` at an
+empty file, so neither a `replace` nor an `.oasdiff.yaml` in a pull
+request changes the check.
 
 The check catches mistakes. A pull request can also change
 `check-api.yml` itself, which runs from the pull request, so a person's
