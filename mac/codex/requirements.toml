@@ -7,6 +7,17 @@
 # this).
 default_permissions = "worker"
 
+# A command that asks to run outside the sandbox goes to Codex's reviewer
+# agent, never to the phone: a chat goes on while nobody looks, as Claude's
+# sessions do in auto mode. A default in config.toml is not enough: with a
+# profile of our own, the ChatGPT app offers no "Approve for me", and its
+# chats came with the user as reviewer. And only "on-request": with "never",
+# which full access brings, such a command is refused and nobody is asked.
+# Codex puts a new chat right, but refuses a message that asks for another
+# value of either.
+allowed_approvals_reviewers = ["auto_review"]
+allowed_approval_policies = ["on-request"]
+
 # Added to the policy Codex's reviewer agent goes by when a command asks to
 # run outside the sandbox. The same facts and limits that mac/claude/
 # default.nix's autoMode gives Claude's classifier; keep the two in step.
@@ -33,6 +44,13 @@ guardian_extra_policy = """
 - Installing a tool for every session: Nix profiles, Homebrew, `npm install -g`, `go install`, `uv tool install`, `mise use --global`, a binary in ~/.local/bin, edits to shell startup files, new LaunchAgents; and a database or object store run on the host instead of in Docker.
 - Codex's own sign-in, paired phones, settings and server: `codex login`, `logout`, `remote-control` or `app-server`, and any change under ~/.codex or /etc/codex.
 """
+
+# The list of profiles below does not hold for a message in an open chat that
+# names a sandbox the older way (`sandboxPolicy`): it could still ask for
+# full access. This refuses that. Codex needs both of these allowed to start
+# with a profile that writes, so such a message can still get Codex's own
+# read-only or workspace sandbox, which read all of worker's home.
+allowed_sandbox_modes = ["read-only", "workspace-write"]
 
 # Where a chat with no project gets its folder. Written for the desktop app;
 # whether a phone's chats follow it is not documented (./default.nix).

@@ -3,11 +3,5 @@
 # itself writes, and what the phone picks for a chat come over it. What they
 # may not change is in requirements.toml beside this.
 
-# A command the sandbox stops asks to run outside it, and Codex's reviewer
-# agent answers, not the phone: a chat goes on while nobody looks, as
-# Claude's sessions do in auto mode. The phone can pick "ask me" for a chat.
-approval_policy = "on-request"
-approvals_reviewer = "auto_review"
-
 # Nix pins the version (mac/flake.lock).
 check_for_update_on_startup = false
