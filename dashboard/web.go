@@ -43,6 +43,10 @@ type web struct {
 	selfStack     string
 	refresh       time.Duration
 	monitoringURL string
+
+	// The Mac Studio's CI figures (cifeed.go). nil when DASH_CI_FEED_* are
+	// unset: the page then has no CI section.
+	ci *ciFeed
 }
 
 func newWebServer() (*http.Server, error) {
@@ -90,6 +94,7 @@ func newWebServer() (*http.Server, error) {
 		refresh:   envDurationOr("DASH_REFRESH", 60*time.Second),
 
 		monitoringURL: monitoringURL,
+		ci:            newCIFeedFromEnv(),
 	}
 
 	if w.auth.ReadOnly() {
@@ -141,6 +146,10 @@ type pageData struct {
 	// browser keeps its JavaScript off this origin, and an iframe or a path
 	// under this one would undo that. See monitoring/README.md#trust-boundary.
 	MonitoringURL string
+	// CI is the Mac Studio's CI section (cifeed.go). Reading it needs no
+	// identity: it is figures, the same to every tailnet visitor, and the
+	// page's other reads are open for the same reason.
+	CI *ciView
 }
 
 func (w *web) handleIndex(rw http.ResponseWriter, r *http.Request) {
@@ -170,6 +179,12 @@ func (w *web) handleIndex(rw http.ResponseWriter, r *http.Request) {
 		data.SignedIn = true
 	}
 
+	// The CI figures come from another host, so they are fetched beside the
+	// agent's state rather than after it: an unreachable Studio costs the
+	// page its own timeout, not that plus the agent's.
+	ciDone := make(chan *ciView, 1)
+	go func() { ciDone <- w.ci.view(r.Context(), data.Now) }()
+
 	st, err := w.agent.State(r.Context())
 	if err != nil {
 		// Render the shell with the error rather than a bare 500. "The agent is
@@ -179,6 +194,8 @@ func (w *web) handleIndex(rw http.ResponseWriter, r *http.Request) {
 		w.annotate(r.Context(), &st)
 		data.State = st
 	}
+
+	data.CI = <-ciDone
 
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := w.tmpl.Execute(rw, data); err != nil {

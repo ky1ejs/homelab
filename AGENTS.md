@@ -523,6 +523,15 @@ header comments carry the rationale, not just the mechanics:
   links, including any vault AGENTS.md that states it
 - `obsidian-vault/docker-compose.yml`, `Dockerfile` — comments justify mounts,
   pins, and the absence of published ports
+- `dashboard/cifeed.go` — the CI card's fetch from `mac/ci-feed`: the keys,
+  the cache and the staleness rules. `cifeed/api.gen.go` is generated from
+  `api/ci-feed.yaml` and never edited by hand. The key it holds reads the
+  CI figures alone and is the web role's; the agent's environment blanks
+  it, so a change that hands it to another container is a change to
+  `README.md`'s trust table and decision 0002. The module stays standard
+  library only: `internal/oapiruntime` stands in for oapi-codegen's
+  runtime, and the dead code check runs by `go run` at a pinned version,
+  not as a `tool` in `go.mod`
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
   to this repo's usual posture: the Docker socket, and the checkout bound at its
   own host path

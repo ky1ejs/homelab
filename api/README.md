@@ -5,7 +5,7 @@ the generator that turns each into both sides' code.
 
 | Schema | Server | Clients |
 |---|---|---|
-| [`ci-feed.yaml`](ci-feed.yaml) | [`mac/ci-feed`](../mac/ci-feed/default.nix) on the Mac Studio | the NAS dashboard, `dashboard/`, from the pull request after the one that adds this |
+| [`ci-feed.yaml`](ci-feed.yaml) | [`mac/ci-feed`](../mac/ci-feed/default.nix) on the Mac Studio | the NAS dashboard, [`dashboard/cifeed`](../dashboard/README.md#ci-figures) |
 
 The schema is the contract. Change it first, regenerate, then change the
 handler and the callers:

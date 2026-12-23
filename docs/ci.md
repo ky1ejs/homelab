@@ -10,7 +10,7 @@ rebuild or republish another.
 | `build-gmail-mcp.yml` | `gmail-mcp/**` (excluding markdown) | `ghcr.io/<owner>/homelab/gmail-mcp` |
 | `build-fly-mcp.yml` | `fly-mcp/**` (excluding markdown) | `ghcr.io/<owner>/homelab/fly-mcp` |
 | `build-agent-runs.yml` | `agent-runs/**` (excluding markdown) | `ghcr.io/<owner>/homelab/agent-runs` (the NAS side: pull, derive, backfill). Before the build it lints the scripts, tests `preflight.sh`, runs the Go tests with the race detector and the `deadcode` dead code check, runs the derive memory test (`TestDeriveMemoryDoesNotHoldTheHistory`) in its own `memory` step because it skips itself under the race detector, and runs the exporter's tests on Linux and on a macOS runner under `/bin/bash` 3.2, each against the real binary |
-| `build-dashboard.yml` | `dashboard/**` (excluding markdown) | `ghcr.io/<owner>/homelab/dashboard` |
+| `build-dashboard.yml` | `dashboard/**` (excluding markdown), `api/**` | `ghcr.io/<owner>/homelab/dashboard`. Before the build it checks gofmt, that `go.mod` has no dependency, vet, the tests with the race detector and the `deadcode` dead code check, run by `go run` at a pinned version |
 | `build-monitoring.yml` | `monitoring/**` (excluding markdown) | `ghcr.io/<owner>/homelab/monitoring` (the weekly reporter; Beszel's images are upstream, pinned by digest) |
 | `build-mailer.yml` | `mailer/**` (excluding markdown) | `ghcr.io/<owner>/homelab/mailer` (the send-only SMTP relay every stack mails through) |
 | `build-daily-brief.yml` | `daily-brief/**` (excluding markdown, except `agent-instructions.md`, which ships in the image) | `ghcr.io/<owner>/homelab/daily-brief` (the writer, the voice job and the publisher; the build runs the voice tests and reads one sentence aloud with the real model) |

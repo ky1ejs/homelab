@@ -26,6 +26,10 @@ COPY go.mod ./
 # updater-signers.asc only for TestCommittedSignerFile. The running updater
 # never reads this copy: it reads the keyring from the checkout's HEAD.
 COPY *.go ui.html updater-signers.asc ./
+# The CI feed's generated client and the JSON helper it calls in place of
+# oapi-codegen's runtime module (api/README.md), so still nothing to download.
+COPY cifeed/ ./cifeed/
+COPY internal/ ./internal/
 
 ARG VERSION=dev
 
