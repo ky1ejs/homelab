@@ -61,7 +61,7 @@
 # - WindowServer holds under 100,000 Mach ports, from that sample. It was
 #   killed at 305,834 on 2026-12-12, which logged worker out;
 # - worker's desktop session has not been in the background, or had another
-#   user's behind it, for 12 hours, which is what fills those ports;
+#   user's behind it, for 12 hours: those ports climbed fast while one was;
 # - launchd relaunched no job of worker's more than 3 times a minute for two
 #   runs in a row, the loops that came with both climbs. Like tools, each of
 #   these three pings /fail when it is new, and the ports again at every
@@ -646,7 +646,7 @@ elif [ $(( $(date +%s) - $(stat -f %m "$newest_sample") )) -gt "$max_sample_age_
   add_problem "mac-usage last sampled the host at $(date -r "$(stat -f %m "$newest_sample")" '+%Y-%m-%d %H:%M'): its daemon has stopped"
 fi
 
-# WindowServer's Mach ports, and what fills them. On 2026-12-12 macOS killed
+# WindowServer's Mach ports, and what came with their climbs. On 2026-12-12 macOS killed
 # WindowServer when its port space filled at 305,834, which logged worker out.
 # From 2026-12-19 the count climbed again, from 6,000 to 100,000 in four days,
 # while worker's desktop session was in the background behind kylejs's, with
@@ -689,7 +689,8 @@ fi
 # Each logged-in desktop has a loginwindow process of its user's, root's at
 # the login window; the console's owner is the one in front. An hour of
 # maintenance as kylejs is fine, so only half a day of it is a finding. The
-# time it began is kept for the message, which must not change between runs.
+# time it began is kept for the message, which must not change between runs,
+# nor when the two swap places: a changed one would ping /fail again.
 me="$(id -un)"
 console="$(stat -f %Su /dev/console 2>/dev/null || true)"
 others="$(ps -axo user=,comm= | awk -v me="$me" '$2 ~ /\/loginwindow$/ && $1 != me && $1 != "root" && !seen[$1]++ { printf "%s%s", sep, $1; sep = ", " }')"
@@ -702,14 +703,7 @@ if [ -n "$others" ] || { [ -n "$console" ] && [ "$console" != "$me" ]; }; then
     '' | *[!0-9]*) background_since="$background_now"; echo "$background_since" >"$background_file" ;;
   esac
   if [ $((background_now - background_since)) -ge "$max_background_seconds" ]; then
-    if [ -z "$console" ] || [ "$console" = "$me" ]; then
-      background="$others is still logged in at the desktop, in the background"
-    elif [ "$console" = root ]; then
-      background="$me's desktop session is in the background, behind the login window"
-    else
-      background="$me's desktop session is in the background, behind $console's"
-    fi
-    ws_findings="${ws_findings}$background. $me has not been the only desktop, in front, since $(date -r "$background_since" '+%Y-%m-%d %H:%M'), and a background session fills WindowServer's Mach ports. See docs/mac-studio.md, WindowServer's ports"$'\n'
+    ws_findings="${ws_findings}$me has not been the only desktop session, in front, since $(date -r "$background_since" '+%Y-%m-%d %H:%M'). WindowServer's Mach ports climbed fast while that held in December 2026. Log anyone else out and $me in: docs/mac-studio.md, WindowServer's ports"$'\n'
   fi
 else
   rm -f "$background_file"

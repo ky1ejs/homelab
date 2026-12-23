@@ -666,19 +666,23 @@ about 306,000 Mach ports, the most its port space holds. That logs every
 user out. It happened on 2026-12-12 at 21:16:05 EST, at 305,834 ports, with
 no display wake, no watchdog and no crash report.
 
-**Keep worker the only one logged in at the desktop, and in front.** The
-count barely moves then, and climbs while a desktop session is in the
-background. From the host samples of December 2026:
+**Keep worker the only one logged in at the desktop, and in front.** Since the
+samples began to hold the count, on 13 December 2026, it has climbed fast only
+while a second desktop session was logged in:
 
 | When | Desktops | Ports an hour |
 |---|---|---|
+| 9 to 12 December, the climb that reached the limit | not known | about 3,100, with [Diagnostics Reporter](#relaunch-loops) relaunching about 3,400 times an hour |
 | 15 to 18 December | worker alone, in front | 4 |
 | 13 and 14 December | worker alone, simulators booting | 60 to 100 |
 | 19 to 23 December, 18:50 to 21:10 UTC | kylejs in front, worker in the background | 700, rising to 1,370 |
 | 23 December, from 21:10 UTC | worker in front, kylejs in the background | about 220 |
 
-At 1,370 an hour an empty port space fills in about nine days. After
-desktop work as kylejs, choose **Log Out** from the Apple menu rather than
+The first row is from the count at the end and worker's login on 9 December at
+about 02:40 UTC: four days to the limit. The samples of those days hold no
+port count, but they do hold who was in front (`console`), which nobody has
+read yet. So that climb may have had another cause. At 1,370 an hour the limit
+is about nine days away. After desktop work as kylejs, choose **Log Out** from the Apple menu rather than
 closing the Screen Sharing window, which leaves the session logged in. Then
 run this, which prints who is in front, then each logged-in desktop's user:
 
@@ -694,10 +698,9 @@ window. `hl status`'s *console* row warns of both.
 **What holds them.** WindowServer itself, for programs that have exited. On
 23 December `sudo lsmp -p` on it showed 53,600 dead names, 15,400 send
 rights to no process it could name, 13,800 ports of its own and 13,800
-identity tokens of tasks that no longer exist: about seven ports for each of
-13,800 past connections. No running program holds them, so stopping one frees
-nothing; only a new WindowServer does (inferred: no count has been seen to
-fall far without one).
+identity tokens of tasks that no longer exist. No running program holds
+them, so stopping one frees nothing; only a new WindowServer does (inferred:
+no count has been seen to fall far without one).
 
 **What leaves them behind is not known.** Two of Apple's agents ran in a
 [relaunch loop](#relaunch-loops) while worker was in the background, and
@@ -706,13 +709,16 @@ climb by itself. `cloudpairing`'s run count is what its rate on 23 December,
 357 an hour, gives over all 98 hours, so it probably never changed, while the
 ports went from 700 to 1,370 an hour. `heard`'s is 78 hours of its rate that
 day, 3,383 an hour, so its loop probably began about 20 hours into the climb,
-when the ports' growth did not change.
+when the ports' growth did not change. The other way, Diagnostics Reporter's
+launches from 9 to 12 December nearly match that climb, one port each.
 
 WindowServer also logged *SecTaskLoadEntitlements: failed to get cs_flags* 1,360
-times a second on 23 December, each with a pid. That is most likely it looking up
-the programs that have exited, each about every 10 seconds. It fills the unified
-log, which then reached back 15 hours. Those pids, matched against the pids in
-launchd's *Successfully spawned* lines, are the way to name the program.
+times a second on 23 December, with 55,808 different pids in one minute. That
+is close to its 53,600 dead names, so it is most likely looking up every program
+that has exited, one after another. It fills the unified log, which then
+reached back 15 hours. Those pids, matched against the pids in launchd's
+*Successfully spawned* lines, may name the program; pids are reused, so compare
+each program's share of matches with the share of all pids listed.
 
 Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
 WindowServer's port count from `top -stats pid,ports` into its host sample as
@@ -5063,8 +5069,9 @@ All remote. In this order:
    3. Run `hl apply` in that Terminal.
    4. Turn Terminal's Full Disk Access off again.
    5. Choose **Log Out** from the Apple menu. Closing the window instead
-      leaves kylejs logged in, which fills [WindowServer's
-      ports](#windowservers-ports), which has the command that checks it.
+      leaves kylejs logged in, and WindowServer's ports climb. Then run the
+      check in [WindowServer's ports](#windowservers-ports): if worker isn't in
+      front, [log worker in](#logging-worker-in).
 
    On 2026-11-28 the apply in Terminal without step 2 failed with
    *permission denied when trying to create user _macdiag*. Without Full
@@ -5075,7 +5082,7 @@ All remote. In this order:
    one creates a user, and run over SSH as usual. nix-darwin never deletes
    `_macdiag` (uid 471): it deletes only users above uid 501, so removing
    this module leaves the account behind for `sudo dscl . -delete
-   /Users/_macdiag`. The server stays down until step 5; `hl status` shows
+   /Users/_macdiag`. The server stays down until step 5 of this list (not of the one above); `hl status` shows
    it as stopped.
 
 2. **Tailnet policy.** In the Tailscale admin console, Access controls, add

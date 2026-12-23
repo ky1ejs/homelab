@@ -826,7 +826,7 @@ part="$tmp/heartbeat-apple"
   sed -n '/^min_windowserver_ports=/p;/^windowserver_ports_step=/p;/^windowserver_ports_margin=/p;/^max_background_seconds=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
   sed -n '/^lasting_notes=""$/,/^}$/p' "$here/heartbeat"
   echo 'reading="$state_dir/none"'
-  sed -n "/^# WindowServer's Mach ports, and what fills them/,/^done # Apple's agents\$/p" "$here/heartbeat"
+  sed -n "/^# WindowServer's Mach ports, and what came with their climbs/,/^done # Apple's agents\$/p" "$here/heartbeat"
   echo 'printf "%s" "$problems"; printf "%s" "$lasting_notes" | sed "s/^/note: /"'
   # The end of the script, which keeps what a run reported. $la/lost stands
   # for a ping that failed.
@@ -945,20 +945,29 @@ quiet "flagged a background session at once"
 at $((10000 + 43199))
 quiet "flagged a background session before 12 hours"
 at $((10000 + 43200))
-says problem "worker's desktop session is in the background, behind kylejs's. worker has not been the only desktop, in front, since at-10000" "worker behind kylejs for 12 hours"
+says problem "worker has not been the only desktop session, in front, since at-10000." "worker behind kylejs for 12 hours"
 at $((10000 + 50000))
-says note "behind kylejs's" "worker still behind kylejs"
+says note "in front, since at-10000." "worker still behind kylejs"
+# The two swapping places, as in a Screen Sharing visit, is not a new finding.
+desktops worker worker kylejs
+says note "in front, since at-10000." "kylejs behind worker"
+desktops root worker root
+says note "in front, since at-10000." "worker behind the login window"
 desktops worker worker
 quiet "flagged worker alone in front again"
 [ -e "$la/state/background-since" ] && fail "heartbeat: kept a background time once worker was in front"
 
-# kylejs left logged in behind worker, and the login window in front of it.
+# kylejs left logged in behind worker, and the login window in front of it,
+# each from the start.
 desktops worker worker kylejs
 at 200000; quiet "flagged a second desktop at once"
 at 243200
-says problem "kylejs is still logged in at the desktop, in the background" "kylejs behind worker for 12 hours"
+says problem "in front, since at-200000." "kylejs behind worker for 12 hours"
+desktops worker worker; quiet "flagged worker alone in front after kylejs"
 desktops root worker root
-says problem "worker's desktop session is in the background, behind the login window" "worker behind the login window"
+at 250000; quiet "flagged the login window at once"
+at 293200
+says problem "in front, since at-250000." "worker behind the login window for 12 hours"
 # root's loginwindow, the login window's, is not another user's desktop.
 desktops worker worker root
 quiet "flagged root's loginwindow behind worker"
