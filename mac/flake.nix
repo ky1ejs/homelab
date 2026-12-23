@@ -42,6 +42,25 @@
     packages.x86_64-linux.mac-diag-mcp =
       nixpkgs.legacyPackages.x86_64-linux.callPackage ./diag-mcp/package.nix { };
 
+    # The CI scheduler (mac/ci/scheduler), for the same check. The mac
+    # studio builds the same package.nix for its dev.kylejs.ci-scheduler
+    # agent, which every apply installs (mac/ci/default.nix).
+    packages.x86_64-linux.ci-scheduler =
+      nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci/scheduler/package.nix { };
+
+    # The CI feed's server (mac/ci-feed), for the same check. The mac
+    # studio builds the same package.nix for its mac-ci-feed daemon.
+    packages.x86_64-linux.mac-ci-feed =
+      nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci-feed/package.nix { };
+
+    # The Beszel agent (mac/beszel), for the same check: both of its hashes,
+    # that its patches apply and that its CPU tests pass. The mac studio
+    # builds the same package.nix for its beszel-agent daemon.
+    packages.x86_64-linux.beszel-agent =
+      nixpkgs.legacyPackages.x86_64-linux.callPackage ./beszel/package.nix {
+        release = import ./beszel/release.nix;
+      };
+
     darwinConfigurations.mac-studio = nix-darwin.lib.darwinSystem {
       specialArgs = { inherit nixpkgs-unstable; };
       modules = [

@@ -5,8 +5,8 @@
 # ./build-image for the last slot. On PATH as ci-drain, also by hand.
 #
 #   ci-drain wait <label> <minutes> [holder]  stop the slot taking new jobs,
-#                     then wait until it has no job. Exits 0 once it is parked
-#                     or failed, 1 after <minutes>, when it drops the request.
+#                     then wait until it has no job. Exits 0 once it is parked,
+#                     failed or idle, 1 after <minutes>, when it drops the request.
 #   ci-drain hold <label> <minutes> <holder>  renew a request without waiting.
 #   ci-drain release <label> [holder]         drop the request.
 #
@@ -19,7 +19,11 @@
 # apply and build-image never drop each other's request. A request ends by
 # itself at its deadline, so a holder cut off (Ctrl-C, a dropped SSH session)
 # leaves no slot parked for long. ./runner writes its phase beside them;
-# `parked` and `failed` mean no job and no runner registered with GitHub.
+# `parked`, `failed` and `idle` mean no job and no runner registered with
+# GitHub. `idle` is the scheduler's slot waiting for an assignment, with no
+# VM (DESIGN.md section 7): its runner parks on the request rather than
+# take one, and one taken in the moment before is given back unregistered,
+# so a restart then still kills no job. ./test-drain checks each phase.
 #
 # The rest comes from the environment, set by mac/ci/default.nix: CI_STATE,
 # CI_IMAGE, TART_HOME.
@@ -109,7 +113,7 @@ safe_to_restart() {
   }
   read -r phase _ <"$phase_file" || true
   case "$phase" in
-    parked | failed) return 0 ;;
+    parked | failed | idle) return 0 ;;
     *) return 1 ;;
   esac
 }

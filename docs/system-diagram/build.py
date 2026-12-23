@@ -223,7 +223,7 @@ rc = card(C[0], M[0], CW, CH, 'Remote Control',
 ship = card(C[1], M[0], CW, CH, 'app-store · builds', 'TestFlight uploads, ad hoc installs', way='tailnet')
 bagent = card(C[2], M[0], CW, CH, 'beszel-agent', 'Runs as nobody, answers only the hub’s key')
 card(C[0], M[1], CW, CH, 'diag-mcp', 'Read-only disk, memory, CI and Docker figures', way='funnel')
-card(C[1], M[1], CW, CH, 'iOS CI', 'Two Tart VM runner slots for GitHub Actions')
+card(C[1], M[1], CW, CH, 'Shared CI', 'Two Tart VM runner slots for GitHub Actions')
 card(C[2], M[1], CW, CH, 'Colima · mac-usage', 'Linux VM for the sessions; usage and cost report')
 
 # Outside services, each with who uses it
@@ -234,9 +234,9 @@ for name, sub, users in [
         ('The web', None, 'vault-research, daily-brief'),
         ('Spotify', None, 'daily-brief’s podcast'),
         ('WorkOS AuthKit', None, 'vault-mcp, gmail-mcp, diag-mcp'),
-        ('GitHub', 'Actions, GHCR, Pages', 'iOS CI, dashboard updates'),
+        ('GitHub', 'Actions, GHCR, Pages', 'Shared CI, dashboard updates'),
         ('App Store Connect', None, 'app-store'),
-        ('healthchecks.io', None, 'monitoring, daily-brief')]:
+        ('healthchecks.io', None, 'monitoring, daily-brief, Shared CI')]:
     card(OX, y, OW, OH, name, 'Used by ' + users, 'ext', mono=sub)
     y += OH + 16
 

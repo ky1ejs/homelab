@@ -78,6 +78,9 @@ Tools:
   on `PATH` with its companion.
 - `ffmpeg` and `ffprobe` are on `PATH`, to turn a screen recording into
   still frames. `~/.claude/CLAUDE.md`, "Screen recordings", has the commands.
+- Xcode's own MCP tools (compiler issues, previews, documentation) load in
+  every session here, from the Mac's config rather than a repo's.
+  `~/.claude/CLAUDE.md`, "Xcode's tools", says how to use them.
 - `periphery`, the Swift dead code scanner, is on `PATH` at the release Cut's
   CI uses.
 - `app-store` signs and uploads apps to TestFlight with this Mac's App Store

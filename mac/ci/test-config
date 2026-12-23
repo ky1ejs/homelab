@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# Tests mac/ci's Nix config by evaluating it: ./settings.nix, the checks in
+# ./repositories.nix, and the launchd agents ./default.nix makes from them.
+# Needs Nix and jq, so check-mac.yml runs it in its eval job. Run it from
+# anywhere: mac/ci/test-config.
+#
+# 1. The CI agents nix-darwin evaluates for the mac studio match
+#    testdata/agents.json: both slots, the heartbeat and the scheduler, so a
+#    change to what a slot gets shows here. Nix store hashes and versions
+#    are replaced by the package's name, so a flake update that moves
+#    Softnet does not fail it. An apply drains both slots and not the
+#    scheduler. An entry that sorts before cut by name and has no services,
+#    set through the internal option homelab.ci.settings, leaves the slots'
+#    agents as they were but for the repositories file: a slot carries no
+#    entry's own values.
+# 2. The slots' JSON file, which the agents name in CI_REPOSITORIES, matches
+#    testdata/repositories.json, byte for byte once formatted, and holds
+#    nothing that looks like a secret. The store path is named by the
+#    contents, so the same contents are the same path and the same plists,
+#    and an apply restarts no slot. agents.json can't show this, since it
+#    replaces store hashes.
+# 3. The builders' JSON file, which both build wrappers name in
+#    CI_BUILD_CONFIG, matches testdata/builds.json, which
+#    test-build-image builds from. Its profiles carry each one's Xcode
+#    version: the ios profile's is mac/xcode-version's, written there as
+#    @mac/xcode-version@, and the macos profile's differs.
+# 4. Each case in ./test-config.nix fails the assertion it names, and Cut
+#    alone fails none; and each build-only edit to a profile (an Xcode bump,
+#    a source, tools, a profile no entry uses) changes the builders' file and
+#    leaves the slots' file, so it restarts no slot; and the key holder's
+#    allowlist holds every entry, organisation scope included, with its
+#    scope and group, never ky1ejs/homelab or kylejs-macOS-bootstrap,
+#    whatever the assertions say.
+# 5. The key holder's user, its sudo rule, worker's command for it and its
+#    allowlist file, as the mac studio's config evaluates them: installed,
+#    its allowlist holding each entry in testdata/repositories.json (Cut's
+#    and Pillar's on main), and
+#    every slot and the scheduler naming it in CI_KEY_HOLDER, since every
+#    entry registers through it and the scheduler reads GitHub through it;
+#    no agent naming a path under ~/.config/ci; left out with
+#    homelab.ci.keyHolder.enable = false, which is refused while the
+#    config has an entry.
+#
+# A deliberate change to the agents or the file updates the testdata by
+# hand, in the same commit, so the review sees the difference.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+mac="$(dirname "$here")"
+# path:, not the git checkout: Nix's git fetcher cannot read a worktree
+# that shares its objects with another clone. The lock file still applies.
+flake="path:$mac"
+config="$flake#darwinConfigurations.mac-studio.config"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+failures=0
+fail() {
+  echo "FAIL: $*"
+  failures=$((failures + 1))
+}
+pass() {
+  echo "ok: $*"
+}
+
+normalize() {
+  sed -E 's#/nix/store/[0-9a-z]{32}-([A-Za-z][A-Za-z0-9_+.]*(-[A-Za-z][A-Za-z0-9_+.]*)*)(-[0-9][^/":]*)?#/nix/store/@\1@#g'
+}
+
+# 1. The agents.
+nix eval --no-update-lock-file --json "$config.homelab.worker.agents" \
+  --apply 'as: builtins.filter (a: builtins.substring 0 13 a.Label == "dev.kylejs.ci") as' \
+  > "$tmp/agents.raw.json"
+jq -S . "$tmp/agents.raw.json" | normalize > "$tmp/agents.json"
+if diff -u "$here/testdata/agents.json" "$tmp/agents.json"; then
+  pass "the CI agents match testdata/agents.json"
+else
+  fail "the CI agents differ from testdata/agents.json (diff above)"
+fi
+# An apply drains each slot before restarting it, and gives the scheduler
+# no drain: restarting it kills no job.
+nix eval --no-update-lock-file --json "$config.homelab.worker.drain.commands" \
+  --apply builtins.attrNames >"$tmp/drained.json"
+if [ "$(jq -c . "$tmp/drained.json")" = '["dev.kylejs.ci-runner-1","dev.kylejs.ci-runner-2"]' ]; then
+  pass "an apply drains both slots, and only them"
+else
+  fail "the drained agents are $(jq -c . "$tmp/drained.json")"
+fi
+# A slot serves the entry its assignment names, so no one entry may decide
+# what it starts with: an entry that sorts before cut and has no services
+# leaves the slots' agents as they were but for the repositories file
+# (review 6400647445: with the switch this replaced, the first entry by
+# name fed every slot's CI_* variables, and gave them CI_SERVICES_PORTS="",
+# which stopped the runner at once).
+nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
+  --apply 'c: builtins.filter (a: builtins.substring 0 21 a.Label == "dev.kylejs.ci-runner-")
+    ((c.extendModules { modules = [ ({ options, ... }: {
+      homelab.ci.settings = let s = options.homelab.ci.settings.default; in s // {
+        repositories = s.repositories // { app = {
+          owner = "ky1ejs-ci"; repo = "app"; scope = "organization";
+          group = "app-mac"; label = "app-mac"; profile = "ios"; priority = 5; }; };
+      };
+    }) ]; }).config.homelab.worker.agents)' >"$tmp/slots-app.raw.json"
+slot_env='[.[] | select(.Label | startswith("dev.kylejs.ci-runner-")) | .EnvironmentVariables | del(.CI_REPOSITORIES)]'
+if [ "$(jq -cS "$slot_env" "$tmp/slots-app.raw.json")" = "$(jq -cS "$slot_env" "$tmp/agents.raw.json")" ] &&
+  [ "$(jq "$slot_env | length" "$tmp/slots-app.raw.json")" = 2 ]; then
+  pass "an entry first by name with no services leaves the slots' agents as they were"
+else
+  diff -u <(jq -S "$slot_env" "$tmp/agents.raw.json") <(jq -S "$slot_env" "$tmp/slots-app.raw.json") || true
+  fail "an entry first by name changes the slots' agents (diff above)"
+fi
+
+# 2. The repositories file. Every agent names the same one.
+paths="$(jq -r '[.[].EnvironmentVariables.CI_REPOSITORIES] | unique | .[]' "$tmp/agents.raw.json")"
+if [ "$(printf '%s\n' "$paths" | wc -l)" -ne 1 ] || [ -z "$paths" ]; then
+  fail "the agents name more or fewer than one CI_REPOSITORIES: $paths"
+else
+  case "$paths" in
+    /nix/store/*-ci-repositories.json) pass "CI_REPOSITORIES is a file in the Nix store" ;;
+    *) fail "CI_REPOSITORIES is not in the Nix store: $paths" ;;
+  esac
+  if [ ! -f "$paths" ]; then
+    fail "the evaluation did not write $paths"
+  else
+    jq -S . "$paths" > "$tmp/repositories.json"
+    if diff -u "$here/testdata/repositories.json" "$tmp/repositories.json"; then
+      pass "the repositories file matches testdata/repositories.json"
+    else
+      fail "the repositories file differs from testdata/repositories.json (diff above)"
+    fi
+    if grep -Eiq 'pem|private|client.?id|secret|token|password|ping|/users/|\.config' "$paths"; then
+      fail "the repositories file holds something that looks like a secret or a path in a home"
+    else
+      pass "the repositories file holds no key, ID, token or home path"
+    fi
+  fi
+fi
+
+# 3. The builders' file, from the two wrappers' text.
+nix eval --no-update-lock-file --raw "$config.environment.systemPackages" \
+  --apply 'ps: builtins.concatStringsSep "\n" (map (p: p.text) (builtins.filter (p: builtins.elem (p.name or "") [ "build-image" "build-services-image" ]) ps))' \
+  > "$tmp/wrappers"
+builds="$(sed -n 's/^export CI_BUILD_CONFIG=//p' "$tmp/wrappers" | sort -u)"
+if [ "$(sed -n 's/^export CI_BUILD_CONFIG=//p' "$tmp/wrappers" | wc -l)" -ne 2 ] || [ "$(printf '%s\n' "$builds" | wc -l)" -ne 1 ]; then
+  fail "build-image and build-services-image do not both name one CI_BUILD_CONFIG: $builds"
+elif [ ! -f "$builds" ]; then
+  fail "the evaluation did not write $builds"
+else
+  # The ios profile's Xcode is mac/xcode-version, which moves monthly: it
+  # reads as @mac/xcode-version@ only while the two are equal.
+  jq -S --arg x "$(cat "$mac/xcode-version")" \
+    '.profiles.ios.xcode |= (if . == $x then "@mac/xcode-version@" else . end)' \
+    "$builds" > "$tmp/builds.json"
+  if diff -u "$here/testdata/builds.json" "$tmp/builds.json"; then
+    pass "the builders' file matches testdata/builds.json"
+  else
+    fail "the builders' file differs from testdata/builds.json (diff above)"
+  fi
+  if grep -q 'CI_REPOSITORIES' "$tmp/wrappers"; then
+    fail "a build wrapper names the slots' CI_REPOSITORIES"
+  else
+    pass "the build wrappers read only their own file"
+  fi
+fi
+
+# 4. The assertions, and which file each build-only edit moves.
+nix eval --no-update-lock-file --impure --json --expr "
+  let
+    lib = (builtins.getFlake \"$flake\").inputs.nixpkgs.lib;
+  in import $here/test-config.nix {
+    inherit lib;
+    live = import $here/settings.nix;
+    check = import $here/repositories.nix { inherit lib; };
+  }" > "$tmp/cases.json"
+while IFS=$'\t' read -r ok name failed; do
+  if [ "$ok" = true ]; then
+    pass "$name"
+  else
+    fail "$name: the assertions failed with: $failed"
+  fi
+done < <(jq -r 'to_entries[] | [(.value.ok | tostring), .key, (.value.failed | join(" | "))] | @tsv' "$tmp/cases.json")
+cases="$(jq length "$tmp/cases.json")"
+
+# 5. The key holder (./key-holder.nix): its own hidden user with no login
+#    shell; one sudo rule letting worker run its store path as that user
+#    and nothing else; worker's command running exactly that path through
+#    sudo; and its allowlist, a file in the Nix store from the config,
+#    holding every entry. The mac studio's config installs all of it, and
+#    every slot and the scheduler name it: the slots register through it,
+#    Cut's at organisation scope (HOMELAB-31) and Pillar's at repository
+#    scope, and the scheduler reads GitHub through it (HOMELAB-30).
+#    key-holder.nix's build fails if a placeholder is left in the script,
+#    but a darwin build can't run here.
+on="$(nix eval --no-update-lock-file --json "$config" --apply '
+  c: {
+    enabled = c.homelab.ci.keyHolder.enable;
+    user = c.users.users ? _cikeys;
+    request = builtins.any (p: (p.name or "") == "ci-key-holder") c.environment.systemPackages;
+    folder = builtins.match ".*install -d -m 700 -o _cikeys -g _cikeys /var/db/ci-key-holder.*" c.system.activationScripts.users.text != null;
+  }')"
+if [ "$on" = '{"enabled":true,"folder":true,"request":true,"user":true}' ]; then
+  pass "the mac studio gets the key holder, its user, folder and command"
+else
+  fail "the key holder: $on"
+fi
+if jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler") | .EnvironmentVariables.CI_KEY_HOLDER]
+    | length == 3 and all(. == "/run/current-system/sw/bin/ci-key-holder")' "$tmp/agents.raw.json" >/dev/null &&
+  jq -e '[.[] | select((.Label | startswith("dev.kylejs.ci-runner-")) or .Label == "dev.kylejs.ci-scheduler" | not) | .EnvironmentVariables | has("CI_KEY_HOLDER")] | any | not' \
+    "$tmp/agents.raw.json" >/dev/null; then
+  pass "both slots and the scheduler, and only they, name the key holder in CI_KEY_HOLDER"
+else
+  fail "the agents' CI_KEY_HOLDER: $(jq -c '[.[] | {(.Label): .EnvironmentVariables.CI_KEY_HOLDER}]' "$tmp/agents.raw.json")"
+fi
+# No agent is given a path under ~/.config/ci: the slots and the
+# scheduler hold no App key, and the heartbeat checks no App's files.
+config_paths="$(jq -c '[.[] | .Label as $l | .EnvironmentVariables | to_entries[]
+  | select(.value | tostring | contains("/.config/ci")) | "\($l) \(.key)"]' "$tmp/agents.raw.json")"
+if [ "$config_paths" = '[]' ]; then
+  pass "no agent names a path under ~/.config/ci"
+else
+  fail "the agents' paths under ~/.config/ci: $config_paths"
+fi
+nix eval --no-update-lock-file --json "$config" --apply '
+  c: {
+    user = { inherit (c.users.users._cikeys) uid gid shell home isHidden; };
+    known = builtins.elem "_cikeys" c.users.knownUsers;
+    sudo = c.security.sudo.extraConfig;
+    request = (builtins.head (builtins.filter (p: (p.name or "") == "ci-key-holder") c.environment.systemPackages)).text;
+  }' > "$tmp/keyholder.json"
+if jq -e '.user == {uid: 472, gid: 472, shell: "/usr/bin/false", home: "/var/empty", isHidden: true} and .known' "$tmp/keyholder.json" >/dev/null; then
+  pass "the key holder is its own hidden user, _cikeys, with no login shell"
+else
+  fail "the key holder's user: $(jq -c .user "$tmp/keyholder.json")"
+fi
+rule="$(jq -r .sudo "$tmp/keyholder.json" | grep '_cikeys' || true)"
+case "$rule" in
+  "worker ALL = (_cikeys) NOPASSWD: /nix/store/"*"-ci-key-holder/bin/key-holder") pass "worker may run the key holder's store path as _cikeys, and nothing else" ;;
+  *) fail "the key holder's sudo rule: $rule" ;;
+esac
+program="${rule##* }"
+if grep -qxF "Defaults!$program !use_pty, env_reset, !env_keep, !setenv" <<<"$(jq -r .sudo "$tmp/keyholder.json")"; then
+  pass "the key holder's sudo rule keeps none of worker's environment"
+else
+  fail "the key holder's sudo Defaults: $(jq -r .sudo "$tmp/keyholder.json")"
+fi
+if grep -qxF "exec /usr/bin/sudo -n -u _cikeys -- $program \"\$@\"" <<<"$(jq -r .request "$tmp/keyholder.json")"; then
+  pass "worker's ci-key-holder runs exactly that path, through sudo"
+else
+  fail "worker's ci-key-holder: $(jq -r .request "$tmp/keyholder.json")"
+fi
+allowlist="$(nix eval --no-update-lock-file --impure --raw --expr "
+  let lib = (builtins.getFlake \"$flake\").inputs.nixpkgs.lib;
+  in (import $here/repositories.nix { inherit lib; } (import $here/settings.nix)).keyHolderFile")"
+case "$allowlist" in
+  /nix/store/*-ci-key-holder.json) ;;
+  *) fail "the key holder's allowlist is not a file in the Nix store: $allowlist" ;;
+esac
+# The entries testdata/repositories.json holds, which section 2 compared
+# with the slots' file: on main, Cut's at organisation scope and Pillar's
+# at repository scope.
+want_allowlist="$(jq -cS '{slots, repositories: [.repositories | to_entries[] | .value | {owner, repo, label, scope, group}]}' \
+  "$here/testdata/repositories.json")"
+if [ "$(jq -cS . "$allowlist" 2>/dev/null)" = "$want_allowlist" ]; then
+  pass "the key holder's allowlist is the config's, in the Nix store: each entry in testdata/repositories.json"
+else
+  fail "the key holder's allowlist: $(cat "$allowlist" 2>/dev/null)"
+fi
+# homelab.ci.keyHolder.enable = false leaves it all out, and is refused
+# while the config has an entry: every entry registers through it, and
+# the scheduler reads GitHub through it.
+nix eval --no-update-lock-file --json "$flake#darwinConfigurations.mac-studio" \
+  --apply 'c: let
+    off = settings: (c.extendModules { modules = [ ({ options, ... }: {
+      homelab.ci.keyHolder.enable = false;
+      homelab.ci.settings = settings options.homelab.ci.settings.default;
+    }) ]; }).config;
+    failed = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
+    cutOnly = off (s: s);
+    withRepo = off (s: s // { repositories = s.repositories // { prbar = {
+      owner = "ky1ejs"; repo = "pr-bar"; scope = "repository";
+      label = "pr-bar-mac"; profile = "ios"; priority = 5; }; }; });
+  in {
+    user = cutOnly.users.users ? _cikeys;
+    request = builtins.any (p: (p.name or "") == "ci-key-holder") cutOnly.environment.systemPackages;
+    cutOnly = builtins.filter (m: builtins.match ".*keyHolder.*" m != null) (failed cutOnly);
+    withRepo = builtins.filter (m: builtins.match ".*keyHolder.*" m != null) (failed withRepo);
+  }' > "$tmp/keyholder-off.json"
+if jq -e '.user == false and .request == false' "$tmp/keyholder-off.json" >/dev/null; then
+  pass "homelab.ci.keyHolder.enable = false leaves out the key holder, its user and command"
+else
+  fail "the key holder turned off: $(jq -c . "$tmp/keyholder-off.json")"
+fi
+if jq -e '[.cutOnly, .withRepo] | all(length == 1 and (.[0] | contains("the config has an entry")))' "$tmp/keyholder-off.json" >/dev/null; then
+  pass "homelab.ci.keyHolder.enable = false is refused with Cut's entry alone, and with a repository-scope entry"
+else
+  fail "the key holder turned off: $(jq -c '{cutOnly, withRepo}' "$tmp/keyholder-off.json")"
+fi
+
+if [ "$failures" -ne 0 ]; then
+  echo "$failures failed"
+  exit 1
+fi
+echo "all passed ($cases assertion cases)"

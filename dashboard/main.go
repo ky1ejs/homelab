@@ -47,8 +47,25 @@ func main() {
 		role        = flag.String("role", envOr("DASH_ROLE", "web"), "web, agent or updater")
 		showVersion = flag.Bool("version", false, "print version and exit")
 		healthcheck = flag.Bool("healthcheck", false, "probe this container's own listener and exit")
+		ciKeygen    = flag.Bool("ci-feed-keygen", false, "print a new DASH_CI_FEED_KEY line to stdout and its public key to stderr, and exit")
+		ciPublic    = flag.Bool("ci-feed-public-key", false, "print DASH_CI_FEED_KEY's public key and exit")
 	)
 	flag.Parse()
+
+	// The CI feed's key pair (cifeed.go, README.md#ci-figures).
+	if *ciKeygen || *ciPublic {
+		var err error
+		if *ciKeygen {
+			err = ciFeedKeygen(os.Stdout, os.Stderr)
+		} else {
+			err = ciFeedPublicKey(os.Stdout)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *showVersion {
 		fmt.Println(Version)

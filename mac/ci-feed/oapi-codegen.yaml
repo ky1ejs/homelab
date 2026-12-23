@@ -1,0 +1,15 @@
+# The server's code from api/ci-feed.yaml: its types, and a handler
+# interface that main.go's server implements, so a change to the schema
+# that the handler does not follow fails to compile. api/generate runs it.
+package: main
+output: api.gen.go
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true
+additional-imports:
+  - alias: runtime
+    package: github.com/ky1ejs/homelab/mac/ci-feed/internal/oapiruntime
+output-options:
+  user-templates:
+    imports.tmpl: ../../api/oapi/imports.tmpl

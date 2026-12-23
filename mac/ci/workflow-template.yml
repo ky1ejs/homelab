@@ -1,0 +1,146 @@
+# A workflow for a repository the Mac Studio's CI slots serve: copy it to
+# .github/workflows/ in that repository and change what the comments
+# marked EDIT say. docs/mac-studio.md, "Workflow template", explains it,
+# and "Onboarding a repository" has the steps around it. check-mac runs
+# actionlint on this file and mac/ci/test-workflow-template on its script.
+#
+# The first job picks a runner and the jobs after it use its answer:
+#
+# - Only the events mac/ci/DESIGN.md section 6 trusts go to the Studio:
+#   push, workflow_dispatch, schedule, and pull_request from a branch of
+#   the repository itself. Every other event, a fork's pull request and a
+#   bot's run go to GitHub's runner. The Studio's scheduler holds the whole
+#   repository, registering nothing for it, while a job it can't trust is
+#   queued on its label, on `self-hosted`, `macOS` or `ARM64` alone, or on
+#   no label, so a job of an untrusted event must never name any of them.
+#   This job's answer for those is GitHub's runner whatever else is set.
+# - The repository variable MAC_CI_RUNNER moves a repository by hand:
+#   `github` sends every job to GitHub's runner, `mac` every trusted one to
+#   the Studio. Any other value is GitHub's, with a warning.
+# - Otherwise the answer is the Studio. This job reads no health check:
+#   only Cut's workflow reads one (mac/ci/DESIGN.md, D10), because
+#   Healthchecks.io's free plan has no room for a check per repository.
+#
+# What that costs: when the Studio or its scheduler is down, every job this
+# job sends there waits queued until it recovers, or until GitHub fails it
+# 24 hours later; it never moves to GitHub's runner on its own. Kyle gets
+# an email from one of the Studio's checks: Mac CI scheduler when the
+# scheduler stops serving an entry, Mac CI when the Studio can't serve Cut,
+# as for a full disk or no usable slot. To move a repository sooner, set its
+# MAC_CI_RUNNER to github, cancel the queued runs and use "Re-run all
+# jobs", which asks again; "Re-run failed jobs" keeps this job's old
+# answer. Set MAC_CI_RUNNER back to unset when the Studio is up.
+#
+# It needs no token with write access and no secret.
+name: macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    name: choose a runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      runs-on: ${{ steps.choose.outputs.runs-on }}
+      studio: ${{ steps.choose.outputs.studio }}
+    steps:
+      - name: the Mac Studio or GitHub's runner
+        id: choose
+        shell: bash
+        env:
+          # EDIT: the entry's label in mac/ci/settings.nix in ky1ejs/homelab.
+          STUDIO_LABEL: example-mac
+          # EDIT: the entry's runner group at organisation scope, or '' at
+          # repository scope, which every personal account's entry is.
+          STUDIO_GROUP: ''
+          # EDIT: GitHub's runner, the repository's own fallback: the label
+          # its macOS jobs ran on before the Studio, such as a larger
+          # runner's (ky1ejs/pillar's is xcode-27), or macos-latest.
+          HOSTED_RUNNER: macos-latest
+          OVERRIDE: ${{ vars.MAC_CI_RUNNER }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          hosted() {
+            echo "GitHub's runner, $HOSTED_RUNNER: $1"
+            printf 'runs-on=%s\n' "$(jq -cn --arg l "$HOSTED_RUNNER" '$l')" >>"$GITHUB_OUTPUT"
+            echo 'studio=false' >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          studio() {
+            echo "the Mac Studio, $STUDIO_LABEL: $1"
+            if [ -n "$STUDIO_GROUP" ]; then
+              on="$(jq -cn --arg g "$STUDIO_GROUP" --arg l "$STUDIO_LABEL" '{group: $g, labels: $l}')"
+            else
+              on="$(jq -cn --arg l "$STUDIO_LABEL" '$l')"
+            fi
+            printf 'runs-on=%s\n' "$on" >>"$GITHUB_OUTPUT"
+            echo 'studio=true' >>"$GITHUB_OUTPUT"
+            exit 0
+          }
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+          # 1. The event. These hold for the override too.
+          case "$EVENT" in
+            push | workflow_dispatch | schedule) ;;
+            pull_request)
+              if [ "$(lower "$HEAD_REPOSITORY")" != "$(lower "$REPOSITORY")" ]; then
+                hosted "a pull request from ${HEAD_REPOSITORY:-a deleted fork}"
+              fi
+              ;;
+            *) hosted "the Studio takes no $EVENT run" ;;
+          esac
+          case "$ACTOR $TRIGGERING_ACTOR" in
+            *'[bot]'*) hosted "a run by $ACTOR, started by $TRIGGERING_ACTOR" ;;
+          esac
+
+          # 2. The override.
+          case "$OVERRIDE" in
+            github) hosted 'MAC_CI_RUNNER is github' ;;
+            mac) studio 'MAC_CI_RUNNER is mac' ;;
+            '') ;;
+            *)
+              echo "::warning::MAC_CI_RUNNER is '$OVERRIDE', not mac, github or unset"
+              hosted 'MAC_CI_RUNNER is not mac or github'
+              ;;
+          esac
+
+          # 3. The Studio. No health check: while it is down, the jobs
+          # wait queued for it (see the header).
+          studio 'a trusted run, and MAC_CI_RUNNER is unset'
+
+  # An example job. EDIT: one like it per job that needs macOS. Its
+  # runs-on is the answer above and nothing else: the Studio's label is
+  # written only in the first job, so every job follows its rules.
+  build:
+    name: build and test
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on) }}
+    # Under the entry's maxJobSeconds, or the slots' 2 hours, after which
+    # the slot stops the VM.
+    timeout-minutes: 45
+    env:
+      XCODE: '27.1'
+    steps:
+      # Pinned to a commit, as every action should be. v4.4.0.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # The Studio's image has its profile's Xcode selected already. A step
+      # that differs between the two tests `studio`.
+      - name: select Xcode on GitHub's runner
+        if: needs.runner.outputs.studio != 'true'
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE}.app"
+
+      - name: build
+        run: xcodebuild -version

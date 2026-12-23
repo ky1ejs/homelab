@@ -224,6 +224,14 @@ func (a *agent) loadBusy() string {
 }
 
 func newAgentServer() (*http.Server, error) {
+	// The CI feed's key is the web role's (cifeed.go). docker-compose.yml
+	// blanks it here, because env_file hands every service the whole .env;
+	// this turns a lost override into a refusal to start, as the web role
+	// does for the updater's token.
+	if strings.TrimSpace(os.Getenv("DASH_CI_FEED_KEY")) != "" {
+		return nil, errors.New("DASH_CI_FEED_KEY is set in the agent's environment: it must not be. See dashboard/docker-compose.yml")
+	}
+
 	repoDir := envOr("REPO_DIR", "/repo")
 	if _, err := os.Stat(filepath.Join(repoDir, "bin", "homelab")); err != nil {
 		return nil, fmt.Errorf("REPO_DIR=%s does not look like the checkout: %w", repoDir, err)

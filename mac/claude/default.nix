@@ -34,6 +34,8 @@
 #   the processes and simulators a session started and nothing else, and
 #   auto mode context for a Mac that many sessions share, and a SessionStart
 #   hook that puts the tool versions a repo pins on PATH, with mise;
+# - Xcode's own MCP tools in every session, from ./xcode-plugin (xcodePlugin
+#   below), once the Mac's owner turns on Xcode's headless mode;
 # - the heartbeat, every 5 minutes; `relogin`, for a lapsed sign-in; and
 #   `worker-shell`, a shell in worker's session for the one-time setup;
 # - xcbeautify and xcodegen on PATH, for Cut's ios/scripts, ffmpeg and
@@ -66,6 +68,7 @@
 #   read-write one for picked ones (docs/mac-studio.md says why no more).
 # - Hold the heartbeat's ping URLs, one for Remote Control and one for the
 #   host. They are secrets, kept in worker's home.
+# - Turn on Xcode's headless mode for xcodePlugin. It takes sudo, once.
 #
 # nix-darwin's launchd.user.agents install only for system.primaryUser
 # (kylejs), so the activation script below installs worker's own.
@@ -97,6 +100,18 @@ let
     };
   };
   claude = "${claudeCode}/bin/claude";
+
+  # Xcode's own MCP tools, as a plugin that every session the servers start
+  # loads: serverAgent points CLAUDE_CODE_PLUGIN_DIRS at it. The plugin runs
+  # `xcrun mcpbridge`, which talks to Xcode's headless mode (XcodeService),
+  # off until the Mac's owner turns it on (docs/mac-studio.md, "Xcode's
+  # tools"). A plugin, because nothing else adds a stdio MCP server to one
+  # user's sessions from a file Claude Code only reads: settings declare no
+  # stdio servers, Claude Code writes ~/.claude.json for itself,
+  # managed-mcp.json is for every user on the Mac and shuts out the servers a
+  # repo's .mcp.json declares, and remote-control passes no --mcp-config or
+  # --plugin-dir on to its sessions.
+  xcodePlugin = ./xcode-plugin;
 
   # worker's GitHub tokens, one per owner (./github-token): git's credential
   # helper, and the Studio's `gh`. It is the only gh on PATH because login
@@ -226,7 +241,10 @@ let
       "${sessionSettings}"
     ];
     WorkingDirectory = dir;
-    EnvironmentVariables = gitEnv // workerEnv // { PATH = path; };
+    EnvironmentVariables = gitEnv // workerEnv // {
+      PATH = path;
+      CLAUDE_CODE_PLUGIN_DIRS = "${xcodePlugin}";
+    };
     StandardOutPath = logFile name;
     StandardErrorPath = logFile name;
     RunAtLoad = true;
@@ -412,10 +430,49 @@ let
   #   signing identities in worker's keychain, which every session shares. The
   #   classifier reads autoMode from user, managed and --settings settings
   #   only, never from a repo's.
+  #
+  # Xcode's tools (xcodePlugin) share one XcodeService, so sessions only
+  # read through them:
+  # - deny rules block, by name, the tools that build, test, run or debug:
+  #   they use the scheme's run destination, a simulator Xcode picks, which
+  #   may be another session's. They also block the tools that write, move
+  #   or delete files, since a session edits files with its own tools.
+  #   Claude Code names a plugin's tools
+  #   mcp__plugin_<plugin>_<server>__<tool>. The names are Xcode 26.3's and
+  #   the headless mode's as researched, not yet listed on the Mac
+  #   (docs/mac-studio.md, "Xcode's tools"). A name that doesn't exist
+  #   matches nothing, so autoMode's soft_deny backs them up by kind;
+  # - autoMode keeps a session to workspaces in its own folder;
+  # - deny rules catch `xcrun mcp-server`, and `xcrun mcpbridge` run from
+  #   Bash, which would reach the tools blocked above, as written plainly or
+  #   by path; the soft_deny backs up the other forms. The plugin starts
+  #   mcpbridge as its own process, not through Bash, so they don't stop it.
+  #   Cut's project settings allow `Bash(xcrun:*)`, and a deny rule beats an
+  #   allow rule from any file.
   sessionSettings = pkgs.writeText "claude-session-settings.json" (builtins.toJSON {
     permissions.allow = [
       "Bash(session-cleanup)"
       "Bash(session-cleanup --dry-run)"
+    ];
+    permissions.deny = [
+      "Bash(xcrun mcp-server:*)"
+      "Bash(/usr/bin/xcrun mcp-server:*)"
+      "Bash(xcrun mcpbridge:*)"
+      "Bash(/usr/bin/xcrun mcpbridge:*)"
+    ] ++ map (t: "mcp__plugin_xcode_xcode__${t}") [
+      "BuildProject"
+      "RunAllTests"
+      "RunSomeTests"
+      "RunProject"
+      "StopProject"
+      "InvokeDebuggerCommand"
+      "ExecuteSnippet"
+      "RunCodeSnippet"
+      "XcodeWrite"
+      "XcodeUpdate"
+      "XcodeMakeDir"
+      "XcodeRM"
+      "XcodeMV"
     ];
     hooks.SessionStart = [{
       hooks = [{ type = "command"; command = "${miseSessionStart}"; }];
@@ -454,6 +511,9 @@ let
           + "which share the iPhone cabled to this Mac between sessions; and, inside `iphone run`, `xcrun devicectl` "
           + "installing, launching or stopping an app on that phone and `xcodebuild` running tests on it, by the UDID "
           + "`iphone udid` prints.")
+        ("Own Xcode Workspace: Xcode's MCP tools (the xcode plugin) on a project or workspace in this session's own "
+          + "folder: `XcodeOpenWorkspace` with its absolute path, then reading its issues, rendering previews, reading "
+          + "build settings and searching Apple's documentation, and `XcodeCloseWorkspace` on it when done.")
       ];
       soft_deny = [
         "$defaults"
@@ -490,6 +550,14 @@ let
           + "builds-tailscale-state volume (docker compose -p builds, docker exec, stop, rm, volume rm); editing "
           + "files in ~/code/.builds-config; and sending a link to a build in ~/code/.builds to anyone but the user. "
           + "`app-store adhoc` is the way to publish a build, and `builds status` the way to look.")
+        ("Other Xcode Workspaces: Xcode's MCP tools on a project or workspace outside this session's own folder, "
+          + "or one found only with `XcodeListWorkspaces`, including closing it: one XcodeService serves every "
+          + "session. Also any Xcode tool that builds, tests, runs, drives or debugs an app, or runs a code snippet "
+          + "(build, test, run, stop, `DeviceInteraction` and debugger tools), which use a simulator Xcode picks, not "
+          + "one this session created; any Xcode tool that writes, updates, moves or deletes files or makes folders "
+          + "(`XcodeWrite`, `XcodeUpdate`, `XcodeMV`, `XcodeRM`, `XcodeMakeDir`): the session edits files with its own "
+          + "tools; running `xcrun mcpbridge` directly in any form, which reaches all of Xcode's tools around these rules; "
+          + "and `xcrun mcp-server` in any form, which controls the shared service and is for the Mac's owner.")
       ];
     };
   });

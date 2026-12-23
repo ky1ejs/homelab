@@ -168,6 +168,7 @@ keeps them off the LAN. It runs as `nobody`.
 | Memory pressure, swap over 8 GB, disk under 150 GB free, the mac-usage sampler | `mac/claude/heartbeat` | Healthchecks.io, its host check |
 | Remote Control servers | `mac/claude/heartbeat` | Healthchecks.io, its Remote Control check |
 | CI runners | `mac/ci/heartbeat` | Healthchecks.io |
+| CI queue: a job waiting over 30 minutes for a slot, or 8 or more queued (clears at 20 minutes and 5 or fewer) | `mac/ci/heartbeat` | Healthchecks.io, its *Mac CI scheduler* check |
 | worker not logged in, as after a restart or a WindowServer crash | `mac/console-heartbeat`, as root | Healthchecks.io, its console check |
 | GPU, thermal pressure, compressed memory, what ran when | `mac-usage report` | nothing: you run it |
 
@@ -586,7 +587,10 @@ reasons:
 - the mac studio's agent is pinned in
   [`mac/beszel/release.nix`](../mac/beszel/release.nix), and `check-mac`
   fails until it matches the hub's tag. Bump both in one PR, deploy the
-  hub, then apply on the mac studio.
+  hub, then apply on the mac studio. It is built from source with two CPU
+  patches: the new tag needs `release.nix`'s two hashes, and
+  [`mac/beszel/package.nix`](../mac/beszel/package.nix) says when each
+  patch goes (0.21.1 and later already carry the first).
 
 The e2e workflow runs setup and the trust-boundary checks against whatever the
 compose file pins, so a PR that bumps the digests tests the upgrade before it

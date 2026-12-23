@@ -191,6 +191,10 @@ case "${set_count}" in
             /apns/*) host_key="${HOME_}/apns/${kfile#/apns/}"
                 if [ -L "${host_key}" ] || [ ! -f "${host_key}" ]; then
                     bad "PILLAR_APNS_KEY_FILE: ${host_key} is not a file - put the .p8 there"
+                elif [ ! -s "${host_key}" ]; then
+                    # Caught here too, not only by the service's own check
+                    # below, which an image older than check-config skips.
+                    bad "${host_key} is empty (0 bytes): copy the .p8 again (README.md#pushes) - the service will not start"
                 elif ! readable_by_service "${host_key}"; then
                     if [ "${FIX}" = "1" ]; then
                         chown "${SVC_UID}:${SVC_GID}" "${host_key}"; chmod 400 "${host_key}"
@@ -334,6 +338,85 @@ check_dir "${HOME_}/data"      "${SVC_UID}:${SVC_GID}" "700" "data"
 check_dir "${HOME_}/apns"      "${SVC_UID}:${SVC_GID}" "700" "apns"
 check_dir "${HOME_}/tailscale" "0:0"                   ""    "tailscale state"
 check_dir "${HOME_}/deploy"    "0:0"                   "700" "deploy state"
+
+# ---------------------------------------------------------------------------
+
+head_ "The service's own check"
+
+# `pillar-service check-config` (ky1ejs/pillar, docs/service.md) runs the
+# checks the service runs on its settings at start, the APNs key's parse
+# included, through the service's own code. It runs here from the image the
+# service is running, with the environment and the /apns mount compose gives
+# it, so a setting the service would refuse fails here instead of as a
+# container restarting in a loop. The shape checks above stay for their
+# messages and for images older than the command; this is the one that
+# decides.
+#
+# SVC_ENV is compose's `environment:` for the service, name for name
+# (test-preflight.sh checks they match): the names read from .env, then the
+# fixed ones with compose's values. Values go to docker through its
+# environment (`-e NAME`), never its arguments, so no secret shows in ps.
+SVC_IMAGE="pillar-service:running"
+SVC_ENV=(PILLAR_GOOGLE_CLIENT_ID PILLAR_GOOGLE_CLIENT_SECRET PILLAR_TOKEN_KEY
+    PILLAR_GOOGLE_ACCOUNT PILLAR_APNS_KEY_FILE PILLAR_APNS_KEY_ID
+    PILLAR_APNS_TEAM_ID PILLAR_ORCA_API_KEY PILLAR_LOG_LEVEL)
+SVC_FIXED=(PILLAR_LISTEN_ADDR=:8080 PILLAR_DB_PATH=/data/pillar.db
+    PILLAR_TOKEN_FILE=/data/google-token.json PILLAR_REPORTS_DIR=/data/reports
+    PILLAR_VIP_FILE=/data/vip.md)
+
+service_check() {
+    local name pair args=()
+    for name in "${SVC_ENV[@]}"; do
+        export "${name}=$(env_get "${name}")"
+        args+=(-e "${name}")
+    done
+    # compose's ${PILLAR_LOG_LEVEL:-info}
+    [ -n "${PILLAR_LOG_LEVEL}" ] || export PILLAR_LOG_LEVEL=info
+    for pair in "${SVC_FIXED[@]}"; do
+        export "${pair?}"   # NAME=value; ${pair?} tells shellcheck that is meant
+        args+=(-e "${pair%%=*}")
+    done
+    # No network, a read-only root, no capabilities, and /data a throwaway
+    # tmpfs rather than the data volume: the command touches none of them,
+    # and this makes sure. The image's own user, as compose runs it.
+    timeout_ docker run --rm --pull never --network none --read-only \
+        --cap-drop ALL --security-opt no-new-privileges:true \
+        --tmpfs /data \
+        --mount "type=bind,source=${HOME_}/apns,target=/apns,readonly" \
+        "${args[@]}" "${SVC_IMAGE}" check-config 2>&1
+}
+timeout_() { if command -v timeout >/dev/null 2>&1; then timeout 60 "$@"; else "$@"; fi; }
+
+# The image's labels as JSON: `null` when it has none, which `index` would
+# fail on.
+labels=""
+if command -v docker >/dev/null 2>&1; then
+    labels="$(docker image inspect --format '{{ json .Config.Labels }}' "${SVC_IMAGE}" 2>&1)" && inspect_rc=0 || inspect_rc=$?
+fi
+if ! command -v docker >/dev/null 2>&1; then
+    bad "docker not found: cannot run the service's own check of its settings"
+elif [ "${inspect_rc}" != 0 ] && [[ "${labels}" == *"No such image"* ]]; then
+    note "no ${SVC_IMAGE} yet, so the service's own check is skipped: the agent installs it on its first deploy (README.md#checking-the-settings)"
+elif [ "${inspect_rc}" != 0 ]; then
+    # The daemon is down, or the socket refused: not a reason to skip.
+    bad "could not ask docker about ${SVC_IMAGE}: $(printf '%s\n' "${labels}" | tail -n1)"
+elif [[ "${labels}" != *'"dev.kylejs.pillar.check-config":"1"'* ]]; then
+    # An image without the label has no check-config: its binary ignores the
+    # argument and starts the service, so it is never run here.
+    note "${SVC_IMAGE} predates check-config, so the service's own check is skipped until the agent deploys a newer one (README.md#checking-the-settings)"
+elif [ ! -d "${HOME_}/apns" ]; then
+    bad "cannot run the service's own check without ${HOME_}/apns (see Directories)"
+else
+    # Exit 0: it would start. 1: it would refuse, and says why. Anything
+    # else is docker's, or the timeout's. Neither prints a value.
+    check_out="$( (service_check) )" && rc=0 || rc=$?
+    last="$(printf '%s\n' "${check_out}" | tail -n1)"
+    case "${rc}" in
+        0) ok "the service accepts its settings (${last})" ;;
+        1) bad "the service refuses its settings: ${last#pillar-service: } - it will not start" ;;
+        *) bad "could not run the service's own check (exit ${rc}): ${last}" ;;
+    esac
+fi
 
 # ---------------------------------------------------------------------------
 

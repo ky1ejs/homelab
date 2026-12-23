@@ -1,0 +1,199 @@
+name: build-agent-runs
+
+# Path-filtered like every other stack: a change here must not rebuild or
+# republish another. Mirrors build-fly-mcp.yml step for step, plus the dead
+# code check and the exporter's tests. Actions are pinned to the same commits
+# build-pillar.yml uses.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'agent-runs/**'
+      - '!agent-runs/**.md'
+      - '.github/workflows/build-agent-runs.yml'
+  pull_request:
+    paths:
+      - 'agent-runs/**'
+      - '!agent-runs/**.md'
+      - '.github/workflows/build-agent-runs.yml'
+  workflow_dispatch:
+
+# Read-only unless a job asks for more; only build does.
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  # -> ghcr.io/<owner>/homelab/agent-runs
+  IMAGE_NAME: ${{ github.repository }}/agent-runs
+
+jobs:
+  # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
+  #   cd agent-runs && docker run --rm -v "$PWD:/mnt" -w /mnt \
+  #     koalaman/shellcheck:v0.11.0 --severity=style --shell=bash \
+  #     scripts/*.sh test/*.sh export/agent-run-export export/test.sh
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: shellcheck
+        run: |
+          cd agent-runs
+          docker run --rm -v "$PWD:/mnt" -w /mnt \
+            koalaman/shellcheck:v0.11.0 \
+            --severity=style --shell=bash \
+            scripts/*.sh test/*.sh export/agent-run-export export/test.sh
+
+      - name: test-preflight.sh
+        working-directory: agent-runs
+        run: test/test-preflight.sh
+
+  # The exporter runs on the Macs and in cloud sessions, so it is tested on
+  # macOS's own bash 3.2 and tar as well as Linux's, and on both it must
+  # write archives the NAS side reads (AGENT_RUNS_BIN).
+  exporter:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: agent-runs/go.mod
+          cache-dependency-path: agent-runs/go.sum
+
+      - name: install age
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install age; else sudo apt-get install -y age; fi
+
+      - name: build agent-runs
+        working-directory: agent-runs
+        run: go build -o "$RUNNER_TEMP/agent-runs" .
+
+      - name: export/test.sh
+        working-directory: agent-runs
+        env:
+          AGENT_RUNS_BIN: ${{ runner.temp }}/agent-runs
+        # /bin/bash is 3.2 on macOS, the shell the exporter meets there.
+        run: /bin/bash export/test.sh
+
+  # Vet and test also run inside the Dockerfile, so this job is about fast
+  # feedback on a PR rather than being the only gate.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Same guard as build-vault-mcp.yml, for the same 13 MB lesson.
+      - name: no build artifacts committed
+        run: |
+          big=$(git ls-tree -r --long HEAD -- agent-runs/ | awk '$4 > 1048576 {print $4" "$5}')
+          if [ -n "$big" ]; then
+            echo "::error::tracked file(s) over 1MB under agent-runs/ - build artifact committed?"
+            echo "$big"
+            exit 1
+          fi
+          echo "no oversized tracked files under agent-runs/"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: agent-runs/go.mod
+          cache-dependency-path: agent-runs/go.sum
+
+      - name: gofmt
+        working-directory: agent-runs
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt-clean:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: vet
+        working-directory: agent-runs
+        run: go vet ./...
+
+      # TestViewsLoadInDuckDB opens views.sql in DuckDB, the reader the
+      # tables are for. Pinned, wheel only.
+      - name: install duckdb
+        run: |
+          python3 -m venv "$RUNNER_TEMP/duckdb"
+          "$RUNNER_TEMP/duckdb/bin/pip" install --only-binary=:all: duckdb==2.0.1
+
+      # -race because the tests' logger and the HTTP test servers are shared
+      # across goroutines.
+      - name: test
+        working-directory: agent-runs
+        env:
+          AGENT_RUNS_DUCKDB_PYTHON: ${{ runner.temp }}/duckdb/bin/python
+        run: go test -race ./...
+
+      # The memory test skips itself under -race, which makes it a minute
+      # long, so it runs here on its own.
+      - name: memory
+        working-directory: agent-runs
+        run: go test -run TestDeriveMemoryDoesNotHoldTheHistory -v ./...
+
+      # deadcode is pinned as a tool in go.mod and never linked in. It exits
+      # 0 with findings, so the step fails on any output.
+      - name: dead code
+        working-directory: agent-runs
+        run: |
+          dead=$(go tool deadcode -test ./...)
+          if [ -n "$dead" ]; then echo "$dead"; echo "::error::dead code"; exit 1; fi
+
+  build:
+    needs: [test, shellcheck, exporter]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          # The only secret CI holds. The bucket token and the age identity
+          # live on the NAS and never enter GitHub Actions.
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long
+
+      - id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ./agent-runs
+          # Single platform: the NAS is a Celeron J4125, x86-64.
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Same provenance attestation as the other images, checkable with
+      # `gh attestation verify` before pinning a digest in .env.
+      - name: Attest provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

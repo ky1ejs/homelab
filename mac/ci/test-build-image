@@ -1,0 +1,636 @@
+#!/bin/bash
+# mac/ci/test-build-image - checks ./build-image and ./build-services-image
+# on Linux in CI, run unchanged against stand-ins for tart, ci-drain, id,
+# sw_vers, sleep, mkdir and cat. Inside the build VM, ./image-setup runs for real, under
+# bash, against stand-ins for the macOS and download commands it calls
+# (sudo, xcodebuild, xcrun, curl, unzip, tar, shasum, brew, docker and the
+# tools it installs), each of which logs what it was asked.
+#
+# 1. With no profile, build-image builds the config's default profile, Cut's
+#    `ios`, into cut-ci, from the Cirrus Labs image for the host's macOS.
+# 2. The commands that profile's setup runs in the VM, with their versions,
+#    match testdata/image-setup-ios.log, and the files it leaves in the VM's
+#    home and /Users (each with its mode and contents, over a home that
+#    already held an older Periphery and runner) match
+#    testdata/image-setup-ios.files. Both were taken from main's
+#    build-image and image-setup before the profiles existed, so a change to
+#    what Cut's image gets shows here. The versions come from the config
+#    (mac/ci/default.nix, mac/periphery/release.nix), so a version moved
+#    there fails this until the testdata moves with it; Xcode's, which
+#    moves monthly, is the one written as @xcode@.
+# 3. `build-image macos` builds ci-macos from its own source and Xcode, with
+#    none of Cut's tools, and leaves cut-ci alone.
+# 4. A successful build keeps the image it replaced as <image>-prev; a failed
+#    one changes neither and deletes its -new and the pulled source.
+#    `--rollback <profile>` swaps the two, and a rollback cut off after any
+#    of its renames is finished by the next run.
+# 5. One build-image at a time: a second, of any profile or a rollback,
+#    refuses while the first runs, and a lock whose owner is gone is taken
+#    over, by one of two runs that find it at once.
+# 6. build-services-image takes the repository whose Compose file it reads,
+#    and refuses one without services.
+#
+# Inside the VM, ./image-setup's absolute macOS paths (/Applications,
+# /Users) are rewritten into the test's folder before it runs, and back in
+# the log, so nothing is written outside it.
+#
+# Usage: mac/ci/test-build-image. Exits 1 on the first failed check.
+#
+# The stand-ins are scripts written in single quotes, to expand when they run.
+# shellcheck disable=SC2016
+set -euo pipefail
+# The modes in testdata/image-setup-ios.files assume it.
+umask 022
+
+here="$(cd "$(dirname "$0")" && pwd)"
+mac="$(dirname "$here")"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+fake="$tmp/bin"
+guest="$tmp/guest-bin"
+mkdir -p "$fake" "$guest"
+# Everything one run touches, deleted before the next.
+T="$tmp/case"
+real_sleep="$(command -v sleep)"
+
+# The versions the config bakes in, read from where it keeps them.
+xcode="$(cat "$mac/xcode-version")"
+xcode_re="$(printf '%s' "$xcode" | sed 's/\./\\./g')"
+nix_string() { sed -n "s/^ *$1 = \"\\([^\"]*\\)\";\$/\\1/p" "$2"; }
+xcodegen="$(nix_string xcodegenVersion "$here/default.nix")"
+apollo="$(nix_string apolloCliVersion "$here/default.nix")"
+periphery_version="$(nix_string version "$mac/periphery/release.nix")"
+periphery_sha="$(nix_string sha256 "$mac/periphery/release.nix")"
+for v in "$xcode" "$xcodegen" "$apollo" "$periphery_version" "$periphery_sha"; do
+  [ -n "$v" ] || fail "could not read a version from mac/ci/default.nix or mac/periphery/release.nix"
+done
+
+# The wrappers' environment, as mac/ci/default.nix sets it, with the
+# builders' file test-config checks against the config.
+export CI_IMAGE=cut-ci CI_CPU=6 CI_MEMORY_MB=8192 CI_SLOTS=2 CI_DEFAULT_PROFILE=ios
+export XCODEGEN_VERSION="$xcodegen" APOLLO_CLI_VERSION="$apollo"
+export PERIPHERY_VERSION="$periphery_version" PERIPHERY_SHA256="$periphery_sha"
+export CI_IMAGE_SETUP="$here/image-setup" CI_DRAIN="$fake/ci-drain"
+export CI_BUILD_CONFIG="$tmp/builds.json" CI_STATE="$T/state"
+sed "s/@mac\\/xcode-version@/$xcode/" "$here/testdata/builds.json" >"$CI_BUILD_CONFIG"
+export CI_SERVICES_SOURCE=ghcr.io/cirruslabs/ubuntu:latest CI_SERVICES_CPU=2 CI_SERVICES_MEMORY_MB=2048
+export CI_SERVICES_SETUP="$tmp/services-setup" CI_CODE="$T/code"
+printf '%s\n' '#!/bin/bash' 'echo services setup' >"$CI_SERVICES_SETUP"
+
+# Stand-ins know this test's folder, the real sleep and the guest's commands
+# from their first lines.
+stub() {
+  printf '#!/bin/bash\nT=%q\nREAL_SLEEP=%q\nGUEST=%q\n%s\n' "$T" "$real_sleep" "$guest" "$2" >"$1"
+  chmod +x "$1"
+}
+
+# --- stand-ins on the Mac ------------------------------------------------------------
+
+# tart: logs each call. clone makes the VM's folder, holding what it was
+# cloned from; rename and delete move and remove it, failing as Tart does
+# when the VM is missing or the new name is taken. run boots until stop or a
+# guest poweroff names the VM, for at most a minute. exec -i runs the setup:
+# build-image's through bash with the guest's stand-ins, build-services-
+# image's only logged.
+stub "$fake/tart" '
+printf "%s\n" "$*" >>"$T/tart.log"
+vms="${TART_HOME:?}/vms"
+for last; do :; done
+case "$1" in
+  pull | set) ;;
+  clone)
+    mkdir -p "$vms/$3"
+    echo "clone of $2" >"$vms/$3/config.json"
+    rm -f "$T/stopped-$3" ;;
+  run)
+    i=0
+    while [ ! -e "$T/stopped-$last" ] && [ "$i" -lt 1200 ]; do
+      "$REAL_SLEEP" 0.05
+      i=$((i + 1))
+    done ;;
+  stop) touch "$T/stopped-$last" ;;
+  rename)
+    # $T/fail-rename names one rename to refuse, as "<from> <to>".
+    [ "$(cat "$T/fail-rename" 2>/dev/null)" != "$2 $3" ] || { echo "tart stand-in: rename $2 $3 cut off" >&2; exit 1; }
+    [ -f "$vms/$2/config.json" ] && [ ! -e "$vms/$3" ] || { echo "tart stand-in: cannot rename $2 to $3" >&2; exit 1; }
+    mv "$vms/$2" "$vms/$3" ;;
+  delete)
+    [ -d "$vms/$2" ] || { echo "tart stand-in: no VM $2" >&2; exit 1; }
+    rm -rf "${vms:?}/$2" ;;
+  exec)
+    if [ "$2" = -i ] && [ "$4" = /bin/zsh ]; then
+      printf "%s\n" "$7" >"$T/remote"
+      sed -e "s#/Applications/#$T/Applications/#g" -e "s#/Users/#$T/Users/#g" >"$T/setup.sh"
+      mkdir -p "$T/guest-home"
+      cd "$T" && HOME="$T/guest-home" PATH="$GUEST:$PATH" bash -c "$7" <"$T/setup.sh"
+      exit
+    elif [ "$2" = -i ]; then
+      cat >/dev/null
+      for a; do
+        case "$a" in COMPOSE_B64=*) printf "%s" "${a#COMPOSE_B64=}" | base64 -d >"$T/compose.seen" ;; esac
+      done
+      exit "$(cat "$T/setup-exit" 2>/dev/null || echo 0)"
+    fi
+    case "$*" in *poweroff*) touch "$T/stopped-$2" ;; esac ;;
+  *) echo "tart stand-in: no $1" >&2; exit 1 ;;
+esac
+'
+
+stub "$fake/ci-drain" 'printf "%s\n" "$*" >>"$T/drain.log"'
+stub "$fake/id" '
+if [ "$*" = -un ]; then cat "$T/user" 2>/dev/null || echo worker; else exec /usr/bin/id "$@"; fi'
+stub "$fake/sw_vers" 'cat "$T/macos" 2>/dev/null || echo 27.1'
+stub "$fake/sleep" 'exec "$REAL_SLEEP" 0.02'
+# mkdir: build-image's lock rests on mkdir refusing a folder that exists, so
+# that of two runs making one folder at once, one fails. mkdir(2) promises
+# that, and so do macOS's /bin/mkdir and GNU's. uutils' mkdir, Ubuntu 26.04's
+# (0.10.0) and so the CI runner's, does not: two at once can both succeed,
+# which made the stale-lock case below fail about one round in 130
+# (HOMELAB-22). So the stand-in is GNU's, which Ubuntu 26.04 names gnumkdir,
+# and the test refuses to run the lock against uutils'.
+real_mkdir="$(command -v gnumkdir || command -v mkdir)"
+case "$("$real_mkdir" --version 2>/dev/null || true)" in
+  *uutils*) fail "$real_mkdir is uutils' mkdir, which can let two runs make one folder: install GNU coreutils" ;;
+esac
+printf '#!/bin/bash\nexec %q "$@"\n' "$real_mkdir" >"$fake/mkdir"
+chmod +x "$fake/mkdir"
+# cat: the real one, except that while $T/gate exists, a read of the lock's
+# PID waits until two reads have arrived there (for at most 2 seconds), so
+# both builds read the stale PID together. With $T/gate-stagger too, the
+# second read then answers 0.2 seconds late, after the first build has taken
+# the lock over. With $T/gate-pair instead, the next two reads, the re-reads
+# a build makes once it holds the takeover folder, also wait for each other,
+# for at most 0.3 seconds: a sound lock lets only one build that far, so
+# there the one waits it out. Two builds started together otherwise reach the
+# lock tens of milliseconds apart, and a takeover that lets both through goes
+# unseen in most rounds: two at once is what the takeover folder is for, one
+# late is what the PID check is for.
+stub "$fake/cat" '
+real_cat='"$(printf %q "$(command -v cat)")"'
+if [ -e "$T/gate" ] && [ "$*" = "$T/state/build-image.lock/pid" ]; then
+  echo "$$" >>"$T/gate"
+  n="$(grep -n "^$$\$" "$T/gate" | cut -d: -f1)"
+  want=2 tries=200
+  if [ "$n" -gt 2 ] && [ "$n" -le 4 ] && [ -e "$T/gate-pair" ]; then want=4 tries=30; fi
+  i=0
+  while [ "$(wc -l <"$T/gate")" -lt "$want" ] && [ "$i" -lt "$tries" ]; do
+    "$REAL_SLEEP" 0.01
+    i=$((i + 1))
+  done
+  # The first re-read is made by a build that holds the takeover folder, and
+  # it holds it still: a second re-read arriving now means two held it.
+  if [ "$want" = 4 ] && [ "$n" = 3 ] && [ "$(wc -l <"$T/gate")" -ge 4 ]; then
+    : >"$T/two-took-over"
+  fi
+  read_pid="$("$real_cat" "$@")" || exit
+  if [ -e "$T/gate-stagger" ] && [ "$n" = 2 ]; then
+    "$REAL_SLEEP" 0.2
+  fi
+  printf "%s\n" "$read_pid"
+  exit
+fi
+exec "$real_cat" "$@"'
+# build-services-image fetches and reads main's Compose file from the clone.
+stub "$fake/git" '
+printf "%s\n" "$*" >>"$T/git.log"
+case "$3" in
+  fetch) ;;
+  show) cat "$2/${4#origin/main:}" ;;
+esac'
+
+# --- stand-ins in the VM ---------------------------------------------------------------
+
+# Each logs its name and arguments to $T/guest.log.
+log_line='printf "%s\n" "$(basename "$0") $*" >>"$T/guest.log"'
+for cmd in sudo xcodegen docker socat; do
+  stub "$guest/$cmd" "$log_line"
+done
+stub "$guest/brew" "$log_line"'
+[ "$1" != --prefix ] || echo /opt/homebrew'
+# xcodebuild -version fails while $T/fail-setup exists: a broken image.
+stub "$guest/xcodebuild" "$log_line"'
+case "$1" in
+  -downloadComponent) touch "$T/metal" ;;
+  -downloadPlatform) touch "$T/runtime" ;;
+  -version) [ ! -e "$T/fail-setup" ] || exit 1 ;;
+esac'
+# Neither the Metal toolchain nor the iOS runtime is there until
+# xcodebuild downloads it.
+stub "$guest/xcrun" "$log_line"'
+case "$1 $2" in
+  "metal --version") [ -e "$T/metal" ] ;;
+  "simctl list") if [ -e "$T/runtime" ]; then echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0"; else echo "== Runtimes =="; fi ;;
+esac'
+stub "$guest/curl" "$log_line"'
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    https://api.github.com/*) echo "{\"assets\": [{\"name\": \"actions-runner-osx-arm64-2.330.0.tar.gz\", \"browser_download_url\": \"https://example.invalid/actions-runner-osx-arm64-2.330.0.tar.gz\"}]}"; shift ;;
+    *) shift ;;
+  esac
+done
+[ -z "$out" ] || : >"$out"'
+stub "$guest/shasum" "$log_line"'
+printf "stdin: %s\n" "$(cat)" >>"$T/guest.log"'
+# A tool the setup installs and then runs: logs its name and prints $2.
+tool() {
+  printf '#!/bin/bash\nprintf "%%s\\n" "$(basename "$0") $*" >>%q\necho %q\n' "$T/guest.log" "$2" >"$1"
+  chmod +x "$1"
+}
+declare -f tool >"$tmp/tool.sh"
+stub "$guest/unzip" "$log_line"'
+. '"$tmp/tool.sh"'
+d=""; zip=""
+while [ $# -gt 0 ]; do
+  case "$1" in -d) d="$2"; shift 2 ;; -*) shift ;; *) zip="$1"; shift ;; esac
+done
+case "$zip" in
+  *xcodegen.zip) mkdir -p "$d/xcodegen/bin" "$d/xcodegen/share" ;;
+  *periphery.zip) mkdir -p "$d/periphery-$PERIPHERY_VERSION"; tool "$d/periphery-$PERIPHERY_VERSION/periphery" "$PERIPHERY_VERSION" ;;
+esac'
+# tar -xzf is the Apollo CLI's archive; tar -xz, from stdin, the runner's.
+# That one reads all of curl's output before it logs, so curl, which logs
+# as it starts, is always first in the log, as it is in a pipeline's order.
+stub "$guest/tar" '
+case " $* " in *" -xzf "*) ;; *) cat >"$T/tar.in" ;; esac
+'"$log_line"'
+. '"$tmp/tool.sh"'
+d="" file=""
+while [ $# -gt 0 ]; do
+  case "$1" in -C) d="$2"; shift 2 ;; -xzf) file="$2"; shift 2 ;; *) shift ;; esac
+done
+if [ -n "$file" ]; then
+  tool "$d/apollo-ios-cli" "apollo-ios-cli"
+else
+  mkdir -p "$d/bin"
+  tool "$d/bin/Runner.Listener" "2.330.0"
+fi'
+stub "$guest/mktemp" 'mkdir -p "$T/guest-tmp"; echo "$T/guest-tmp"'
+
+# --- running ---------------------------------------------------------------------------
+
+# Starts a case: a Tart home with the VMs named, each holding "old <name>".
+new_case() {
+  rm -rf "$T"
+  mkdir -p "$T/code" "$T/Applications/Xcode_$xcode.app" "$T/Applications/Xcode_26.6.app"
+  # What an older image's setup left, which this one must replace.
+  mkdir -p "$T/guest-home/periphery" "$T/guest-home/actions-runner/bin"
+  echo old >"$T/guest-home/periphery/periphery-old"
+  echo old >"$T/guest-home/actions-runner/bin/old-runner"
+  export TART_HOME="$T/tart"
+  local vm
+  for vm in "$@"; do
+    mkdir -p "$TART_HOME/vms/$vm"
+    echo "old $vm" >"$TART_HOME/vms/$vm/config.json"
+  done
+}
+
+# Runs a command with the stand-ins first on PATH; its status in $status,
+# its output in $T/out.
+run() {
+  status=0
+  PATH="$fake:$PATH" "$@" >"$T/out" 2>&1 || status=$?
+}
+
+# What a VM holds: what it was cloned from, or "old <name>", or "missing".
+holds() { cat "$TART_HOME/vms/$1/config.json" 2>/dev/null || echo missing; }
+
+# The guest's log with the test's paths mapped back to the VM's, and
+# Xcode's version, which moves monthly, as @xcode@.
+guest_log() {
+  sed -e "s#$T/Applications/#/Applications/#g" -e "s#$T/Users/#/Users/#g" -e "s#$T#@T@#g" \
+    -e "s#$xcode_re#@xcode@#g" "$T/guest.log"
+}
+
+# Every file and folder the setup left in the VM's home and /Users, with its
+# mode, and each file's contents, with the test's paths as in guest_log.
+guest_files() {
+  (cd "$T" && find guest-home Users 2>/dev/null | LC_ALL=C sort) | while IFS= read -r f; do
+    if [ -d "$T/$f" ]; then
+      printf '%s/ %s\n' "$f" "$(stat -c %a "$T/$f")"
+    else
+      printf '%s %s\n' "$f" "$(stat -c %a "$T/$f")"
+      sed 's/^/  | /' "$T/$f"
+    fi
+  done | sed -e "s#$T/Users/#/Users/#g" -e "s#$T#@T@#g" -e "s#$xcode_re#@xcode@#g"
+}
+
+# The tart calls that change images, in order.
+image_calls() { grep -E '^(pull|clone|rename|delete) ' "$T/tart.log" || true; }
+
+# --- 1 and 2: Cut's image, by default -------------------------------------------------
+
+new_case cut-ci cut-ci-prev
+run "$here/build-image"
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "build-image with no profile exited $status"; }
+source="ghcr.io/cirruslabs/macos-golden-gate-xcode:$xcode"
+expected="pull $source
+clone $source cut-ci-new
+delete cut-ci-prev
+rename cut-ci cut-ci-prev
+rename cut-ci-new cut-ci
+delete $source"
+[ "$(image_calls)" = "$expected" ] || fail "the default build's image calls were:
+$(image_calls)
+expected:
+$expected"
+pass "with no profile, build-image builds Cut's cut-ci from the Cirrus Labs image for macOS 27 and Xcode $xcode"
+grep -qx "set cut-ci-new --cpu 6 --memory 8192" "$T/tart.log" || fail "the build VM's size"
+grep -qx "wait dev.kylejs.ci-runner-2 150 build-image" "$T/drain.log" || fail "the build did not borrow slot 2"
+grep -qx "release dev.kylejs.ci-runner-2 build-image" "$T/drain.log" || fail "the build did not release slot 2"
+pass "it borrows and releases the last slot, as before"
+
+if diff -u "$here/testdata/image-setup-ios.log" <(guest_log); then
+  pass "Cut's setup runs the commands and versions in testdata/image-setup-ios.log"
+else
+  fail "Cut's setup differs from testdata/image-setup-ios.log (diff above)"
+fi
+if diff -u "$here/testdata/image-setup-ios.files" <(guest_files); then
+  pass "Cut's setup leaves the files in testdata/image-setup-ios.files, the Periphery marker and the runner's settings among them"
+else
+  fail "Cut's setup leaves other files than testdata/image-setup-ios.files (diff above)"
+fi
+
+[ "$(holds cut-ci)" = "clone of $source" ] || fail "cut-ci holds $(holds cut-ci)"
+[ "$(holds cut-ci-prev)" = "old cut-ci" ] || fail "cut-ci-prev holds $(holds cut-ci-prev), not the image it replaced"
+pass "the image it replaced is cut-ci-prev, and the older -prev is gone"
+
+# The first build: no image to keep.
+new_case
+run "$here/build-image" ios
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "the first build exited $status"; }
+[ "$(holds cut-ci)" = "clone of $source" ] && [ "$(holds cut-ci-prev)" = missing ] ||
+  fail "the first build left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev)"
+pass "the first build makes cut-ci and no -prev"
+
+# On macOS 26 the source is Tahoe's; --source names another.
+new_case
+echo 26.4 >"$T/macos"
+run "$here/build-image"
+grep -qx "pull ghcr.io/cirruslabs/macos-tahoe-xcode:$xcode" "$T/tart.log" || fail "macOS 26's source"
+new_case
+run "$here/build-image" --source ghcr.io/x/y:1
+grep -qx "clone ghcr.io/x/y:1 cut-ci-new" "$T/tart.log" || fail "--source with no profile"
+pass "the source follows the host's macOS, and --source overrides it"
+
+# --- 3: another profile ------------------------------------------------------------
+
+new_case cut-ci
+run "$here/build-image" macos
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "build-image macos exited $status"; }
+msource="$(jq -r .profiles.macos.source "$CI_BUILD_CONFIG")"
+mxcode="$(jq -r .profiles.macos.xcode "$CI_BUILD_CONFIG")"
+[ "$mxcode" != "$xcode" ] || fail "the macos profile has the ios profile's Xcode, so this cannot tell them apart"
+expected="pull $msource
+clone $msource ci-macos-new
+rename ci-macos-new ci-macos
+delete $msource"
+[ "$(image_calls)" = "$expected" ] || fail "the macos build's image calls were:
+$(image_calls)"
+grep -q "XCODE_VERSION=$mxcode " "$T/remote" || fail "the macos setup was not given Xcode $mxcode: $(cat "$T/remote")"
+grep -qx "sudo xcode-select -s /Applications/Xcode_$mxcode.app" <(guest_log) || fail "the macos setup did not select Xcode $mxcode"
+if guest_log | grep -Ei 'metal|downloadPlatform|xcodegen|apollo|periphery'; then
+  fail "the macos profile ran Cut's tools (above)"
+fi
+for line in "brew install docker docker-compose socat" "Runner.Listener --version"; do
+  grep -qx "$line" <(guest_log) || fail "the macos profile did not run: $line"
+done
+[ "$(holds cut-ci)" = "old cut-ci" ] || fail "building macos changed cut-ci"
+pass "build-image macos builds ci-macos with Xcode $mxcode, the Docker CLI and the runner, none of Cut's tools, and leaves cut-ci"
+
+# --- 4: failure and rollback ---------------------------------------------------------
+
+new_case cut-ci cut-ci-prev
+touch "$T/fail-setup"
+run "$here/build-image"
+[ "$status" != 0 ] || fail "a failed setup exited 0"
+[ "$(holds cut-ci)" = "old cut-ci" ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] ||
+  fail "a failed build changed cut-ci ($(holds cut-ci)) or cut-ci-prev ($(holds cut-ci-prev))"
+if grep -q '^rename' "$T/tart.log"; then fail "a failed build renamed an image"; fi
+grep -qx "release dev.kylejs.ci-runner-2 build-image" "$T/drain.log" || fail "a failed build kept slot 2"
+pass "a failed build leaves cut-ci and cut-ci-prev as they were, and releases the slot"
+[ "$(holds cut-ci-new)" = missing ] || fail "a failed build left cut-ci-new"
+grep -qx "delete $source" "$T/tart.log" || fail "a failed build left the pulled source"
+[ ! -e "$CI_STATE/build-image.lock" ] || fail "a failed build left its lock"
+pass "a failed build deletes cut-ci-new and the pulled source, and its lock"
+
+# A source that is a local VM, not an OCI name, is never deleted.
+new_case cut-ci local-base
+touch "$T/fail-setup"
+run "$here/build-image" --source local-base
+[ "$status" != 0 ] || fail "a failed setup from a local source exited 0"
+[ "$(holds local-base)" = "old local-base" ] || fail "a failed build deleted the local source"
+new_case cut-ci local-base
+run "$here/build-image" --source local-base
+[ "$status" = 0 ] && [ "$(holds local-base)" = "old local-base" ] || fail "a build deleted the local source"
+pass "a local VM named with --source is kept, after a failed build and after a good one"
+
+new_case cut-ci cut-ci-prev
+run "$here/build-image" --rollback ios
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "--rollback exited $status"; }
+[ "$(holds cut-ci)" = "old cut-ci-prev" ] && [ "$(holds cut-ci-prev)" = "old cut-ci" ] ||
+  fail "--rollback left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev)"
+if [ -e "$T/drain.log" ] || grep -Eq '^(pull|clone|run) ' "$T/tart.log"; then
+  fail "--rollback built or borrowed a slot"
+fi
+run "$here/build-image" --rollback ios
+[ "$(holds cut-ci)" = "old cut-ci" ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] ||
+  fail "a second --rollback did not swap them back"
+pass "--rollback ios swaps cut-ci and cut-ci-prev, and again swaps them back"
+
+new_case cut-ci
+run "$here/build-image" --rollback ios
+[ "$status" != 0 ] || fail "--rollback with no -prev exited 0"
+grep -q 'no cut-ci-prev' "$T/out" || fail "--rollback with no -prev said: $(cat "$T/out")"
+[ "$(holds cut-ci)" = "old cut-ci" ] || fail "--rollback with no -prev changed cut-ci"
+pass "--rollback with no -prev refuses and changes nothing"
+
+# A rollback cut off at each of its three renames: the run fails, and the
+# next finishes the swap and says so truthfully.
+for cut in "cut-ci cut-ci-rollback" "cut-ci-prev cut-ci" "cut-ci-rollback cut-ci-prev"; do
+  new_case cut-ci cut-ci-prev
+  echo "$cut" >"$T/fail-rename"
+  run "$here/build-image" --rollback ios
+  [ "$status" != 0 ] || fail "a rollback cut off at rename $cut exited 0"
+  [ ! -e "$CI_STATE/build-image.lock" ] || fail "a rollback cut off at rename $cut left its lock"
+  rm "$T/fail-rename"
+  run "$here/build-image" --rollback ios
+  [ "$status" = 0 ] || { cat "$T/out" >&2; fail "the rollback after one cut off at rename $cut exited $status"; }
+  [ "$(holds cut-ci)" = "old cut-ci-prev" ] && [ "$(holds cut-ci-prev)" = "old cut-ci" ] && [ "$(holds cut-ci-rollback)" = missing ] ||
+    fail "after a rollback cut off at rename $cut, the next left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev), cut-ci-rollback: $(holds cut-ci-rollback)"
+  grep -q 'run this again to swap them back' "$T/out" || fail "the finished rollback said: $(cat "$T/out")"
+  run "$here/build-image" --rollback ios
+  [ "$(holds cut-ci)" = "old cut-ci" ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] ||
+    fail "after a rollback cut off at rename $cut, running it again did not swap back"
+done
+pass "a rollback cut off at any of its renames is finished by the next run, which can then be undone"
+
+# A build cut off between its renames leaves cut-ci-prev and no cut-ci; a
+# rollback then restores it, and says there is nothing left to swap back.
+new_case cut-ci-prev
+run "$here/build-image" --rollback ios
+[ "$status" = 0 ] && [ "$(holds cut-ci)" = "old cut-ci-prev" ] && [ "$(holds cut-ci-prev)" = missing ] ||
+  fail "--rollback with only cut-ci-prev left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev)"
+grep -q 'there is no cut-ci-prev now' "$T/out" || fail "--rollback with only cut-ci-prev said: $(cat "$T/out")"
+pass "--rollback with only cut-ci-prev makes it cut-ci and says nothing is left to swap back"
+
+# Names that match no step of a rollback: refused, nothing renamed.
+for vms in "cut-ci cut-ci-prev cut-ci-rollback" "cut-ci-rollback"; do
+  # shellcheck disable=SC2086
+  new_case $vms
+  run "$here/build-image" --rollback ios
+  [ "$status" != 0 ] || fail "--rollback with $vms exited 0"
+  if grep -q '^rename' "$T/tart.log" 2>/dev/null; then fail "--rollback with $vms renamed"; fi
+  grep -q 'by hand' "$T/out" || fail "--rollback with $vms said: $(cat "$T/out")"
+done
+pass "--rollback refuses names that match no step of a rollback, renaming nothing"
+
+# A build after a rollback cut off at its second rename would delete the -prev being restored.
+new_case cut-ci-prev cut-ci-rollback
+run "$here/build-image"
+[ "$status" != 0 ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] && [ ! -e "$T/drain.log" ] || fail "a build during a rollback exited $status, cut-ci-prev: $(holds cut-ci-prev)"
+grep -q 'run build-image --rollback ios first' "$T/out" || fail "a build during a rollback said: $(cat "$T/out")"
+pass "a build refuses while a rollback is unfinished, and says to finish it first"
+
+# --- 5: one at a time ------------------------------------------------------------------
+
+# A live owner: this test's own PID. Every kind of run refuses before tart.
+for args in "" "macos" "--rollback ios"; do
+  new_case cut-ci cut-ci-prev
+  mkdir -p "$CI_STATE/build-image.lock"
+  echo "$$" >"$CI_STATE/build-image.lock/pid"
+  # shellcheck disable=SC2086
+  run "$here/build-image" $args
+  [ "$status" != 0 ] || fail "build-image $args ran while another held the lock"
+  grep -q "another build-image is running (pid $$)" "$T/out" || fail "build-image $args under a held lock said: $(cat "$T/out")"
+  [ ! -e "$T/tart.log" ] && [ ! -e "$T/drain.log" ] || fail "build-image $args called tart or ci-drain under a held lock"
+  [ "$(cat "$CI_STATE/build-image.lock/pid")" = "$$" ] || fail "build-image $args removed another's lock"
+done
+pass "while another build-image holds the lock, a build of any profile and a rollback refuse, and leave the lock"
+
+# An owner that is gone: a PID no process holds, and a lock with no PID.
+# Not the PID of a process this test started and saw exit: CI found such a
+# PID alive again (check-mac runs 50146066940 and 50153016317), and with a
+# live owner both racing builds refuse. Why it was alive there is not
+# known; under load with pid_max 32768 it happens when PIDs wrap.
+# 99999999 is above any PID Linux (4194304 at most) or macOS (99999)
+# gives out, so kill -0 always fails.
+dead=99999999
+kill -0 "$dead" 2>/dev/null && fail "PID $dead is running, so it cannot stand for a gone owner"
+for owner in "$dead" ""; do
+  new_case cut-ci cut-ci-prev
+  mkdir -p "$CI_STATE/build-image.lock"
+  [ -z "$owner" ] || echo "$owner" >"$CI_STATE/build-image.lock/pid"
+  run "$here/build-image" --rollback ios
+  [ "$status" = 0 ] || { cat "$T/out" >&2; fail "a lock left by ${owner:-no} PID blocked build-image"; }
+  grep -q 'taking over a lock' "$T/out" || fail "taking over a stale lock said: $(cat "$T/out")"
+  [ ! -e "$CI_STATE/build-image.lock" ] || fail "build-image kept the lock it took over"
+done
+pass "a lock whose build-image is gone, or that holds no PID, is taken over"
+
+# Two builds that find one stale lock at once: one of them takes it over and
+# builds, and slot 2 is never held twice. The gate (the cat stand-in) has
+# both read the stale PID together. In odd rounds it also has them re-read
+# it together, in even rounds the second act on it late.
+for round in 1 2 3 4 5 6 7 8 9 10; do
+  new_case cut-ci
+  mkdir -p "$CI_STATE/build-image.lock"
+  echo "$dead" >"$CI_STATE/build-image.lock/pid"
+  : >"$T/gate"
+  if [ $((round % 2)) = 1 ]; then : >"$T/gate-pair"; else : >"$T/gate-stagger"; fi
+  PATH="$fake:$PATH" "$here/build-image" >"$T/out1" 2>&1 & first=$!
+  PATH="$fake:$PATH" "$here/build-image" macos >"$T/out2" 2>&1 || true
+  wait "$first" || true
+  outputs="build-image said: $(cat "$T/out1") / build-image macos said: $(cat "$T/out2")"
+  [ ! -e "$T/two-took-over" ] || fail "two builds held build-image.lock.takeover at once (round $round). $outputs"
+  # At least one takes the lock and borrows slot 2; with no drain.log,
+  # neither did, and their own words say why.
+  [ -e "$T/drain.log" ] || fail "of two builds that found one stale lock, neither borrowed slot 2 (round $round). $outputs"
+  awk '/^wait /{if (w) bad=1; w=1} /^release /{w=0} END{exit bad}' "$T/drain.log" ||
+    fail "two takeovers of one stale lock both held slot 2 (round $round). $outputs"
+done
+pass "of two builds that find one stale lock at once, one takes it over, and only one holds slot 2 at a time"
+
+new_case cut-ci
+run "$here/build-image"
+[ "$status" = 0 ] && [ ! -e "$CI_STATE/build-image.lock" ] || fail "a good build left its lock"
+pass "a good build releases its lock"
+
+# --- arguments -------------------------------------------------------------------------
+
+# With a -prev there, a rollback's bad arguments fail on the usage check
+# itself, not on a missing image.
+for args in "ios macos" "--rollback" "--rollback ios --source x" "--source x --rollback ios" "--bogus" "--source"; do
+  new_case cut-ci cut-ci-prev
+  # shellcheck disable=SC2086
+  run "$here/build-image" $args
+  [ "$status" != 0 ] || fail "build-image $args exited 0"
+  [ ! -e "$T/tart.log" ] || fail "build-image $args called tart"
+  grep -q 'usage: build-image' "$T/out" || fail "build-image $args printed: $(cat "$T/out")"
+done
+new_case cut-ci
+run "$here/build-image" android
+grep -q 'no image profile android' "$T/out" || fail "an unknown profile said: $(cat "$T/out")"
+pass "an unknown profile, two profiles or a bad flag stop before tart"
+
+new_case cut-ci
+echo kylejs >"$T/user"
+run "$here/build-image"
+[ "$status" != 0 ] && [ ! -e "$T/tart.log" ] || fail "build-image ran as kylejs"
+pass "it runs only as worker"
+
+# --- 6: the services image ---------------------------------------------------------------
+
+services_case() {
+  new_case "$@"
+  mkdir -p "$T/code/cut/backend"
+  echo "services: {}  # Cut's" >"$T/code/cut/backend/docker-compose.yaml"
+}
+
+services_case cut-services
+run "$here/build-services-image" cut
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "build-services-image cut exited $status"; }
+grep -qx "fetch -q origin main" <(cut -d' ' -f3- "$T/git.log") || fail "it did not fetch Cut's main"
+grep -qx -- "-C $T/code/cut show origin/main:backend/docker-compose.yaml" "$T/git.log" || fail "it did not read Cut's Compose file: $(cat "$T/git.log")"
+grep -qx "services: {}  # Cut's" "$T/compose.seen" || fail "the setup was not given Cut's Compose file"
+expected="pull $CI_SERVICES_SOURCE
+clone $CI_SERVICES_SOURCE cut-services-new
+delete cut-services
+rename cut-services-new cut-services
+delete $CI_SERVICES_SOURCE"
+[ "$(image_calls)" = "$expected" ] || fail "build-services-image cut's image calls were:
+$(image_calls)"
+pass "build-services-image cut reads ~/code/cut's backend/docker-compose.yaml on main and builds cut-services"
+
+services_case cut-services
+run "$here/build-services-image"
+[ "$status" = 0 ] || fail "build-services-image with no repository exited $status"
+grep -qx "rename cut-services-new cut-services" "$T/tart.log" ||
+  fail "with no repository, build-services-image did not build cut-services"
+pass "with no repository it builds the one entry's with services, Cut's, as before"
+
+services_case cut-services
+echo 1 >"$T/setup-exit"
+run "$here/build-services-image" cut
+[ "$status" != 0 ] && [ "$(holds cut-services)" = "old cut-services" ] || fail "a failed services setup replaced cut-services"
+pass "a failed services build keeps cut-services"
+
+jq '.repositories.cut.services = null' "$CI_BUILD_CONFIG" >"$tmp/no-services.json"
+services_case
+builds="$CI_BUILD_CONFIG"
+export CI_BUILD_CONFIG="$tmp/no-services.json"
+run "$here/build-services-image" cut
+export CI_BUILD_CONFIG="$builds"
+[ "$status" != 0 ] && [ ! -e "$T/tart.log" ] || fail "build-services-image built for an entry with no services"
+grep -q 'cut has no services' "$T/out" || fail "an entry with no services said: $(cat "$T/out")"
+services_case
+run "$here/build-services-image" pr-bar
+[ "$status" != 0 ] && [ ! -e "$T/tart.log" ] || fail "build-services-image built for an unknown repository"
+pass "it refuses an entry with no services, and one the config does not list"
+
+echo "all passed"

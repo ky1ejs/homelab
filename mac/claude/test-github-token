@@ -16,6 +16,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# A pipe into grep -q fails at random under pipefail: grep -q exits at its first
+# match, the writer's next write gets SIGPIPE and it exits 141. So every check
+# that reads a pipe uses qgrep, which reads to the end and drops the output.
+# grep -q on a file is fine.
+qgrep() { grep "$@" >/dev/null; }
 fake="$tmp/bin"
 mkdir -p "$fake"
 stub() { printf '#!/bin/bash\n%s\n' "$2" >"$fake/$1"; chmod +x "$fake/$1"; }
@@ -152,16 +157,16 @@ cred() {
 }
 [ "$(cred ky1ejs/orca.git)" = "$(printf 'username=x-access-token\npassword=tok-ky1ejs')" ] ||
   fail "the credential helper gave ky1ejs/orca the wrong token"
-cred ky1ejs/homelab.git | grep -qx 'password=tok-ky1ejs-read' ||
+cred ky1ejs/homelab.git | qgrep -x 'password=tok-ky1ejs-read' ||
   fail "the credential helper gave ky1ejs/homelab a write token"
-cred ky1ejs/kylejs-macOS-bootstrap.git | grep -qx 'password=tok-ky1ejs-read' ||
+cred ky1ejs/kylejs-macOS-bootstrap.git | qgrep -x 'password=tok-ky1ejs-read' ||
   fail "the credential helper gave kylejs-macOS-bootstrap a write token"
-cred ky1ejs/pub.git | grep -qx 'password=tok-ky1ejs' ||
+cred ky1ejs/pub.git | qgrep -x 'password=tok-ky1ejs' ||
   fail "the credential helper gave ky1ejs/pub the wrong token"
 # With no repo to check, the read token.
-cred ky1ejs/ | grep -qx 'password=tok-ky1ejs-read' ||
+cred ky1ejs/ | qgrep -x 'password=tok-ky1ejs-read' ||
   fail "the credential helper gave the write token with no repo to check"
-cred cut-watch/cut.git | grep -qx 'password=tok-cut-watch' ||
+cred cut-watch/cut.git | qgrep -x 'password=tok-cut-watch' ||
   fail "the credential helper gave cut-watch/cut the wrong token"
 [ -z "$(printf 'protocol=https\nhost=example.com\npath=a/b\n\n' | "$fake/github-token" get)" ] ||
   fail "the credential helper answered for another host"

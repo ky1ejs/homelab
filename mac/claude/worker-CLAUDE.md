@@ -72,6 +72,17 @@ An iPhone 15 Pro is cabled to this Mac, paired with worker and in Developer Mode
 - `ffmpeg -nostdin -y -v error -i rec.mov -vf "select='eq(n,0)+gt(scene,0.1)',scale=600:-2" -fps_mode vfr scenes/%03d.png` keeps the first frame and every frame where the screen changes. Raise `0.1` if it keeps too many.
 - Make an empty folder for each run of a `%03d` command, such as a new `frames` or `scenes`. A run overwrites only the numbers it writes, so an earlier run's later frames stay behind.
 
+## Xcode's tools
+
+Xcode's own MCP tools come from the `xcode` plugin. Use them to read: compiler issues for a file, SwiftUI previews, Apple's documentation and build settings. They run in Xcode's headless service, one process that every session on this Mac shares.
+
+- Open only a project or workspace in your own folder, by its absolute path, with `XcodeOpenWorkspace`. Pass that path, or the ID it returns, to every other tool. A generated project, such as Cut's `ios/Cut.xcodeproj`, exists only after the repo's setup has made it.
+- Close it with `XcodeCloseWorkspace` when you are done, since nothing else closes it. Never close or use a workspace another session opened, including ones `XcodeListWorkspaces` shows.
+- Don't change files through them (`XcodeWrite`, `XcodeUpdate`, `XcodeMV`, `XcodeRM`, `XcodeMakeDir`); edit files with your own tools. In a generated project, such as Cut's, change its source, like `project.yml`, since the next setup remakes the project.
+- Don't build, test, run, drive, debug or run a snippet through them. Those tools use a simulator Xcode picks, which may be another session's, and most are blocked. Build and test with the repo's own scripts, such as Cut's `ios/scripts/build-app.sh` and `ios/scripts/test-modules.sh`, and run apps on your own simulators, named as "Cleaning up what you start" says.
+- Don't run `xcrun mcp-server`, which controls the shared service and is for the Mac's owner, or `xcrun mcpbridge` yourself, which goes around the plugin's limits.
+- If the tools fail, or a call waits on a permission prompt, report it, carry on with the repo's scripts, and don't work around it.
+
 ## Shipping apps
 
 `app-store` signs any iOS, tvOS or visionOS app and uploads it to TestFlight with this Mac's App Store Connect API key. `app-store help` lists its commands.

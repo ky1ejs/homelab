@@ -32,6 +32,7 @@ build() {
   sed -e "s|@admin@|$1|" -e "s|@worker@|$2|" -e "s|@workerHome@|$whome|" \
     -e "s|@checkout@|$checkout|" -e "s|@dotfiles@|$tmp/dotfiles|" \
     -e "s|@slots@|1 2|" -e "s|@drainMinutes@|45|" -e "s|@sw@|$sw|" \
+    -e "s|@ciRepositories@|$tmp/repositories.json|" -e "s|@jq@|$(command -v jq)|" \
     -e "s|/Library/LaunchDaemons/|$tmp/daemons/|" -e "s|/var/log/|$tmp/varlog/|g" \
     "$here/homelab" >"$tmp/hl"
   chmod +x "$tmp/hl"
@@ -52,9 +53,15 @@ stub sysctl 'case "$2" in
   *) exit 1 ;;
 esac'
 stub df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/disk3s5 970000000 800000000 125829120 87%% /System/Volumes/Data\n"'
+# The real stat is GNU's or busybox's, at /usr/bin or /bin by system
+# (Alpine's bash 3.2 image has /bin/stat): its path is found here, before
+# PATH holds the stand-ins. STAT_FAILS makes it fail as an unreadable file
+# would.
+real_stat="$(command -v stat)"
 stub stat 'if [ "$1 $2" = "-f %Su" ]; then echo wkr; exit 0; fi
 if [ "$1" = -f ]; then exit 1; fi
-exec /usr/bin/stat "$@"'
+if [ -n "${STAT_FAILS:-}" ]; then exit 1; fi
+exec '"$real_stat"' "$@"'
 # Not root, even when the test runs as root, so the admin's reads go through
 # sudo as they do on the Mac.
 stub id 'if [ "${1:-}" = -u ] && [ "${2:-}" = wkr ]; then echo 501; exit 0; fi
@@ -140,9 +147,12 @@ printf 'error %s under 50 GB free\033[2J\n' "$((now_s - 60))" >"$whome/Library/C
   echo "- swap over 8 GB"
   echo "$(date -d @$((now_s - 120)) '+%Y-%m-%d %H:%M:%S') ping failed"
 } >"$whome/Library/Logs/claude-rc-heartbeat.log"
-# The ping's curl writes its error unstamped, after the run's line.
+# mac/ci/heartbeat's two lines a run: the scheduler check's, then the Mac
+# CI check's, whose ping's curl writes its error unstamped after it.
 {
+  echo "$(date -u -d @$((now_s - 900)) +%Y-%m-%dT%H:%M:%SZ) scheduler: ok"
   echo "$(date -u -d @$((now_s - 900)) +%Y-%m-%dT%H:%M:%SZ) fail: slot 1"
+  echo "$(date -u -d @$((now_s - 180)) +%Y-%m-%dT%H:%M:%SZ) scheduler: fail: scheduler: the scheduler last polled cut's queue 700 seconds ago;queue: app's oldest queued job has waited 31 minutes, over 30;queue now: cut 0 queued; app 3 queued, oldest waited 31 minutes (not pinged: no /Users/worker/.config/ci/scheduler-ping-url)"
   echo "$(date -u -d @$((now_s - 180)) +%Y-%m-%dT%H:%M:%SZ) ok, 2 of 2 slots healthy"
   echo "curl: (6) Could not resolve host: hc-ping.com"
 } >"$whome/Library/Logs/ci-heartbeat.log"
@@ -173,8 +183,13 @@ mkdir -p "$checkout/mac"
 printf '#!/bin/bash\necho "mac/apply $*" >>"%s"\n' "$calls" >"$checkout/mac/apply"
 chmod +x "$checkout/mac/apply"
 
+# Under pipefail, never `... | grep -q`, anywhere in this file: grep -q exits
+# at its first match, the writer's next write gets SIGPIPE, exits 141, and the
+# check fails at random. That holds for a printf of a multi-line variable too,
+# which is what this does. So grep reads to the end, and its output goes to
+# /dev/null.
 expect() { # description pattern output
-  printf '%s\n' "$3" | grep -qE -- "$2" || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
+  printf '%s\n' "$3" | grep -E -- "$2" >/dev/null || { printf '%s\n' "$3" >&2; fail "$1: no line matching /$2/"; }
 }
 
 # --- as the admin ---------------------------------------------------------------
@@ -196,15 +211,17 @@ expect "interval failed" '\[warn\] claude-sync +every 5m, last exit 1' "$out"
 expect "on demand" 'claude-shell +not loaded; starts on demand' "$out"
 expect "slot not running" '\[FAIL\] slot 1 +runner not running \(last phase: registered\)' "$out"
 expect "slot failed" '\[FAIL\] slot 2 +failed for 6[0-9]s: under 50 GB free\[2J$' "$out"
-if printf '%s' "$out" | grep -q $'\033'; then fail "an escape sequence from a state file reached the output"; fi
+if printf '%s' "$out" | grep $'\033' >/dev/null; then fail "an escape sequence from a state file reached the output"; fi
 expect "rc heartbeat" '\[FAIL\] remote control +2m ago: problems: - cut server' "$out"
 expect "host heartbeat" '\[FAIL\] host checks +2m ago: problems: - swap over 8 GB' "$out"
 expect "ci heartbeat ping" '\[warn\] CI +3m ago: ok, 2 of 2 slots healthy; ping failed: curl' "$out"
+expect "scheduler heartbeat" '\[FAIL\] CI scheduler +3m ago: fail: scheduler: the scheduler last polled' "$out"
 expect "console heartbeat" '\[FAIL\] console check +4m ago: fail: wkr is not logged in' "$out"
 expect "console-heartbeat daemon" '\[ok  \] console-heartbeat +loaded, checks every 5 minutes' "$out"
 expect "tailscaled" '\[ok  \] tailscaled +running' "$out"
 expect "lock-screen" '\[FAIL\] lock-screen +not running' "$out"
 expect "beszel absent" 'beszel-agent +not installed: mac/keys' "$out"
+expect "ci feed absent" 'mac-ci-feed +not installed: mac/keys/dashboard-ci.pub' "$out"
 expect "mac-diag-collect between runs" '\[ok  \] mac-diag-collect +loaded, collects every 5 minutes' "$out"
 expect "mac-diag-disk failed" '\[FAIL\] mac-diag-disk +last exit 1: hl logs daemon-mac-diag-disk' "$out"
 expect "mac-diag-mcp stopped" '\[    \] mac-diag-mcp +stopped: sudo mac-diag login' "$out"
@@ -245,11 +262,15 @@ expect "held by an apply" '\[warn\] slot 1 +registered for 10m, held by an apply
 rm "$whome/Library/Caches/ci/drain-1"*
 echo "parked $((now_s - 3))" >"$whome/Library/Caches/ci/runner-1.phase"
 echo "failed $((now_s - 4 * 86400))" >"$whome/Library/Caches/ci/runner-2.phase"
-echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) ok, 2 of 2 slots healthy" >"$whome/Library/Logs/ci-heartbeat.log"
+{
+  echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) scheduler: not installed, so not pinged"
+  echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) ok, 2 of 2 slots healthy"
+} >"$whome/Library/Logs/ci-heartbeat.log"
 out="$("$tmp/hl" --no-color status 2>&1)" || true
 expect "parked" '\[warn\] slot 1 +parked$' "$out"
 expect "stale phase" '\[    \] slot 2 +failed, from before the restart$' "$out"
 expect "ci heartbeat stale" '\[FAIL\] CI +last ran 20m ago, so it has stopped' "$out"
+expect "scheduler not installed" '\[    \] CI scheduler +not installed, so not pinged' "$out"
 
 # A run that could not ping is a warning; one 20 minutes old has stopped.
 echo "$(date -u -d @$((now_s - 300)) +%Y-%m-%dT%H:%M:%SZ) ok: wkr is logged in (not pinged: no /var/db/console-heartbeat/ping-url)" >"$tmp/varlog/console-heartbeat.log"
@@ -258,6 +279,28 @@ expect "console not pinged" '\[warn\] console check +5m ago: ok: wkr is logged i
 echo "$(date -u -d @$((now_s - 1200)) +%Y-%m-%dT%H:%M:%SZ) ok: wkr is logged in" >"$tmp/varlog/console-heartbeat.log"
 out="$("$tmp/hl" --no-color status 2>&1)" || true
 expect "console stale" '\[FAIL\] console check +last ran 20m ago, so it has stopped' "$out"
+
+# A ping URL the claude heartbeat refused (a quote or a backslash in it) is
+# logged in the same " (not pinged: ...)" form, on the remote control line and
+# on the host line. Copied from read_url in mac/claude/heartbeat; hl status
+# cuts a row at the terminal width, so the asserts stop at the file name.
+rc_ts="$(date -d @$((now_s - 120)) '+%Y-%m-%d %H:%M:%S')"
+{
+  echo "$rc_ts remote control: ok (not pinged: /p/ping-url holds a quote or a backslash)"
+  echo "$rc_ts host: ok (not pinged: /p/host-ping-url holds a quote or a backslash)"
+} >"$whome/Library/Logs/claude-rc-heartbeat.log"
+out="$("$tmp/hl" --no-color status 2>&1)" || true
+expect "rc url refused" '\[warn\] remote control +2m ago: ok \(not pinged: /p/ping-url holds a quote' "$out"
+expect "host url refused" '\[warn\] host checks +2m ago: ok \(not pinged: /p/host-ping-url holds' "$out"
+{
+  echo "$rc_ts remote control: problems (not pinged: /p/ping-url holds a quote or a backslash):"
+  echo "- cut server: sign-in or trust error"
+  echo "$rc_ts host: problems (not pinged: /p/host-ping-url holds a quote or a backslash):"
+  echo "- swap over 8 GB"
+} >"$whome/Library/Logs/claude-rc-heartbeat.log"
+out="$("$tmp/hl" --no-color status 2>&1)" || true
+expect "rc problems url refused" '\[FAIL\] remote control +2m ago: problems \(not pinged: /p/ping-url' "$out"
+expect "host problems url refused" '\[FAIL\] host checks +2m ago: problems \(not pinged: /p/host-ping-url' "$out"
 
 # apply pulls first unless told not to, takes --pull for old habits, and
 # hands everything else to mac/apply in order.
@@ -277,7 +320,9 @@ apply_case "a minutes value is not a flag" 'mac/apply --pull --wait-minutes --no
 "$tmp/hl" apply --pull --no-pull 2>/dev/null && fail "apply took --pull and --no-pull"
 "$tmp/hl" apply --no-pull --pull 2>/dev/null && fail "apply took --no-pull and --pull"
 apply_case "help" 'mac/apply --help' --help
-"$tmp/hl" apply --help | grep -q 'pulls both checkouts first; --no-pull' || fail "apply --help does not say it pulls"
+# A command's output is captured first, then checked (see expect() above).
+help_out=$("$tmp/hl" apply --help) || fail "apply --help exited $?"
+printf '%s\n' "$help_out" | grep 'pulls both checkouts first; --no-pull' >/dev/null || fail "apply --help does not say it pulls"
 
 "$tmp/hl" drain wait 2
 grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 45 hl' "$calls" || fail "drain wait did not run ci-drain as worker, as holder hl, with the default minutes"
@@ -290,6 +335,10 @@ grep -q 'ci-drain release dev.kylejs.ci-runner-1$' "$calls" || fail "drain relea
 
 "$tmp/hl" usage --since 2026-11-17
 grep -qx 'mac-usage report --since 2026-11-17' "$calls" || fail "usage"
+"$tmp/hl" ci usage --since 2026-12-01 --json
+grep -qx 'mac-usage ci --since 2026-12-01 --json' "$calls" || fail "ci usage"
+"$tmp/hl" ci 2>/dev/null && fail "ci ran with no subcommand"
+"$tmp/hl" ci image 2>/dev/null && fail "ci took an unknown subcommand"
 "$tmp/hl" shell
 grep -qx 'worker-shell ' "$calls" || fail "shell"
 "$tmp/hl" image build 2>/dev/null && fail "image build ran as the admin"
@@ -312,7 +361,185 @@ grep -q "^sudo -n -u wkr tail -n 50 $whome/Library/Logs/claude-rc-cut.log" "$cal
 "$tmp/hl" logs nope 2>/dev/null && fail "logs found an unknown name"
 
 "$tmp/hl" frobnicate 2>/dev/null && fail "an unknown command exited 0"
-"$tmp/hl" help | grep -qE '^  hl status ' || fail "help lists no status"
+help_out=$("$tmp/hl" help) || fail "help exited $?"
+printf '%s\n' "$help_out" | grep -E '^  hl status ' >/dev/null || fail "help lists no status"
+
+# --- hl ci ------------------------------------------------------------------------
+
+# With nothing to read, each reading command says so and exits 0: no
+# entries configured, then no scheduler.health yet. drain and resume say so
+# and run ci-drain all the same.
+ci_state="$whome/Library/Caches/ci"
+rm -f "${ci_state:?}"/*
+ci_none_case() { # description
+  local c
+  for c in status queue repositories; do
+    out="$("$tmp/hl" --no-color ci "$c" 2>&1)" || fail "ci $c, $1: exited $?: $out"
+    expect "ci $c, $1" 'No repositories are configured for CI' "$out"
+  done
+  : >"$calls"
+  out="$("$tmp/hl" --no-color ci drain 1 2>&1)" || fail "ci drain, $1: exited $?: $out"
+  expect "ci drain, $1" 'no repositories are configured for CI: the hold applies to the slot all the same' "$out"
+  grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-1 45 hl' "$calls" || fail "ci drain, $1: no ci-drain wait"
+  out="$("$tmp/hl" --no-color ci resume 1 2>&1)" || fail "ci resume, $1: exited $?: $out"
+  expect "ci resume, $1" 'no repositories are configured for CI' "$out"
+  grep -q 'ci-drain release dev.kylejs.ci-runner-1 hl$' "$calls" || fail "ci resume, $1: no ci-drain release"
+}
+ci_none_case "no repositories file"
+echo '{ "profiles": { }, "repositories": { }, "slots": 2 }' >"$tmp/repositories.json"
+ci_none_case "no entries"
+
+# A repositories file jq cannot read is an error of the reading commands,
+# never "no entries"; drain and resume note it and run ci-drain.
+echo '{ "repositories": ' >"$tmp/repositories.json"
+for c in status queue repositories; do
+  out="$("$tmp/hl" --no-color ci "$c" 2>&1)" && fail "ci $c took an unreadable repositories file: $out"
+  expect "ci $c, unreadable file" "$tmp/repositories.json is not a repositories file jq can read" "$out"
+done
+: >"$calls"
+out="$("$tmp/hl" --no-color ci drain 2 2>&1)" || fail "ci drain, unreadable file: exited $?: $out"
+expect "ci drain, unreadable file" 'is not a repositories file jq can read: .*the hold applies to the slot all the same' "$out"
+grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 45 hl' "$calls" || fail "ci drain, unreadable file: no ci-drain wait"
+
+# The slots' JSON file as mac/ci/repositories.nix writes it (test-config
+# checks the same file), with a second entry at another profile.
+"$(command -v jq)" '.profiles.macos = { "image": "ci-macos" }
+  | .repositories.app = (.repositories.cut + { "owner": "ky1ejs", "repo": "app", "label": "app-mac",
+      "profile": "macos", "priority": 5, "services": null })' \
+  "$here/../ci/testdata/repositories.json" >"$tmp/repositories.json"
+for c in status queue; do
+  out="$("$tmp/hl" --no-color ci "$c" 2>&1)" || fail "ci $c with no scheduler.health exited $?: $out"
+  expect "ci $c, no health" "The scheduler has not run yet: there is no $ci_state/scheduler.health" "$out"
+done
+: >"$calls"
+out="$("$tmp/hl" --no-color ci drain 2 2>&1)" || fail "ci drain with no health exited $?: $out"
+expect "ci drain, no health" 'the scheduler has not run yet' "$out"
+grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 45 hl' "$calls" || fail "ci drain did not run drain wait"
+out="$("$tmp/hl" --no-color ci resume 1 2>&1)" || fail "ci resume with no health exited $?: $out"
+grep -q 'ci-drain release dev.kylejs.ci-runner-1 hl$' "$calls" || fail "ci resume did not drop hl's hold"
+grep -q 'ci-drain release dev.kylejs.ci-runner-1$' "$calls" || fail "ci resume did not drop an apply's hold"
+: >"$calls"
+"$tmp/hl" ci drain 2 30 2>/dev/null
+grep -qx 'sudo -H -u wkr '"$sw"'/ci-drain wait dev.kylejs.ci-runner-2 30 hl' "$calls" || fail "ci drain with minutes"
+"$tmp/hl" ci drain 3 2>/dev/null && fail "ci drain took slot 3"
+"$tmp/hl" ci resume 2>/dev/null && fail "ci resume took no slot"
+"$tmp/hl" ci frobnicate 2>/dev/null && fail "ci took an unknown subcommand"
+
+out="$("$tmp/hl" --no-color ci repositories 2>&1)" || fail "ci repositories exited $?"
+expect "repositories header" '^ENTRY +REPOSITORY +SCOPE' "$out"
+expect "repositories cut" '^cut +cut-watch/cut +organization +ios:cut-ci +cut-mac +10 +1$' "$out"
+expect "repositories app" '^app +ky1ejs/app +organization +macos:ci-macos +app-mac +5 +1$' "$out"
+
+# scheduler.health as health.go's Format writes it: Cut polled 20 seconds
+# ago and wanting a runner for 12 minutes, app polled 11 minutes ago, an
+# error. Slot 1 holds a taken assignment of Cut's with its runner named;
+# slot 2 an untaken one of app's. app is on hold. The runner writes the
+# phases. Cut's images are there, with a -prev; app's is not.
+{
+  echo "pass $((now_s - 5)) 15"
+  echo "poll app $((now_s - 660))"
+  echo "poll cut $((now_s - 20))"
+  echo "want cut $((now_s - 720))"
+  echo "error app: a 502 from GitHub"
+} >"$ci_state/scheduler.health"
+echo '{"id":"cut-7","entry":"cut","owner":"cut-watch","repo":"cut","scope":"organization","group":"cut-mac","labels":["cut-mac"],"profile":"ios","docker":true,"written":"2026-12-19T13:00:00.123456789Z","runnerName":"mac-studio-1-20261219130005"}' >"$ci_state/assigned-1.json"
+echo '{"id":"app-8","entry":"app","owner":"ky1ejs","repo":"app","scope":"organization","group":"cut-mac","labels":["app-mac"],"profile":"macos","docker":false,"written":"2026-12-19T13:00:00Z"}' >"$ci_state/assign-2.json"
+touch -d @$((now_s - 30)) "$ci_state/assign-2.json"
+: >"$ci_state/hold-ky1ejs--app"
+echo "registered $((now_s - 300))" >"$ci_state/runner-1.phase"
+echo "idle $((now_s - 900))" >"$ci_state/runner-2.phase"
+lc gui/W/dev.kylejs.ci-runner-1 running 6060
+lc gui/W/dev.kylejs.ci-scheduler running 7070
+for v in cut-ci cut-ci-prev cut-services; do
+  mkdir -p "$whome/.tart/vms/$v"
+  echo "{}" >"$whome/.tart/vms/$v/config.json"
+done
+
+: >"$calls"
+out="$("$tmp/hl" --no-color ci status 2>&1)" && fail "ci status exits 0 with FAIL rows: $out"
+expect "ci agent" '\[ok  \] agent +running, pid 7070' "$out"
+expect "ci pass" '\[ok  \] last pass +[0-9]+s ago, every 15s' "$out"
+expect "ci poll cut" '\[ok  \] poll cut +cut-watch/cut polled [0-9]+s ago, wanting a runner for 12m$' "$out"
+expect "ci poll app" '\[FAIL\] poll app +ky1ejs/app last polled 11m ago$' "$out"
+expect "ci hold" '\[warn\] hold app +on hold' "$out"
+expect "ci error" '\[warn\] last error +app: a 502 from GitHub' "$out"
+expect "ci slot 1" '\[ok  \] slot 1 +registered for 5m$' "$out"
+expect "ci slot 1 job" '\[    \] slot 1 job +cut-watch/cut \(cut\), runner mac-studio-1-20261219130005$' "$out"
+expect "ci slot 2" '\[ok  \] slot 2 +idle for 15m$' "$out"
+expect "ci slot 2 job" '\[    \] slot 2 job +ky1ejs/app \(app\), assigned, not taken yet$' "$out"
+expect "ci image" '\[ok  \] cut-ci +for cut, cut-ci-prev kept' "$out"
+expect "ci services image" '\[ok  \] cut-services +for cut$' "$out"
+expect "ci other image" '\[warn\] ci-macos +missing for app: hl image build macos' "$out"
+expect "ci disk" '\[warn\] disk free +120 GB' "$out"
+if grep -qE '^sudo -n (cat|test|stat) ' "$calls"; then fail "ci status read worker's files as root"; fi
+grep -q '^sudo -n -u wkr cat '"$ci_state"'/scheduler.health' "$calls" || fail "ci status did not read the health file as worker"
+
+# A stopped scheduler: its pass 6 minutes old at 15 seconds, its agent gone.
+# Cut's image missing is a FAIL, as it fails the heartbeat.
+sed -i "s/^pass .*/pass $((now_s - 360)) 15/" "$ci_state/scheduler.health"
+rm "$tmp/lc/gui_W_dev.kylejs.ci-scheduler" "$whome/.tart/vms/cut-ci/config.json"
+out="$("$tmp/hl" --no-color ci status 2>&1)" || true
+expect "ci agent down" '\[FAIL\] agent +dev.kylejs.ci-scheduler not running' "$out"
+expect "ci pass old" '\[FAIL\] last pass +6m ago, over 3 of its 15s intervals' "$out"
+expect "ci cut image missing" '\[FAIL\] cut-ci +missing for cut: hl image build ios' "$out"
+
+# With no scheduler.queue, as from a scheduler before it, no count rows.
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
+expect "queue cut" '\[warn\] cut +a job waiting for a runner for 12m, since [0-9]{2}:[0-9]{2}$' "$out"
+expect "queue app" '\[ok  \] app +every queued job had a runner at the poll 11m ago$' "$out"
+expect "queue app hold" '\[warn\] app +on hold: a queued run it does not trust$' "$out"
+expect "queue app assigned" '\[    \] app +assigned slot 2 [0-9]+[sm] ago, not taken yet$' "$out"
+if printf '%s\n' "$out" | grep -E '\] (cut|app) +([0-9]+ queued|no queued)' >/dev/null; then fail "count rows with no scheduler.queue: $out"; fi
+expect "queue says where the jobs are" 'Actions tab lists them' "$out"
+# A modification time stat cannot give is an unknown time, never an error.
+out="$(STAT_FAILS=1 "$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with no mtime exited $?: $out"
+expect "queue app assigned, no mtime" '\[    \] app +assigned slot 2 at an unknown time, not taken yet$' "$out"
+
+# scheduler.queue as queue.go's Format writes it: Cut had 3 queued jobs at
+# its poll 20 seconds ago, the oldest created 13 minutes ago; app none at
+# its poll 11 minutes ago. Lines for an entry not configured, or with a
+# field that is not a plain number, are never shown.
+{
+  echo "queue app $((now_s - 660)) 0 -"
+  echo "queue cut $((now_s - 20)) 3 $((now_s - 780))"
+  printf 'queue other %s 9 %s\n' "$((now_s - 20))" "$((now_s - 20))"
+} >"$ci_state/scheduler.queue"
+: >"$calls"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with scheduler.queue exited $?: $out"
+expect "queue cut count" '\[    \] cut +3 queued at the poll [0-9]+s ago, the oldest waiting 13m$' "$out"
+expect "queue app count" '\[    \] app +no queued jobs at the poll 11m ago$' "$out"
+if printf '%s\n' "$out" | grep -q 'other'; then fail "a queue line for an entry not configured was shown: $out"; fi
+grep -q '^sudo -n -u wkr cat '"$ci_state"'/scheduler.queue' "$calls" || fail "ci queue did not read the queue file as worker"
+# No oldest time: the count alone.
+sed -i "s/^queue cut .*/queue cut $((now_s - 20)) 2 -/" "$ci_state/scheduler.queue"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
+expect "queue cut count, no oldest" '\[    \] cut +2 queued at the poll [0-9]+s ago$' "$out"
+# Fields that are not plain numbers, or an escape sequence, drop the row
+# and reach neither the terminal nor the shell's arithmetic.
+printf 'queue cut 1x 3 %s\nqueue app %s 0%s 5\n' "$((now_s - 780))" "$((now_s - 20))" $'\033[2J' >"$ci_state/scheduler.queue"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with a bad queue file exited $?: $out"
+if printf '%s\n' "$out" | grep -E '\] (cut|app) +([0-9]+ queued|no queued)' >/dev/null; then fail "a bad queue line was shown: $out"; fi
+if printf '%s' "$out" | grep $'\033' >/dev/null; then fail "an escape sequence from scheduler.queue reached the output"; fi
+printf 'queue cut %s 08 %s\nqueue app %s 99999999999 -\n' "$((now_s - 20))" "$((now_s - 780))" "$((now_s - 20))" >"$ci_state/scheduler.queue"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue with a leading zero or a long count exited $?: $out"
+if printf '%s\n' "$out" | grep -E '\] (cut|app) +([0-9]+ queued|no queued)' >/dev/null; then fail "a leading-zero or overlong count was shown: $out"; fi
+rm "$ci_state/scheduler.queue"
+sed -i '/^poll app /d' "$ci_state/scheduler.health"
+out="$("$tmp/hl" --no-color ci queue 2>&1)" || fail "ci queue exited $?: $out"
+expect "queue app unpolled" '\[warn\] app +not polled since the scheduler started$' "$out"
+
+# A state file's escape sequence never reaches the terminal.
+printf 'error \033[2Jgone\n' >>"$ci_state/scheduler.health"
+out="$("$tmp/hl" --no-color ci status 2>&1)" || true
+if printf '%s' "$out" | grep $'\033' >/dev/null; then fail "an escape sequence from scheduler.health reached the output"; fi
+
+help_out=$("$tmp/hl" help) || fail "help exited $?"
+for c in status queue repositories drain resume; do
+  printf '%s\n' "$help_out" | grep -E "^  hl ci $c( |$)" >/dev/null || fail "help lists no ci $c"
+done
+rm -rf "$whome/.tart"
+rm -f "${ci_state:?}"/*
+echo "parked $((now_s - 3))" >"$ci_state/runner-1.phase"
 
 # --- as worker ------------------------------------------------------------------
 
@@ -330,6 +557,12 @@ export WORKER_UID
 grep -qx 'build-image --source ghcr.io/x/y:1' "$calls" || fail "image build"
 "$tmp/hl" image services
 grep -qx 'build-services-image ' "$calls" || fail "image services"
+"$tmp/hl" image build macos
+grep -qx 'build-image macos' "$calls" || fail "image build with a profile"
+"$tmp/hl" image build --rollback ios
+grep -qx 'build-image --rollback ios' "$calls" || fail "image build --rollback"
+"$tmp/hl" image services cut --source ghcr.io/x/z:1
+grep -qx 'build-services-image cut --source ghcr.io/x/z:1' "$calls" || fail "image services with a repository"
 "$tmp/hl" drain release 2
 grep -qx 'ci-drain release dev.kylejs.ci-runner-2 hl' "$calls" || fail "worker's drain went through sudo"
 out="$("$tmp/hl" --no-color status 2>&1)" || true
@@ -337,5 +570,9 @@ expect "worker's session" '\[ok  \] session +logged in' "$out"
 expect "worker's agents" '\[ok  \] claude-rc.cut +running, pid 4242' "$out"
 expect "worker's slots" '\[warn\] slot 1 +parked$' "$out"
 grep -q '^sudo' "$calls" && fail "worker's status used sudo"
+echo "pass $(date +%s) 15" >"$whome/Library/Caches/ci/scheduler.health"
+out="$("$tmp/hl" --no-color ci status 2>&1)" || true
+expect "worker's ci status" '\[ok  \] last pass +[0-9]+s ago, every 15s' "$out"
+grep -q '^sudo' "$calls" && fail "worker's ci status used sudo"
 
 echo "ok: mac/cli/homelab"

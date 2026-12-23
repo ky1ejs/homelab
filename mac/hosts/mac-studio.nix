@@ -43,7 +43,7 @@ in
   # an agent's questions about the host directly, as a read-only connector.
   # mac/iphone is `iphone`, which shares the iPhone cabled to the Studio
   # between the sessions, one at a time.
-  imports = [ ../app-store ../beszel ../builds ../ci ../claude ../cli ../colima ../diag-mcp ../idb ../iphone ../periphery ../simslim ../usage ];
+  imports = [ ../app-store ../beszel ../builds ../ci ../ci-feed ../claude ../cli ../colima ../diag-mcp ../idb ../iphone ../periphery ../simslim ../usage ];
 
   nixpkgs.hostPlatform = "aarch64-darwin";
 

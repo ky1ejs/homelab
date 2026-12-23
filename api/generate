@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Regenerates every side's code from the schemas in api/ (api/README.md):
+# mac/ci-feed's server and dashboard/cifeed's client from api/ci-feed.yaml.
+#
+#   api/generate          rewrite the generated files
+#   api/generate --check  fail if regenerating would change any of them
+#
+# The generator is the version api/tools/go.mod pins, built here, so this
+# and CI produce the same code.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) echo "usage: api/generate [--check]" >&2; exit 2 ;;
+esac
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+go -C "$root/api/tools" build -o "$tmp/oapi-codegen" github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
+
+# Each line: the module's directory, then its config, then the schema, all
+# from the repository's root.
+targets=(
+  "mac/ci-feed oapi-codegen.yaml api/ci-feed.yaml"
+  "dashboard/cifeed oapi-codegen.yaml api/ci-feed.yaml"
+)
+
+# --check generates into a copy of each module, beside a copy of the
+# templates, so the configs' relative paths to api/oapi still resolve.
+if $check; then
+  mkdir -p "$tmp/api"
+  cp -R "$root/api/oapi" "$tmp/api/oapi"
+fi
+
+status=0
+for t in "${targets[@]}"; do
+  read -r dir config schema <<<"$t"
+  out="$(cd "$root/$dir" && awk '$1 == "output:" {print $2}' "$config")"
+  if [ -z "$out" ]; then
+    echo "api/generate: $dir/$config names no output" >&2
+    exit 1
+  fi
+  if $check; then
+    mkdir -p "$tmp/$dir"
+    cp -R "$root/$dir/." "$tmp/$dir/"
+    (cd "$tmp/$dir" && "$tmp/oapi-codegen" -config "$config" "$root/$schema")
+    if ! diff -u "$root/$dir/$out" "$tmp/$dir/$out"; then
+      echo "api/generate: $dir/$out is not what $schema generates; run api/generate" >&2
+      status=1
+    fi
+  else
+    (cd "$root/$dir" && "$tmp/oapi-codegen" -config "$config" "$root/$schema")
+    echo "wrote $dir/$out"
+  fi
+done
+exit "$status"

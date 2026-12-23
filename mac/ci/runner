@@ -3,21 +3,88 @@
 # the VM. launchd runs one copy per slot, in worker's session, and starts it
 # again when it exits, so each slot takes one job after another.
 #
+# Each run serves the repository entry of mac/ci/settings.nix (DESIGN.md
+# section 8) that the scheduler assigns it, and only that: there is no
+# other way to start a job. The slots' plists change whenever this file
+# does, since they name its store path, so an apply that changes it drains
+# and restarts both slots.
+#
+# The scheduler's assignment (DESIGN.md section 7). A run starts in phase
+# `idle`, with no VM and no runner, and every 5 seconds parks for a drain
+# request or looks for assign-<slot>.json. It takes the file by renaming it
+# to assigned-<slot>.json, so the scheduler's withdrawal, also a rename,
+# and the take cannot both win. A taken file with no plain ID and entry
+# name, an empty or half-written one included, goes to
+# rejected-<slot>.json and fails the run; so does one whose owner,
+# repository, scope, group, labels or Docker differ from the entry's in
+# CI_REPOSITORIES. Then it serves that entry:
+# - it writes the runner's name into assigned-<slot>.json before asking for
+#   the runner config, so the scheduler's cleanup knows the runner is a
+#   slot's;
+# - just before registering, it deletes the VM and ends instead if
+#   hold-<owner>--<repo> exists or release-<slot> names its assignment;
+# - once registered, a matching release-<slot> works as a drain request
+#   does: an idle runner is removed and the VM stopped, a busy one left to
+#   its job;
+# - its SwiftPM cache is swiftpm-<entry>-<slot>; a public repository's job
+#   gets no cache and no shared folder at all;
+# - at exit it deletes assigned-<slot>.json and release-<slot>. A run that
+#   fails keeps them through fail's 2-minute wait, so the scheduler sees
+#   phase `failed` with an assignment and backs the repository off.
+#
 # One run:
-# 1. Checks the disk has room and the image and GitHub App files exist.
-# 2. Deletes this slot's VM if a crash left one behind, clones the image to it
+# 1. Checks the disk has room, the entry's image exists, and CI_KEY_HOLDER
+#    names the key holder, which registers every runner (see "Registering"
+#    below).
+# 2. Deletes this slot's VMs if a crash left them behind, clones the image
 #    and boots it headless on Softnet, so it reaches the internet but not the
-#    LAN, the tailnet or the other VM. Beside it, it boots a Linux VM cloned
-#    from the services image, also on Softnet, which serves Docker for the
-#    job (see "Docker for the job" below).
-# 3. Once the VM's guest agent answers, copies this slot's SwiftPM cache into
+#    LAN, the tailnet or the other VM. If the entry has services, it boots
+#    beside it a Linux VM cloned from the entry's services image, also on
+#    Softnet, which serves Docker for the job (see "Docker for the job"
+#    below). An entry with no services gets neither that VM nor Docker.
+# 3. Once the VM's guest agent answers, copies the entry's SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
 #    cloning every package again.
-# 4. Asks GitHub for a just-in-time runner config in the org's runner group.
-#    That runner takes one job and is gone.
+# 4. Asks the key holder for a just-in-time runner config with the entry's
+#    label: for the entry's organisation, in its runner group, at
+#    organisation scope; for its repository at repository scope. That runner
+#    takes one job and is gone.
 # 5. Runs the runner in the VM until its job ends, copies the VM's SwiftPM
-#    cache back for the next job, then stops and deletes both VMs, and
-#    removes the runner from GitHub if it never took a job.
+#    cache back for the next job, then stops and deletes the VMs, and asks
+#    the key holder to remove the runner if it never took a job.
+#
+# Registering (DESIGN.md sections 1 and 2). One GitHub App, ci-der, serves
+# every entry (Orca HOMELAB-D9). It has repository Administration: write,
+# which is owner-level control of every repository it is installed on, so
+# its key is never worker's: the runner reads no key, mints no token and
+# calls no GitHub API, at either scope. It asks the key holder
+# (./key-holder, run as its own user through sudo by the command
+# CI_KEY_HOLDER names) for the two things DESIGN.md section 1 gives the
+# runner, and nothing else: no GitHub path, method or request body is the
+# runner's to choose, and it gets no read. The key holder picks the scope
+# from its allowlist: at organisation scope it registers in the entry's
+# runner group, whose ID it looks up itself, and deletes under
+# /orgs/<owner>; at repository scope, under /repos/<owner>/<repo>. What
+# each request answers is decision HOMELAB-D8's:
+#   $CI_KEY_HOLDER jitconfig <owner>/<repo> <runner name> <label>
+#     prints {"runner_id": <the runner's numeric ID>,
+#             "encoded_jit_config": "<the config>"} and nothing else;
+#   $CI_KEY_HOLDER delete <owner>/<repo> <runner ID>
+#     deletes the runner unless it is busy, reading its status itself, and
+#     prints deleted, busy or gone (no such runner).
+# Each exits non-zero when the key holder refuses or fails, and one that
+# runs past its limit (90 seconds, 12 in cleanup) is killed, with anything
+# it started that the runner can signal, and fails, as does an answer over
+# 64 KB or one still held open a second after it ended (key_holder). The
+# runner treats a failure, or any other answer, as not removed, never as
+# deleted.
+# So a drain or the idle limit sends that delete and nothing else: deleted
+# or gone is removed, busy leaves the runner to its job. Cleanup's delete,
+# at exit, may be answered busy too: see remove_runner. The runner refuses
+# every entry when CI_KEY_HOLDER names no command. A runner left
+# registered, at either scope, is the scheduler's cleanup's to remove,
+# through the key holder too, and ./repositories.nix refuses a
+# repository-scope entry unless allowRepositoryScope is set.
 #
 # Docker for the job. macOS guests can't run Docker: Apple's Virtualization
 # framework has no nested virtualization for them. So the Linux VM runs it,
@@ -30,39 +97,59 @@
 #   privacy lets through where it blocks socat;
 # - in the CI VM, two socats per port listen on 127.0.0.1:P and [::1]:P and
 #   forward to the gateway's N * 10000 + P.
-# The ports are Docker's API (2375) and those Cut's Compose file publishes
-# (CI_SERVICES_PORTS). The job's environment gets DOCKER_HOST=tcp://
+# The ports are Docker's API (2375) and those the entry's Compose file
+# publishes (its services.ports). The job's environment gets DOCKER_HOST=tcp://
 # 127.0.0.1:2375, so `docker compose` runs its containers in the Linux VM and
 # they answer on the job's localhost, as on a laptop. Docker is a convenience,
 # not a requirement: if the Linux VM or a forwarder fails, the job runs
-# without it, and Cut's end-to-end job skips with a warning.
+# without it, and a job that needs it skips with a warning of its own.
 #
 # An apply that changes a slot's plist drains the slot first (./drain): the
 # slot takes no new job, a job already running finishes, and only then does
 # the apply restart it. build-image drains the last slot the same way to
 # borrow its VM. While draining:
-# - at the start of a run, it parks, taking no job, until the request ends;
+# - waiting for an assignment, it parks rather than take one, until the
+#   request ends; a run that took one as the request came gives it back by
+#   ending;
 # - with a VM booted but no runner registered yet, it deletes the VM and
 #   exits, so its next run parks;
-# - with a runner registered, it asks GitHub whether the runner has a job. An
-#   idle runner it removes from GitHub, then stops the VM. A busy one it
-#   leaves to finish its job, and its next run parks.
+# - with a runner registered, it asks the key holder to delete the runner
+#   unless it has a job. An idle runner is removed, then the VM stopped. A
+#   busy one it leaves to finish its job, and its next run parks.
 # It writes where it is to ~/Library/Caches/ci/runner-<slot>.phase, which
-# ./drain reads: `parked` and `failed` are safe to restart.
+# ./drain and the scheduler read: `parked`, `failed` and `idle` are safe to
+# restart.
 #
 # Usage: runner <slot>. The rest comes from the environment, set by
-# mac/ci/default.nix: CI_ORG, CI_GROUP, CI_LABEL, CI_IMAGE, CI_CPU,
-# CI_MEMORY_MB, CI_MIN_FREE_GB, CI_MAX_JOB_SECONDS, CI_MAX_IDLE_SECONDS,
-# CI_SERVICES_IMAGE,
-# CI_SERVICES_CPU, CI_SERVICES_MEMORY_MB, CI_SERVICES_PORTS.
+# mac/ci/default.nix. The assigned entry's owner, repo, scope, group, label,
+# image (its profile's), services and job limit come from the slots' JSON
+# file, CI_REPOSITORIES, and its services VM is cloned from
+# <entry>-services. No entry names an App: the key holder holds the one
+# App's key (Orca HOMELAB-D9). Every entry shares CI_CPU,
+# CI_MEMORY_MB, CI_MIN_FREE_GB, CI_MAX_JOB_SECONDS (an entry's
+# maxJobSeconds replaces it), CI_MAX_IDLE_SECONDS, CI_KEY_HOLDER, and, for
+# services, CI_SERVICES_CPU and CI_SERVICES_MEMORY_MB. It reads no key,
+# client ID or token file in worker's home.
 #
-# Files in worker's home, outside this repo (docs/mac-studio.md, "iOS CI"):
-# - ~/.config/ci/github-app-client-id: the GitHub App's client ID;
-# - ~/.config/ci/github-app.pem: its private key, mode 600.
+# Usage record (HOMELAB-11). A run that took a job appends one line to
+# ~/Library/Caches/ci/usage.jsonl as it cleans up, which mac/usage reads
+# (`hl ci usage`): {"repo":"<owner>/<repo>","slot":<n>,"start":<UTC>,
+# "end":<UTC>,"provision_s":<n>,"job_s":<n>}. Start is the take of the
+# assignment; provision_s runs to the runner waiting for a job; job_s runs
+# from the runner's "Running job:" line to its exit, before the SwiftPM
+# copy back. A run that took no job writes none. It holds the repository,
+# the slot, timestamps and durations only: never a job's name, branch or
+# command, which the runner doesn't read. The repository is the entry's, not
+# the job's: per entry, and per repository only while the entry's group
+# admits one. mac/usage's parser drops any other
+# field, so a change to these is a change to it and to test-runner.
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
-# for ./heartbeat, and keeps the slot's SwiftPM cache in
-# ~/Library/Caches/ci/swiftpm-<slot>. Deleting that folder resets the cache.
+# for ./heartbeat, and keeps each entry's SwiftPM cache in
+# ~/Library/Caches/ci/swiftpm-<entry>-<slot>, for private entries only.
+# Deleting that folder resets
+# the cache. Cut's first job on a slot starts from a copy of the slot's
+# cache from before the scheduler, swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
 #
 # Logs, in ~/Library/Logs:
@@ -74,15 +161,13 @@
 #   forwarders' errors, each line timestamped.
 set -euo pipefail
 
-slot="${1:?usage: runner <slot>}"
-: "${CI_ORG:?}" "${CI_GROUP:?}" "${CI_LABEL:?}" "${CI_IMAGE:?}"
+[ "$#" -eq 1 ] || { echo "usage: runner <slot>" >&2; exit 2; }
+slot="$1"
+# No entry's own values: those come with the assignment, so no one entry
+# can stop a slot (mac/ci/default.nix).
 : "${CI_CPU:?}" "${CI_MEMORY_MB:?}" "${CI_MIN_FREE_GB:?}" "${CI_MAX_JOB_SECONDS:?}" "${CI_MAX_IDLE_SECONDS:?}"
-: "${CI_SERVICES_IMAGE:?}" "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}" "${CI_SERVICES_PORTS:?}"
 
-conf="$HOME/.config/ci"
 state="$HOME/Library/Caches/ci"
-vm="${CI_IMAGE}-${slot}"
-svc_vm="${CI_SERVICES_IMAGE}-${slot}"
 svc_log="$HOME/Library/Logs/ci-services-$slot.log"
 status_file="$state/runner-$slot.status"
 # ./drain's requests: each holds the epoch until which this slot takes no new
@@ -91,19 +176,36 @@ status_file="$state/runner-$slot.status"
 phase_file="$state/runner-$slot.phase"
 # Written when this run removed its idle runner for a drain.
 drained_file="$state/drained-$slot"
-# The slot's SwiftPM cache. Tart shares it with the VM, which sees it at
-# $guest_share. The VM copies it to and from its own disk rather than using it
-# in place, so git never works over the share.
-cache_dir="$state/swiftpm-$slot"
+# The usage record (see the header), and the epoch at which this run's
+# runner printed "Running job:", written by watch_for_job.
+usage_file="$state/usage.jsonl"
+job_start_file="$state/jobstart-$slot"
+# A file for each background subshell this run has started (see stop_bg).
+bg_dir="$state/bg-$slot"
+# The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
+# known, and empty for a public entry, which gets none. Tart shares it with
+# the VM, which sees it at $guest_share. The VM
+# copies it to and from its own disk rather than using it in place, so git
+# never works over the share.
 # The copy goes in a folder inside the share: the VM may not set the share's
 # own times, and rsync fails when it can't.
 guest_share="/Volumes/My Shared Files/swiftpm"
 guest_store="$guest_share/cache"
 # shellcheck disable=SC2016 # $HOME expands in the VM's shell.
 guest_cache='$HOME/Library/Caches/org.swift.swiftpm'
-api_url="https://api.github.com"
 
-mkdir -p "$state" "$cache_dir"
+# The scheduler's files for this slot (DESIGN.md section 7, and "The
+# scheduler's assignment" in the header).
+assign_file="$state/assign-$slot.json"
+assigned_file="$state/assigned-$slot.json"
+release_file="$state/release-$slot"
+rejected_file="$state/rejected-$slot.json"
+# The ID of the assignment this run took, and its entry; empty until the
+# take.
+assignment_id=""
+entry=""
+
+mkdir -p "$state"
 chmod 700 "$state"
 
 log() { printf '%s slot %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$slot" "$*"; }
@@ -116,7 +218,8 @@ stamp() {
   done
 }
 
-# Where this run is, for ./drain: parked, starting, registered, saving, failed.
+# Where this run is, for ./drain and the scheduler: idle, parked, starting,
+# registered, saving, failed.
 set_phase() { printf '%s %s\n' "$1" "$(date +%s)" >"$phase_file"; }
 
 drain_requested() {
@@ -135,6 +238,7 @@ drain_requested() {
 # on it, its grandchild.
 sample_softnet() {
   local sudo_pid softnet_pid
+  mark_started
   while kill -0 "$vm_pid" 2>/dev/null; do
     softnet_pid="$(pgrep -P "$vm_pid" softnet | head -n 1 || true)"
     if [ -z "$softnet_pid" ]; then
@@ -164,6 +268,185 @@ fail() {
   exit 1
 }
 
+# A GitHub owner or repository, an entry or Tart image name: it goes into
+# the key holder's requests, paths and VM names. Not "." or "..", which name another path, and not
+# starting with "-", which reads as an option. GitHub allows none of them
+# as a name, so this refuses no name that could work. ./repositories.nix
+# refuses the same for owner and repo.
+plain_name() {
+  case "$1" in '' | null | . | .. | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+}
+
+# Whether the scheduler has released this run's assignment: release-<slot>
+# names it. A release naming another assignment is not this run's.
+released() {
+  [ -n "$assignment_id" ] && [ "$(cat "$release_file" 2>/dev/null)" = "$assignment_id" ]
+}
+
+# At the end of a run that took an assignment, its files go, so the
+# scheduler sees the slot free. Only the runner's own shell does this (see
+# cleanup), and never a run that took none, whose files may be the next
+# run's.
+drop_assignment() {
+  [ -z "$assignment_id" ] || rm -f "$assigned_file" "$release_file"
+}
+
+# The run waits in phase `idle`, with no VM and no runner, for the
+# scheduler's assignment, and parks while a drain request holds the slot. It takes the assignment by
+# renaming assign-<slot>.json to assigned-<slot>.json: the scheduler
+# withdraws an untaken one by renaming it too, so only one of them wins. A
+# taken file that is not an assignment is moved to rejected-<slot>.json, so
+# it is never read again, and fails the run. Sets assignment_id and entry.
+# Left by a run that did not get to its cleanup: that run is over.
+rm -f "$assigned_file" "$release_file" "$job_start_file"
+phase_now=""
+while :; do
+  if drain_requested; then
+    [ "$phase_now" = parked ] ||
+      log "a drain request holds this slot (an apply or build-image): taking no assignment until it ends"
+    set_phase parked
+    phase_now=parked
+  elif [ -e "$assign_file" ]; then
+    set_phase starting
+    phase_now=starting
+    mv "$assign_file" "$assigned_file" 2>/dev/null && break
+    # Withdrawn between the test and the rename.
+    set_phase idle
+    phase_now=idle
+  elif [ "$phase_now" != idle ]; then
+    [ "$phase_now" != parked ] || log "the drain request ended: waiting for an assignment"
+    set_phase idle
+    phase_now=idle
+  fi
+  sleep 5
+done
+trap drop_assignment EXIT
+trap 'exit 143' TERM INT
+if ! assignment_id="$(jq -er '.id | strings' "$assigned_file" 2>/dev/null)" ||
+  ! plain_name "$assignment_id" ||
+  ! entry="$(jq -er '.entry | strings' "$assigned_file" 2>/dev/null)" ||
+  ! plain_name "$entry"; then
+  mv -f "$assigned_file" "$rejected_file"
+  assignment_id="" entry=""
+  fail "the scheduler's assignment is not one, moved to $rejected_file"
+fi
+log "took assignment $assignment_id: entry $entry"
+run_start="$(date +%s)"
+provisioned_at=""
+job_ended=""
+
+# The entry this run serves: owner, repo, scope, group, label, image,
+# svc_image (empty for no services), svc_ports, max_job and public.
+[ -r "${CI_REPOSITORIES:-}" ] || fail "entry $entry: CI_REPOSITORIES names no file to read it from"
+# One field a line; a missing one reads as an empty line. The last line,
+# "end", keeps the empty ones before it, which $(...) would strip.
+fields="$(jq -r --arg e "$entry" '
+  .profiles as $profiles | .repositories[$e] // empty |
+  (.owner // ""), (.repo // ""), (.scope // ""), (.group // ""), (.label // ""),
+  ($profiles[.profile // ""].image // ""),
+  (if .services == null then "" else "yes" end),
+  ((.services.ports // []) | map(tostring) | join(" ")),
+  (.maxJobSeconds // "" | tostring), (.public == true | tostring), "end"' "$CI_REPOSITORIES" 2>/dev/null)" || fields=""
+[ -n "$fields" ] || fail "no entry $entry in $CI_REPOSITORIES"
+{
+  read -r owner; read -r repo; read -r scope; read -r group; read -r label
+  read -r image; read -r services; read -r svc_ports; read -r max_job; read -r public; read -r end
+} <<<"$fields"
+[ "$end" = end ] || fail "entry $entry: a value in $CI_REPOSITORIES spans lines"
+[ -n "$max_job" ] || max_job="$CI_MAX_JOB_SECONDS"
+[ -n "$label" ] || fail "entry $entry: no label"
+# The entry's own services image, as build-services-image names it.
+svc_image=""
+if [ -n "$services" ]; then
+  svc_image="$entry-services"
+  : "${CI_SERVICES_CPU:?}" "${CI_SERVICES_MEMORY_MB:?}"
+  [ -n "$svc_ports" ] || fail "entry $entry: services with no ports"
+fi
+plain_name "$owner" || fail "entry $entry: not an owner name: '$owner'"
+plain_name "$repo" || fail "entry $entry: not a repository name: '$repo'"
+plain_name "$image" || fail "entry $entry: not an image name: '$image'"
+case "$max_job" in '' | *[!0-9]*) fail "entry $entry: maxJobSeconds is not a number: '$max_job'" ;; esac
+for port in $svc_ports; do
+  case "$port" in *[!0-9]*) fail "entry $entry: not a port: '$port'" ;; esac
+done
+# The key holder registers at the entry's scope, from its own allowlist;
+# the runner only checks the entry names one it knows.
+case "$scope" in
+  organization)
+    [ -n "$group" ] || fail "entry $entry: organisation scope with no runner group" ;;
+  repository) ;;
+  *) fail "entry $entry: unknown scope '$scope'" ;;
+esac
+vm="${image}-${slot}"
+svc_vm=""
+[ -z "$svc_image" ] || svc_vm="${svc_image}-${slot}"
+# An assignment must say what the entry in CI_REPOSITORIES says. They
+# differ only when the scheduler read another file than this run, as
+# during an apply: then the run fails, with the assignment kept until it
+# exits, which backs the repository off (DESIGN.md section 7, "Backoff").
+jq -e --arg o "$owner" --arg r "$repo" --arg s "$scope" --arg g "$group" --arg l "$label" \
+  --argjson d "$([ -n "$svc_image" ] && echo true || echo false)" \
+  '.owner == $o and .repo == $r and .scope == $s and (.group // "") == $g
+    and .labels == [$l] and .docker == $d' "$assigned_file" >/dev/null 2>&1 ||
+  fail "assignment $assignment_id does not match entry $entry in $CI_REPOSITORIES"
+# Each entry's own SwiftPM cache, so one repository's job never reads
+# another's, and neither folder is inside the other's: entry passed
+# plain_name, so it has no "/" or "..", and the slot is a number. DESIGN.md
+# section 10 records this as what the runner does, and why it has no Xcode
+# key or job record.
+# A public repository's job may be anyone's, and a shared folder is one the
+# job can write: whatever it left there, the entry's next job would start
+# from. So a public entry gets no folder and the VM no share. Its job has
+# no path to the Mac's disk, and starts with no SwiftPM cache, every time.
+if [ "$public" = true ]; then
+  cache_dir=""
+  log "a public repository's job: no SwiftPM cache, and no folder shared with $vm"
+else
+  cache_dir="$state/swiftpm-$entry-$slot"
+fi
+# Cut's cache from before the scheduler, swiftpm-<slot>, seeds Cut's first
+# job on this slot, so the cutover costs no cold resolve. Copied, never
+# moved: a revert of the scheduler goes back to swiftpm-<slot> and finds
+# it as it was (DESIGN.md sections 10 and 11). A copy that fails leaves no
+# half folder, and the job starts with an empty cache.
+if [ -n "$cache_dir" ] && [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$state/swiftpm-$slot" ]; then
+  rm -rf "$cache_dir.seed"
+  if cp -Rp "$state/swiftpm-$slot" "$cache_dir.seed" && mv "$cache_dir.seed" "$cache_dir"; then
+    log "seeded $cache_dir from $state/swiftpm-$slot"
+  else
+    rm -rf "$cache_dir.seed"
+    log "could not copy $state/swiftpm-$slot: Cut's cache on this slot starts empty"
+  fi
+fi
+[ -z "$cache_dir" ] || mkdir -p "$cache_dir"
+
+# Background subshells this run kills. A forked subshell keeps the runner's
+# traps (below) until bash resets them, a moment after the fork. A TERM in
+# that moment either runs the runner's TERM trap in the subshell, or is lost
+# as bash resets them, and the subshell lives on: a timer the runner then
+# waits on for its full 10 minutes, or a watcher that stops a VM later. So
+# each such subshell runs mark_started as its first command, and the runner
+# kills it with stop_bg, which waits until it has. A TERM from elsewhere,
+# such as to the whole process group, can still land in that moment, so
+# cleanup also checks which shell it runs in.
+#
+# Marks this subshell as past its fork: a file named for its PID. $$ is the
+# runner's PID in every subshell too, and bash 3.2 has no $BASHPID, so exec
+# makes the command substitution's child the sh, whose parent is this shell.
+mark_started() { : >"$bg_dir/$(exec /bin/sh -c 'echo "$PPID"')" 2>/dev/null || true; }
+
+# Kills a subshell that runs mark_started first, once it has. Waits at most 2
+# seconds for that, and kills it then anyway. Returns 0.
+stop_bg() {
+  local i=0
+  [ -n "$1" ] || return 0
+  while [ ! -e "$bg_dir/$1" ] && kill -0 "$1" 2>/dev/null && [ "$i" -lt 20 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill "$1" 2>/dev/null || true
+}
+
 # Runs a command, and kills it if it runs longer than $1 seconds. Returns the
 # command's status, or 143 when it was killed. The command must be a program,
 # not a function, so the kill reaches it.
@@ -172,10 +455,10 @@ with_timeout() {
   shift
   "$@" &
   pid=$!
-  ( sleep "$seconds"; kill "$pid" 2>/dev/null ) &
+  ( mark_started; sleep "$seconds"; kill "$pid" 2>/dev/null ) &
   killer=$!
   wait "$pid" && status=0 || status=$?
-  kill "$killer" 2>/dev/null || true
+  stop_bg "$killer"
   wait "$killer" 2>/dev/null || true
   return "$status"
 }
@@ -196,13 +479,13 @@ host_port() { echo $((slot * 10000 + $1)); }
 # Boots this slot's Linux VM. Any failure here is a warning: the job runs
 # without Docker. Sets svc_pid.
 start_services_vm() {
-  if ! vm_exists "$CI_SERVICES_IMAGE"; then
-    log "warning: no $CI_SERVICES_IMAGE image (build-services-image in worker-shell): no Docker for this job"
+  if ! vm_exists "$svc_image"; then
+    log "warning: no $svc_image image (build-services-image in worker-shell): no Docker for this job"
     return 1
   fi
-  if ! { tart clone "$CI_SERVICES_IMAGE" "$svc_vm" &&
+  if ! { tart clone "$svc_image" "$svc_vm" &&
     tart set "$svc_vm" --cpu "$CI_SERVICES_CPU" --memory "$CI_SERVICES_MEMORY_MB"; }; then
-    log "warning: could not clone $CI_SERVICES_IMAGE: no Docker for this job"
+    log "warning: could not clone $svc_image: no Docker for this job"
     return 1
   fi
   printf '%s booting %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$svc_vm" >>"$svc_log"
@@ -246,7 +529,7 @@ connect_services() {
   # soon as the VM's side closes its half. Docker's API, Postgres, Redis and
   # S3 don't do that while a client still sends. -G: it gives up connecting
   # after that many seconds.
-  for port in $CI_SERVICES_PORTS; do
+  for port in $svc_ports; do
     socat -t 3600 "TCP-LISTEN:$(host_port "$port"),bind=$gw,reuseaddr,fork,range=$ci_ip/32" "EXEC:/usr/bin/nc -G 10 $svc_ip $port" \
       2> >(stamp >>"$svc_log") &
     forwarder_pids="$forwarder_pids $!"
@@ -263,7 +546,7 @@ connect_services() {
 # Called with errexit on (`connect_services || stop_services`), on the paths
 # where a forwarder or the VM has already died, so nothing here may fail. The
 # VM is thrown away, so it gets 2 seconds to shut down, not Tart's 30: the
-# whole cleanup must fit launchd's ExitTimeOut.
+# whole cleanup must fit launchd's ExitTimeOut (remove_runner adds it up).
 stop_services() {
   local pid
   # Each forwarder's connections run in children it forked, which outlive it.
@@ -279,20 +562,19 @@ stop_services() {
     wait "$svc_pid" 2>/dev/null || true
     svc_pid=""
   fi
-  if vm_exists "$svc_vm"; then tart delete "$svc_vm" || log "warning: could not delete $svc_vm"; fi
+  if [ -n "$svc_vm" ] && vm_exists "$svc_vm"; then tart delete "$svc_vm" || log "warning: could not delete $svc_vm"; fi
   return 0
 }
 
 # 0. An apply is waiting to restart this slot, or build-image is borrowing its
 # VM: take no job until the request ends. A request ends by itself at its
 # deadline, so a holder cut off mid-wait leaves the slot taking jobs again.
+# The run parked while it waited for its assignment, so a request now came
+# after the take: it gives the assignment back by ending, for the scheduler
+# to hand out again, and its next run parks.
 if drain_requested; then
-  log "a drain request holds this slot (an apply or build-image): taking no job until it ends"
-  while drain_requested; do
-    set_phase parked
-    sleep 5
-  done
-  log "the drain request ended: carrying on"
+  log "a drain request holds this slot: giving assignment $assignment_id back"
+  exit 0
 fi
 set_phase starting
 rm -f "$drained_file"
@@ -302,66 +584,204 @@ free_gb="$(df -g "$HOME" | awk 'NR == 2 { print $4 }')"
 if [ "$free_gb" -lt "$CI_MIN_FREE_GB" ]; then
   fail "only ${free_gb} GB free, under ${CI_MIN_FREE_GB} GB"
 fi
-vm_exists "$CI_IMAGE" || fail "no $CI_IMAGE image: run build-image in worker-shell"
-[ -s "$conf/github-app-client-id" ] || fail "no $conf/github-app-client-id"
-[ -s "$conf/github-app.pem" ] || fail "no $conf/github-app.pem"
-
-# GitHub API calls. The Authorization header goes in a file, not on curl's
-# command line, which any user on the Mac can read with ps.
-auth_file="$state/auth-$slot"
+vm_exists "$image" || fail "no $image image: run build-image in worker-shell"
+if [ -z "${CI_KEY_HOLDER:-}" ] || [ ! -x "$CI_KEY_HOLDER" ]; then
+  fail "entry $entry registers through the key holder (DESIGN.md section 1, Orca HOMELAB-D9), and CI_KEY_HOLDER names no command"
+fi
 umask 077
-api() {
-  curl -fsS --max-time 30 --retry 3 --retry-all-errors \
-    -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" \
-    -H @"$auth_file" "$@"
+
+# The key holder's two requests, at the entry's scope, as decision
+# HOMELAB-D8 settled them (see "Registering" in the header).
+# - key_holder_jitconfig: asks for the runner config, with the entry's
+#   repository, the runner's name and its label, and prints the answer;
+# - key_holder_delete [<seconds>]: asks it to delete the runner runner_id
+#   names unless it is busy, and prints its answer, deleted, busy or gone,
+#   or fails. Cleanup gives it key_holder_exit_seconds; the rest, the
+#   default.
+# Both go through key_holder, which bounds them.
+key_holder_jitconfig() {
+  key_holder "$key_holder_seconds" jitconfig "$owner/$repo" "$name" "$label"
+}
+key_holder_delete() {
+  key_holder "${1:-$key_holder_seconds}" delete "$owner/$repo" "$runner_id"
 }
 
-b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-
-# An installation token for the App, limited to the org's self-hosted
-# runners. The App's JWT lasts 9 minutes and the token an hour, so each run
-# makes its own.
-github_login() {
-  local client_id now header payload sig installation token
-  client_id="$(tr -d '[:space:]' <"$conf/github-app-client-id")"
-  now="$(date +%s)"
-  header="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
-  payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$client_id" | b64url)"
-  sig="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$conf/github-app.pem" -binary | b64url)"
-  printf 'Authorization: Bearer %s.%s.%s\n' "$header" "$payload" "$sig" >"$auth_file"
-
-  installation="$(api "$api_url/app/installations" |
-    jq -r --arg o "$CI_ORG" '.[] | select(.account.login == $o) | .id')"
-  [ -n "$installation" ] || return 1
-  token="$(api -X POST "$api_url/app/installations/$installation/access_tokens" \
-    -d '{"permissions":{"organization_self_hosted_runners":"write"}}' | jq -r .token)"
-  [ -n "$token" ] && [ "$token" != null ] || return 1
-  printf 'Authorization: Bearer %s\n' "$token" >"$auth_file"
+# Runs one key holder request, $2 on, and prints its answer. It gets $1
+# seconds: key_holder_seconds while the run goes on; key_holder_exit_seconds in cleanup (below). The request runs
+# in a process group of its own. At the limit the runner sends the whole
+# group TERM, then KILL key_holder_grace seconds later, and the request
+# fails (143) on every path: no config at registration, not removed in a
+# drain, the idle limit or cleanup. Once the request ends, in time or not,
+# anything left in its group is killed, so a child it leaves can't register
+# or delete a runner afterwards. Its answer goes through a FIFO to head,
+# which writes it to a file, not the caller's pipe, capped at
+# key_holder_max_bytes: one longer fails the request, and an answer without
+# end fills nothing. head is in a group of its own, and once the request
+# has ended and its group is killed, head gets key_holder_drain_steps
+# tenths of a second to finish; if a writer the runner can't signal still
+# holds the FIFO, head is killed and the request fails. So a key holder
+# that ignores TERM, leaves children in its group or out of it, or writes
+# without end, holds a run at most its limit, the grace and that second,
+# its VM booted or deleted, and the runner waits on nothing it can't kill.
+#
+# What it can't bound: the real key holder runs as _cikeys, through sudo,
+# whose processes worker can't signal. sudo passes the TERM on; if it
+# doesn't, or sudo is KILLed first, the key holder runs on by itself and
+# can still register or delete a runner after the runner gave up. Its own
+# limit bounds that: at most 4 calls of 10 seconds, so 40 seconds from the
+# start of the request (./key-holder). That is under key_holder_seconds, so
+# a config can't come after the run gave up on it, but over
+# key_holder_exit_seconds: cleanup's delete can still go through after
+# cleanup has logged the runner as not removed, which leaves it removed.
+# Logs go to stderr, as callers capture stdout.
+key_holder_seconds=90
+key_holder_grace=3
+key_holder_drain_steps=10
+key_holder_max_bytes=65536
+key_holder() {
+  local seconds="$1" out status=0
+  shift
+  out="$(mktemp "$bg_dir/key-holder.XXXXXX")" || return 1
+  # Bash's notes on the job (its "Terminated" line) go nowhere; the key
+  # holder's own stderr goes to the log, through fd 3.
+  key_holder_run "$seconds" "$out" "$@" 3>&2 2>/dev/null || status=$?
+  if [ -e "$out.late" ]; then
+    status=143
+    log "the key holder did not answer $1 within $seconds seconds" >&2
+  elif [ -e "$out.held" ]; then
+    status=1
+    log "the key holder's answer to $1 was still open after it ended, held by a process the runner can't stop" >&2
+  elif [ "$status" -eq 0 ] && [ "$(wc -c <"$out")" -gt "$key_holder_max_bytes" ]; then
+    status=1
+    log "the key holder answered $1 with over $key_holder_max_bytes bytes" >&2
+  elif [ "$status" -eq 0 ]; then
+    cat "$out"
+  fi
+  rm -f "$out" "$out.late" "$out.fifo" "$out.read" "$out.held"
+  return "$status"
 }
-
-# While the runner waits, a drain request removes it from GitHub, if it has
-# no job, and stops the VM. GitHub's `busy` says whether it has one. A job
-# assigned between that check and the DELETE would be lost, a window of about
-# a second; GitHub is said to refuse to remove a busy runner, which would
-# close it (not tested here). Logs in again before the hour-long token runs
-# out.
-watch_for_drain() {
-  local busy
-  while sleep 10; do
-    drain_requested || continue
-    if [ $(($(date +%s) - login_at)) -gt 3000 ]; then
-      github_login || continue
-      login_at="$(date +%s)"
+# key_holder's job, in a subshell. With job control on, the reader (head,
+# which marks $out.read when it ends), the key holder and the timer each
+# start in a group of their own, whose ID is their PID. Returns the key
+# holder's status, and marks $out.held when head had to be killed.
+key_holder_run() {
+  (
+    local seconds="$1" out="$2" fifo="$2.fifo" reader job killer status=0 i=0
+    shift 2
+    mkfifo "$fifo" || exit 1
+    set -m
+    { head -c $((key_holder_max_bytes + 1)) <"$fifo" >"$out"; : >"$out.read"; } &
+    reader=$!
+    "$CI_KEY_HOLDER" "$@" </dev/null >"$fifo" 2>&3 &
+    job=$!
+    ( mark_started; sleep "$seconds"; touch "$out.late"
+      kill -TERM -- "-$job" 2>/dev/null; sleep "$key_holder_grace"; kill -KILL -- "-$job" 2>/dev/null ) &
+    killer=$!
+    wait "$job" || status=$?
+    # Whatever it left in its group. The open and close below end head if
+    # nothing ever opened the FIFO.
+    kill -KILL -- "-$job" 2>/dev/null || true
+    stop_bg "$killer"
+    kill -KILL -- "-$killer" 2>/dev/null || true
+    : 1<>"$fifo"
+    # head ends once every writer has closed the FIFO. One outside the
+    # group, which the runner can't signal (the real key holder once sudo
+    # is gone), would hold it open: head gets key_holder_drain_steps
+    # tenths of a second, then is killed, and the request fails.
+    while [ ! -e "$out.read" ] && [ "$i" -lt "$key_holder_drain_steps" ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if [ ! -e "$out.read" ]; then
+      kill -KILL -- "-$reader" 2>/dev/null || true
+      touch "$out.held"
     fi
-    busy="$(api "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" | jq -r .busy)" || continue
-    if [ "$busy" != false ]; then
+    wait "$reader" 2>/dev/null || true
+    exit "$status"
+  )
+}
+
+# Cleanup's removal, once the VM is gone, at either scope. The key
+# holder's delete refuses a busy runner, as one is when a limit stopped its
+# VM mid-job: that is logged and cleanup carries on. It never retries or
+# waits, and only deleted or gone is removed. The runner stays registered,
+# offline, for the scheduler's cleanup (DESIGN.md section 7, "Cleanup"),
+# which lists and deletes them through the key holder's runners and
+# delete at either scope (HOMELAB-30). Before the one App, the
+# organisation path deleted here with no busy check and ignored the answer.
+#
+# Its limit is key_holder_exit_seconds, not key_holder_seconds, so that the
+# whole cleanup fits the slot agents' ExitTimeOut (./default.nix) when
+# launchd stops a slot mid-run. Cleanup's waits, at either scope,
+# at most, side by side:
+#   stop_bg for the sampler and both watchers   3 x 2 =  6 seconds
+#   tart stop of the job's VM, Tart's default           30
+#   stop_services' tart stop --timeout 2                 2
+#   this delete: key_holder_exit_seconds                12
+#   then key_holder_grace before its KILL                3
+#   then head's key_holder_drain_steps tenths            1
+#                                               total   54, of ExitTimeOut 60
+# leaving 6 for the two tart deletes, the cache's rm and the rest, which
+# have no limit of their own. ./test-runner adds up these rows and checks
+# them against the values here and ExitTimeOut, so a new wait in cleanup
+# is a new row. At 90 seconds the delete alone would outlast ExitTimeOut.
+# A delete answers in a few seconds; one that doesn't is logged, and the
+# runner left registered, as for busy. Before the one App, Cut's
+# organisation-scope cleanup signed in to GitHub and deleted through
+# retried 30-second calls, uncounted here, which could outlast ExitTimeOut;
+# now every entry's fits it.
+key_holder_exit_seconds=12
+remove_runner() {
+  local answer
+  answer="$(key_holder_delete "$key_holder_exit_seconds")" || answer=""
+  case "$answer" in
+    deleted | gone) ;;
+    busy) log "the key holder found runner $name busy at exit: left registered" ;;
+    *) log "the key holder failed, or answered other than deleted, busy or gone, to removing runner $name at exit: left registered" ;;
+  esac
+}
+# Removes the runner if it has no job: a drain's and the idle limit's.
+# Returns 0 when it is removed, 2 when it has a job, 1 when it can't tell or
+# the removal failed. The key holder's delete reads whether the runner is
+# busy and deletes it only if not, and only deleted or gone counts as
+# removed.
+remove_if_idle() {
+  local answer
+  answer="$(key_holder_delete)" || answer=""
+  case "$answer" in
+    deleted | gone) return 0 ;;
+    busy) return 2 ;;
+  esac
+  log "the key holder failed, or answered other than deleted, busy or gone, to removing runner $name: not removed"
+  return 1
+}
+
+# While the runner waits, a drain request removes it, if it has no job, and
+# stops the VM. The key holder reads the runner's `busy` and deletes it only
+# if false; a job GitHub assigns between its read and its DELETE would be
+# lost, a window of about a second inside the key holder, which closes if
+# GitHub refuses to remove a busy runner (unverified, DESIGN.md section 12).
+watch_for_drain() {
+  local rc
+  mark_started
+  local why
+  while sleep 10; do
+    if drain_requested; then
+      why="a drain request holds this slot"
+    elif released; then
+      why="the scheduler released assignment $assignment_id"
+    else
+      continue
+    fi
+    rc=0
+    remove_if_idle || rc=$?
+    if [ "$rc" -eq 2 ]; then
       sleep 20
       continue
     fi
-    if api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1; then
+    if [ "$rc" -eq 0 ]; then
       touch "$drained_file"
-      log "a drain request holds this slot: removed idle runner $name, stopping $vm"
+      log "$why: removed idle runner $name, stopping $vm"
       tart stop "$vm" >/dev/null 2>&1 || true
       return 0
     fi
@@ -377,8 +797,8 @@ nap() {
   wait "$nap_pid"
 }
 
-# Passes the runner's output through, and starts the job limit at the
-# runner's "Running job:" line. A job that runs past every workflow's own
+# Passes the runner's output through, records the time of the runner's
+# "Running job:" line for the usage record, and starts the job limit at it. A job that runs past every workflow's own
 # timeout is stuck: the limit stops the VM. The time the runner waits for a
 # job doesn't count; watch_idle covers that. The limit is this function's
 # child, so it goes when the runner's output ends.
@@ -389,43 +809,42 @@ watch_for_job() {
     case "$line" in
       *"Running job:"*)
         [ -z "$limit_pid" ] || continue
+        # Only for the usage record: a write that fails must not end this
+        # watcher, which starts the job limit and keeps the runner's pipe open.
+        date +%s >"$job_start_file" 2>/dev/null || true
         (
           trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
-          nap "$CI_MAX_JOB_SECONDS" || exit 0
-          log "job over $CI_MAX_JOB_SECONDS seconds: stopping $vm"
+          mark_started
+          nap "$max_job" || exit 0
+          log "job over $max_job seconds: stopping $vm"
           tart stop "$vm"
         ) &
         limit_pid=$!
         ;;
     esac
   done
-  [ -z "$limit_pid" ] || kill "$limit_pid" 2>/dev/null || true
+  stop_bg "$limit_pid"
 }
 
 # A runner that has waited CI_MAX_IDLE_SECONDS for a job may be wedged: its
-# VM hung or lost its network, and the heartbeat can't tell. If GitHub says
-# it has no job, this removes it and stops the VM, as a drain does, and the
-# slot starts again. If it has a job, or GitHub can't be asked, the VM gets
-# CI_MAX_JOB_SECONDS more and is then stopped: longer than watch_for_job's
+# VM hung or lost its network, and the heartbeat can't tell. If it has no
+# job (remove_if_idle), this removes it and stops the VM, as a drain does,
+# and the slot starts again. If it has a job, or that can't be told, the VM gets
+# the job limit more and is then stopped: longer than watch_for_job's
 # limit for a job that started now, so this only ends a job whose "Running
 # job:" line never arrived. The parent kills this when the runner exits.
 watch_idle() {
-  local busy
   trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM
+  mark_started
   nap "$CI_MAX_IDLE_SECONDS" || return 0
-  # The token from registration lasts an hour.
-  if github_login; then
-    busy="$(api "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" | jq -r .busy)" || busy=""
-    if [ "$busy" = false ] &&
-      api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1; then
-      touch "$drained_file"
-      log "runner $name waited $CI_MAX_IDLE_SECONDS seconds with no job: removed it, stopping $vm"
-      tart stop "$vm" >/dev/null 2>&1 || true
-      return 0
-    fi
+  if remove_if_idle; then
+    touch "$drained_file"
+    log "runner $name waited $CI_MAX_IDLE_SECONDS seconds with no job: removed it, stopping $vm"
+    tart stop "$vm" >/dev/null 2>&1 || true
+    return 0
   fi
-  nap "$CI_MAX_JOB_SECONDS" || return 0
-  log "runner $name still running $((CI_MAX_IDLE_SECONDS + CI_MAX_JOB_SECONDS)) seconds after it registered: stopping $vm"
+  nap "$max_job" || return 0
+  log "runner $name still running $((CI_MAX_IDLE_SECONDS + max_job)) seconds after it registered: stopping $vm"
   tart stop "$vm" >/dev/null 2>&1 || true
 }
 
@@ -437,52 +856,95 @@ forwarder_pids=""
 sampler_pid=""
 drain_watch_pid=""
 idle_watch_pid=""
-login_at=0
 # Set while the cache folder may be half written; cleanup then deletes it, so
 # the next job starts with no cache rather than a broken one.
 drop_cache=""
+# Appends this run's usage record (see the header) if its runner took a job.
+# Written from the top of cleanup so a job that ends in a limit or a failure counts too.
+# Never fails the cleanup.
+record_usage() {
+  local job_start end prov
+  [ -s "$job_start_file" ] || return 0
+  job_start="$(cat "$job_start_file")"
+  case "$job_start" in '' | *[!0-9]*) return 0 ;; esac
+  end="${job_ended:-$(date +%s)}"
+  prov="$(( ${provisioned_at:-$job_start} - run_start ))"
+  [ "$prov" -ge 0 ] || prov=0
+  [ "$end" -ge "$job_start" ] || end="$job_start"
+  jq -nc --arg repo "$owner/$repo" --arg slot "$slot" --argjson s "$run_start" \
+    --argjson e "$end" --argjson p "$prov" --argjson j "$((end - job_start))" \
+    '{repo: $repo, slot: ($slot | tonumber), start: ($s | todate), end: ($e | todate),
+      provision_s: $p, job_s: $j}' >>"$usage_file" 2>/dev/null || true
+}
+
+# Only the runner's own shell may clean up. Any subshell it forks (a
+# watcher, a timer, a process substitution, or a command before its exec)
+# holds these traps for a moment after its fork (see stop_bg). A TERM then,
+# from anywhere, makes it run `exit 143` and this, which would stop and
+# delete the VMs and remove the runner while the job still uses
+# them. So this asks which shell it runs in, as mark_started does, and
+# returns unless it is the runner's own. If the question fails, it cleans
+# up, as before.
 cleanup() {
+  local me
   set +e
-  [ -n "$sampler_pid" ] && kill "$sampler_pid" 2>/dev/null
-  [ -n "$drain_watch_pid" ] && kill "$drain_watch_pid" 2>/dev/null
-  [ -n "$idle_watch_pid" ] && kill "$idle_watch_pid" 2>/dev/null
+  me="$(exec /bin/sh -c 'echo "$PPID"')"
+  [ -z "$me" ] || [ "$me" = "$$" ] || return 0
+  # First, while the end of the job is the time it is: the VM stops and
+  # deletes below take most of a minute, and launchd may end the run at
+  # ExitTimeOut before they finish.
+  record_usage
+  stop_bg "$sampler_pid"
+  stop_bg "$drain_watch_pid"
+  stop_bg "$idle_watch_pid"
   if [ -n "$vm_pid" ]; then
     tart stop "$vm" >/dev/null 2>&1 || kill "$vm_pid" 2>/dev/null
     wait "$vm_pid" 2>/dev/null
   fi
   vm_exists "$vm" && tart delete "$vm"
   stop_services
-  if [ -n "$drop_cache" ]; then
+  if [ -n "$drop_cache" ] && [ -n "$cache_dir" ]; then
     log "deleting the SwiftPM cache: $drop_cache"
     rm -rf "$cache_dir"
   fi
-  # A runner that ran its job has already removed itself, and this is a 404.
-  if [ -n "$runner_id" ]; then
-    [ $(($(date +%s) - login_at)) -lt 3000 ] || github_login
-    api -X DELETE "$api_url/orgs/$CI_ORG/actions/runners/$runner_id" >/dev/null 2>&1
-  fi
-  rm -f "$auth_file"
+  # A runner that ran its job has already removed itself, and the key
+  # holder answers gone.
+  [ -z "$runner_id" ] || remove_runner
+  rm -f "$job_start_file"
+  rm -rf "$bg_dir"
+  drop_assignment
 }
+rm -rf "$bg_dir"
+mkdir "$bg_dir"
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 
 # 2. Fresh VMs.
 for v in "$vm" "$svc_vm"; do
-  if vm_exists "$v"; then
+  if [ -n "$v" ] && vm_exists "$v"; then
     log "deleting $v, left by an earlier run"
     tart stop "$v" >/dev/null 2>&1 || true
     tart delete "$v"
   fi
 done
-start_services_vm || true
-tart clone "$CI_IMAGE" "$vm"
+if [ -n "$svc_image" ]; then
+  start_services_vm || true
+else
+  log "entry $entry has no services: no Docker for this job"
+fi
+tart clone "$image" "$vm"
 tart set "$vm" --cpu "$CI_CPU" --memory "$CI_MEMORY_MB"
 log "booting $vm"
 vm_log="$HOME/Library/Logs/ci-vm-$slot.log"
 net_log="$HOME/Library/Logs/ci-net-$slot.log"
 printf '%s booting %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$vm" | tee -a "$net_log" >>"$vm_log"
 # Process substitution, not a pipe, so $! is Tart's PID rather than stamp's.
-tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
+# A public entry's VM gets no --dir: see cache_dir.
+if [ -n "$cache_dir" ]; then
+  tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
+else
+  tart run --no-graphics --net-softnet "$vm" > >(stamp >>"$vm_log") 2>&1 &
+fi
 vm_pid=$!
 sample_softnet >>"$net_log" 2>&1 &
 sampler_pid=$!
@@ -496,15 +958,18 @@ until tart exec "$vm" /usr/bin/true >/dev/null 2>&1; do
 done
 
 # 3. The SwiftPM cache. Any failure here leaves the job to resolve packages
-# from scratch, as it would with no cache.
+# from scratch, as it would with no cache. A public entry's VM has no share
+# to wait for, and its job starts with no cache.
 waited=0
-until in_vm "test -d '$guest_share'" >/dev/null 2>&1; do
+until [ -z "$cache_dir" ] || in_vm "test -d '$guest_share'" >/dev/null 2>&1; do
   waited=$((waited + 5))
   [ "$waited" -le 60 ] || break
   sleep 5
 done
 started="$(date +%s)"
-if [ "$waited" -gt 60 ]; then
+if [ -z "$cache_dir" ]; then
+  log "no SwiftPM cache copied in: a public repository's job starts without one"
+elif [ "$waited" -gt 60 ]; then
   log "warning: $guest_share did not appear in $vm: no SwiftPM cache for this job"
 else
   rsync_in_vm "mkdir -p \"\$HOME/Library/Caches\" && { [ ! -d '$guest_store' ] || /usr/bin/rsync -a --delete '$guest_store/' \"$guest_cache/\"; }" &&
@@ -523,28 +988,49 @@ else
 fi
 
 # Docker for the job, or a warning and none.
-connect_services || stop_services
+[ -z "$svc_image" ] || connect_services || stop_services
 
-# 4. A one-job runner in the org's runner group, unless an apply is waiting
-# to restart this slot. Then the VM goes, and the next run parks.
+# 4. A one-job runner at the entry's scope, unless an apply is waiting to
+# restart this slot. Then the VM goes, and the next run parks.
 if drain_requested; then
   log "a drain request holds this slot: deleting $vm instead of taking a job"
   exit 0
 fi
-github_login || fail "GitHub App sign-in failed: check the App is installed on $CI_ORG"
-login_at="$(date +%s)"
-group_id="$(api "$api_url/orgs/$CI_ORG/actions/runner-groups?per_page=100" |
-  jq -r --arg g "$CI_GROUP" '.runner_groups[] | select(.name == $g) | .id')"
-[ -n "$group_id" ] || fail "no runner group $CI_GROUP in $CI_ORG"
-
+# The scheduler's last word before a runner exists: the repository on hold
+# (section 6), which its poll may write while this VM boots, or the
+# assignment released.
+if [ -e "$state/hold-$owner--$repo" ]; then
+  log "$owner/$repo is on hold: deleting $vm instead of taking a job"
+  exit 0
+fi
+if released; then
+  log "the scheduler released assignment $assignment_id: deleting $vm instead of taking a job"
+  exit 0
+fi
 name="mac-studio-$slot-$(date +%Y%m%d%H%M%S)"
-jit="$(jq -n --arg name "$name" --argjson group "$group_id" --arg label "$CI_LABEL" \
-  '{name: $name, runner_group_id: $group, labels: [$label], work_folder: "_work"}' |
-  api -X POST "$api_url/orgs/$CI_ORG/actions/runners/generate-jitconfig" -d @-)" ||
-  fail "GitHub refused a runner config"
-runner_id="$(jq -r .runner.id <<<"$jit")"
+# The runner's name goes into the assignment before the key holder asks
+# GitHub for it, so the scheduler's cleanup never takes a runner
+# mid-registration for an orphan. Through a temporary name and a rename, as every file here.
+if ! { jq --arg n "$name" '.runnerName = $n' "$assigned_file" >"$state/.assigned-$slot.tmp" &&
+  mv -f "$state/.assigned-$slot.tmp" "$assigned_file"; }; then
+  fail "could not write the runner's name into $assigned_file"
+fi
+jit="$(key_holder_jitconfig)" ||
+  fail "the key holder refused a runner config, or gave none within $key_holder_seconds seconds"
+# Exactly the two fields HOMELAB-D8 gives the answer, and a numeric ID:
+# anything more is the key holder passing on what it should not.
+jq -e 'type == "object" and (keys == ["encoded_jit_config", "runner_id"])
+  and (.runner_id | type == "number" and . >= 1 and floor == .)' \
+  <<<"$jit" >/dev/null 2>&1 || fail "the key holder's answer is not a runner ID and a runner config alone"
+runner_id="$(jq -r .runner_id <<<"$jit")"
 config="$(jq -r .encoded_jit_config <<<"$jit")"
 unset jit
+# Cleanup removes the runner by this, so it must name one.
+if ! plain_name "$runner_id"; then
+  runner_id=""
+  fail "the key holder's runner config carried nothing that names the runner"
+fi
+[ -n "$config" ] && [ "$config" != null ] || fail "the key holder's answer carried no runner config"
 
 # 5. The config goes in on stdin, not the command line. A login shell, so
 # Homebrew's tools are on PATH as they are for a person at the VM. With
@@ -553,8 +1039,8 @@ unset jit
 # in every step's environment. The forwarders live until the VM goes.
 vm_prelude=""
 if [ -n "$svc_ready" ]; then
-  for port in $CI_SERVICES_PORTS; do
-    # Both loopbacks: Cut's URLs say localhost, which macOS tries as ::1
+  for port in $svc_ports; do
+    # Both loopbacks: a job's URLs may say localhost, which macOS tries as ::1
     # first, and Docker on a laptop publishes on both.
     to="TCP:$svc_ready:$(host_port "$port")"
     vm_prelude="${vm_prelude}socat -t 3600 TCP-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork $to </dev/null >/dev/null 2>&1 & "
@@ -579,23 +1065,36 @@ fi
 log "runner $name waiting for a job"
 printf '%s runner %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >>"$net_log"
 printf 'ok %s waiting\n' "$(date +%s)" >"$status_file"
+provisioned_at="$(date +%s)"
 set_phase registered
 watch_for_drain &
 drain_watch_pid=$!
 watch_idle &
 idle_watch_pid=$!
-if printf '%s\n' "$config" |
-  tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job); then
-  kill "$idle_watch_pid" 2>/dev/null || true
+job_status=0
+printf '%s\n' "$config" |
+  tart exec -i "$vm" /bin/zsh -l -c "read -r c; ${vm_prelude}cd ~/actions-runner && exec ./run.sh --jitconfig \"\$c\"" > >(watch_for_job) ||
+  job_status=$?
+# The end of the job, whatever the runner returned: fail below waits 2
+# minutes and a stopped VM may have run to its limit, and the usage record
+# must not count either.
+job_ended="$(date +%s)"
+if [ "$job_status" -eq 0 ]; then
+  stop_bg "$idle_watch_pid"
   idle_watch_pid=""
   log "runner $name finished"
   printf 'ok %s finished\n' "$(date +%s)" >"$status_file"
-  kill "$drain_watch_pid" 2>/dev/null || true
+  stop_bg "$drain_watch_pid"
   drain_watch_pid=""
   set_phase saving
-  # Whatever the job resolved goes back for the next job on this slot. A VM
+  # Whatever the job resolved goes back for this entry's next job on this
+  # slot. A VM
   # with no cache folder left the share untouched, so it stays as it was.
-  if in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
+  # A public repository's job may be anyone's, and nothing yet records which
+  # job ran (DESIGN.md section 10, D9): it had no share, so nothing goes back.
+  if [ "$public" = true ]; then
+    log "a public repository's job: no SwiftPM cache to copy back"
+  elif in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
     started="$(date +%s)"
     drop_cache="copying it back did not finish"
     if rsync_in_vm "mkdir -p '$guest_store' && /usr/bin/rsync -a --delete \"$guest_cache/\" '$guest_store/'"; then

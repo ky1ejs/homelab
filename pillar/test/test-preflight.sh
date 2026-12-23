@@ -27,12 +27,45 @@ PILLAR_DEPLOY_GH_TOKEN=github_pat_x
 PILLAR_DEPLOY_MAIL_FROM=Pillar deploy <k@gmail.com>
 PILLAR_DEPLOY_MAIL_TO=k@gmail.com"
 
+# A stand-in for docker, first on PATH, so the test needs no daemon. What it
+# does is set by files in ${work}: docker-mode says whether the service's
+# image is missing, old (no check-config label) or new; for a new one,
+# docker-out and docker-rc are what `check-config` prints and exits with. A
+# run records its arguments in docker-args and the PILLAR_ environment it
+# was given in docker-env.
+mkdir -p "${work}/bin"
+printf '#!/usr/bin/env bash\nw=%q\n' "${work}" > "${work}/bin/docker"
+cat >> "${work}/bin/docker" <<'STANDIN'
+mode="$(cat "${w}/docker-mode")"
+case "$1 $2" in
+    "image inspect")
+        [ "${mode}" = missing ] && { echo "Error response from daemon: No such image: $5" >&2; exit 1; }
+        [ "${mode}" = down ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
+        [ "$3" = --format ] && [ "$4" = '{{ json .Config.Labels }}' ] || exit 98
+        case "${mode}" in
+            new) echo '{"dev.kylejs.pillar.check-config":"1","org.opencontainers.image.revision":"abc"}' ;;
+            old) echo '{"org.opencontainers.image.revision":"abc"}' ;;
+            bare) echo null ;;
+        esac
+        exit 0 ;;
+    "run "*)
+        printf '%s\n' "$@" > "${w}/docker-args"
+        env | grep '^PILLAR_' | sort > "${w}/docker-env"
+        cat "${w}/docker-out"
+        exit "$(cat "${w}/docker-rc")" ;;
+esac
+echo "stand-in docker: unexpected $*" >&2
+exit 99
+STANDIN
+chmod +x "${work}/bin/docker"
+echo missing > "${work}/docker-mode"
+
 # run EXTRA_LINES: preflight's output for base plus the lines, colours
 # stripped. A later line wins, as in compose.
 run() {
     printf '%s\n%s\n' "${base}" "$1" > "${work}/.env"
     chmod 600 "${work}/.env"
-    ( cd "${here}" && ENV_FILE="${work}/.env" ./scripts/preflight.sh 2>&1 || true ) |
+    ( cd "${here}" && PATH="${work}/bin:${PATH}" ENV_FILE="${work}/.env" ./scripts/preflight.sh 2>&1 || true ) |
         sed 's/\x1b\[[0-9;]*m//g'
 }
 
@@ -101,7 +134,7 @@ p8="${work}/home/apns/AuthKey_ABCDE12345.p8"
 apns='PILLAR_APNS_KEY_FILE=/apns/AuthKey_ABCDE12345.p8
 PILLAR_APNS_KEY_ID=ABCDE12345
 PILLAR_APNS_TEAM_ID=ABCDE12345'
-: > "${p8}"
+printf 'stand-in\n' > "${p8}"
 for mode in 444 404; do
     chmod "${mode}" "${p8}"
     out="$(run "${apns}")"
@@ -112,7 +145,12 @@ for mode in 400 440 000; do
     out="$(run "${apns}")"
     has "${out}" "is not readable by the service (65532)" "key mode ${mode}"
 done
-ok "the APNs set: all or none, the key off the data volume, ten-character ids"
+chmod 644 "${p8}"
+: > "${p8}"
+out="$(run "${apns}")"
+has "${out}" "FAIL  ${p8} is empty (0 bytes): copy the .p8 again" "empty key"
+printf 'stand-in\n' > "${p8}"
+ok "the APNs set: all or none, the key off the data volume, ten-character ids, not empty"
 
 out="$(run 'PILLAR_ORCA_API_KEY=orca_short')"
 has "${out}" "FAIL  PILLAR_ORCA_API_KEY must be orca_" "bad orca"
@@ -159,5 +197,80 @@ out="$(run '')"
 has "${out}" "the VIP list has 2 sender(s)" "vip count"
 has "${out}" "warn  vip.md has 1 list item(s) that are not" "vip junk"
 ok "the VIP list is counted by the service's rule"
+
+# The service's own check, through the stand-in docker. ${p8} and
+# PILLAR_HOME/apns exist from the APNs cases above.
+out="$(run "${apns}")"
+has "${out}" "warn  no pillar-service:running yet, so the service's own check is skipped" "no image"
+for m in old bare; do
+    echo "${m}" > "${work}/docker-mode"
+    out="$(run "${apns}")"
+    has "${out}" "warn  pillar-service:running predates check-config" "${m} image"
+done
+[ ! -e "${work}/docker-args" ] || die "an image without the label was run"
+ok "the check is skipped, with a warning, until the service's image has it"
+
+echo down > "${work}/docker-mode"
+out="$(run "${apns}")"
+has "${out}" "FAIL  could not ask docker about pillar-service:running: Cannot connect to the Docker daemon" "daemon down"
+ok "docker failing is a failure, not a skip"
+
+echo new > "${work}/docker-mode"
+echo 0 > "${work}/docker-rc"
+echo 'config ok: sign-in on, pushes on, Orca intake on' > "${work}/docker-out"
+secret='made-up-client-secret'
+orca_key="orca_$(printf 'b%.0s' $(seq 43))"
+out="$(run "${apns}
+PILLAR_GOOGLE_CLIENT_ID=x
+PILLAR_GOOGLE_CLIENT_SECRET=${secret}
+PILLAR_TOKEN_KEY=${key}
+PILLAR_ORCA_API_KEY=${orca_key}")"
+has "${out}" "ok    the service accepts its settings (config ok: sign-in on, pushes on, Orca intake on)" "check passes"
+args="$(cat "${work}/docker-args")"
+for a in --rm --pull never --network none --read-only --cap-drop ALL no-new-privileges:true --tmpfs /data \
+    "type=bind,source=${work}/home/apns,target=/apns,readonly" pillar-service:running; do
+    grep -qxF -- "${a}" <<< "${args}" || die "docker run lacks ${a}:"$'\n'"${args}"
+done
+[ "$(tail -n1 <<< "${args}")" = check-config ] || die "the command is not check-config"
+for v in "${secret}" "${key}" "${orca_key}"; do
+    ! grep -qF -- "${v}" <<< "${args}" || die "a secret is in docker's arguments"
+done
+envs="$(cat "${work}/docker-env")"
+for line in "PILLAR_GOOGLE_CLIENT_SECRET=${secret}" "PILLAR_TOKEN_KEY=${key}" "PILLAR_ORCA_API_KEY=${orca_key}" \
+    PILLAR_APNS_KEY_FILE=/apns/AuthKey_ABCDE12345.p8 PILLAR_LOG_LEVEL=info; do
+    grep -qxF -- "${line}" <<< "${envs}" || die "docker did not get ${line%%=*} as compose gives it"
+done
+! grep -qF -- "${secret}" <<< "${out}" || die "preflight printed a secret"
+ok "the service checks its settings from its image, secrets passed by environment only"
+
+# The names passed are compose's, for the service, one for one.
+compose_names="$(awk '/^  pillar:$/ { f = 1; next } /^  [a-z]/ { f = 0 }
+    f && /^      PILLAR_[A-Z_]+:/ { sub(/^ +/, ""); sub(/:.*/, ""); print }' "${here}/docker-compose.yml" | sort)"
+passed_names="$(grep -A1 -xF -- -e <<< "${args}" | grep '^PILLAR_' | sort)"
+[ -n "${compose_names}" ] || die "found no names in docker-compose.yml"
+[ "${compose_names}" = "${passed_names}" ] ||
+    die "preflight passes other names than compose:"$'\n'"$(diff <(echo "${compose_names}") <(echo "${passed_names}") || true)"
+# And compose's fixed values (the lines with no ${...}), one for one.
+compose_fixed="$(awk '/^  pillar:$/ { f = 1; next } /^  [a-z]/ { f = 0 }
+    f && /^      PILLAR_[A-Z_]+: / && !/\$\{/ { sub(/^ +/, ""); sub(/: /, "="); print }' "${here}/docker-compose.yml" | sort)"
+[ -n "${compose_fixed}" ] || die "found no fixed values in docker-compose.yml"
+while IFS= read -r line; do
+    grep -qxF -- "${line}" <<< "${envs}" || die "docker did not get ${line} as compose gives it"
+done <<< "${compose_fixed}"
+ok "preflight passes the service the names and fixed values compose does"
+
+echo 1 > "${work}/docker-rc"
+echo 'pillar-service: apns key: not a PEM PRIVATE KEY block' > "${work}/docker-out"
+out="$(run "${apns}")"
+has "${out}" "FAIL  the service refuses its settings: apns key: not a PEM PRIVATE KEY block - it will not start" "check fails"
+echo 125 > "${work}/docker-rc"
+echo 'docker: Error response from daemon: something.' > "${work}/docker-out"
+out="$(run "${apns}")"
+has "${out}" "FAIL  could not run the service's own check (exit 125): docker: Error response" "docker fails"
+mv "${work}/home/apns" "${work}/home/apns-away"
+out="$(run '')"
+has "${out}" "FAIL  cannot run the service's own check without ${work}/home/apns" "no apns folder"
+mv "${work}/home/apns-away" "${work}/home/apns"
+ok "a refusal, or a check that could not run, fails preflight"
 
 printf '\n%d checks passed\n' "${pass}"

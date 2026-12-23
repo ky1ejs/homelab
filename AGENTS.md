@@ -2,6 +2,10 @@
 
 Instructions for agents working in this repository.
 
+Settled choices that hold across the repo are records in
+[`docs/decisions/`](docs/decisions/README.md): read its index and open the
+records your change touches.
+
 ## Every code change must carry its documentation with it
 
 Before finishing any change to code or configuration, **check what documentation
@@ -28,6 +32,8 @@ a document still describes the old behaviour.
 | `dotfiles/profile.sh` | Login-shell setup that `homelab install` sources from the NAS profile: `PATH`, `hl`, `homelab cd`. POSIX sh, for busybox `ash` |
 | `docs/macos-signing.md` | Developer ID signing and notarization for macOS apps from the laptop: the two steps left on Apple's websites, the commands, the `release` environment's secrets, which `mac/macos-signing/release.yml` reads by name |
 | `docs/ci.md` | The per-stack workflows and what each publishes. A new workflow or a new published image belongs in its table |
+| `docs/decisions/` | Settled choices that hold across the repo, one numbered record each, listed in its `README.md`. A changed decision is a new record that supersedes the old |
+| `api/README.md` | The API schemas, which side serves and calls each, how `api/generate` makes their code and how a breaking change is passed |
 | `obsidian-vault/README.md` | Operating runbook — numbered setup steps, restore procedure, service table |
 | `obsidian-vault/ARCHITECTURE.md` | Mermaid diagrams, component tables, data flow |
 | `obsidian-vault/DECISIONS.md` | *Why* each choice was made, including rejected alternatives |
@@ -35,6 +41,10 @@ a document still describes the old behaviour.
 | `obsidian-vault/research-CLAUDE.md` | The research agent's standing instructions, installed into the scratch volume |
 | `vault-mcp/README.md` | MCP server behaviour, auth flow, tool surface |
 | `gmail-mcp/README.md` | Gmail connector: tools, the send-as rule, auth, the `-login` flow |
+| `fly-mcp/README.md` | Fly connector: tools, bounds, the read-only token check, setup, what is not tested |
+| `fly-mcp/.env.example` | The Fly token, the app allowlist and the OAuth pins |
+| `agent-runs/README.md` | Agent run records: the bucket and its two tokens, the key, hooking the exporter in on each runner, backfill, which copy of a session counts, the tables, what is not tested |
+| `agent-runs/.env.example` | The data and identity paths, the bucket and its read-only token, the pull interval |
 | `mailer/README.md` | Mailer: the reply contract callers depend on (an unknown outcome is a closed connection, never a guess), its trust boundary, the one Google client, adding a sender |
 | `mailer/.env.example` | The mailer's account, recipient list, Google client and send limits. A new sender's From must be `MAILER_ACCOUNT` and its recipients on `MAILER_ALLOW_TO` |
 | `daily-brief/README.md` | Daily brief: the five containers and their trust boundary table, the setup steps, what is not tested |
@@ -58,9 +68,18 @@ header comments carry the rationale, not just the mechanics:
   the two are deliberately asymmetric: one denies the web and reads the vault,
   the other has the web and cannot see the vault. A change that makes them look
   more alike is almost certainly wrong in one of them
-- `vault-mcp/*.go`, `gmail-mcp/*.go`, `dashboard/*.go` — same convention. In `dashboard/` the
+- `vault-mcp/*.go`, `gmail-mcp/*.go`, `fly-mcp/*.go`, `dashboard/*.go` — same convention.
+  `fly-mcp/oauth.go` is `mac/diag-mcp/oauth.go`'s, so a fix to one is a
+  fix to both, as for gmail-mcp's. In `dashboard/` the
   tests are part of the documentation too: `agent_test.go` states, in executable
   form, exactly what the socket-holding process will refuse
+- `agent-runs/*.go` and `agent-runs/export/agent-run-export` — same convention.
+  The exporter and `archive.go` share one archive format, and
+  `export/test.sh` checks them against each other when `AGENT_RUNS_BIN` is
+  set, so a change to either is a change to both. Derive must never write
+  transcript text, a prompt or a tool's input or output into `tables/`: the
+  raw archives stay the only copy, encrypted. `views.sql`'s column lists are
+  `derive.go`'s row types
 - `daily-brief/agent-settings.json` — its `_comment` is the documentation for
   the writing agent's tool policy, as the vault agents' are. `scripts/write.sh`
   passes it with `--restricted` and deletes planted instruction files around
@@ -111,7 +130,10 @@ header comments carry the rationale, not just the mechanics:
   a Healthchecks.io check of its own: pinging the host check from root would
   hide that check's silence. Root hands its ping URL to curl, so the URL
   lives in a root-only file and the script refuses one anyone else can
-  write; keep both. `hl status` parses its log line (`status_heartbeats()`),
+  write; keep both. The URL goes to curl on standard input (`-K -`), never
+  as an argument, which `ps` shows to every user, so the script refuses one
+  holding a quote or a backslash; `mac/test-console-heartbeat`'s curl
+  stand-in fails when a URL is in argv. `hl status` parses its log line (`status_heartbeats()`),
   so a format change is a change there and to `mac/cli/test-homelab`. CI
   runs `mac/test-console-heartbeat`, under bash 3.2 too, and the script goes
   in `check-mac.yml`'s two lists
@@ -128,7 +150,10 @@ header comments carry the rationale, not just the mechanics:
   before Nix or Homebrew exist, and every part must be safe to repeat when
   already done, because the runbook says to run it again after a failure
 - `mac/claude/` — the `worker` user's Remote Control servers, heartbeat and
-  sign-in scripts. nix-darwin installs launchd agents only for kylejs, so its
+  sign-in scripts. The heartbeat's `send_ping` gives each ping URL to curl on
+  standard input (`-K -`), never as an argument, which `ps` shows to every
+  user, and `read_url` refuses a URL holding a quote or a backslash;
+  `mac/claude/test-claude`'s curl stand-in fails when a URL is in argv. nix-darwin installs launchd agents only for kylejs, so its
   activation script installs worker's itself. Its scripts run under macOS's
   `/bin/bash` 3.2, and a new one goes in `check-mac.yml`'s shellcheck and
   executable-bit lists. Servers are only for repos with an iOS app. No Bash
@@ -139,14 +164,19 @@ header comments carry the rationale, not just the mechanics:
   "GitHub"; a change to one is a change to all three. The same holds for
   how sessions get the tool versions a repo pins with mise: `default.nix`,
   `docs/mac-studio.md`'s "Tool versions a repo pins", `worker-CLAUDE.md`'s
-  "Tool versions" and `any-AGENTS.md`. CI runs
+  "Tool versions" and `any-AGENTS.md`, and for Xcode's MCP tools:
+  `xcode-plugin/`, `default.nix`'s `xcodePlugin`, its Xcode deny rules and
+  autoMode,
+  `docs/mac-studio.md`'s and `worker-CLAUDE.md`'s "Xcode's tools" and
+  `any-AGENTS.md`. CI runs
   `mac/claude/test-github-token`, and `mac/claude/test-worker-tmux`, which
   types mouse events at worker-shell's tmux settings. `default.nix`'s
   `disabledAppleAgents`, the Apple agents the apply disables in worker's
   session, and `heartbeat`'s `watched_apple_agents`, which it checks, are
   one list; change both
-- `mac/ci/` — Cut's iOS CI: worker's runner slots, the VM image script and
-  the CI heartbeat. Its agents go in `homelab.worker.agents`, which
+- `mac/ci/` — the Studio's shared CI, Cut's iOS jobs and any repository
+  onboarded since: worker's runner slots, the VM image script, the CI
+  heartbeat and the workflow template consumers copy. Its agents go in `homelab.worker.agents`, which
   `mac/claude`'s activation script installs. A slot's restart drains it
   first through `homelab.worker.drain` (`mac/ci/drain`): a change to the
   runner must keep writing its phase file, or applies wait out their
@@ -154,20 +184,221 @@ header comments carry the rationale, not just the mechanics:
   below: Apple's licence allows two macOS VMs at once. A VM reaches only the
   internet, through Softnet's default; never add `--net-softnet-allow` for a
   private range, which would let a pull request's code reach the LAN or the
-  tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s
+  tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s.
+  Each run that took a job appends one line to `~/Library/Caches/ci/usage.jsonl`
+  (repository, slot, two timestamps, two durations, nothing else), which
+  `mac/usage`'s `parse_ci_records` reads for `hl ci usage`: a change to its
+  fields is a change to the parser, `test-runner` and `docs/mac-studio.md`'s
+  "Usage and cost".
+  CI runs `mac/ci/test-runner`, under bash 3.2 too, which runs the runner
+  unchanged against stand-ins and records what one slot's run does: its
+  key holder requests (it makes no GitHub call), its tart calls in order,
+  the cache copies and the cleanup.
+  A change to what the runner calls or when is a change to that test.
+  A run serves only the entry its scheduler assignment names, after
+  waiting in phase `idle`, which `mac/ci/drain` counts safe to restart
+  (`mac/ci/test-drain`); no slot's environment carries one entry's values,
+  and `test-config` checks an entry sorting before `cut` leaves the slots'
+  agents alone. A taken assignment file that is not one is moved aside,
+  never read twice.
+  At either scope it never reads a key, mints a token or calls GitHub's
+  API, and asks the key holder (`CI_KEY_HOLDER`, in every slot's
+  environment) only for the two runner requests of
+  `mac/ci/DESIGN.md` section 1, `jitconfig` and `delete`, answered as decision
+  HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
+  delete unless busy, answered deleted, busy or gone. It gets no read,
+  takes nothing but deleted or gone for removed. Each request runs in its
+  own process group with a limit, 90 seconds or 12 in cleanup: the runner
+  sends the group TERM, then KILL, kills what it left once it ends, reads
+  at most 64 KB of its answer, and gives up on an answer still held open a
+  second later, so it never waits on a process it can't signal. At
+  either scope, cleanup's waits must add up to under launchd's
+  60-second `ExitTimeOut`; `remove_runner` tallies them and
+  `test-runner` checks the exit path at both scopes, so a new wait there
+  changes both. The runner reads nothing under `~/.config/ci/`, and no
+  entry names an App: there is one, `ci-der`, and `repositories.nix`
+  refuses an entry's `app` with a message naming Orca HOMELAB-D9;
+  `test-runner`'s record of a Cut run shows the
+  key holder's requests and no GitHub call, and `test-config` that no
+  slot or heartbeat names a path there.
+  The key holder (`mac/ci/key-holder`, installed by `key-holder.nix`) runs
+  as its own hidden user, `_cikeys`, through one sudo rule, and holds the
+  CI App's key in a folder worker can't enter. It is installed whenever
+  the config has an entry, so always on the Studio, and the apply that
+  first installs it creates a user, so it must come from a desktop
+  session; turning it off is refused while the config has an entry. It
+  answers the requests of `mac/ci/DESIGN.md`
+  section 1's interface that are built, for its allowlist (every entry,
+  with its scope and group, never this repo or kylejs-macOS-bootstrap),
+  and refuses everything else: `jitconfig` and `delete` at either scope,
+  an organisation's config in the runner group whose ID it looks up itself
+  by the entry's group name, refused when the organisation has none of
+  that name, and the reads `runs`, `jobs`, `fork-approval`, `permission`,
+  `member` and `runners` at either. A read prints only the fields the
+  scheduler's `GitHub` interface returns for it, built by jq from named
+  fields, and `runners` only this Studio's runners. A read's token has
+  only the read permissions its endpoint needs, never a write, narrowed to
+  the one repository, or to none for an organisation's `member` and
+  `runners`, and is cached in the key's folder under the key's rule, one
+  file per repository or organisation and permission set; `jitconfig` and
+  `delete` mint their own write token every time, Administration: write
+  for the repository or organisation Self-hosted runners: write and no
+  repository, and never use a cached one. No answer or log line carries a
+  token or any path in its key folder, the folder's own included, and each
+  failure, a read of its own files included, says in words what is wrong.
+  Its GitHub host, its curl, jq and openssl and
+  its key folder and allowlist are fixed lines, never read from the
+  environment or the request. It unsets every variable the caller exported
+  before anything else, and its header names what each tool it runs reads
+  by default and how that is shut out, so a new tool there is a new line
+  in that list; its sudo rule keeps no variable either.
+  `mac/ci/test-key-holder`, under bash 3.2 too, checks each fixed line,
+  rewrites exactly the ones that are paths and fails if one changes, tests
+  each refusal, counts token mints across requests, runs reads in parallel
+  against one cache, and runs every case with a hostile HOME (a `.jq`, a
+  `.curlrc`), PATH, proxies and openssl config. A new request is a new set
+  of those cases, and a new token permission set a new cache file name.
+  The answers it checks, the reads' and the delete's, are the files in
+  `mac/ci/testdata/key-holder/`, which the scheduler's `keyholder_test.go`
+  parses too, so a change to what the key holder prints is a change to
+  those files and to the scheduler's parser, `mac/ci/scheduler/keyholder.go`.
+  `mac/ci/heartbeat` is what sends Cut's jobs to GitHub's runners when the
+  Studio can't serve them: it fails the *Mac CI* check on the scheduler's
+  `scheduler.health` (missing, an old pass, Cut not polled for 10
+  minutes, or Cut wanting a runner for 10 minutes while a slot idles) and
+  on Cut's image, by the rules in DESIGN.md section 7. It checks no App's
+  files: nothing reads them since HOMELAB-30. The same rules, for every entry, fail the scheduler's own
+  check, *Mac CI scheduler*, pinged only while the scheduler's agent is
+  installed, from `~/.config/ci/scheduler-ping-url`; a missing URL file
+  is a logged note. It is an email alert: no workflow reads it, and only
+  Cut's reads *Mac CI* (DESIGN.md, D10). Neither ping URL goes on curl's command line: `ping()`
+  hands it to curl on standard input. A change to that file's lines
+  (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
+  `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
+  The scheduler check also fails on the queue (DESIGN.md, D11): an
+  entry's oldest queued job in `scheduler.queue` waiting over 30 minutes,
+  or 8 or more queued, its part clearing only at 20 minutes and 5 or
+  fewer, lines `docs/mac-studio.md`'s "The queue lines" and
+  `monitoring/README.md`'s mac studio table repeat. Its `queue-alert`
+  file in `CI_STATE` is the heartbeat's only state. The queue never moves
+  *Mac CI*: a long queue must not send Cut to GitHub's runners.
+  Its two log lines a run are what `hl status` reads.
+  An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
+  plain name in `repositories.nix` and the runner both (`test-config` and
+  `test-runner` have a case per bad name); a public entry's is never copied
+  back by the runner (DESIGN.md section 10, D9).
+  The images are profiles in `mac/ci/settings.nix`, each with its own
+  Xcode; `build-image <profile>` builds one and keeps the image it replaces
+  as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
+  `image-setup` for Cut's `ios` profile against stand-ins and compares its
+  commands with `mac/ci/testdata/image-setup-ios.log`, taken from main
+  before profiles: a change to what Cut's image gets, a tool version
+  included, changes that file in the same commit. A tool `image-setup` adds
+  goes in `mac/ci/repositories.nix`'s `profileTools` too. The slots' JSON
+  file (`CI_REPOSITORIES`) is named in their plists, so it holds only what a
+  slot reads; a build-only setting, such as a profile's Xcode, goes in the
+  builders' file (`CI_BUILD_CONFIG`), or every Xcode bump restarts both
+  slots. `test-config` checks both files' contents and fails when a
+  build-only edit moves the slots' file. The slots' file carries
+  `allowRepositoryScope`, true on main since Pillar's entry (Orca
+  HOMELAB-D18 option B), which the scheduler checks a
+  repository-scope entry against as the assertions do; setting it true
+  onboards nothing, and `ky1ejs/homelab` and kylejs-macOS-bootstrap stay
+  refused whatever it says, by the assertions, the allowlist, the key
+  holder and the scheduler each.
+  `mac/ci/workflow-template.yml` is the workflow a repository copies to
+  use the Studio, and `docs/mac-studio.md`'s "Workflow template" and
+  "Trust model" describe its runner choice: only the four events DESIGN.md
+  section 6 trusts, no fork and no bot reach the Studio's label, whatever
+  the override says. It reads no health check, only Cut's workflow does
+  (DESIGN.md, D10), and needs no secret and no write token; keep all
+  three so. `mac/ci/test-workflow-template` runs its script as written
+  with stand-ins that record any network call, so a change to a rule is a
+  change to that test and to those sections. `check-mac` runs that test
+  and actionlint on the template, and its shellcheck and executable-bit
+  lists name the test. `test-config.nix`'s cases start from
+  Cut alone, so onboarding a repository changes only the testdata files
+  and `config_test.go`'s `want`; its `example` entry is the one
+  "Onboarding a repository" step 4 shows, and the two change together,
+  as the template's `example-mac` label does with both.
+  `mac/ci/DESIGN.md` is the design record for sharing the slots across
+  repositories: registration, the scheduler, the config, image profiles,
+  caches, the trust model, and section 11's removal of the switch, which
+  makes rolling back a revert. A change that departs from one of
+  its decisions changes the record in the same commit, and every GitHub
+  claim in it keeps its docs link and read date
+- `mac/ci/scheduler/` — the scheduler `mac/ci/DESIGN.md` section 7
+  describes, as a Go package: polling, the demand count, the trust test and
+  hold, fairness, backoff and its state file, with `files.go`, `vms.go`
+  and `keyholder.go` its real slot files, VMs and GitHub, and
+  `cmd/ci-scheduler` the program. `mac/ci/default.nix` builds it from
+  `package.nix` and installs it as worker's agent
+  `dev.kylejs.ci-scheduler`, the only way a slot gets a job: there is no
+  switch (DESIGN.md section 11). It writes `scheduler.health` after every
+  pass, which `mac/ci/heartbeat` and `hl ci` read, and `scheduler.queue`
+  (`queue.go`), each entry's queued job count and oldest job's creation
+  time, which `hl ci queue`, `mac/ci/heartbeat`'s queue lines and
+  `mac/diag-mcp/mac-diag`'s `ci_queue` read. A change to either file's
+  lines is a change to their readers and to `test-homelab`'s,
+  `test-heartbeat`'s or `test_mac_diag.py`'s fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
+  taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
+  The slot files it writes are `mac/ci/runner`'s, so a change to their
+  names or fields is a change to both and to `mac/ci/test-runner`'s
+  scheduler cases. It reaches GitHub only through the key holder
+  (`keyholder.go`, the command `CI_KEY_HOLDER` names), one process per
+  call, with arguments alone, nothing on stdin and `PATH` its only
+  variable, each call under a time limit and its answer capped at 64 KB;
+  it holds no App key and no token and reads nothing in `~/.config/ci`.
+  The key holder's stderr goes to its log with paths and token-shaped
+  words taken out, never into an error, since errors reach
+  `scheduler.health`. Its parse of the answers is strict, and
+  `keyholder_test.go` runs it on `mac/ci/testdata/key-holder/`, the
+  answers `mac/ci/test-key-holder` checks the key holder prints, so a
+  change to either side is a change to those files and both tests.
+  `package.nix`'s `vendorHash` covers `go.sum`, so
+  a `go.mod` change moves it; `check-mac`'s `nix-build` job builds it on
+  Linux. Go 1.27 from `mac/flake.lock`, standard library
+  only; `deadcode` is its one dependency, a pinned `tool` in `go.mod`,
+  never linked in (D4). GitHub, the slots' files and the clock are
+  interfaces with fakes in `fakes_test.go`, so no test reaches the network
+  or sleeps. Each of its numbers (the backoffs, the interval, the 60-second
+  untaken limit, the two-poll surplus, the cleanup ages) is the record's,
+  so a change to one is a change to the record. An installation is the
+  one App, always `ci-der` (`appName` in `config.go`), and an owner. Each
+  installation's rate-limit wait is saved in its state file with the backoffs, so a
+  restart sends nothing before the reset. `config.go` reads the
+  repositories file `mac/ci/repositories.nix` writes, key for key, and
+  `config_test.go` loads `mac/ci/testdata/repositories.json`, so a change
+  to that file's shape is a change to `config.go`. It refuses a
+  repository-scope entry unless that file's `allowRepositoryScope` is
+  true. It never registers a runner
+  or holds the App's key: deletions go through `Remover`, the key holder at
+  either scope. CI runs gofmt,
+  `go vet`, `go test -race` (and the tests again in three time zones,
+  since runner names carry the Mac's local time), `deadcode -test` and a
+  darwin/arm64 build on it in `check-mac`'s `go` job
 - `mac/cli/` — `homelab` (`hl`) on the mac studio. It wraps the other
-  modules' commands. `default.nix` fills its user names, paths, CI slots and
-  drain minutes from the config. It copies a few facts by hand, each marked
+  modules' commands. `default.nix` fills its user names, paths, CI slots,
+  drain minutes and the slots' JSON file (the scheduler agent's
+  `CI_REPOSITORIES`) from the config. It copies a few facts by hand, each marked
   at its source: the 50 GB the runners stop at (`mac/ci`'s `minFreeGB`), the
   heartbeat's 150 GB and 8 GB swap (`mac/claude/heartbeat`), the heartbeats'
-  5-minute interval, and the root daemons and their `/var/log` names
+  5-minute interval, `mac/ci/heartbeat`'s scheduler limits (a pass older
+  than 3 intervals and at least 300 seconds, a poll over 600, a want over
+  600, in `ci_status()` and `ci_queue()`), and the root daemons and their
+  `/var/log` names
   (`status_daemons()`, `ROOT_LOGS`). A change to one is a change here. A new command
   goes in its `usage()` heredoc, its `main()` and the command table in
   `docs/mac-studio.md`. `hl status` parses the files `mac/ci/runner`,
   `mac/ci/drain` and both heartbeats write, so a change to one of those
   formats is a change to `status_ci()` or `status_heartbeats()` and to
-  `test-homelab`'s fixtures, which copy them. Runs under macOS's
-  `/bin/bash` 3.2, ASCII only
+  `test-homelab`'s fixtures, which copy them. `hl ci` reads the
+  scheduler's files too (`scheduler.health`, `scheduler.queue`, `assign-`/`assigned-<n>.json`,
+  `hold-<owner>--<repo>`) and the slots' JSON file, so a change to any of
+  those is a change to its `ci_*` functions and those fixtures. With no
+  entry or no `scheduler.health` it says so and exits 0, and drain and
+  resume still run `ci-drain`; a file jq cannot read is an error. Runs under
+  macOS's `/bin/bash` 3.2, ASCII only, with jq from its placeholder
 - `mac/usage/` — the usage collector and cost report. Python standard
   library only, because nothing installs packages for it. Its prices and the
   purchase are constants at the top of `mac-usage`, each with its source and
@@ -184,7 +415,10 @@ header comments carry the rationale, not just the mechanics:
   them, and its Cut database patterns copy `mac/claude/sweep-sessions`'s.
   `diskscan.py`, which it loads as a module, is the disk scan, and
   `ROUTINE.md` the standing instructions for the scheduled agent that turns
-  the figures into a PR here. The scan's categories and ROUTINE.md's table
+  the figures into a PR here. The one history the collector keeps of its
+  own is `ci-history.jsonl` beside the snapshot, root's alone, a line of
+  numbers and entry names a fast run, trimmed to 8 days; `get_ci`'s day
+  and week figures come from it. The scan's categories and ROUTINE.md's table
   are one list, and its tests fail when a category has no row. It names only
   folders whose names are not session or branch names, so a new category
   that lists children needs that check. Its `WORKTREE_REPOS` copies
@@ -195,7 +429,34 @@ header comments carry the rationale, not just the mechanics:
   fills every `"@name@"` placeholder in `mac-diag`, and a test checks the
   two lists match. Run its tests with
   `python3 -m unittest discover -s mac/diag-mcp`, and the server's with
-  `go test -race ./...` from `mac/diag-mcp` under Go 1.27
+  `go test -race ./...` from `mac/diag-mcp` under Go 1.27. Beside each
+  snapshot it writes `mac/ci-feed`'s `feed.json`, cut to
+  `api/ci-feed.yaml`'s schema; its tests check it writes
+  `mac/ci-feed/testdata/feed.json` from their fixture, so a change to the
+  feed's shape is a change to the schema, that file and both sides' tests
+- `api/` — the schemas for the APIs between this repo's services, each
+  with its server's and clients' code generated by `api/generate`
+  (oapi-codegen, pinned in `api/tools/go.mod` with `oasdiff`). Change the
+  schema first, then regenerate; never edit an `api.gen.go`. The generated
+  code is standard library only: `api/oapi/imports.tmpl` drops
+  oapi-codegen's runtime import and each module's `internal/oapiruntime`
+  stands in, so a new oapi-codegen means comparing that template with its
+  own. `check-api` fails when generated code is stale, and on a breaking
+  change unless a person adds the `breaking-api` label; the two sides
+  deploy apart, so add a field and remove the old one later
+- `mac/ci-feed/` — the CI feed's server, which the NAS dashboard pulls
+  from as the Beszel hub pulls `mac/beszel`'s agent (decision 0002). It
+  listens on the LAN address alone, runs as `_cifeed` (uid 473), reads
+  only `feed.json` and answers only callers whose key is in
+  `mac/keys/dashboard-ci.pub`, over TLS 1.3 with pinned keys on both sides;
+  nothing is installed while that file holds no key. A change that widens
+  any of these, or a schema field that could carry free text, is a change
+  to decision 0002. `settings.nix` holds its folders, address and port,
+  and `mac/diag-mcp/default.nix` reads it for the collector. Go 1.27,
+  standard library only; `deadcode` is its one dependency, a `tool` in
+  `go.mod`, so `package.nix`'s `vendorHash` moves with `go.sum`. CI runs
+  gofmt, vet, `go test -race`, `deadcode -test` and a darwin/arm64 build in
+  `check-mac`'s `go` job, and a Nix build in its `nix-build` job
 - `mac/app-store/` — `app-store`, which signs and ships the sessions' apps
   with an App Store Connect key in worker's home. The key and its IDs never
   go in this repo, which is public; the script holds only their path. Its
@@ -230,7 +491,11 @@ header comments carry the rationale, not just the mechanics:
   It listens on the LAN address alone and runs as `nobody`; a change that
   widens either is a change to the trust boundary in `monitoring/README.md`
   too. `mac/keys/beszel-hub.pub` holds the hub's public key, and nothing is
-  installed while it holds none
+  installed while it holds none. `package.nix` builds the agent from the
+  tag's source with `patches/` applied, so a version bump moves
+  `release.nix`'s `hash` and `vendorHash` too, and each patch is dropped
+  or checked as `package.nix`'s header says. `check-mac`'s `nix-build` job
+  builds it on Linux and runs its CPU tests
 - `mac/simslim/` — simslim, which slims worker's simulators, its watch
   agent and `sim-full`. `release.nix` pins the release by hand. `sim-full`
   reads the agent's events file and gets its wait from the agent's scan
@@ -267,6 +532,15 @@ header comments carry the rationale, not just the mechanics:
   links, including any vault AGENTS.md that states it
 - `obsidian-vault/docker-compose.yml`, `Dockerfile` — comments justify mounts,
   pins, and the absence of published ports
+- `dashboard/cifeed.go` — the CI card's fetch from `mac/ci-feed`: the keys,
+  the cache and the staleness rules. `cifeed/api.gen.go` is generated from
+  `api/ci-feed.yaml` and never edited by hand. The key it holds reads the
+  CI figures alone and is the web role's; the agent's environment blanks
+  it and refuses to start with it, so a change that hands it to another
+  container is a change to `README.md`'s trust table and decision 0002. The module stays standard
+  library only: `internal/oapiruntime` stands in for oapi-codegen's
+  runtime, and the dead code check runs by `go run` at a pinned version,
+  not as a `tool` in `go.mod`
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
   to this repo's usual posture: the Docker socket, and the checkout bound at its
   own host path

@@ -17,6 +17,8 @@ independently — a change to one cannot rebuild or restart another.
 | [`obsidian-vault/`](obsidian-vault/) | Two always-on Claude Code sessions drivable from an iPhone: one rooted in the Obsidian vault with no network access, one with web search and fetch and no vault. Git version history + verified off-site backups. |
 | [`vault-mcp/`](vault-mcp/) | The vault as a remote MCP server, so Claude **voice mode** can search and capture hands-free. Reachable from the internet, over a Funnel, behind OAuth 2.1. Its binary is also the vault agent's move tool, run locally over stdio. |
 | [`gmail-mcp/`](gmail-mcp/) | One Gmail account as a claude.ai connector that can **send from a verified Send mail as alias**, which the hosted Gmail connector cannot. Reachable from the internet, over a Funnel, on the same WorkOS tenant as `vault-mcp`. |
+| [`fly-mcp/`](fly-mcp/) | The recent logs of a few Fly.io apps as a claude.ai connector, **read-only**, since Fly's own connector cannot read logs. It refuses to start unless its Fly token carries a read-only caveat. Reachable from the internet, over a Funnel, on the same WorkOS tenant as `vault-mcp`. |
+| [`agent-runs/`](agent-runs/) | A private record of agent sessions and agent loop runs, for charting what they cost. Each runner encrypts a session with `age` and sends it to a private bucket it can add to but not rewrite; this stack pulls the archives, keeps them, and builds DuckDB tables that hold no transcript text. Outbound only. |
 | [`daily-brief/`](daily-brief/) | A news brief each morning: written by a headless Claude Code session with web search and nothing private, read aloud by a local voice model with no network, uploaded to my own Spotify show and emailed with a link. Outbound only. |
 | [`mailer/`](mailer/) | The homelab's one way out for email: a send-only SMTP relay on internal Docker networks, holding the only Gmail credential (a `gmail.send` grant). The daily brief, the weekly report, Beszel's alerts and Pillar's deploy agent all send through it, so a new sender needs no new credential. Deploy it before those stacks. |
 | [`pillar/`](pillar/) | The service behind Pillar, my iOS Gmail client: sign-in, pushes and bug reports, built in its own public repo and run here. Tailnet only. Its deploy agent pulls each new build of `main` only after verifying its attestation, and rolls back one that fails its health check. |
@@ -80,6 +82,8 @@ that cost an afternoon each the first time round.
 | [`docs/operating.md`](docs/operating.md) | `bin/homelab`, and getting the repo onto a NAS with no `git` |
 | [`docs/macos-signing.md`](docs/macos-signing.md) | Signing and notarizing a macOS app's GitHub releases, set up from the laptop with `mac/macos-signing` |
 | [`docs/ci.md`](docs/ci.md) | The per-stack workflows and what each publishes |
+| [`docs/decisions/`](docs/decisions/README.md) | Settled choices that hold across the repo, one record each |
+| [`api/`](api/README.md) | The schemas the services call each other over, and the generator both sides' code comes from |
 | [`AGENTS.md`](AGENTS.md) | For agents working in this repo: the rule that a change carries its own documentation |
 
 Each stack has its own README. The vault stack splits three ways:

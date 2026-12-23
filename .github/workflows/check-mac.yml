@@ -15,12 +15,16 @@ on:
       - 'mac/**'
       # The hub's Beszel version, which the mac studio's agent must match.
       - 'monitoring/docker-compose.yml'
+      # The schema mac/ci-feed's server is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/check-mac.yml'
   pull_request:
     paths:
       - 'mac/**'
       # The hub's Beszel version, which the mac studio's agent must match.
       - 'monitoring/docker-compose.yml'
+      # The schema mac/ci-feed's server is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/check-mac.yml'
   workflow_dispatch:
 
@@ -114,12 +118,25 @@ jobs:
         run: |
           nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#tmux -c mac/claude/test-worker-tmux
 
+      # mac/ci's config: the CI agents (both slots, the heartbeat and the
+      # scheduler) match testdata, no entry's values reach a slot, the
+      # repositories file holds no secret, and each of
+      # mac/ci/repositories.nix's assertions refuses what it should.
+      - name: test mac/ci's config
+        run: |
+          mac/ci/test-config
+
       # mac/beszel installs nothing until mac/keys/beszel-hub.pub holds the
-      # hub's key, so the checks above never saw its daemon or its activation
-      # lines. Last, because it writes a made-up key into the checkout.
+      # hub's key, and mac/ci-feed nothing until mac/keys/dashboard-ci.pub
+      # holds the dashboard's, so the checks above never saw their daemons.
+      # Last, because it writes made-up keys into the checkout.
       - name: evaluate and shellcheck with a hub key
         run: |
           echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/beszel-hub.pub
+          echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/dashboard-ci.pub
+          nix eval --no-update-lock-file --json \
+            ./mac#darwinConfigurations.mac-studio.config.launchd.daemons.mac-ci-feed.serviceConfig.UserName \
+            | grep -qx '"_cifeed"'
           nix eval --no-update-lock-file --raw ./mac#darwinConfigurations.mac-studio.config.system.build.toplevel.drvPath
           echo
           nix eval --no-update-lock-file --raw \
@@ -131,7 +148,7 @@ jobs:
             --exclude=SC2016,SC1112 activate
 
   go:
-    name: the diagnostics connector in Go
+    name: the diagnostics connector, the CI scheduler and the CI feed in Go
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -152,13 +169,13 @@ jobs:
       # (vet, -race and darwin/arm64) is most of this job when they are cold.
       # -count=1 still runs every test; the caches only skip recompiling
       # packages whose inputs are unchanged. Keyed on the pinned Go (in the
-      # lock file) and go.sum, falling back to an older cache.
+      # lock file) and the modules' go.sum, falling back to an older cache.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum') }}
+          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum', 'mac/ci/scheduler/go.sum', 'mac/ci-feed/go.sum') }}
           restore-keys: |
             go-
 
@@ -177,8 +194,51 @@ jobs:
             GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
           '
 
+      # The CI scheduler (mac/ci/DESIGN.md section 7): formatting, vet, its
+      # tests with the race detector and in three time zones (runner names
+      # carry the Mac's local time), the dead code check, and a build of
+      # its program for the mac studio's CPU, on the same Go. deadcode is
+      # pinned as a tool in its go.mod (decision D4, Orca HOMELAB-D3) and
+      # is never linked into the scheduler. It exits 0 with findings, so
+      # the step fails on any output. -test adds the tests to its roots,
+      # with cmd/ci-scheduler, so code only a test reaches is not reported.
+      - name: test the CI scheduler
+        working-directory: mac/ci/scheduler
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          nix shell --no-update-lock-file --inputs-from ../.. nixpkgs#go_1_27 -c sh -ec '
+            test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
+            go vet ./...
+            go test -race -count=1 ./...
+            TZ=UTC go test -count=1 ./...
+            TZ=America/Los_Angeles go test -count=1 ./...
+            TZ=Asia/Tokyo go test -count=1 ./...
+            dead=$(go tool deadcode -test ./...)
+            test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
+            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/ci-scheduler
+          '
+
+      # The CI feed's server (mac/ci-feed): the same checks, and the same
+      # pinned deadcode, which leaves out api.gen.go as generated code. Its
+      # tests serve testdata/feed.json, which the collector's tests check it
+      # writes, so a change to either side's shape fails one of them.
+      - name: test the CI feed's server
+        working-directory: mac/ci-feed
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          nix shell --no-update-lock-file --inputs-from .. nixpkgs#go_1_27 -c sh -ec '
+            test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
+            go vet ./...
+            go test -race -count=1 ./...
+            dead=$(go tool deadcode -test ./...)
+            test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
+            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+          '
+
   nix-build:
-    name: the diagnostics connector built with Nix
+    name: the Go programs built with Nix
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -201,6 +261,24 @@ jobs:
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-diag-mcp
 
+      # The CI scheduler through Nix, the same way and for the same reason:
+      # the apply builds mac/ci/scheduler/package.nix.
+      - name: build the CI scheduler with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.ci-scheduler
+
+      # The CI feed's server through Nix, for the same reason.
+      - name: build the CI feed with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-ci-feed
+
+      # The mac studio's Beszel agent, built from source with mac/beszel's
+      # patches: checks its two hashes, that the patches still apply, and
+      # runs the agent's CPU tests, the patched ones included.
+      - name: build the Beszel agent with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.beszel-agent
+
   # Lint and the tests that run against stand-ins: no Nix needed.
   scripts:
     name: scripts and their tests
@@ -215,7 +293,7 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
             mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone
 
       # The usage collector's parsers and cost model (mac/usage). Python's
       # standard library only, as on the Mac.
@@ -263,6 +341,59 @@ jobs:
         run: |
           mac/claude/test-github-token
 
+      # The CI runner (mac/ci/runner), unchanged, against stand-ins for
+      # tart, curl, openssl, socat and macOS's df, route and ifconfig: one
+      # full job for Cut's assignment, the runs that stop early or go
+      # without Docker, other entries, and the scheduler's side.
+      - name: test the CI runner
+        run: |
+          mac/ci/test-runner
+
+      # The key holder (mac/ci/key-holder), against stand-ins for curl and
+      # openssl: each refusal, its key files' checks, the GitHub calls it
+      # makes and their answers, and a TERM mid-call.
+      - name: test the CI key holder
+        run: |
+          mac/ci/test-key-holder
+
+      # ci-drain, unchanged, against a stand-in sleep and tart: which of
+      # the runner's phases an apply may restart a slot in.
+      - name: test ci-drain
+        run: |
+          mac/ci/test-drain
+
+      # The CI heartbeat, unchanged, against stand-ins for launchctl, df
+      # and curl: it takes the Mac CI check down, sending Cut's jobs to
+      # GitHub's runners, when the scheduler is not running, is stuck, has
+      # not polled Cut's queue, or leaves Cut's queued jobs while a slot
+      # idles, and when Cut's image or App files are missing.
+      - name: test the CI heartbeat
+        run: |
+          mac/ci/test-heartbeat
+
+      # The CI image builders (mac/ci/build-image, build-services-image),
+      # unchanged, against a stand-in tart, with mac/ci/image-setup run for
+      # real against stand-ins for macOS's commands: each profile's build,
+      # Cut's setup commands against testdata, -prev and --rollback, and
+      # the services image per repository.
+      - name: test the CI image builders
+        run: |
+          mac/ci/test-build-image
+
+      # The workflow template's runner choice (mac/ci/workflow-template.yml),
+      # its script as written, against a stand-in curl and wget that record
+      # any call: which events, actors and overrides reach the Studio.
+      - name: test the workflow template
+        run: |
+          mac/ci/test-workflow-template
+
+      # The workflow template itself, through actionlint and the shellcheck
+      # in its image: the test above checks what its script decides, this
+      # the workflow around it.
+      - name: actionlint the workflow template
+        run: |
+          docker run --rm -v "$PWD/mac/ci:/wf" -w /wf rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color workflow-template.yml
+
       # The app-store command's tokens, its key checks, and what it sends to
       # App Store Connect and xcodebuild, against stand-ins for both.
       - name: test app-store
@@ -305,7 +436,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wf"
           sed -e 's/@SCHEME@/My App/' -e 's|@PROJECT@|MyApp.xcodeproj|' \
             mac/macos-signing/release.yml > "$RUNNER_TEMP/wf/release.yml"
-          docker run --rm -v "$RUNNER_TEMP/wf:/wf" -w /wf rhysd/actionlint:1.7.12 -color release.yml
+          docker run --rm -v "$RUNNER_TEMP/wf:/wf" -w /wf rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color release.yml
 
       # -I skips binary files: mac/wallpaper's PNG is not text.
       - name: ascii only
@@ -317,7 +448,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/drain mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -357,6 +488,37 @@ jobs:
             sh -c 'apk add -q --no-cache jq util-linux-misc coreutils findutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/builds/test-builds'
 
       # Again under bash 3.2, which the mac studio runs it with.
+      - name: test the CI runner under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-runner'
+
+      # Again under bash 3.2, which the mac studio runs it with as _cikeys.
+      - name: test the CI key holder under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq openssl coreutils findutils diffutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-key-holder'
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test ci-drain under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-drain'
+
+      # Again under bash 3.2, which the mac studio runs it with.
+      - name: test the CI heartbeat under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-heartbeat'
+
+      # Again under bash 3.2, which the mac studio runs build-image with and
+      # the VM runs image-setup with.
+      - name: test the CI image builders under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/ci/test-build-image'
+
+      # Again under bash 3.2, which the mac studio runs it with.
       - name: test app-store under bash 3.2
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
@@ -375,6 +537,14 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
             sh -c 'apk add -q --no-cache openssl && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/macos-signing/test-macos-signing'
+
+      # Again under bash 3.2, which the mac studio runs hl with. Last, so a
+      # failure here cannot skip the steps above. git for its checkout,
+      # coreutils for GNU date and stat, jq for `hl ci`.
+      - name: test hl under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt bash:3.2.57 \
+            sh -c 'apk add -q --no-cache git jq coreutils && ln -sf /usr/local/bin/bash /bin/bash && bash --version | head -1 && bash mac/cli/test-homelab'
 
   # macos-signing runs on the laptop, with macOS's /bin/bash 3.2 and
   # LibreSSL, so its test runs here with both, and the .p12 it builds goes

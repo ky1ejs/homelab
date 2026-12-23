@@ -1,0 +1,94 @@
+[
+  {
+    "EnvironmentVariables": {
+      "CI_CPU": "6",
+      "CI_KEY_HOLDER": "/run/current-system/sw/bin/ci-key-holder",
+      "CI_MAX_IDLE_SECONDS": "7200",
+      "CI_MAX_JOB_SECONDS": "7200",
+      "CI_MEMORY_MB": "8192",
+      "CI_MIN_FREE_GB": "50",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_SERVICES_CPU": "2",
+      "CI_SERVICES_MEMORY_MB": "2048",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "ExitTimeOut": 60,
+    "KeepAlive": true,
+    "Label": "dev.kylejs.ci-runner-1",
+    "LimitLoadToSessionType": "Aqua",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+      "/nix/store/@runner@",
+      "1"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-runner-1.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-runner-1.log",
+    "ThrottleInterval": 10
+  },
+  {
+    "EnvironmentVariables": {
+      "CI_CPU": "6",
+      "CI_KEY_HOLDER": "/run/current-system/sw/bin/ci-key-holder",
+      "CI_MAX_IDLE_SECONDS": "7200",
+      "CI_MAX_JOB_SECONDS": "7200",
+      "CI_MEMORY_MB": "8192",
+      "CI_MIN_FREE_GB": "50",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_SERVICES_CPU": "2",
+      "CI_SERVICES_MEMORY_MB": "2048",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "ExitTimeOut": 60,
+    "KeepAlive": true,
+    "Label": "dev.kylejs.ci-runner-2",
+    "LimitLoadToSessionType": "Aqua",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+      "/nix/store/@runner@",
+      "2"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-runner-2.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-runner-2.log",
+    "ThrottleInterval": 10
+  },
+  {
+    "EnvironmentVariables": {
+      "CI_MIN_FREE_GB": "50",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_SLOTS": "2",
+      "CI_STATE": "/Users/worker/Library/Caches/ci",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "TART_HOME": "/Users/worker/.tart"
+    },
+    "Label": "dev.kylejs.ci-heartbeat",
+    "LimitLoadToSessionType": "Aqua",
+    "ProgramArguments": [
+      "/nix/store/@heartbeat@"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-heartbeat.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-heartbeat.log",
+    "StartInterval": 300
+  },
+  {
+    "EnvironmentVariables": {
+      "CI_KEY_HOLDER": "/run/current-system/sw/bin/ci-key-holder",
+      "CI_REPOSITORIES": "/nix/store/@ci-repositories.json@",
+      "CI_STATE": "/Users/worker/Library/Caches/ci",
+      "PATH": "/nix/store/@softnet@/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "TART_HOME": "/Users/worker/.tart"
+    },
+    "KeepAlive": true,
+    "Label": "dev.kylejs.ci-scheduler",
+    "LimitLoadToSessionType": "Aqua",
+    "ProgramArguments": [
+      "/nix/store/@ci-scheduler@/bin/ci-scheduler"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/Users/worker/Library/Logs/ci-scheduler.log",
+    "StandardOutPath": "/Users/worker/Library/Logs/ci-scheduler.log",
+    "ThrottleInterval": 30
+  }
+]
