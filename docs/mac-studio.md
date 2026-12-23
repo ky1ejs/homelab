@@ -2539,7 +2539,10 @@ build first and hold the phone only to install, launch and test.
 | `iphone held` | Exits 0 when this session holds the phone |
 
 A session is known by its folder: `cut/X` for a worktree of Cut, `any/X` for
-a session in `any`, as `session-cleanup` names them. So an `iphone run`
+a session in `any`, `codex/DATE.X` for a Codex chat, as `session-cleanup`
+names them. Codex chats run `iphone` outside their sandbox, and Codex's
+reviewer goes by the same iPhone and signing rules as Claude's auto mode
+([`mac/codex/requirements.toml`](../mac/codex/requirements.toml)). So an `iphone run`
 inside the session's own hold, or inside another `iphone run`, runs at once
 instead of waiting on itself, and one inside another session's hold waits.
 Outside a session's folder, only a command inside `iphone run` counts as the

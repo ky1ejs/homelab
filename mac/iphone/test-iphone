@@ -218,6 +218,26 @@ set -e
 [ "$other" -eq 75 ] || fail "another session's run did not wait for the hold: $other"
 kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
 
+# A Codex chat is known by its ID, codex/DATE.X, in either of its folders,
+# and its own hold lets its runs through.
+chat="$HOME/code/codex/2026-12-23/fix-login/repo"
+mkdir -p "$chat" "$HOME/Documents/Codex/2026-12-23/other"
+(cd "$chat" && exec "$script" hold 60) >"$tmp/hold" 2>&1 &
+hold=$!; pids="$pids $hold"
+await "$tmp/hold" "holding the iPhone for 60 seconds"
+run status || true
+grep -q '^Held by: codex/2026-12-23.fix-login, pid [0-9]*, since .*: hold for 60 seconds$' "$out" ||
+  fail "a Codex chat's holder: $(cat "$out")"
+(cd "$chat" && "$script" held) || fail "held did not see a Codex chat's own hold"
+(cd "$chat" && "$script" run --wait 1 -- true) >"$out" 2>&1 ||
+  fail "run inside a Codex chat's own hold failed: $(cat "$out")"
+set +e
+(cd "$HOME/Documents/Codex/2026-12-23/other" && "$script" run --wait 1 -- true) >"$out" 2>&1; code=$?
+set -e
+[ "$code" -eq 75 ] || fail "another Codex chat did not wait: $code $(cat "$out")"
+grep -q "held by codex/2026-12-23.fix-login" "$out" || fail "Codex wait message: $(cat "$out")"
+kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
+
 # Outside a session's folder, only a command inside run counts as the holder:
 # a nested run runs at once, a second shell in the same folder waits.
 mkdir -p "$tmp/plain"

@@ -81,15 +81,23 @@ die() { echo "iphone: $*" >&2; exit 1; }
 is_seconds() { case "$1" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 # The session's ID, as session-cleanup names it: NAME/X for a worktree
-# ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X, and the
-# folder itself anywhere else.
+# ~/code/NAME/.claude/worktrees/X, any/X for ~/code/any/sessions/X,
+# codex/DATE.X for a Codex chat's ~/code/codex/DATE/X or
+# ~/Documents/Codex/DATE/X, and the folder itself anywhere else.
 session_id() {
-  local dir rest
+  local dir rest date
   dir="$(pwd -P 2>/dev/null || pwd)"
   case "$dir" in
     "$HOME/code/any/sessions/"*)
       rest="${dir#"$HOME/code/any/sessions/"}"
       echo "any/${rest%%/*}" ;;
+    "$HOME/code/codex/"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/* | \
+    "$HOME/Documents/Codex/"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/*)
+      rest="${dir#"$HOME/code/codex/"}"
+      rest="${rest#"$HOME/Documents/Codex/"}"
+      date="${rest%%/*}"
+      rest="${rest#*/}"
+      echo "codex/$date.${rest%%/*}" ;;
     "$HOME/code/"*/.claude/worktrees/*)
       rest="${dir#"$HOME/code/"}"
       echo "${rest%%/*}/$(echo "${rest#*/.claude/worktrees/}" | cut -d/ -f1)" ;;

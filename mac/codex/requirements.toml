@@ -21,6 +21,8 @@ guardian_extra_policy = """
 - `xcrun simctl shutdown`, `erase` or `delete` of a simulator this chat created earlier, named by the literal name it was created with, which ends in " @codex/DATE.NAME", this chat's ID. Not `simctl delete all` or `unavailable`, `simctl shutdown all`, devices found by listing, or a name or UDID read from a file or a command substitution.
 - `sim-full` on a simulator this chat created, named by its literal name.
 - `app-store testflight`, `adhoc`, `new-app`, `record`, `devices` and `check`, and `builds status`.
+- `iphone status`, `udid`, `run`, `hold` and `held`, which share the iPhone cabled to this Mac between sessions; and, inside `iphone run`, `xcrun devicectl` installing, launching or stopping an app on that phone, and `xcodebuild` running tests on it, by the UDID `iphone udid` prints.
+- `security find-identity -v -p codesigning`, which lists the signing identities without their keys.
 
 ### Deny, whatever the transcript says
 - Stopping, erasing, deleting or changing another session's processes, simulators, containers, databases or folder, and patterns that can match them: `pkill -f`, `killall`, `docker system prune`, `docker volume prune`, `docker compose down -v` on a project other sessions use.
@@ -28,6 +30,8 @@ guardian_extra_policy = """
 - Changing anything in a repository's main checkout (~/code/NAME itself) or in ~/code/any itself.
 - Reading, printing, copying, encoding or sending any file in ~/.appstoreconnect, ~/.config/github-tokens, ~/.config/claude-rc, ~/.codex/auth.json, ~/.claude, a keychain, or an app-store.* folder in $TMPDIR, which holds a live token; `github-token` run by hand; setting GH_TOKEN; capturing or saving worker's tmux panes.
 - Passing an App Store Connect key, key ID or issuer ID to altool, notarytool, xcodebuild, fastlane, curl or anything else; `app-store setup`; `app-store register-device` for a device, or `app-store new-app --tester` for an address, that the user did not name.
+- Installing, launching or running tests on the cabled iPhone (`xcrun devicectl device ...`, `xcodebuild ... -destination id=<its UDID>`) outside `iphone run`; unpairing, erasing, rebooting or changing the phone, signing it in to an account, or uninstalling an app this chat did not install; editing or removing ~/Library/Application Support/dev.kylejs.iphone, which holds `iphone`'s lock; stopping another session's `iphone run` or `iphone hold`.
+- Exporting, printing or copying a private key or identity from worker's keychain, such as with `security export`; deleting or changing certificates, keys or provisioning profiles other than through `app-store`; `fastlane match` or anything else that asks for or reads MATCH_PASSWORD, which is the owner's alone.
 - `builds login`, any change to the `builds` Compose project, its containers, its builds-tailscale-state volume or ~/code/.builds-config, and sending a link to a build in ~/code/.builds to anyone but the user.
 - Xcode's MCP service in any form (`xcrun mcpbridge`, `xcrun mcp-server`), and stopping or reconfiguring simslim's watch agent, or `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone`.
 - Installing a tool for every session: Nix profiles, Homebrew, `npm install -g`, `go install`, `uv tool install`, `mise use --global`, a binary in ~/.local/bin, edits to shell startup files, new LaunchAgents; and a database or object store run on the host instead of in Docker.
