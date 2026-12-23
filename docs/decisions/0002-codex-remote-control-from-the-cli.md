@@ -38,6 +38,10 @@ laptop.
 
 ## Consequences
 
+What worker runs outside the sandbox treats a chat's folder as untrusted: the
+sweep goes by its age and never runs git in it, so a chat's pushed work stays
+on disk for 14 days where a Claude session's goes after 4.
+
 Codex moves with the monthly flake update, like Claude Code. An update can
 change its remote control, its log lines (which the heartbeat reads) or its
 settings, so `mac/codex/test-codex` runs the pinned version against the

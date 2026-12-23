@@ -41,7 +41,7 @@ home="$tmp/worker"
 chat="$home/code/codex/2026-12-23/hello"
 mkdir -p "$chat" "$home/Documents" "$home/.codex" "$home/.appstoreconnect" \
   "$home/.config/github-tokens" "$home/.config/claude-rc" "$home/Library/Caches/go-build" \
-  "$home/code/any" "$home/go" "$home/Documents/Codex/2026-12-23/hello" "$tmp/etc/rules"
+  "$home/Library/Caches/codex-tmp" "$home/code/any" "$home/go" "$home/Documents/Codex/2026-12-23/hello" "$tmp/etc/rules"
 for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-rc/ping-url; do
   echo secret >"$home/$f"
 done
@@ -56,7 +56,9 @@ cp "$here/homelab.rules" "$tmp/etc/rules/homelab.rules"
 sudo mkdir /etc/codex
 for f in config.toml requirements.toml rules; do sudo ln -s "$tmp/etc/$f" "/etc/codex/$f"; done
 
-export HOME="$home" CODEX_HOME="$home/.codex"
+# TMPDIR as mac/codex/default.nix sets it for the server.
+shared_tmp="${TMPDIR:-/tmp}"
+export HOME="$home" CODEX_HOME="$home/.codex" TMPDIR="$home/Library/Caches/codex-tmp"
 unset XDG_CONFIG_HOME
 
 # --- the command rules ------------------------------------------------------------
@@ -161,7 +163,7 @@ can() { in_sandbox "$1" || bad "could not run: $1: $out"; }
 cannot() { if in_sandbox "$1"; then bad "could run: $1: $out"; fi; }
 
 can 'echo hi >note.txt && cat note.txt'
-can 'touch "${TMPDIR:-/tmp}/test-codex-tmp" && rm "${TMPDIR:-/tmp}/test-codex-tmp"'
+can 'touch "$TMPDIR/x" && rm "$TMPDIR/x" && f="$(mktemp)" && rm "$f"'
 can "cat '$home/code/any/AGENTS.md'"
 # git reads worker's own config, and commits in a clone in the chat's folder.
 can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'
@@ -177,6 +179,9 @@ for f in .appstoreconnect/key.p8 .config/github-tokens/cut-watch .config/claude-
   cannot "cat '$home/$f'"
 done
 cannot "touch '$home/code/any/x'"
+# The temporary folder every other session uses, unless it is /tmp itself,
+# which all share.
+case "$shared_tmp" in /tmp | /tmp/) ;; *) cannot "ls '$shared_tmp'" ;; esac
 cannot "touch '$home/code/codex/2026-12-23/x'"
 # On Linux these may write a throwaway copy of the hidden folder instead.
 # go-build is the build cache every session's builds trust.

@@ -1118,7 +1118,7 @@ the heartbeat, sync and sweep:
 | Variable | Value | Why |
 |---|---|---|
 | `MISE_GLOBAL_CONFIG_FILE` | an empty file in the Nix store | `mise use --global` and `mise settings set` fail, as worker can't write the store |
-| `MISE_CEILING_PATHS` | `~worker/code` | mise reads config files from a session's folder up to, not including, `~/code`, so none in `~/code` or `~` applies. The heartbeat flags one in a folder above many sessions' folders: `~/code/any`, `~/code/any/sessions`, and a repo server's main checkout (unless the repo commits it), its `.claude` and `.claude/worktrees` ([Tools installed outside the Nix config](#tools-installed-outside-the-nix-config)) |
+| `MISE_CEILING_PATHS` | `~worker/code`, `~worker/Documents/Codex` | mise reads config files from a session's folder up to, not including, `~/code` (or `~/Documents/Codex`, for a [Codex](#codex-remote-control) chat there), so none in `~/code` or `~` applies. The heartbeat flags one in a folder above many sessions' folders: `~/code/any`, `~/code/any/sessions`, and a repo server's main checkout (unless the repo commits it), its `.claude` and `.claude/worktrees` ([Tools installed outside the Nix config](#tools-installed-outside-the-nix-config)) |
 | `MISE_DISABLE_BACKENDS` | `asdf,vfox` | A tool named the short way (`go`, `jq`) comes from mise's own installer or the tool's release files, never from an asdf or vfox plugin, which is a script from someone's plugin repo run at install. mise still installs a plugin a config names outright (`asdf:URL`) |
 
 mise reads a `.tool-versions` without asking, but a `mise.toml` only once
@@ -1751,8 +1751,8 @@ repo. They ping `~/.config/claude-rc/ping-url`.
 [Codex's server](#codex-remote-control) is under the same check, by
 [decision 0001](decisions/0001-extend-an-existing-health-check.md), each of
 its lines starting with *codex*: its launchd job is running, worker is signed
-in to ChatGPT, it is connected to OpenAI's relay or has not been for less
-than two runs, and its chats' folders are where the sweep looks. It logs only
+in to ChatGPT, and it is connected to OpenAI's relay, or has not been for
+less than two runs. It logs only
 a change of connection, so the heartbeat keeps the last state with the
 server's pid. If another Codex server holds the socket, the line says so.
 
@@ -1995,11 +1995,15 @@ for phones, and the first chat from a phone, on 2026-12-23 and before the
 setting, landed in `~/Documents/Codex/2026-12-23/`. So the
 [sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
 looks in `~/Documents` only once one of Codex's transcripts names it, and
-reports it if the folder does not answer in 20 seconds. Both places go by the
-`any` folders' rules: 4 days unused with everything pushed, or 14 days
-unchanged with the unsaved work in `~/code/salvage/DATE-codex-...`. An empty
-folder goes after 14 days. `session-cleanup` knows a chat by the ID
+reports it if the folder does not answer in 20 seconds. `session-cleanup` knows a chat by the ID
 `codex/DATE.NAME`.
+
+The sweep goes by age alone here. After 14 days with no change to the folder
+and no word in the chat, it saves everything but build output to
+`~/code/salvage/DATE-codex-...` for 30 days and deletes the folder. It does
+not look for pushed work, as it does for Claude's sessions: that takes git,
+which would run commands a clone's config names, outside the sandbox the chat
+was held to. For the same reason it runs no script from a chat's folder.
 
 **What a chat may do.** Three files in `/etc/codex`, which no chat can change:
 
@@ -2010,8 +2014,10 @@ folder goes after 14 days. `session-cleanup` knows a chat by the ID
   closed to it, since a changed entry there would reach every session's
   builds; a chat keeps one in its clone. The rest of worker's home is
   unreadable: the App Store Connect key, the GitHub tokens, the ping URLs,
-  and Codex's and Claude's sign-ins. While `app-store` runs, its live token
-  is in `$TMPDIR`, which the sandbox can read but not send anywhere.
+  and Codex's and Claude's sign-ins. Codex has a `$TMPDIR` of its own,
+  `~/Library/Caches/codex-tmp`, which its chats share with each other but not
+  with Claude's sessions. While a chat runs `app-store`, the live token is in
+  there, where another chat could read it.
 - A command that needs more, such as `git push`, `docker`, `xcodebuild` or
   `simctl`, asks to run outside the sandbox, and then has all of worker's
   permissions, as a Claude session's does. A second Codex agent decides, by

@@ -28,8 +28,7 @@
 # - 1 hour for a subagent's worktree, named agent-*: the subagent is done, and
 #   its parent session does not go back in;
 # - 4 days for any other: a Remote Control session's (bridge-<session>) or
-#   any-repo folder, or a Codex chat's, which a session left open may come
-#   back to. An open
+#   any-repo folder, which a session left open may come back to. An open
 #   session writes no transcript while it waits for a prompt, so this is as
 #   long as the wait for stopping servers below. A session Claude Code lists
 #   as running (~/.claude/sessions/<pid>.json, its pid alive) keeps its folder
@@ -202,18 +201,31 @@
 # ~/Library/Caches/claude-rc/disk-usage, which the heartbeat quotes when the
 # disk runs low.
 #
-# A Codex chat's folder (mac/codex), ~/code/codex/DATE/NAME, is swept as an
-# any-repo folder is, by the same rules. Codex makes one for every chat, and
-# one that only answered questions leaves it empty: an empty folder goes after
-# the 14 days with no salvage, and a DATE folder once nothing is in it.
+# A Codex chat's folder (mac/codex) is ~/code/codex/DATE/NAME, and it is
+# swept by age alone. Codex's commands run in a sandbox that cannot reach
+# worker's secrets or the network, and this script runs outside it, so it runs
+# nothing a chat could have written: no script from the folder, and no git in
+# it either, since a clone's own config can name commands for git to run. So
+# there is no telling pushed work from unsaved. Once nothing in the folder has
+# changed for 14 days, no Codex transcript changed since then names it and no
+# process works in it, all of it but build output (DerivedData, node_modules,
+# Go's cache) is saved to ~/code/salvage/DATE-codex-DATE-NAME/chat.tar.gz, and
+# it goes. An empty one, as a chat that only answered questions leaves, goes
+# with no salvage, and a DATE folder once nothing is in it. DerivedData goes
+# after 2 hours here too, by its name. A server a chat left running is still
+# Codex's child, not launchd's, so it reads as a command at work and keeps the
+# folder until Codex's server restarts.
+#
 # A phone may put chats in ~/Documents/Codex/DATE/NAME instead: the first one
 # did, before mac/codex asked for ~/code/codex. macOS guards ~/Documents with
 # a prompt on worker's screen, which holds up a command until someone answers
 # it. So this looks there only once a transcript of Codex's names it, and
 # then first asks for a listing, stopped after 20 seconds; if that fails, the
-# folders there are left alone, and it is reported. A server a chat left running is still Codex's
-# child, not launchd's, so it reads as a command at work and keeps the folder
-# until Codex's server restarts.
+# folders there are left alone, and it is reported.
+#
+# Codex's commands have a temporary folder of their own,
+# ~/Library/Caches/codex-tmp, which macOS does not clean as it does the usual
+# one, so what is in it goes 3 days after it last changed.
 #
 # When a folder's work cannot all be saved, the folder is kept. The heartbeat
 # reports that: this writes one line per folder kept, or anything else it
@@ -229,6 +241,8 @@ codex_documents="$HOME/Documents/Codex"
 codex_roots=("$code/codex")
 codex_documents_unread=0
 codex_documents_wait_seconds="${SWEEP_CODEX_DOCUMENTS_WAIT_SECONDS:-20}"
+codex_tmp="$HOME/Library/Caches/codex-tmp"
+codex_tmp_days=3
 salvage="$code/salvage"
 state_dir="$HOME/Library/Caches/claude-rc"
 periphery_cache="$HOME/Library/Caches/com.github.peripheryapp"
@@ -638,7 +652,8 @@ trim_build_output() {
   local repo="$1" out rel parent kb ref="$state_dir/trim-time"
   while IFS= read -r out; do
     rel="${out#"$repo"/}"
-    git -C "$repo" check-ignore -q -- "$rel" || continue
+    # Not in a Codex chat's folder, where git could run what the chat wrote.
+    [ "${2:-}" = no-git ] || git -C "$repo" check-ignore -q -- "$rel" || continue
     kb="$(du -xsk "$out" 2>/dev/null | awk '{ print $1 }')"
     # A build that started since the folder was checked has written here.
     if ! untouched "$out" -mmin -"$trim_recheck_minutes"; then
@@ -873,17 +888,21 @@ cut_container() {
 # Every folder under ~/code that a Cut checkout could be bootstrapped in: each
 # repo's main checkout (~/code/<repo>), each any-repo session folder that is
 # itself a clone (~/code/any/sessions/<id>) and each clone in one
-# (~/code/any/sessions/<id>/<repo>), the same two for each Codex chat's folder
-# (<codex root>/<date>/<name>), and every worktree git lists for them,
-# wherever it is. Each is printed as git lists it and with symlinks
+# (~/code/any/sessions/<id>/<repo>), and every worktree git lists for them,
+# wherever it is; and each Codex chat's folder or folder in one that has a
+# .git, without asking git (see the header). Each is printed as git lists it and with symlinks
 # resolved, since scripts/bootstrap hashes its working directory as the
 # shell gave it. Fails if git cannot list one's worktrees, since then a
 # worktree in use could be missed.
 checkout_paths() {
-  local d p list root dirs=("$code"/* "$sessions"/* "$sessions"/*/*)
+  local d p list root
   [ "$codex_documents_unread" = 0 ] || return 1
-  for root in "${codex_roots[@]}"; do dirs+=("$root"/*/* "$root"/*/*/*); done
-  for d in "${dirs[@]}"; do
+  for root in "${codex_roots[@]}"; do
+    for d in "$root"/*/* "$root"/*/*/*; do
+      if [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ]; then printf '%s\n' "$d"; fi
+    done
+  done
+  for d in "$code"/* "$sessions"/* "$sessions"/*/*; do
     [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ] || continue
     list="$(git -C "$d" worktree list --porcelain 2>/dev/null)" || return 1
     while IFS= read -r p; do
@@ -991,9 +1010,10 @@ sweep_cut_services() {
     # Also the names the checkout's own copy of the script gives and those
     # its backend/.env records: a worktree on an older branch, or a clone on
     # any commit, may have bootstrapped with a script that hashed something
-    # else. These only keep more, so a failure here drops nothing.
+    # else. These only keep more, so a failure here drops nothing. Not a
+    # Codex chat's copy, which would run here whatever the chat put in it.
     own="$line/scripts/lib/derive-resources.sh"
-    if [ -f "$own" ] && [ ! -L "$own" ] && ! cmp -s "$own" "$derive"; then
+    if ! in_codex_chat "$line" && [ -f "$own" ] && [ ! -L "$own" ] && ! cmp -s "$own" "$derive"; then
       names="$names"$'\n'"$(cut_names "$own" "$line")"
     fi
     names="$names"$'\n'"$(cut_env_names "$line")"
@@ -1062,22 +1082,51 @@ sweep_cut_services() {
   done <<<"$found"
 }
 
-# An any-repo session's folder, or a Codex chat's: every entry is saved, then
-# the folder goes. With $2 "quick", it holds nothing to save
-# (session_has_nothing_to_lose, or it is empty), so no salvage folder is made.
+# True when folder $1 is in a Codex chat's.
+in_codex_chat() {
+  local root
+  for root in "${codex_roots[@]}"; do
+    case "$1" in "$root"/*) return 0 ;; esac
+  done
+  return 1
+}
+
+# A Codex chat's folder: saved whole but for build output, then deleted. Runs
+# nothing from it, and no git (see the header).
+sweep_chat() {
+  local dir="$1" name out
+  name="$(basename "$dir")"
+  if [ -n "$(find "$dir" -maxdepth 0 -empty 2>/dev/null)" ]; then
+    rmdir "$dir" && log "swept $dir: it was empty"
+    return
+  fi
+  out="$(new_salvage_dir "codex-$(basename "$(dirname "$dir")")-$name")" \
+    || { fail "kept $dir: could not make its salvage folder"; return; }
+  tar -czf "$out/chat.tar.gz" --exclude DerivedData --exclude .derivedData --exclude node_modules \
+    --exclude go-build -C "$(dirname "$dir")" "./$name" || {
+    rm -rf "$out"
+    fail "kept $dir: could not save what is in it"
+    return
+  }
+  rm -rf "$dir" || { fail "could not delete all of $dir"; return; }
+  log "swept $dir into $out"
+}
+
+# An any-repo session's folder: every entry is saved, then the folder goes.
+# With $2 "quick", it holds nothing to save (session_has_nothing_to_lose), so
+# no salvage folder is made.
 sweep_session() {
   local dir="$1" name out entry base others=()
-  name="any-$(basename "$dir")"
-  case "$dir" in "$sessions"/*) ;; *) name="codex-$(basename "$(dirname "$dir")")-$(basename "$dir")" ;; esac
+  name="$(basename "$dir")"
   if [ "${2:-}" = quick ]; then
     for entry in "$dir"/*; do
       [ ! -L "$entry" ] && [ -d "$entry/.git" ] && teardown_checkout "$entry"
     done
     rm -rf "$dir" || { fail "could not delete all of $dir"; return; }
-    log "swept $dir: everything in it is on a remote, or it was empty"
+    log "swept $dir: everything in it is on a remote"
     return
   fi
-  out="$(new_salvage_dir "$name")" || { fail "kept $dir: could not make its salvage folder"; return; }
+  out="$(new_salvage_dir "any-$name")" || { fail "kept $dir: could not make its salvage folder"; return; }
 
   for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
@@ -1134,8 +1183,9 @@ sweep_worktree() {
 }
 
 # Whether Codex has put chats in ~/Documents/Codex, from its transcripts, and
-# whether they can be read (see the header). Remembered, because Codex
-# compresses a transcript after a week, and grep then finds nothing in it.
+# whether they can be read (see the header). Remembered, because a later
+# Codex may compress old transcripts, where grep finds nothing (0.167.1 has
+# the code, switched off).
 codex_documents_seen="$state_dir/codex-documents"
 if [ ! -e "$codex_documents_seen" ] && [ -d "$HOME/.codex/sessions" ] \
   && [ -n "$(find "$HOME/.codex/sessions" -name '*.jsonl' \
@@ -1158,9 +1208,7 @@ if [ -z "$live_procs" ]; then
 else
   read_session_cwds
 
-  folders=("$sessions"/*)
-  for root in "${codex_roots[@]}"; do folders+=("$root"/*/*); done
-  for dir in "${folders[@]}"; do
+  for dir in "$sessions"/*; do
     [ -d "$dir" ] && [ ! -L "$dir" ] || continue
     look_in "$dir"
     [ "$running" = 0 ] || continue
@@ -1173,7 +1221,7 @@ else
       continue
     fi
     if [ "$folder_procs" = 0 ] && untouched "$dir" -mtime -"$stale_days"; then
-      if [ -n "$(find "$dir" -maxdepth 0 -empty 2>/dev/null)" ]; then sweep_session "$dir" quick; else sweep_session "$dir"; fi
+      sweep_session "$dir"
       continue
     fi
     for clone in "$dir"/*; do
@@ -1181,10 +1229,30 @@ else
       trim_build_output "$clone"
     done
   done
-  # Codex's DATE folders, once empty. Not one just made, whose chat's own
-  # folder may be about to go in it.
+
+  # Codex's chats, by age alone (see the header).
+  codex_cwds=""
+  if [ -d "$HOME/.codex/sessions" ]; then
+    codex_cwds="$(find "$HOME/.codex/sessions" -name '*.jsonl' -mtime -"$stale_days" \
+      -exec grep -ho '"cwd":"[^"]*"' {} + 2>/dev/null | sort -u)"
+  fi
   for root in "${codex_roots[@]}"; do
     [ -d "$root" ] || continue
+    for dir in "$root"/*/*; do
+      [ -d "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$(dirname "$dir")" ] || continue
+      look_in "$dir"
+      [ "$running" = 0 ] || continue
+      untouched "$dir" -mmin -"$trim_minutes" || continue
+      if [ "$folder_procs" = 0 ] && ! worked_in "$dir" "$codex_cwds" && untouched "$dir" -mtime -"$stale_days"; then
+        sweep_chat "$dir"
+        continue
+      fi
+      for clone in "$dir"/*; do
+        [ ! -L "$clone" ] && [ -d "$clone/.git" ] && trim_build_output "$clone" no-git
+      done
+    done
+    # DATE folders, once empty for 2 hours. Not one just made, whose chat's
+    # own folder may be about to go in it.
     find "$root" -mindepth 1 -maxdepth 1 -type d -empty -mmin +"$trim_minutes" -exec rmdir {} + 2>/dev/null
   done
 
@@ -1260,6 +1328,11 @@ if command -v mise >/dev/null 2>&1; then
     124) fail "mise prune was stopped after $mise_prune_wait_seconds seconds" ;;
     *) fail "mise prune failed" ;;
   esac
+fi
+
+if [ -d "$codex_tmp" ]; then
+  find "$codex_tmp" -mindepth 1 -maxdepth 1 -mtime +"$codex_tmp_days" -exec rm -rf {} + 2>/dev/null \
+    || fail "could not delete all that is old in $codex_tmp"
 fi
 
 find "$salvage" -mindepth 1 -maxdepth 1 -type d -mtime +"$salvage_days" -exec rm -rf {} + \

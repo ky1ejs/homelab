@@ -623,8 +623,8 @@ in
     # mise (miseSessionStart above). Environment variables, which take
     # precedence over a repo's config:
     # - the global config is the empty file in the Nix store;
-    # - config files are looked for from a folder up to ~/code, not in
-    #   ~/code or ~ itself, so a file there cannot pin a tool for every
+    # - config files are looked for from a folder up to ~/code, or to
+    #   ~/Documents/Codex, where a Codex chat may be, not in either or ~, so a file there cannot pin a tool for every
     #   session. The heartbeat flags one in a folder above many sessions'
     #   folders: ~/code/any, its sessions folder, ~/code/codex and its date
     #   folders, and a repo's main checkout, unless the repo commits it, and
@@ -635,7 +635,7 @@ in
     #   that names a plugin outright (`asdf:URL`) still gets one: mise does
     #   not block that, and it is no more than the repo's own scripts run.
     homelab.worker.environment.MISE_GLOBAL_CONFIG_FILE = "${miseGlobalConfig}";
-    homelab.worker.environment.MISE_CEILING_PATHS = "${home}/code";
+    homelab.worker.environment.MISE_CEILING_PATHS = "${home}/code:${home}/Documents/Codex";
     homelab.worker.environment.MISE_DISABLE_BACKENDS = "asdf,vfox";
 
     # On PATH too, for the one-time setup and `claude auth login` in

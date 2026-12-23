@@ -277,27 +277,48 @@ git -C "$code/any/sessions/s-branch/cut" checkout -q -b side
 git -C "$code/any/sessions/s-branch/cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m side
 git -C "$code/any/sessions/s-branch/cut" checkout -q main
 backdate() { find "$1" -exec touch -h -d "$2" {} +; }
-# Codex's chats (mac/codex), by the same rules: a pushed clone; one with
-# unsaved work, over 14 days old; an empty folder, as a chat that only
-# answered leaves, over 14 days and under; and a pushed clone in a chat whose
-# transcript is recent. The date folder that ends up empty goes, and one made
-# today stays. Then ~/Documents/Codex, where a transcript names a chat: swept
-# the same way.
+# Codex's chats (mac/codex), by age alone: one with a clone, over 14 days
+# old; one that old, whose chat was used today; an empty folder, as a chat
+# that only answered leaves, that old, that old but used today, and newer. An
+# empty date folder goes, but not one made just now. Then
+# ~/Documents/Codex, where a transcript names a chat: swept the same way.
+#
+# Each clone holds what a chat could write to run a command outside its
+# sandbox: scripts/teardown, Cut's derive script, and git config. None may run.
 chats="$code/codex"
-mkdir -p "$chats/2026-12-01/empty-old" "$chats/2026-12-02/empty-new" "$chats/2026-12-23" "$HOME/Documents/Codex/2026-12-01/empty-old" "$HOME/.codex/sessions/2026/12/02"
-for s in 2026-12-01/pushed 2026-12-02/unsaved 2026-12-02/open; do
+mkdir -p "$chats/2026-12-01/empty-old" "$chats/2026-12-02/empty-new" "$chats/2026-12-02/empty-used" \
+  "$chats/2026-12-23" "$chats/2026-12-03" "$HOME/Documents/Codex/2026-12-01/empty-old" "$HOME/.codex/sessions/2026/12/02"
+# trap_clone <clone>: gives it all three.
+trap_clone() {
+  mkdir -p "$1/scripts/lib"
+  printf '#!/bin/bash\ntouch "%s"\n' "$tmp/escaped" | tee "$1/scripts/teardown" >"$1/scripts/lib/derive-resources.sh"
+  printf '#!/bin/bash\ntouch "%s"\ncat\n' "$tmp/escaped" >"$1/run"
+  chmod +x "$1/scripts/teardown" "$1/run"
+  git -C "$1" config core.fsmonitor "$1/run"
+  git -C "$1" config filter.x.clean "$1/run"
+  echo '* filter=x' >"$1/.gitattributes"
+}
+for s in 2026-12-01/old 2026-12-02/used 2026-12-02/new; do
   # Not sharing files with the clones above, whose times are set too.
   git clone -q --no-hardlinks "$tmp/origin.git" "$chats/$s/cut"
+  mkdir -p "$chats/$s/cut/ios/.derivedData/x"
+  trap_clone "$chats/$s/cut"
 done
-echo work >"$chats/2026-12-02/unsaved/cut/notes.txt"
-printf '{"type":"turn_context","payload":{"cwd":"%s"}}\n' "$chats/2026-12-02/open" \
-  >"$HOME/.codex/sessions/2026/12/02/rollout-1.jsonl"
+rm -f "$tmp/escaped"
+echo work >"$chats/2026-12-01/old/cut/notes.txt"
+for s in used empty-used; do
+  printf '{"type":"turn_context","payload":{"cwd":"%s"}}\n' "$chats/2026-12-02/$s" >>"$HOME/.codex/sessions/2026/12/02/rollout-1.jsonl"
+done
 printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-01/gone" \
   >"$HOME/.codex/sessions/2026/12/02/rollout-2.jsonl"
 backdate "$HOME/Documents" "20 days ago"
+mkdir -p "$HOME/Library/Caches/codex-tmp/old/x" "$HOME/Library/Caches/codex-tmp/new"
+backdate "$HOME/Library/Caches/codex-tmp/old" "5 days ago"
 backdate "$chats/2026-12-01" "20 days ago"
-backdate "$chats/2026-12-02" "5 days ago"
-backdate "$chats/2026-12-02/unsaved" "20 days ago"
+backdate "$chats/2026-12-03" "1 day ago"
+backdate "$chats/2026-12-02" "20 days ago"
+backdate "$chats/2026-12-02/new" "5 days ago"
+backdate "$chats/2026-12-02/empty-new" "5 days ago"
 for w in agent-pushed agent-local agent-dirty agent-recent agent-touched agent-locked agent-stale-lock agent-busy agent-server; do
   backdate "$wts/$w" "2 hours ago"
 done
@@ -354,16 +375,23 @@ gone "$code/any/sessions/s-clean"
 kept "$code/any/sessions/s-loose"
 kept "$code/any/sessions/s-stash"
 kept "$code/any/sessions/s-branch"
-gone "$chats/2026-12-01/pushed"
+gone "$chats/2026-12-01/old"
 gone "$chats/2026-12-01/empty-old"
+gone "$chats/2026-12-03"
+kept "$chats/2026-12-02/used/cut"
+kept "$chats/2026-12-02/new/cut"
+kept "$chats/2026-12-02/empty-used"
 kept "$chats/2026-12-02/empty-new"
-kept "$chats/2026-12-02/open"
-gone "$chats/2026-12-02/unsaved"
 kept "$chats/2026-12-23"
 gone "$HOME/Documents/Codex/2026-12-01/empty-old"
-tar -tzf "$code"/salvage/*-codex-2026-12-02-unsaved/cut-untracked.tar.gz | qgrep -x notes.txt \
-  || fail "sweep: a Codex chat's unsaved work is not in its salvage: $(ls "$code/salvage")"
-rm -rf "$code"/salvage/*-codex-2026-12-02-unsaved
+gone "$chats/2026-12-02/new/cut/ios/.derivedData"
+tar -tzf "$code"/salvage/*-codex-2026-12-01-old/chat.tar.gz >"$tmp/chat.list" || fail "sweep: a Codex chat's work is not in its salvage: $(ls "$code/salvage")"
+grep -qx "./old/cut/notes.txt" "$tmp/chat.list" || fail "sweep: a Codex chat's salvage lacks its work: $(cat "$tmp/chat.list")"
+grep -q derivedData "$tmp/chat.list" && fail "sweep: a Codex chat's salvage holds build output"
+[ -e "$tmp/escaped" ] && fail "sweep: ran something a Codex chat wrote"
+gone "$HOME/Library/Caches/codex-tmp/old"
+kept "$HOME/Library/Caches/codex-tmp/new"
+rm -rf "$code"/salvage/*-codex-2026-12-01-old
 git -C "$code/cut" show-ref --verify --quiet refs/heads/agent-pushed && fail "sweep: agent-pushed's branch was kept"
 git -C "$code/cut" show-ref --verify --quiet refs/heads/agent-local || fail "sweep: agent-local's branch was deleted"
 # Teardown ran in what was swept, and not in what was kept.
@@ -498,6 +526,9 @@ git clone -q "$code/cut" "$code/codex/2026-12-23/c1/cut"
 git clone -q "$code/cut" "$HOME/Documents/Codex/2026-12-23/c2/cut"
 mkdir -p "$HOME/.codex/sessions"
 printf '{"payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-23/c2" >"$HOME/.codex/sessions/r.jsonl"
+trap_clone "$code/codex/2026-12-23/c1/cut"
+trap_clone "$HOME/Documents/Codex/2026-12-23/c2/cut"
+rm -f "$tmp/escaped"
 # A worktree on an older branch, whose own copy of the script hashed a
 # different string.
 git -C "$code/cut" worktree add -q "$wts/old" -b old
@@ -584,6 +615,7 @@ sweep3
   || fail "sweep: dropped '$(cat "$dk/dropped" 2>/dev/null)', not only gone's databases"
 [ "$(cat "$dk/unlinked" 2>/dev/null)" = "$n_gone wt:$h_gone:*" ] \
   || fail "sweep: unlinked '$(cat "$dk/unlinked" 2>/dev/null)', not only gone's Redis keys"
+[ -e "$tmp/escaped" ] && fail "sweep: ran a Codex chat's derive script or git config"
 grep -q "kept Cut database cut_wt_$h_open and its Redis keys: no checkout has them, but 2 connections use the database" "$tmp/sweep3.log" \
   || fail "sweep: no log line for the database still in use"
 grep -q "dropped Cut database cut_wt_$h_gone: no checkout has it" "$tmp/sweep3.log" \

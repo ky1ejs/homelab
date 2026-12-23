@@ -59,6 +59,7 @@ description = "The chat's folder, the tools on this Mac, and no network."
 
 [permissions.worker.filesystem]
 ":minimal" = "read"
+# Codex's own $TMPDIR (./default.nix), not the one other sessions use.
 ":tmpdir" = "write"
 ":slash_tmp" = "write"
 "/nix" = "read"

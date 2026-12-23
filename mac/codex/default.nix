@@ -58,6 +58,11 @@ let
   # `hl logs codex-rc` finds it by the label.
   log = "${home}/Library/Logs/codex-rc.log";
 
+  # The sandbox may write $TMPDIR, so Codex gets one of its own: in worker's
+  # usual one a chat could read app-store's live token, or change what
+  # another session is about to sign. mac/claude/sweep-sessions clears it.
+  tmpDir = "${home}/Library/Caches/codex-tmp";
+
   serverAgent = {
     Label = "dev.kylejs.codex-rc";
     # In the foreground, for launchd, and on Codex's default control socket, a
@@ -75,6 +80,7 @@ let
       # of a chat.
       RUST_LOG = "error,codex_app_server_transport::transport::remote_control=info";
       NO_COLOR = "1";
+      TMPDIR = tmpDir;
     };
     StandardOutPath = log;
     StandardErrorPath = log;
@@ -104,6 +110,7 @@ in
     # worker's Codex guidance, and its chats' folder (mac/codex).
     if id -u ${user} >/dev/null 2>&1; then
       sudo --user=${user} -- mkdir -p ${home}/.codex ${home}/code/codex
+      sudo --user=${user} -- mkdir -p -m 700 ${tmpDir}
       if ! cmp -s ${guidance} ${home}/.codex/AGENTS.md; then
         echo "installing ${home}/.codex/AGENTS.md for ${user}" >&2
         sudo --user=${user} -- install -m 644 ${guidance} ${home}/.codex/AGENTS.md

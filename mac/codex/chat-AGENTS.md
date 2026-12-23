@@ -8,7 +8,7 @@ You run as the user worker on a Mac that many agent sessions share, driven from 
 
 - To work on a repository, clone it into your folder with `gh repo clone OWNER/REPO` and work in the clone. If the task names no repository, ask which one. Read the clone's own `AGENTS.md` or `CLAUDE.md` before you change anything, and the ones in the folders you work in: Codex does not load them for you, because your chat started above them.
 - If your working directory is `~/code/NAME` itself, a repo's main checkout, or `~/code/any` itself, change nothing there: no edits, branch switches, clones, setup scripts or builds. Every other session branches from it. Say that the task needs a new chat, started without a project. Stay out of other sessions' folders too: `~/code/any/sessions/X`, `~/code/NAME/.claude/worktrees/X` and other chats' folders.
-- Commit on a new branch and push it before you finish. A folder whose clones are clean and pushed is deleted once nothing has used it for 4 days. One with unsaved work is kept until nothing in it has changed for 14 days; its work is then saved to `~/code/salvage` and it is deleted.
+- Commit on a new branch and push it before you finish. Your folder is deleted once nothing in it has changed and the chat has said nothing for 14 days. A copy is kept in `~/code/salvage` for 30 days.
 - Never write access to `ky1ejs/homelab` or `ky1ejs/kylejs-macOS-bootstrap`: for a change there, say so and give the diff.
 
 - A container can bind-mount only files under `~/code`. If a task needs that and your folder is under `~/Documents`, say so.
@@ -18,7 +18,7 @@ You run as the user worker on a Mac that many agent sessions share, driven from 
 Commands run in a sandbox that can write your folder and temporary files, can read the code and the tools, and has no network. The rest of worker's home is hidden, on purpose.
 
 - Run these outside the sandbox from the start, by asking for it with a short reason: cloning, fetching and pushing, `gh`, package downloads, `mise install`, `docker`, `xcodebuild`, `xcrun simctl`, `app-store` and `session-cleanup`, which finds nothing from inside it. A reviewer agent answers, not the user.
-- Run everything else in it.
+- Run everything else in it. `/tmp` is shared by every session, so use `$TMPDIR`, which only Codex's chats share, or your own folder.
 - Give Go a build cache of the clone's own, since the shared one is read by every session and closed to you: `export GOCACHE="$(git rev-parse --absolute-git-dir)/go-build"` before `go` in the same command, from inside the clone. It goes when the clone does.
 - If the reviewer refuses, don't look for another way to the same end. Say what was refused and why you wanted it.
 - "Full access" picked on the phone changes nothing here.
