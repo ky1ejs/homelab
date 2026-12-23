@@ -144,7 +144,8 @@ and every repository's on the Studio.
 The two weekly tables come from different records, so their Cut rows need
 not match. *Cut last week, from GitHub* is every Cut job GitHub ran, by
 runner. *Studio last week, from its runners* is the runners' own record of
-each job on the Studio, which began with HOMELAB-11 on 2026-12-19. Until
+each job on the Studio, which began when the Studio applied HOMELAB-11,
+merged on 2026-12-19. Until
 that record is a week old, the table says how far back it goes. A trend
 window with less history than its span says so too, so a new install
 doesn't read as a quiet week.

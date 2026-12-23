@@ -424,9 +424,12 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 			v.Repos = append(v.Repos, ciWeekRow{Name: r.Repository, Jobs: intText(r.Jobs),
 				Minutes: floatText(r.Minutes, "%.0f"), Third: mean})
 		}
+		// The week starts at midnight UTC seven days before the report, as
+		// mac/diag-mcp/diskscan.py's usage_summary asks mac-usage for it.
 		if st := w.RecordStartedAt; st != nil {
-			if back := w.CollectedAt.Sub(*st); back < 7*24*time.Hour*9/10 {
-				v.RecordNote = "covers only the last " + durationText(back) + ": the runners' record began then"
+			start := w.CollectedAt.UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour)
+			if st.After(start.Add(time.Hour)) {
+				v.RecordNote = "covers only the last " + durationText(w.CollectedAt.Sub(*st)) + ": the runners' record began then"
 			}
 		}
 		v.WeekAge = roughAge(now.Sub(w.CollectedAt))

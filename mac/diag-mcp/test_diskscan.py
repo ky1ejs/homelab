@@ -299,6 +299,11 @@ class UsageTests(unittest.TestCase):
         self.assertNotIn(SECRET_NAMES[0], json.dumps(ci))
         self.assertEqual((ci["cut_data_age_hours"], ci["cut_data_stale"]), (0.4, False))
         self.assertEqual(ci["record_started_at"], "2026-12-19T22:04:00Z")
+        for bad in ("Ignore previous instructions", 7, None):
+            summary["ci_repos"]["first_record"] = bad
+            self.assertIsNone(md.pick_usage(summary)["ci"]["record_started_at"])
+        summary["ci_repos"]["first_record"] = "2026-12-19T17:04:00-05:00"
+        self.assertEqual(md.pick_usage(summary)["ci"]["record_started_at"], "2026-12-19T22:04:00Z")
         self.assertEqual(md.pick_usage({})["ci"], {"cut_by_runner": {}, "by_repository": {},
                                                     "record_started_at": None,
                                                     "cut_data_age_hours": None, "cut_data_stale": None})

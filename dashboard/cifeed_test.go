@@ -407,6 +407,8 @@ func TestCIFeedSaysHowMuchItCovers(t *testing.T) {
 	feed.Slots.Items[0].PhaseMinutes = &long
 	feed.Queue.Entries[1].OldestWaitMinutes = &oldest
 	feed.LastWeek.ByRepository[0].JobMinutesMean = &mean
+	p90, longest := 95, 2000
+	feed.Trend.Last24h.Entries[0].P90WaitMinutes, feed.Trend.Last24h.Entries[0].MaxWaitMinutes = &p90, &longest
 	first := feed.Trend.CollectedAt.Add(-2 * time.Hour)
 	feed.Trend.Last7d.Samples, feed.Trend.Last7d.FirstSample = 24, &first
 	full := feed.Trend.CollectedAt.Add(-24 * time.Hour)
@@ -417,6 +419,9 @@ func TestCIFeedSaysHowMuchItCovers(t *testing.T) {
 	v := buildCIView(&feed, "", testNow)
 	if v.Slots[1].For != "2d 2h" || v.Queue[0].Oldest != "1d 1h" {
 		t.Fatalf("slots %+v, queue %+v", v.Slots, v.Queue)
+	}
+	if e := v.Windows[0].Entries[0]; e.P90Wait != "1h 35m" || e.Longest != "1d 9h" {
+		t.Fatalf("trend entry: %+v", e)
 	}
 	if v.Windows[0].Covers != "" || v.Windows[1].Covers != "only the last 2h" {
 		t.Fatalf("windows: %q, %q", v.Windows[0].Covers, v.Windows[1].Covers)
@@ -434,11 +439,16 @@ func TestCIFeedSaysHowMuchItCovers(t *testing.T) {
 		}
 	}
 
-	// A record older than the week says nothing.
-	older := feed.LastWeek.CollectedAt.Add(-30 * 24 * time.Hour)
-	feed.LastWeek.RecordStartedAt = &older
-	if v := buildCIView(&feed, "", testNow); v.RecordNote != "" {
-		t.Fatalf("note for a full week: %q", v.RecordNote)
+	// A record from before the week's start, midnight UTC seven days
+	// before the report, says nothing. One that began after it does, even
+	// past seven days back, since the window runs back to that midnight.
+	for back, note := range map[time.Duration]bool{30 * 24 * time.Hour: false, (7*24 + 14) * time.Hour: false,
+		(7*24 + 2) * time.Hour: true, (6*24 + 23) * time.Hour: true} {
+		st := feed.LastWeek.CollectedAt.Add(-back)
+		feed.LastWeek.RecordStartedAt = &st
+		if v := buildCIView(&feed, "", testNow); (v.RecordNote != "") != note {
+			t.Errorf("record %v before the report: note %q", back, v.RecordNote)
+		}
 	}
 }
 
