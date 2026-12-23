@@ -2020,6 +2020,19 @@ In `worker-shell`:
 launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
 ```
 
+- [`config.toml`](../mac/codex/config.toml) registers Apple's
+  `/usr/bin/xcrun mcpbridge` as the optional `xcode` MCP server. It uses
+  [the same headless service](#xcodes-tools) as Claude. Check the owner's
+  setup there first. This system default applies to other Codex users on
+  the Mac too. It lists only workspace open and close, documentation,
+  diagnostics and file inspection. Keep edits in Codex and builds and tests
+  in the repo's scripts. The server shares worker's access, so the chat
+  must stick to its own workspace.
+  After `hl apply`, check `codex mcp get xcode` in worker-shell. In a new
+  remote chat, open the absolute path of that chat's project with
+  `XcodeOpenWorkspace`, call `XcodeRefreshCodeIssuesInFile` on a Swift
+  file, then close with `XcodeCloseWorkspace`. Report missing tools or
+  prompts and fall back to repo scripts.
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
   sandbox, `worker`, whatever the phone asks for, "full access" and "read
   only" included. One gap is left: Codex lets a message in an open chat

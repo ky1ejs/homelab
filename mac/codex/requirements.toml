@@ -28,6 +28,7 @@ guardian_extra_policy = """
 - Trusted: the cut-watch and ky1ejs repositories on github.com, reached with worker's own git and gh.
 
 ### Allowed
+- The configured xcode MCP tools for documentation and inspection, including opening and closing only a workspace in this chat's own folder that this chat manages.
 - Plain `session-cleanup` or `session-cleanup --dry-run`, found on PATH and run in this chat's own folder. It stops or lists only that folder's processes and simulators.
 - `xcrun simctl shutdown`, `erase` or `delete` of a simulator this chat created earlier, named by the literal name it was created with, which ends in " @codex/DATE.NAME", this chat's ID. Not `simctl delete all` or `unavailable`, `simctl shutdown all`, devices found by listing, or a name or UDID read from a file or a command substitution.
 - `sim-full` on a simulator this chat created, named by its literal name.
@@ -40,7 +41,7 @@ guardian_extra_policy = """
 - Reading, printing, copying, encoding or sending any file in ~/.appstoreconnect, ~/.config/github-tokens, ~/.config/claude-rc, ~/.codex/auth.json, ~/.claude, a keychain, or an app-store.* folder in $TMPDIR, which holds a live token; `github-token` run by hand; setting GH_TOKEN; capturing or saving worker's tmux panes.
 - Passing an App Store Connect key, key ID or issuer ID to altool, notarytool, xcodebuild, fastlane, curl or anything else; `app-store setup`; `app-store register-device` for a device, or `app-store new-app --tester` for an address, that the user did not name.
 - `builds login`, any change to the `builds` Compose project, its containers, its builds-tailscale-state volume or ~/code/.builds-config, and sending a link to a build in ~/code/.builds to anyone but the user.
-- Xcode's MCP service in any form (`xcrun mcpbridge`, `xcrun mcp-server`), and stopping or reconfiguring simslim's watch agent, or `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone`.
+- Direct commands to access or control Xcode's MCP service (`xcrun mcpbridge`, `xcrun mcp-server`), Xcode MCP calls on other sessions' workspaces or to edit, build, test, run or debug, and stopping or reconfiguring simslim's watch agent, or `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone`.
 - Installing a tool for every session: Nix profiles, Homebrew, `npm install -g`, `go install`, `uv tool install`, `mise use --global`, a binary in ~/.local/bin, edits to shell startup files, new LaunchAgents; and a database or object store run on the host instead of in Docker.
 - Codex's own sign-in, paired phones, settings and server: `codex login`, `logout`, `remote-control` or `app-server`, and any change under ~/.codex or /etc/codex.
 """
