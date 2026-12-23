@@ -465,7 +465,18 @@ def pick_ci(s):
     # How old Cut's GitHub figures are: the collector that fetches them runs
     # only while worker is logged in, so without these a stopped fetch
     # would read as a quiet week.
+    # When the runners' own record begins: until it is a week old, the
+    # repository table covers fewer days than Cut's figures from GitHub.
+    first = (s.get("ci_repos") or {}).get("first_record")
+    # A time, rewritten here, or nothing: get_ci serves this to agents.
+    try:
+        t = dt.datetime.fromisoformat(first.replace("Z", "+00:00"))
+        t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+        first = t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (AttributeError, TypeError, ValueError):
+        first = None
     return {"cut_by_runner": kinds, "by_repository": repos,
+            "record_started_at": first,
             "cut_data_age_hours": number(s.get("ci_age_hours")),
             "cut_data_stale": s.get("ci_stale") if isinstance(s.get("ci_stale"), bool) else None}
 

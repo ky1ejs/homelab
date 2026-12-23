@@ -83,13 +83,28 @@ jobs:
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-api') }}
         run: |
           status=0
+          # The severity levels come from the base, never the pull request,
+          # so a pull request that lowers a level is judged by the old ones
+          # and needs the breaking-api label itself (api/README.md).
+          # A change to the levels themselves is a break, whatever the
+          # schemas do, so it needs the label even when no schema changes.
+          if ! git diff --quiet "$BASE" HEAD -- api/oasdiff-levels.txt; then
+            echo "api/oasdiff-levels.txt changed: what counts as breaking is a person's call"
+            status=1
+          fi
+          levels=()
+          if git cat-file -e "$BASE:api/oasdiff-levels.txt" 2>/dev/null; then
+            git show "$BASE:api/oasdiff-levels.txt" > "$RUNNER_TEMP/levels.txt"
+            levels=(--severity-levels "$RUNNER_TEMP/levels.txt")
+          fi
           for schema in api/*.yaml; do
             if ! git cat-file -e "$BASE:$schema" 2>/dev/null; then
               echo "$schema is new"
               continue
             fi
             git show "$BASE:$schema" > "$RUNNER_TEMP/base.yaml"
-            if ! go -C api/tools tool oasdiff breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR; then
+            if ! go -C api/tools tool oasdiff breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR \
+                "${levels[@]}"; then
               status=1
             fi
           done

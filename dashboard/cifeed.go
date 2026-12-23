@@ -281,8 +281,12 @@ type ciView struct {
 	Week      bool
 	Runners   []ciWeekRow
 	Repos     []ciWeekRow
-	WeekStale bool
-	WeekAge   string
+	// RecordNote says the repository table covers less than the week,
+	// because the runners' own record began inside it. "" when it covers
+	// the whole week.
+	RecordNote string
+	WeekStale  bool
+	WeekAge    string
 }
 
 // ciWeekRow is a row of last week's tables, its figures already text:
@@ -295,7 +299,7 @@ type ciWeekRow struct {
 
 type ciSlotRow struct {
 	Slot, Phase string
-	Minutes     *int
+	For         string
 	Busy, Held  bool
 	RunnerDown  bool
 }
@@ -303,18 +307,28 @@ type ciSlotRow struct {
 type ciQueueRow struct {
 	Name    string
 	Queued  int
-	Oldest  *int
+	Oldest  string
 	Stale   bool
 	PollAge string
 }
 
 type ciWindow struct {
-	Label         string
-	Samples       int
-	SlotsBusyPct  *int
-	AllBusyPct    *int
-	Entries       []cifeed.TrendEntry
+	Label        string
+	Samples      int
+	SlotsBusyPct *int
+	AllBusyPct   *int
+	Entries      []ciTrendRow
+	// Covers says how far back the samples go when that is well short of
+	// the window, so two hours of history doesn't read as a quiet week.
+	Covers        string
 	NoSamplesNote string
+}
+
+type ciTrendRow struct {
+	Name             string
+	WaitingPct       int
+	P90Wait, Longest string
+	MaxQueued        int
 }
 
 func (f *ciFeed) view(ctx context.Context, now time.Time) *ciView {
@@ -340,7 +354,7 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 
 	v.Busy, v.Total = feed.Slots.Busy, feed.Slots.Total
 	for _, s := range feed.Slots.Items {
-		row := ciSlotRow{Slot: s.Slot, Minutes: s.PhaseMinutes, Busy: s.Busy, Held: s.Held}
+		row := ciSlotRow{Slot: s.Slot, For: minutesText(s.PhaseMinutes), Busy: s.Busy, Held: s.Held}
 		if s.Phase != nil {
 			row.Phase = *s.Phase
 		}
@@ -363,7 +377,7 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 	for _, e := range feed.Queue.Entries {
 		polled := queueAge + time.Duration(e.PolledSecondsAgo)*time.Second
 		v.Queue = append(v.Queue, ciQueueRow{
-			Name: e.Name, Queued: e.Queued, Oldest: e.OldestWaitMinutes,
+			Name: e.Name, Queued: e.Queued, Oldest: minutesText(e.OldestWaitMinutes),
 			Stale: polled > ciEntryStaleAfter, PollAge: roughAge(polled),
 		})
 	}
@@ -373,12 +387,21 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 
 	for _, w := range []struct {
 		label string
+		span  time.Duration
 		w     cifeed.TrendWindow
-	}{{"last 24 hours", feed.Trend.Last24h}, {"last 7 days", feed.Trend.Last7d}} {
+	}{{"last 24 hours", 24 * time.Hour, feed.Trend.Last24h}, {"last 7 days", 7 * 24 * time.Hour, feed.Trend.Last7d}} {
 		cw := ciWindow{Label: w.label, Samples: w.w.Samples, SlotsBusyPct: w.w.SlotsBusyPct,
-			AllBusyPct: w.w.AllSlotsBusyPct, Entries: w.w.Entries}
+			AllBusyPct: w.w.AllSlotsBusyPct}
+		for _, e := range w.w.Entries {
+			cw.Entries = append(cw.Entries, ciTrendRow{Name: e.Name, WaitingPct: e.WaitingPct,
+				P90Wait: minutesText(e.P90WaitMinutes), Longest: minutesText(e.MaxWaitMinutes), MaxQueued: e.MaxQueued})
+		}
 		if w.w.Samples == 0 {
 			cw.NoSamplesNote = "no samples yet"
+		} else if w.w.FirstSample != nil {
+			if back := feed.Trend.CollectedAt.Sub(*w.w.FirstSample); back < w.span*9/10 {
+				cw.Covers = "only the last " + durationText(back)
+			}
 		}
 		v.Windows = append(v.Windows, cw)
 	}
@@ -391,12 +414,23 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 				Failed: r.Failed != nil && *r.Failed > 0})
 		}
 		for _, r := range w.ByRepository {
-			mean := floatText(r.JobMinutesMean, "%.1f")
-			if r.JobMinutesMean != nil {
-				mean += "m"
+			mean := "\u2014"
+			if m := r.JobMinutesMean; m != nil {
+				mean = fmt.Sprintf("%.1fm", *m)
+				if *m >= 60 {
+					mean = durationText(time.Duration(*m * float64(time.Minute)))
+				}
 			}
 			v.Repos = append(v.Repos, ciWeekRow{Name: r.Repository, Jobs: intText(r.Jobs),
 				Minutes: floatText(r.Minutes, "%.0f"), Third: mean})
+		}
+		// The week starts at midnight UTC seven days before the report, as
+		// mac/diag-mcp/diskscan.py's usage_summary asks mac-usage for it.
+		if st := w.RecordStartedAt; st != nil {
+			start := w.CollectedAt.UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour)
+			if st.After(start.Add(time.Hour)) {
+				v.RecordNote = "covers only the last " + durationText(w.CollectedAt.Sub(*st)) + ": the runners' record began then"
+			}
 		}
 		v.WeekAge = roughAge(now.Sub(w.CollectedAt))
 		v.WeekStale = now.Sub(w.CollectedAt) > ciWeekStaleAfter || (w.CutDataStale != nil && *w.CutDataStale)
@@ -416,6 +450,39 @@ func floatText(v *float64, format string) string {
 		return "\u2014"
 	}
 	return fmt.Sprintf(format, *v)
+}
+
+// minutesText is a whole number of minutes as durationText says it, or a
+// dash for none.
+func minutesText(m *int) string {
+	if m == nil {
+		return "\u2014"
+	}
+	return durationText(time.Duration(*m) * time.Minute)
+}
+
+// durationText is a length of time a reader takes in at a glance: 42m,
+// 3h 5m, 2d 2h. Past a day the minutes no longer matter.
+func durationText(d time.Duration) string {
+	m := int(d / time.Minute)
+	if m < 0 {
+		m = 0
+	}
+	switch {
+	case m < 60:
+		return fmt.Sprintf("%dm", m)
+	case m < 24*60:
+		if m%60 == 0 {
+			return fmt.Sprintf("%dh", m/60)
+		}
+		return fmt.Sprintf("%dh %dm", m/60, m%60)
+	default:
+		h := m / 60
+		if h%24 == 0 {
+			return fmt.Sprintf("%dd", h/24)
+		}
+		return fmt.Sprintf("%dd %dh", h/24, h%24)
+	}
 }
 
 // roughAge is how long ago, as the rest of the page says it.
