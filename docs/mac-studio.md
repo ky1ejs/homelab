@@ -1999,8 +1999,8 @@ reports it if the folder does not answer in 20 seconds. `session-cleanup` knows 
 `codex/DATE.NAME`.
 
 The sweep goes by age alone here. After 14 days with no change to the folder
-and no word in the chat, it saves everything but build output to
-`~/code/salvage/DATE-codex-...` for 30 days and deletes the folder. It does
+and no word in the chat, it moves the folder, less its build output, to
+`~/code/salvage/DATE-codex-...` for 30 days. It does
 not look for pushed work, as it does for Claude's sessions: that takes git,
 which would run commands a clone's config names, outside the sandbox the chat
 was held to. For the same reason it runs no script from a chat's folder.

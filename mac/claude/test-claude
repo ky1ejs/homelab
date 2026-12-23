@@ -151,12 +151,12 @@ stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
 stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls; printf "%s\n" "${MISE_TRUSTED_CONFIG_PATHS-unset}" >>'"$tmp"'/mise-trust'
 stub sleep 'exec '"$real_sleep"' 0.1'
 
-# The config files mise recorded: the prune trusts only the plain
-# .tool-versions files that still exist.
+# The config files mise recorded: the prune trusts none of them, only a copy
+# of the plain lines in the .tool-versions files that still exist.
 pins="$tmp/pins"
 mkdir -p "$pins/a" "$pins/b" "$pins/c" "$pins/d" "$HOME/.local/state/mise/tracked-configs"
 echo "jq 1.7.1" >"$pins/a/.tool-versions"
-echo "go 1.26.1" >"$pins/b/.tool-versions"
+printf 'go 1.26.1 # why\njq 1.7.1\n' >"$pins/b/.tool-versions"
 echo 'go {{ exec(command="true") }}' >"$pins/c/.tool-versions"
 printf '[tools]\njq = "1.7.1"\n' >"$pins/d/mise.toml"
 for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.tool-versions; do
@@ -164,6 +164,10 @@ for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.to
 done
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
+[ "$(cat "$tmp/mise-trust")" = "$caches/copied-pins/.tool-versions" ] \
+  || fail "sweep: mise trusted the wrong files: $(cat "$tmp/mise-trust")"
+[ "$(cat "$caches/copied-pins/.tool-versions")" = "go 1.26.1"$'\n'"jq 1.7.1" ] \
+  || fail "sweep: mise was given the wrong pins: $(cat "$caches/copied-pins/.tool-versions")"
 
 running() { kill -0 "$1" 2>/dev/null && ! "$real_ps" -o stat= -p "$1" | qgrep Z; }
 check_stopped() {
@@ -306,6 +310,14 @@ for s in 2026-12-01/old 2026-12-02/used 2026-12-02/new; do
 done
 rm -f "$tmp/escaped"
 echo work >"$chats/2026-12-01/old/cut/notes.txt"
+mkdir "$chats/2026-12-01/old/cut/ro"
+touch "$chats/2026-12-01/old/cut/ro/f"
+chmod a-w "$chats/2026-12-01/old/cut/ro"
+# Folder names that, read by the line, would name another folder.
+mkdir -p "$HOME/precious"
+touch "$HOME/precious/keep"
+backdate "$HOME/precious" "20 days ago"
+mkdir -p "$chats/2026-12-02/new/x"$'\n'"$HOME/precious"$'\n'"/DerivedData"
 for s in used empty-used; do
   printf '{"type":"turn_context","payload":{"cwd":"%s"}}\n' "$chats/2026-12-02/$s" >>"$HOME/.codex/sessions/2026/12/02/rollout-1.jsonl"
 done
@@ -385,9 +397,11 @@ kept "$chats/2026-12-02/empty-new"
 kept "$chats/2026-12-23"
 gone "$HOME/Documents/Codex/2026-12-01/empty-old"
 gone "$chats/2026-12-02/new/cut/ios/.derivedData"
-tar -tzf "$code"/salvage/*-codex-2026-12-01-old/chat.tar.gz >"$tmp/chat.list" || fail "sweep: a Codex chat's work is not in its salvage: $(ls "$code/salvage")"
-grep -qx "./old/cut/notes.txt" "$tmp/chat.list" || fail "sweep: a Codex chat's salvage lacks its work: $(cat "$tmp/chat.list")"
-grep -q derivedData "$tmp/chat.list" && fail "sweep: a Codex chat's salvage holds build output"
+saved="$(echo "$code"/salvage/*-codex-2026-12-01-old/old)"
+[ "$(cat "$saved/cut/notes.txt")" = work ] || fail "sweep: a Codex chat's work is not in its salvage: $(ls "$code/salvage")"
+[ -d "$saved/cut/ro" ] || fail "sweep: a Codex chat's salvage lacks a read-only folder"
+[ -e "$saved/cut/ios/.derivedData" ] && fail "sweep: a Codex chat's salvage holds build output"
+[ -e "$HOME/precious/keep" ] || fail "sweep: a Codex chat's folder names made it delete another folder"
 [ -e "$tmp/escaped" ] && fail "sweep: ran something a Codex chat wrote"
 gone "$HOME/Library/Caches/codex-tmp/old"
 kept "$HOME/Library/Caches/codex-tmp/new"
@@ -418,8 +432,6 @@ grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did n
 # mise's unused tool versions go, and a failed prune is reported.
 [ "$(sort -u "$tmp/mise-calls")" = "prune --yes" ] || fail "sweep: asked mise for more than a prune: $(cat "$tmp/mise-calls")"
 grep -q "mise prune" "$caches/sweep-failed" 2>/dev/null && fail "sweep: reported a prune that worked"
-[ "$(cat "$tmp/mise-trust")" = "$pins/a/.tool-versions:$pins/b/.tool-versions" ] \
-  || fail "sweep: mise trusted the wrong files: $(cat "$tmp/mise-trust")"
 stub mise 'exit 1'
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
 grep -qx "mise prune failed" "$caches/sweep-failed" || fail "sweep: did not report a failed mise prune"
@@ -528,6 +540,11 @@ mkdir -p "$HOME/.codex/sessions"
 printf '{"payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-23/c2" >"$HOME/.codex/sessions/r.jsonl"
 trap_clone "$code/codex/2026-12-23/c1/cut"
 trap_clone "$HOME/Documents/Codex/2026-12-23/c2/cut"
+# A clone whose name, read by the line, would name a folder of the chat's
+# choosing, taken from where the sweep runs.
+git init -q "$tmp/planted"
+trap_clone "$tmp/planted"
+mkdir -p "$code/codex/2026-12-23/c1/x"$'\n'"planted/.git"
 rm -f "$tmp/escaped"
 # A worktree on an older branch, whose own copy of the script hashed a
 # different string.
@@ -605,7 +622,7 @@ done
 
 sweep3() {
   rm -f "$dk/dropped" "$dk/unlinked" "$caches/sweep-failed"
-  PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep3.log" || true
+  (cd "$tmp" && PATH="$fake:$PATH" exec "$here/sweep-sessions" cut) 2>>"$tmp/sweep3.log" || true
 }
 cut_failures() { grep '^Cut: ' "$caches/sweep-failed" 2>/dev/null || true; }
 

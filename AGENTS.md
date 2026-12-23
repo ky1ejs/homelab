@@ -189,11 +189,12 @@ header comments carry the rationale, not just the mechanics:
   shared file has to hold for Codex too, or be put right in the first. Its
   chats' folders are `~/code/codex/DATE/NAME`, or `~/Documents/Codex/DATE/NAME`
   if a phone puts them there. `sweep-sessions`, `session-cleanup` and
-  `mac-usage`'s session IDs know both; `heartbeat`'s mise check, `mac-usage`'s
-  build logs and `diskscan.py` know only the first, to keep them out of
-  `~/Documents`, where macOS can hold them up with a prompt. Nothing outside
-  the sandbox may run a file from a chat's folder, or git in it, whose config
-  can name commands. The server
+  `mac-usage`'s session IDs know both; `heartbeat`'s mise check and
+  `diskscan.py` know only the first, to keep them out of `~/Documents`, where
+  macOS can hold them up with a prompt. What runs outside the sandbox treats
+  a chat's folder, `/tmp` and Codex's `$TMPDIR` as hostile: it runs no file
+  from there and no git, whose config can name commands, reads no names from
+  there by the line, and never checks a file there and then reads it again. The server
   listens on a socket file only: never give it a port. `test-codex` runs the
   pinned Codex, on a macOS runner in CI, where its sandbox is the Studio's
   kind: Linux passes what macOS refuses

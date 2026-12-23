@@ -1082,10 +1082,10 @@ def log_manifests():
     scripts build into ios/.derivedData (and ios/.derivedData/pr-verification),
     and anything else into Xcode's own ~/Library/Developer/Xcode/DerivedData,
     whose info.plist names the project. sweep-sessions deletes a session's
-    DerivedData a day after its last use; the cache keeps what was read."""
+    DerivedData a day after its last use; the cache keeps what was read. Not
+    a Codex chat's, which its sandbox lets it fill with anything (mac/codex)."""
     code = os.path.join(WORKER_HOME, "code")
-    roots = [os.path.join(code, "*", ".claude", "worktrees", "*"), os.path.join(code, "any", "sessions", "*"),
-             os.path.join(code, "codex", "*", "*")]
+    roots = [os.path.join(code, "*", ".claude", "worktrees", "*"), os.path.join(code, "any", "sessions", "*")]
     paths = set()
     for root in roots:
         for mid in ("", "*"):

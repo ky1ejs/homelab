@@ -179,12 +179,13 @@
 # ~/.local/share/mise, and records each config file it read. Each run
 # deletes the versions no config file that still exists asks for (`mise
 # prune`), so a version goes once the last checkout pinning it is swept. A
-# session that needs it again installs it again. The prune reads only the
-# config files it trusts, and nothing in ~/code is trusted (mac/claude/
-# default.nix), so it is told to trust the .tool-versions files it recorded
-# that still exist. Not a mise.toml, nor a .tool-versions with template
-# syntax: to read one, mise renders its templates, which can run commands.
-# Their versions go, and a session that needs them installs them again. The
+# session that needs it again installs it again. mise is not let read those
+# files itself: it renders their templates, which can run commands, and a
+# sandboxed Codex chat could change its own after any check of it here. So the
+# plain "tool version" lines of each .tool-versions it recorded are copied
+# into one file of this script's own, the only one mise is told to trust. A
+# version only a template or a mise.toml names goes, and a session that needs
+# it installs it again. If the files cannot be read, nothing is pruned. The
 # prune is stopped after 5 minutes, and a failure is reported like a kept
 # folder.
 #
@@ -205,12 +206,14 @@
 # swept by age alone. Codex's commands run in a sandbox that cannot reach
 # worker's secrets or the network, and this script runs outside it, so it runs
 # nothing a chat could have written: no script from the folder, and no git in
-# it either, since a clone's own config can name commands for git to run. So
-# there is no telling pushed work from unsaved. Once nothing in the folder has
-# changed for 14 days, no Codex transcript changed since then names it and no
-# process works in it, all of it but build output (DerivedData, node_modules,
-# Go's cache) is saved to ~/code/salvage/DATE-codex-DATE-NAME/chat.tar.gz, and
-# it goes. An empty one, as a chat that only answered questions leaves, goes
+# it either, since a clone's own config can name commands for git to run. Nor
+# does it take a name in there for a plain one: a newline in it could pass for
+# a second path, so none is read by the line. So there is no telling pushed
+# work from unsaved. Once nothing in the folder has changed for 14 days, no
+# Codex transcript changed since then names it and no process works in it, it
+# moves whole to ~/code/salvage/DATE-codex-DATE-NAME, out of the sandbox's
+# reach, and loses its build output there (DerivedData, node_modules, Go's
+# cache). An empty one, as a chat that only answered questions leaves, goes
 # with no salvage, and a DATE folder once nothing is in it. DerivedData goes
 # after 2 hours here too, by its name. A server a chat left running is still
 # Codex's child, not launchd's, so it reads as a command at work and keeps the
@@ -245,6 +248,8 @@ codex_tmp="$HOME/Library/Caches/codex-tmp"
 codex_tmp_days=3
 salvage="$code/salvage"
 state_dir="$HOME/Library/Caches/claude-rc"
+# The versions mise is to keep (see the header).
+copied_pins="$state_dir/copied-pins"
 periphery_cache="$HOME/Library/Caches/com.github.peripheryapp"
 stale_days=14
 session_idle_days=4
@@ -267,6 +272,7 @@ derived_data_max_kb="${SWEEP_DERIVED_DATA_MAX_KB:-$((20 * 1024 * 1024))}"
 derived_data_busy_minutes=120
 docker_cache_hours=$((7 * 24))
 mise_prune_wait_seconds=300
+mise_pins_wait_seconds=60
 # The VM's guest can hang with its host side up (mac/colima/start), and every
 # Docker or Colima call then blocks, so each gets a limit. The first fstrim
 # of a disk with much freed can take minutes. The tests set
@@ -652,8 +658,7 @@ trim_build_output() {
   local repo="$1" out rel parent kb ref="$state_dir/trim-time"
   while IFS= read -r out; do
     rel="${out#"$repo"/}"
-    # Not in a Codex chat's folder, where git could run what the chat wrote.
-    [ "${2:-}" = no-git ] || git -C "$repo" check-ignore -q -- "$rel" || continue
+    git -C "$repo" check-ignore -q -- "$rel" || continue
     kb="$(du -xsk "$out" 2>/dev/null | awk '{ print $1 }')"
     # A build that started since the folder was checked has written here.
     if ! untouched "$out" -mmin -"$trim_recheck_minutes"; then
@@ -890,7 +895,8 @@ cut_container() {
 # itself a clone (~/code/any/sessions/<id>) and each clone in one
 # (~/code/any/sessions/<id>/<repo>), and every worktree git lists for them,
 # wherever it is; and each Codex chat's folder or folder in one that has a
-# .git, without asking git (see the header). Each is printed as git lists it and with symlinks
+# .git, without asking git (see the header), if its path is plain: this list
+# is read by the line, and paths go to Cut's script. Each is printed as git lists it and with symlinks
 # resolved, since scripts/bootstrap hashes its working directory as the
 # shell gave it. Fails if git cannot list one's worktrees, since then a
 # worktree in use could be missed.
@@ -899,6 +905,7 @@ checkout_paths() {
   [ "$codex_documents_unread" = 0 ] || return 1
   for root in "${codex_roots[@]}"; do
     for d in "$root"/*/* "$root"/*/*/*; do
+      case "$d" in *[!A-Za-z0-9\ ._/@+-]*) continue ;; esac
       if [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ]; then printf '%s\n' "$d"; fi
     done
   done
@@ -1091,8 +1098,9 @@ in_codex_chat() {
   return 1
 }
 
-# A Codex chat's folder: saved whole but for build output, then deleted. Runs
-# nothing from it, and no git (see the header).
+# A Codex chat's folder, moved to salvage. Runs nothing from it, and no git
+# (see the header). Moved, not copied: a rename reads nothing the chat could
+# have swapped for a link, and leaves no half-deleted folder behind.
 sweep_chat() {
   local dir="$1" name out
   name="$(basename "$dir")"
@@ -1102,13 +1110,16 @@ sweep_chat() {
   fi
   out="$(new_salvage_dir "codex-$(basename "$(dirname "$dir")")-$name")" \
     || { fail "kept $dir: could not make its salvage folder"; return; }
-  tar -czf "$out/chat.tar.gz" --exclude DerivedData --exclude .derivedData --exclude node_modules \
-    --exclude go-build -C "$(dirname "$dir")" "./$name" || {
-    rm -rf "$out"
-    fail "kept $dir: could not save what is in it"
+  # A read-only folder can be neither moved nor, later, emptied.
+  chmod u+w "$dir" 2>/dev/null || true
+  mv "$dir" "$out/$name" || {
+    rmdir "$out" 2>/dev/null || true
+    fail "kept $dir: could not move it to $out"
     return
   }
-  rm -rf "$dir" || { fail "could not delete all of $dir"; return; }
+  find "$out" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
+  find "$out" -type d \( -name DerivedData -o -name .derivedData -o -name node_modules -o -path '*/.git/go-build' \) \
+    -prune -exec rm -rf {} + 2>/dev/null || log "could not delete all the build output in $out"
   log "swept $dir into $out"
 }
 
@@ -1247,9 +1258,10 @@ else
         sweep_chat "$dir"
         continue
       fi
-      for clone in "$dir"/*; do
-        [ ! -L "$clone" ] && [ -d "$clone/.git" ] && trim_build_output "$clone" no-git
-      done
+      # -execdir: from the folder it is in, so that no part of the path can
+      # be swapped for a link meanwhile.
+      find "$dir" -maxdepth 4 \( -name .git -o -name node_modules \) -prune \
+        -o -type d \( -name .derivedData -o -name DerivedData \) -prune -execdir rm -rf {} \; 2>/dev/null
     done
     # DATE folders, once empty for 2 hours. Not one just made, whose chat's
     # own folder may be about to go in it.
@@ -1309,23 +1321,35 @@ cap_cache "$periphery_cache" "Periphery's cache" "$periphery_max_kb" \
 cap_cache "$derived_data" "Xcode's DerivedData" "$derived_data_max_kb" \
   "$derived_data_keep_hours" "$derived_data_busy_minutes" --open
 if command -v mise >/dev/null 2>&1; then
-  # MISE_TRUSTED_CONFIG_PATHS is split at colons, so a path with one is left
-  # out.
-  mise_pins=""
-  for link in "${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}"/tracked-configs/*; do
-    pin="$(readlink "$link" 2>/dev/null)" || continue
-    case "$pin" in */.tool-versions) ;; *) continue ;; esac
-    case "$pin" in *:*) continue ;; esac
-    [ -f "$pin" ] || continue
-    grep -qE '\{\{|\{%|\{#' "$pin" 2>/dev/null && continue
-    mise_pins="${mise_pins:+$mise_pins:}$pin"
-  done
+  mkdir -p "$copied_pins"
+  : >"$copied_pins/all"
   mise_rc=0
-  run_for "$mise_prune_wait_seconds" env MISE_TRUSTED_CONFIG_PATHS="$mise_pins" mise prune --yes \
+  # Stopped after a while, since a chat can swap a file for a pipe.
+  # shellcheck disable=SC2016 # expanded by the inner bash.
+  run_for "$mise_pins_wait_seconds" bash -c 'for link in "$1"/*; do
+      pin="$(readlink "$link")" || continue
+      case "$pin" in */.tool-versions) ;; *) continue ;; esac
+      [ -f "$pin" ] || continue
+      head -c 65536 "$pin" && echo
+    done >"$2/all"
+    true' copy-pins "${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}/tracked-configs" "$copied_pins" \
     || mise_rc=$?
+  if [ "$mise_rc" = 0 ]; then
+    # One "tool version version..." line a tool, of plain words only.
+    awk '{ sub(/#.*/, "") } /[{}]/ { next } $1 ~ /^[A-Za-z0-9_-]+$/ {
+        for (i = 2; i <= NF; i++) if ($i ~ /^[A-Za-z0-9._+-]+$/ && !(($1, $i) in seen)) { seen[$1, $i] = 1; v[$1] = v[$1] " " $i }
+      }
+      END { for (t in v) print t v[t] }' "$copied_pins/all" | sort >"$copied_pins/.tool-versions"
+    # From that folder, whose file mise then reads, and none above it.
+    # shellcheck disable=SC2016 # expanded by the inner bash.
+    run_for "$mise_prune_wait_seconds" env MISE_TRUSTED_CONFIG_PATHS="$copied_pins/.tool-versions" MISE_CEILING_PATHS="$state_dir" \
+      bash -c 'cd "$1" && exec mise prune --yes' mise-prune "$copied_pins" \
+      || mise_rc=$?
+  fi
+  rm -f "$copied_pins/all"
   case "$mise_rc" in
     0) ;;
-    124) fail "mise prune was stopped after $mise_prune_wait_seconds seconds" ;;
+    124) fail "mise prune ran out of time and was stopped" ;;
     *) fail "mise prune failed" ;;
   esac
 fi
