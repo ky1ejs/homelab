@@ -20,7 +20,7 @@ Commands run in a sandbox that can write your folder and `$TMPDIR`, can read the
 - Run these outside the sandbox from the start, by asking for it with a short reason: cloning, fetching and pushing, `gh`, package downloads, `mise install`, `docker`, `xcodebuild`, `xcrun simctl`, `app-store` and `session-cleanup`, which finds nothing from inside it. A reviewer agent answers, not the user.
 - Run everything else in it. `/tmp` is closed to writing, since every session shares it: use `$TMPDIR`, which only Codex's chats share, or your own folder. macOS's `mktemp` ignores `$TMPDIR` unless you name it: `mktemp "$TMPDIR/x.XXXXXX"`. A script that calls it bare, or writes `/tmp`, has to run outside the sandbox.
 - Give Go a build cache of the clone's own, since the shared one is read by every session and closed to you: `export GOCACHE="$(git rev-parse --absolute-git-dir)/go-build"` before `go` in the same command, from inside the clone. It goes when the clone does.
-- If the reviewer refuses, don't look for another way to the same end. Say what was refused and why you wanted it.
+- If the reviewer refuses, don't look for another way to the same end. Say which exact command was refused, why, and why you wanted it. If the user then approves that command in the chat, ask once more: the reviewer reads the user's messages, and may pass it. It never passes what this Mac's own policy denies, so leave that to the user to run.
 - "Full access" picked on the phone changes nothing here.
 
 ## Differences from the shared guidance

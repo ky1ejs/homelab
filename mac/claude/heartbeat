@@ -271,8 +271,8 @@ if [ -e "$HOME/Library/LaunchAgents/dev.kylejs.codex-rc.plist" ]; then
   fi
   rm -f "$codex_new"
 
-  # An answer of "don't ask again" to a command on the phone can save one,
-  # and it then holds for every chat (mac/codex/homelab.rules). A chat reads
+  # An answer of "don't ask again" to a command on the phone could save one
+  # before mac/codex/requirements.toml sent them all to the reviewer, and it then holds for every chat (mac/codex/homelab.rules). A chat reads
   # the rules once, so one started before the rule was deleted keeps it until
   # the server restarts: noted here is the server that last had one.
   codex_rule_pid_file="$state_dir/codex-rc-saved-rule"
