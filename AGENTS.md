@@ -173,7 +173,9 @@ header comments carry the rationale, not just the mechanics:
   types mouse events at worker-shell's tmux settings. `default.nix`'s
   `disabledAppleAgents`, the Apple agents the apply disables in worker's
   session, and `heartbeat`'s `watched_apple_agents`, which it checks, are
-  one list; change both
+  one list; change both. A finding there that lasts until someone acts goes
+  through `report_lasting`, with text that stays the same from run to run: a
+  changed line counts as new and pings `/fail` again
 - `mac/codex/` — Codex's Remote Control server for `worker`, beside Claude's.
   `requirements.toml`'s sandbox lists what may be read, and never what may
   not: a deny entry there stops Codex running anything outside the sandbox.

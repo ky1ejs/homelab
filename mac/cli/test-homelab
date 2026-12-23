@@ -58,7 +58,7 @@ stub df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/di
 # PATH holds the stand-ins. STAT_FAILS makes it fail as an unreadable file
 # would.
 real_stat="$(command -v stat)"
-stub stat 'if [ "$1 $2" = "-f %Su" ]; then echo wkr; exit 0; fi
+stub stat 'if [ "$1 $2" = "-f %Su" ]; then echo "${FX_CONSOLE:-wkr}"; exit 0; fi
 if [ "$1" = -f ]; then exit 1; fi
 if [ -n "${STAT_FAILS:-}" ]; then exit 1; fi
 exec '"$real_stat"' "$@"'
@@ -199,6 +199,8 @@ build "$me" wkr
 out="$("$tmp/hl" --no-color status 2>&1)" && fail "status exits 0 with FAIL rows"
 expect "uptime" '\[    \] uptime +up 3d' "$out"
 expect "console" '\[ok  \] console +wkr is logged in' "$out"
+other="$(FX_CONSOLE=kylejs "$tmp/hl" --no-color status 2>&1)" && fail "status exits 0 with FAIL rows"
+expect "console at another user" '\[warn\] console +kylejs: wkr.s desktop session is in the background' "$other"
 expect "load" 'load +3.10, 4.20, 5.30 on 18 cores' "$out"
 expect "swap over 8 GB" '\[warn\] swap +9300.25M used, over 8 GB' "$out"
 expect "disk" '\[warn\] disk free +120 GB, under' "$out"

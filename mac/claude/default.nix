@@ -44,9 +44,9 @@
 # - git config for the servers and worker-shell (Git LFS, and the author
 #   name and email), through git's GIT_CONFIG_* environment variables rather
 #   than a dotfile (gitEnv below).
-# - Apple's Diagnostics Reporter disabled in worker's session, after its
-#   relaunch loop came before WindowServer's ports filled on 2026-12-12
-#   (disabledAppleAgents below, docs/mac-studio.md, "Diagnostics Reporter").
+# - three of Apple's agents disabled in worker's session, after each
+#   relaunched in a loop while WindowServer's ports filled
+#   (disabledAppleAgents below, docs/mac-studio.md, "Relaunch loops").
 #
 # No Bash sandbox: it blocks CoreSimulator, which Cut's builds and tests need.
 # worker being a standard user, with no SSH or code-signing keys on the host,
@@ -161,10 +161,12 @@ let
   sessionEnv = gitEnv // workerEnv // { PATH = path; };
 
   # Apple's launchd agents that the activation script below disables in
-  # worker's session (docs/mac-studio.md, "Diagnostics Reporter").
-  # ./heartbeat reports one that is not disabled, and watches its relaunches,
-  # and holds the same list.
-  disabledAppleAgents = [ "com.apple.DiagnosticsReporter" ];
+  # worker's session (docs/mac-studio.md, "Relaunch loops"): the offer to send
+  # crash reports to Apple, hearing devices' accessibility settings, and
+  # Bluetooth accessories' iCloud pairing. worker uses none of them.
+  # ./heartbeat reports one that is not disabled, and holds the same list; it
+  # watches every job's relaunches, these or not.
+  disabledAppleAgents = [ "com.apple.DiagnosticsReporter" "com.apple.accessibility.heard" "com.apple.BTServer.cloudpairing" ];
 
   # launchd agents start with a bare PATH.
   path = lib.concatStringsSep ":" [
@@ -790,10 +792,11 @@ in
         # Apple's agents that stay off for worker (disabledAppleAgents above).
         # com.apple.DiagnosticsReporter relaunched about 56 times a minute in
         # worker's session from 2026-12-09, and on 2026-12-12 macOS killed
-        # WindowServer for a full Mach port space, which logged worker out;
-        # that the relaunches leaked the ports is inferred. It only offers to
-        # send crash reports to Apple, which nobody at worker's screen reads;
-        # the reports are still written. A disable lasts across logins and
+        # WindowServer for a full Mach port space, which logged worker out.
+        # The other two looped from 2026-12-19, while worker's session was in
+        # the background and the ports climbed again. That the relaunches
+        # leak the ports is inferred. Crash reports are still written. A
+        # disable lasts across logins and
         # restarts, so this only checks it. A loaded copy is booted out, so
         # the disable counts now rather than at the next login. A refusal is
         # a warning, not a failed apply; ./heartbeat reports a label that is
@@ -834,7 +837,7 @@ in
           if $has_session && launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
             echo "stopping $label for ${user}" >&2
             if ! launchctl bootout "gui/$uid/$label" 2>/dev/null; then
-              echo "warning: launchctl could not stop $label; it runs until ${user} logs out. If it is relaunching in a loop, log ${user} out and in again (docs/mac-studio.md, Diagnostics Reporter)" >&2
+              echo "warning: launchctl could not stop $label; it runs until ${user} logs out. If it is relaunching in a loop, log ${user} out and in again (docs/mac-studio.md, Relaunch loops)" >&2
             fi
           fi
         done

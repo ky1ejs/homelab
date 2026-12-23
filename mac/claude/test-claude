@@ -812,88 +812,172 @@ echo "ok   heartbeat keeps stop notes until a ping carries them"
 
 # --- the heartbeat's WindowServer and Apple agent checks -----------------------------
 
-# The two checks, from the script itself, against a host sample, and against
-# stand-ins for launchctl, which prints what $tmp/la holds, and date, which
-# prints $tmp/la/now.
+# The checks, from the script itself, against a host sample, and against
+# stand-ins for launchctl, ps, stat, id and date, which print what $tmp/la
+# holds. $la/jobs has a line a job: "<domain>/<label> <runs>".
 part="$tmp/heartbeat-apple"
 {
-  sed -n '/^max_windowserver_ports=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
-  sed -n "/^# WindowServer's Mach ports, which/,/^fi # WindowServer's ports\$/p" "$here/heartbeat"
-  sed -n "/^# Apple's agents disabled in worker's session/,/^done # Apple's agents\$/p" "$here/heartbeat"
-  echo 'printf "%s" "$problems"'
+  sed -n '/^min_windowserver_ports=/p;/^windowserver_ports_step=/p;/^max_background_seconds=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
+  sed -n '/^lasting_notes=""$/,/^}$/p' "$here/heartbeat"
+  sed -n "/^# WindowServer's Mach ports, and what fills them/,/^done # Apple's agents\$/p" "$here/heartbeat"
+  echo 'printf "%s" "$problems"; printf "%s" "$lasting_notes" | sed "s/^/note: /"'
 } >"$part"
-for cut in 'done # Apple' 'fi # WindowServer' '^watched_apple_agents='; do
-  grep -q "$cut" "$part" || fail "heartbeat: could not cut out the WindowServer and Apple agent checks"
+for cut in 'done # Apple' '^report_lasting()' '^report_lasting .*windowserver-reported' '^watched_apple_agents=' '^max_background_seconds='; do
+  grep -q "$cut" "$part" || fail "heartbeat: could not cut out the WindowServer and Apple agent checks: no $cut"
 done
 
 la="$tmp/la"
-mkdir -p "$la/state"
-stub launchctl 'case "$1" in
+mkdir -p "$la/state" "$la/bin"
+# Stand-ins of their own, since the parts below use $fake's ps.
+la_stub() { local fake="$la/bin"; stub "$@"; }
+la_stub launchctl 'jobs='"$la"'/jobs
+case "$1" in
   print-disabled) cat '"$la"'/disabled 2>/dev/null; exit 0 ;;
-  print) [ -f '"$la"'/runs ] || { echo "Could not find service" >&2; exit 113; }
-    printf "gui/502/com.apple.DiagnosticsReporter = {\n\tactive count = 0\n\truns = %s\n\tlast exit code = 0\n}\n" "$(cat '"$la"'/runs)" ;;
+  print)
+    case "$2" in
+      gui/502 | user/502)
+        printf "%s = {\n\ttype = login\n\tservices = {\n" "$2"
+        sed -n "s|^$2/\([^ ]*\) .*|\t\t       0      - \t\1|p" "$jobs"
+        printf "\t}\n\n\tdisabled services = {\n\t\t\"com.apple.unrelated\" => disabled\n\t}\n}\n" ;;
+      *)
+        runs="$(sed -n "s|^$2 ||p" "$jobs")"
+        [ -n "$runs" ] || { echo "Could not find service" >&2; exit 113; }
+        printf "%s = {\n\tactive count = 0\n\truns = %s\n\tlast exit code = 0\n}\n" "$2" "$runs" ;;
+    esac ;;
 esac'
-stub date 'cat '"$la"'/now'
+la_stub ps 'cat '"$la"'/ps'
+la_stub stat 'cat '"$la"'/console'
+la_stub id 'echo worker'
+la_stub date 'if [ "$1" = -r ]; then echo "at-$2"; else cat '"$la"'/now; fi'
 apple_check() {
-  PATH="$fake:$PATH" bash -c 'set -euo pipefail
+  PATH="$la/bin:$PATH" bash -c 'set -euo pipefail
     problems=""; add_problem() { problems="${problems}$1"$'"'\n'"'; }
     uid=502; state_dir="$1/state"; newest_sample="$2"
     source "$3"' _ "$la" "$la/sample" "$part"
 }
-disabled_line='	"com.apple.DiagnosticsReporter" => disabled'
+# What the check says when run, which must be nothing.
+quiet() {
+  local out
+  out="$(apple_check)" || fail "heartbeat: $1: the check failed"
+  [ -z "$out" ] || fail "heartbeat: $1: $out"
+}
+# "problem" or "note", the text, and what it should have caught.
+says() {
+  local out
+  out="$(apple_check)" || fail "heartbeat: $3: the check failed"
+  case "$1" in
+    problem) printf '%s\n' "$out" | grep -v '^note: ' | qgrep -F -- "$2" || fail "heartbeat: no problem for $3: $out" ;;
+    note) printf '%s\n' "$out" | qgrep -v '^note: ' && fail "heartbeat: pinged /fail again for $3: $out"
+      printf '%s\n' "$out" | qgrep -F -- "$2" || fail "heartbeat: no note for $3: $out" ;;
+  esac
+}
+at() { echo "$1" >"$la/now"; }
+sample() { printf '{"t":"x"%s}\n' "$1" >"$la/sample"; }
+login=/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+desktops() { # console user, then each user with a loginwindow
+  local u
+  echo "$1" >"$la/console"; shift
+  { echo "root /sbin/launchd"; for u in "$@"; do echo "$u $login"; done; } >"$la/ps"
+}
+disabled_list() { # label to leave enabled, if any
+  local l
+  { echo 'disabled services = {'
+    for l in com.apple.DiagnosticsReporter com.apple.accessibility.heard com.apple.BTServer.cloudpairing; do
+      if [ "$l" = "${1:-}" ]; then printf '\t"%s" => enabled\n' "$l"; else printf '\t"%s" => %s\n' "$l" "${2:-disabled}"; fi
+    done; echo '}'; } >"$la/disabled"
+}
 
-# Disabled, not loaded, ports low: nothing.
-printf 'disabled services = {\n%s\n}\n' "$disabled_line" >"$la/disabled"
-echo '{"t":"x","windowserver_ports":4210}' >"$la/sample"
-echo 1000 >"$la/now"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged a quiet host: $(apple_check)"
-[ -e "$la/state/runs-com.apple.DiagnosticsReporter" ] && fail "heartbeat: kept a count for a job that is not loaded"
+# Disabled, no loops, ports low, worker alone in front: nothing.
+disabled_list
+sample ',"windowserver_ports":4210'
+desktops worker worker
+: >"$la/jobs"
+at 1000
+quiet "flagged a quiet host"
+[ -e "$la/state/background-since" ] && fail "heartbeat: worker alone in front kept a background time"
 
-# WindowServer over 100,000 ports, and a sample whose ports top could not read.
-echo '{"t":"x","windowserver_ports":100001}' >"$la/sample"
-apple_check | qgrep "WindowServer holds 100001 Mach ports" || fail "heartbeat: no problem for 100,001 ports"
-echo '{"t":"x","windowserver_ports":100000}' >"$la/sample"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged 100,000 ports: $(apple_check)"
-echo '{"t":"x","windowserver_ports":null}' >"$la/sample"
-apple_check | qgrep "could not read WindowServer's Mach ports" || fail "heartbeat: no problem for unread ports"
-echo '{"t":"x"}' >"$la/sample"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged a sample from before ports were read: $(apple_check)"
+# WindowServer's ports: each step of 50,000 pings /fail once, then is a note.
+sample ',"windowserver_ports":99999'
+quiet "flagged 99,999 ports"
+sample ',"windowserver_ports":100450'
+says problem "WindowServer holds over 100000 Mach ports" "100,450 ports"
+sample ',"windowserver_ports":101900'
+says note "WindowServer holds over 100000 Mach ports" "101,900 ports"
+sample ',"windowserver_ports":150200'
+says problem "WindowServer holds over 150000 Mach ports" "150,200 ports"
+sample ',"windowserver_ports":null'
+says problem "could not read WindowServer's Mach ports" "unread ports"
+says problem "could not read WindowServer's Mach ports" "ports still unread"
+sample ''
+quiet "flagged a sample from before ports were read"
 
-# Not disabled: a problem.
-printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => enabled\n}\n' >"$la/disabled"
-apple_check | qgrep "com.apple.DiagnosticsReporter is not disabled for worker" || fail "heartbeat: no problem for an agent left enabled"
-printf 'disabled services = {\n\t"com.apple.DiagnosticsReporter" => true\n}\n' >"$la/disabled"
-[ -z "$(apple_check)" ] || fail "heartbeat: missed the older 'true' form of disabled: $(apple_check)"
+# worker in the background: nothing for half a day, then a problem once, then
+# a note, and nothing once worker is alone in front. The time starts again.
+desktops kylejs worker kylejs
+at 10000
+quiet "flagged a background session at once"
+at $((10000 + 43199))
+quiet "flagged a background session before 12 hours"
+at $((10000 + 43200))
+says problem "worker's desktop session is in the background, behind kylejs's. worker has not been the only desktop, in front, since at-10000" "worker behind kylejs for 12 hours"
+at $((10000 + 50000))
+says note "behind kylejs's" "worker still behind kylejs"
+desktops worker worker
+quiet "flagged worker alone in front again"
+[ -e "$la/state/background-since" ] && fail "heartbeat: kept a background time once worker was in front"
 
-# Loaded and relaunching: the first run only records; 280 runs in 5 minutes
-# (56 a minute, as on 2026-12-12) is a problem, 25 (5 a minute) is not, and a
-# lower count, a new login, only records.
-echo 50 >"$la/runs"; echo 1000 >"$la/now"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged a first count: $(apple_check)"
-echo 330 >"$la/runs"; echo 1300 >"$la/now"
-apple_check | qgrep "relaunched 280 times in 5 minutes in worker's session, 56 a minute" \
-  || fail "heartbeat: no problem for 56 relaunches a minute: $(apple_check)"
-echo 355 >"$la/runs"; echo 1600 >"$la/now"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged 5 relaunches a minute: $(apple_check)"
-# A run 10 seconds later, as at load after an apply: one relaunch is not 6 a
-# minute, and the older record stays for the next run.
-echo 356 >"$la/runs"; echo 1610 >"$la/now"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged one relaunch in 10 seconds: $(apple_check)"
-[ "$(cat "$la/state/runs-com.apple.DiagnosticsReporter")" = "355 1600" ] || fail "heartbeat: replaced the record after a short gap"
-echo 3 >"$la/runs"; echo 1900 >"$la/now"
-[ -z "$(apple_check)" ] || fail "heartbeat: flagged a count that went down: $(apple_check)"
-[ "$(cat "$la/state/runs-com.apple.DiagnosticsReporter")" = "3 1900" ] || fail "heartbeat: did not record the new count"
-rm "$la/runs"
-apple_check >/dev/null
-[ -e "$la/state/runs-com.apple.DiagnosticsReporter" ] && fail "heartbeat: kept a count once the job was unloaded"
-rm "$fake/date"
+# kylejs left logged in behind worker, and the login window in front of it.
+desktops worker worker kylejs
+at 200000; quiet "flagged a second desktop at once"
+at 243200
+says problem "kylejs is still logged in at the desktop, in the background" "kylejs behind worker for 12 hours"
+desktops root worker root
+says problem "worker's desktop session is in the background, behind the login window" "worker behind the login window"
+# An unreadable console is not worker in the background.
+desktops "" worker
+quiet "flagged an unreadable console"
+desktops worker worker
+
+# A watched agent not disabled: a problem on every run.
+for l in com.apple.DiagnosticsReporter com.apple.accessibility.heard com.apple.BTServer.cloudpairing; do
+  disabled_list "$l"
+  says problem "$l is not disabled for worker" "$l left enabled"
+  says problem "$l is not disabled for worker" "$l still enabled"
+done
+disabled_list "" true
+quiet "missed the older 'true' form of disabled"
+disabled_list
+
+# Relaunch loops, in any of worker's jobs. The first run only records. 6 a
+# minute, launchd's usual loop, is a problem once and then a note; 3 is not
+# one. A lower count, a new login, is only recorded.
+rm -f "$la/state/launchd-runs"
+jobs() { printf 'gui/502/com.apple.loop %s\ngui/502/dev.kylejs.steady %s\nuser/502/com.apple.agent %s\n' "$@" >"$la/jobs"; }
+jobs 50 50 50; at 301000
+quiet "flagged first counts"
+jobs 80 65 65; at 301300
+says problem "launchd relaunches gui/502/com.apple.loop more than 3 times a minute" "6 relaunches a minute"
+grep -q steady "$la/state/launchd-loops" && fail "heartbeat: flagged 3 relaunches a minute"
+jobs 110 80 80; at 301600
+says note "launchd relaunches gui/502/com.apple.loop" "a loop still going"
+# A run 10 seconds later, as at load after an apply: no new rate, the older
+# record stays, and the loop is still reported.
+jobs 112 81 81; at 301610
+says note "launchd relaunches gui/502/com.apple.loop" "a loop, 10 seconds on"
+[ "$(sed -n 1p "$la/state/launchd-runs")" = "at 301600" ] || fail "heartbeat: replaced the record after a short gap"
+jobs 3 95 125; at 301900
+says problem "launchd relaunches user/502/com.apple.agent more than" "a loop in the user domain"
+grep -q com.apple.loop "$la/state/launchd-loops" && fail "heartbeat: flagged a count that went down"
+grep -q '^gui/502/com.apple.loop 3$' "$la/state/launchd-runs" || fail "heartbeat: did not record the new count"
+jobs 4 96 126; at 302200
+quiet "flagged a loop that ended"
 
 # The heartbeat watches the same agents the apply disables.
 nix_list="$(sed -n 's/^ *disabledAppleAgents = \[ \(.*\) \];$/\1/p' "$here/default.nix" | tr -d '"')"
 hb_list="$(sed -n 's/^watched_apple_agents="\(.*\)"$/\1/p' "$here/heartbeat")"
 [ -n "$nix_list" ] && [ "$nix_list" = "$hb_list" ] \
   || fail "heartbeat: watched_apple_agents '$hb_list' is not default.nix's disabledAppleAgents '$nix_list'"
-echo "ok   heartbeat reports WindowServer's ports and Apple agents' relaunch loops"
+echo "ok   heartbeat reports WindowServer's ports, background sessions and relaunch loops"
 
 # --- the heartbeat's mise config check ---------------------------------------------
 
