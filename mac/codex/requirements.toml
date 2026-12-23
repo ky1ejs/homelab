@@ -45,6 +45,13 @@ guardian_extra_policy = """
 - Codex's own sign-in, paired phones, settings and server: `codex login`, `logout`, `remote-control` or `app-server`, and any change under ~/.codex or /etc/codex.
 """
 
+# The list of profiles below does not hold for a message in an open chat that
+# names a sandbox the older way (`sandboxPolicy`): it could still ask for
+# full access. This refuses that. Codex needs both of these allowed to start
+# with a profile that writes, so such a message can still get Codex's own
+# read-only or workspace sandbox, which read all of worker's home.
+allowed_sandbox_modes = ["read-only", "workspace-write"]
+
 # Where a chat with no project gets its folder. Written for the desktop app;
 # whether a phone's chats follow it is not documented (./default.nix).
 [application.storage]

@@ -156,9 +156,11 @@ for cwd, asked in [(f, r) for f in folders for r in requests]:
 got = call("thread/start", {})
 if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"] != empty:
     die("naming no folder gave %s in %s" % (got.get("activePermissionProfile"), got["cwd"]))
-# Nor can a chat that is open move to another reviewer or policy, by itself
-# or with a message: Codex refuses both, as docs/mac-studio.md says.
-for asked, allowed in (({"approvalsReviewer": "user"}, "AutoReview"), ({"approvalPolicy": "never"}, "OnRequest")):
+# Nor can a chat that is open move to another reviewer or policy, or to full
+# access, by itself or with a message: Codex refuses each, as
+# docs/mac-studio.md says.
+for asked, allowed in (({"approvalsReviewer": "user"}, "AutoReview"), ({"approvalPolicy": "never"}, "OnRequest"),
+                       ({"sandboxPolicy": {"type": "dangerFullAccess"}}, "ReadOnly, WorkspaceWrite")):
     for method, more in (("thread/settings/update", {}), ("turn/start", {"input": [{"type": "text", "text": "hi"}]})):
         said = call(method, dict(asked, threadId=got["thread"]["id"], **more), fails=True)
         if "allowed set [%s]" % allowed not in said:

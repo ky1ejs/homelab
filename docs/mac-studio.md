@@ -2022,7 +2022,10 @@ launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
 
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
   sandbox, `worker`, whatever the phone asks for, "full access" and "read
-  only" included. A
+  only" included. One gap is left: Codex lets a message in an open chat
+  swap `worker` for its own "read only" or workspace sandbox, by an older
+  field, and those read all of worker's home. Only the app can send that,
+  not the chat itself, and the app offers neither here. A
   command in it writes the chat's own folder and Codex's temporary one, reads
   `~/code` and the tools, and has no network. Go's shared build cache is
   closed to it, since a changed entry there would reach every session's
@@ -2050,8 +2053,8 @@ launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
   If a new chat's messages fail too, the app sends it with each one, and no
   chat works: take the two settings out of `requirements.toml`, put
   `approval_policy = "on-request"` and `approvals_reviewer = "auto_review"`
-  in `config.toml` as defaults, run `hl apply`, restart the server, and
-  expect to be asked.
+  in `config.toml` as defaults, take the reviewer and policy checks out of
+  `test-codex`, run `hl apply`, restart the server, and expect to be asked.
 
   When the reviewer refuses a command you want, say in the chat that you
   approve that exact command, and the chat asks again. The reviewer then
