@@ -18,7 +18,7 @@ You run as the user worker on a Mac that many agent sessions share, driven from 
 Commands run in a sandbox that can write your folder and temporary files, can read the code and the tools, and has no network. The rest of worker's home is hidden, on purpose.
 
 - Run these outside the sandbox from the start, by asking for it with a short reason: cloning, fetching and pushing, `gh`, package downloads, `mise install`, `docker`, `xcodebuild`, `xcrun simctl`, `app-store` and `session-cleanup`, which finds nothing from inside it. A reviewer agent answers, not the user.
-- Run everything else in it. `/tmp` is shared by every session, so use `$TMPDIR`, which only Codex's chats share, or your own folder.
+- Run everything else in it. `/tmp` is shared by every session, so use `$TMPDIR`, which only Codex's chats share, or your own folder. macOS's `mktemp` ignores `$TMPDIR` unless you name it: `mktemp "$TMPDIR/x.XXXXXX"`. A script that calls it bare has to run outside the sandbox.
 - Give Go a build cache of the clone's own, since the shared one is read by every session and closed to you: `export GOCACHE="$(git rev-parse --absolute-git-dir)/go-build"` before `go` in the same command, from inside the clone. It goes when the clone does.
 - If the reviewer refuses, don't look for another way to the same end. Say what was refused and why you wanted it.
 - "Full access" picked on the phone changes nothing here.

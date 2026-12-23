@@ -163,7 +163,7 @@ can() { in_sandbox "$1" || bad "could not run: $1: $out"; }
 cannot() { if in_sandbox "$1"; then bad "could run: $1: $out"; fi; }
 
 can 'echo hi >note.txt && cat note.txt'
-can 'touch "$TMPDIR/x" && rm "$TMPDIR/x" && f="$(mktemp)" && rm "$f"'
+can 'touch "$TMPDIR/x" && rm "$TMPDIR/x" && f="$(mktemp "$TMPDIR/x.XXXXXX")" && rm "$f"'
 can "cat '$home/code/any/AGENTS.md'"
 # git reads worker's own config, and commits in a clone in the chat's folder.
 can 'git init -q clone && cd clone && echo x >x && git add x && git commit -q -m x && git log --format=%an | grep -qx Test'
