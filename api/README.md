@@ -65,10 +65,11 @@ These count as a break too, whatever oasdiff says:
   `api/oapi/`, `api/tools/` (oapi-codegen's and oasdiff's versions
   included), any `oapi-codegen.yaml`, and `oasdiff-levels.txt`, which
   `check-api` reads from the base;
+- a `go.work` added or changed anywhere, which can replace the generator;
 - a schema the base has and the pull request doesn't, deleted or renamed.
 
 `check-api` also builds oasdiff from the base's `api/tools`, outside any
-`go.work` and with no module cache, and points `OASDIFF_CONFIG` at an
+`go.work`, and neither job uses a module cache, and points `OASDIFF_CONFIG` at an
 empty file, so neither a `replace` nor an `.oasdiff.yaml` in a pull
 request changes the check.
 
