@@ -284,7 +284,8 @@ class UsageTests(unittest.TestCase):
                                                            "provision_seconds": 240, "savings_usd": 2.5},
                                           "ky1ejs/pillar": {"jobs": 0, "minutes": 0, "job_seconds": 0,
                                                             "provision_seconds": 0},
-                                          "a/b\x1b[2J": {"jobs": 1}, "../x": {"jobs": 1}}}}
+                                          "a/b\x1b[2J": {"jobs": 1}, "../x": {"jobs": 1}},
+                                "first_record": "2026-12-19T22:04:00Z"}}
         ci = md.pick_usage(summary)["ci"]
         self.assertEqual(ci["cut_by_runner"]["mac-studio"],
                          {"jobs": 40, "minutes": 300, "failed": 3, "never_ran": 1,
@@ -297,7 +298,9 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(sorted(ci["by_repository"]), ["cut-watch/cut", "ky1ejs/pillar"])
         self.assertNotIn(SECRET_NAMES[0], json.dumps(ci))
         self.assertEqual((ci["cut_data_age_hours"], ci["cut_data_stale"]), (0.4, False))
+        self.assertEqual(ci["record_started_at"], "2026-12-19T22:04:00Z")
         self.assertEqual(md.pick_usage({})["ci"], {"cut_by_runner": {}, "by_repository": {},
+                                                    "record_started_at": None,
                                                     "cut_data_age_hours": None, "cut_data_stale": None})
 
 

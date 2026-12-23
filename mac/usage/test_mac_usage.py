@@ -333,6 +333,11 @@ class CIRepos(unittest.TestCase):
         s = mu.summarize_ci_repos(runs, t(SINCE), t(NOW))
         self.assertEqual(s["total"]["jobs"], 1)
 
+    def test_first_record_is_the_oldest_run_inside_the_window_or_not(self):
+        runs = self.runs(ci_line(), ci_line(start="2026-10-01T00:00:00Z", end="2026-10-01T00:10:00Z"))
+        self.assertEqual(mu.summarize_ci_repos(runs, t(SINCE), t(NOW))["first_record"], "2026-10-01T00:00:00Z")
+        self.assertIsNone(mu.summarize_ci_repos({}, t(SINCE), t(NOW))["first_record"])
+
     def test_the_price_is_the_documented_standard_macos_rate(self):
         self.assertEqual(mu.HOSTED_MACOS_USD_PER_MIN, 0.062)
 

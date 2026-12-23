@@ -465,7 +465,11 @@ def pick_ci(s):
     # How old Cut's GitHub figures are: the collector that fetches them runs
     # only while worker is logged in, so without these a stopped fetch
     # would read as a quiet week.
+    # When the runners' own record begins: until it is a week old, the
+    # repository table covers fewer days than Cut's figures from GitHub.
+    first = (s.get("ci_repos") or {}).get("first_record")
     return {"cut_by_runner": kinds, "by_repository": repos,
+            "record_started_at": first if isinstance(first, str) else None,
             "cut_data_age_hours": number(s.get("ci_age_hours")),
             "cut_data_stale": s.get("ci_stale") if isinstance(s.get("ci_stale"), bool) else None}
 

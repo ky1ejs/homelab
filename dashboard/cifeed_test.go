@@ -380,3 +380,77 @@ func TestAgentRefusesTheCIFeedKey(t *testing.T) {
 		t.Fatalf("the agent started holding the CI feed key: %v", err)
 	}
 }
+
+func TestDurationText(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0: "0m", 42 * time.Minute: "42m", 2 * time.Hour: "2h", 185 * time.Minute: "3h 5m",
+		3043 * time.Minute: "2d 2h", 48 * time.Hour: "2d", -time.Minute: "0m",
+	} {
+		if got := durationText(d); got != want {
+			t.Errorf("durationText(%v) = %q, want %q", d, got, want)
+		}
+	}
+	if got := minutesText(nil); got != "\u2014" {
+		t.Errorf("minutesText(nil) = %q", got)
+	}
+}
+
+// Long times read in days and hours, a window with little history says how
+// far back it goes, and a repository table that starts inside the week says
+// so, so none of them reads as a quiet week.
+func TestCIFeedSaysHowMuchItCovers(t *testing.T) {
+	var feed cifeed.CIFeed
+	if err := json.Unmarshal([]byte(testFeed), &feed); err != nil {
+		t.Fatal(err)
+	}
+	long, oldest, mean := 3043, 1500, 75.0
+	feed.Slots.Items[0].PhaseMinutes = &long
+	feed.Queue.Entries[1].OldestWaitMinutes = &oldest
+	feed.LastWeek.ByRepository[0].JobMinutesMean = &mean
+	first := feed.Trend.CollectedAt.Add(-2 * time.Hour)
+	feed.Trend.Last7d.Samples, feed.Trend.Last7d.FirstSample = 24, &first
+	full := feed.Trend.CollectedAt.Add(-24 * time.Hour)
+	feed.Trend.Last24h.FirstSample = &full
+	started := feed.LastWeek.CollectedAt.Add(-(3*24 + 22) * time.Hour)
+	feed.LastWeek.RecordStartedAt = &started
+
+	v := buildCIView(&feed, "", testNow)
+	if v.Slots[1].For != "2d 2h" || v.Queue[0].Oldest != "1d 1h" {
+		t.Fatalf("slots %+v, queue %+v", v.Slots, v.Queue)
+	}
+	if v.Windows[0].Covers != "" || v.Windows[1].Covers != "only the last 2h" {
+		t.Fatalf("windows: %q, %q", v.Windows[0].Covers, v.Windows[1].Covers)
+	}
+	if v.Repos[0].Third != "1h 15m" || !strings.Contains(v.RecordNote, "3d 22h") {
+		t.Fatalf("repos %+v, note %q", v.Repos, v.RecordNote)
+	}
+	var sb strings.Builder
+	if err := mustTemplate(t).Execute(&sb, pageData{Now: testNow, CI: v}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2d 2h", "only the last 2h", "the runners&#39; record began then", "from GitHub"} {
+		if !strings.Contains(sb.String(), want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+
+	// A record older than the week says nothing.
+	older := feed.LastWeek.CollectedAt.Add(-30 * 24 * time.Hour)
+	feed.LastWeek.RecordStartedAt = &older
+	if v := buildCIView(&feed, "", testNow); v.RecordNote != "" {
+		t.Fatalf("note for a full week: %q", v.RecordNote)
+	}
+}
+
+// api/README.md lets a response gain an optional field without the
+// breaking-api label, because this client skips a field it doesn't know.
+func TestCIFeedToleratesANewField(t *testing.T) {
+	pub, key := newKey(t)
+	s := newStudio(t, pub)
+	s.body = strings.Replace(testFeed, `"last_week":{`, `"last_week":{"a_later_field":{"x":1},`, 1)
+	s.body = strings.Replace(s.body, `"generated_at":`, `"another_later_field":true,"generated_at":`, 1)
+	v := feedFor(t, s, key).view(context.Background(), testNow)
+	if v.Err != "" || v.Feed == nil || !v.Week {
+		t.Fatalf("a feed with a field this client doesn't know: err %q", v.Err)
+	}
+}

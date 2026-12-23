@@ -824,6 +824,9 @@ def feed_last_week(usage):
     set_if(out, "cut_data_age_hours", feed_number(ci.get("cut_data_age_hours")))
     if isinstance(ci.get("cut_data_stale"), bool):
         out["cut_data_stale"] = ci["cut_data_stale"]
+    started = parse_time(ci.get("record_started_at")) if isinstance(ci.get("record_started_at"), str) else None
+    if started:
+        out["record_started_at"] = iso(started)
     kinds = ci.get("cut_by_runner") if isinstance(ci.get("cut_by_runner"), dict) else {}
     for kind in CI_FEED_RUNNERS:
         k = kinds.get(kind)

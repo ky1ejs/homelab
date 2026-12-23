@@ -47,5 +47,15 @@ a while each can be on another version of the schema. So add a field,
 make the client handle its absence, and remove the old one only once both
 sides are past it.
 
+Every response object says `additionalProperties: false`, so oasdiff counts
+a new optional field in a response as an error, for a client that
+validates responses. No client here does: both decode with
+`encoding/json`, which skips a field it doesn't know, and
+`TestCIFeedToleratesANewField` in `dashboard/` holds the dashboard to it.
+So `oasdiff-levels.txt` lowers that one check, `response-optional-property-added`,
+to a warning. Every other check stays an error. The Studio's own server
+does refuse a field it doesn't know, but it reads a feed written by the
+same commit, so a new field reaches it in the same apply.
+
 A break on purpose needs a person: they read the pull request's reason
 and add the `breaking-api` label, which passes the check.

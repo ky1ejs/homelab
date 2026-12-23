@@ -229,6 +229,13 @@ components:
           minimum: 0
         cut_data_stale:
           type: boolean
+        record_started_at:
+          description: >-
+            The first run in the runners' own record, which by_repository
+            counts. While it is inside the week, by_repository covers fewer
+            days than cut_by_runner, which comes from GitHub.
+          type: string
+          format: date-time
         cut_by_runner:
           type: array
           maxItems: 3

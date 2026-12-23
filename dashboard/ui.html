@@ -199,7 +199,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
       <tr>
         <td><code>{{.Slot}}</code></td>
         <td class="{{if .Busy}}ok{{else if .RunnerDown}}bad{{else}}muted{{end}}"><span class="dot"></span>{{if .Phase}}{{.Phase}}{{else}}&mdash;{{end}}</td>
-        <td class="muted">{{with .Minutes}}{{.}}m{{end}}</td>
+        <td class="muted">{{.For}}</td>
         <td>{{if .Held}}<span class="badge muted" title="A drain hold: it takes no new job until the hold ends">held</span>{{end}}{{if .RunnerDown}} <span class="badge bad">runner down</span>{{end}}</td>
       </tr>
       {{end}}
@@ -210,7 +210,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
       <tr>
         <td><code>{{.Name}}</code></td>
         <td class="{{if .Queued}}warn{{else}}muted{{end}}">{{.Queued}}</td>
-        <td class="muted">{{with .Oldest}}{{.}}m{{else}}&mdash;{{end}}</td>
+        <td class="muted">{{.Oldest}}</td>
         <td>{{if .Stale}}<span class="badge warn" title="The scheduler last polled this entry {{.PollAge}}">count is old</span>{{end}}</td>
       </tr>
       {{else}}
@@ -221,13 +221,13 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     {{range .Windows}}
     <table>
       <tr><th>{{.Label}}</th><th>waiting</th><th>p90 wait</th><th>longest</th><th>most queued</th></tr>
-      <tr class="muted"><td colspan="5">{{if .NoSamplesNote}}{{.NoSamplesNote}}{{else}}every slot busy {{with .AllBusyPct}}{{.}}%{{else}}&mdash;{{end}} of the time, slots {{with .SlotsBusyPct}}{{.}}%{{else}}&mdash;{{end}} used, {{.Samples}} samples{{end}}</td></tr>
+      <tr class="muted"><td colspan="5">{{if .NoSamplesNote}}{{.NoSamplesNote}}{{else}}every slot busy {{with .AllBusyPct}}{{.}}%{{else}}&mdash;{{end}} of the time, slots {{with .SlotsBusyPct}}{{.}}%{{else}}&mdash;{{end}} used, {{.Samples}} samples{{with .Covers}}, <span class="warn">{{.}}</span>{{end}}{{end}}</td></tr>
       {{range .Entries}}
       <tr>
         <td><code>{{.Name}}</code></td>
         <td>{{.WaitingPct}}%</td>
-        <td>{{with .P90WaitMinutes}}{{.}}m{{else}}&mdash;{{end}}</td>
-        <td>{{with .MaxWaitMinutes}}{{.}}m{{else}}&mdash;{{end}}</td>
+        <td>{{.P90Wait}}</td>
+        <td>{{.Longest}}</td>
         <td>{{.MaxQueued}}</td>
       </tr>
       {{end}}
@@ -236,13 +236,14 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     {{end}}
     {{if .Week}}
     <table>
-      <tr><th>last week, Cut</th><th>jobs</th><th>minutes</th><th>failed</th></tr>
+      <tr><th title="Cut's jobs as GitHub records them, by where each ran">Cut last week, from GitHub</th><th>jobs</th><th>minutes</th><th>failed</th></tr>
       {{range .Runners}}
       <tr><td><code>{{.Name}}</code></td><td>{{.Jobs}}</td><td>{{.Minutes}}</td><td class="{{if .Failed}}bad{{end}}">{{.Third}}</td></tr>
       {{end}}
     </table>
     <table>
-      <tr><th>last week on the Studio</th><th>jobs</th><th>minutes</th><th>mean job</th></tr>
+      <tr><th title="Every repository's jobs on the Studio, from its runners' own record">Studio last week, from its runners</th><th>jobs</th><th>minutes</th><th>mean job</th></tr>
+      {{with .RecordNote}}<tr class="muted"><td colspan="4" class="warn">{{.}}</td></tr>{{end}}
       {{range .Repos}}
       <tr><td><code>{{.Name}}</code></td><td>{{.Jobs}}</td><td>{{.Minutes}}</td><td>{{.Third}}</td></tr>
       {{end}}

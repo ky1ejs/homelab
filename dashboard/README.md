@@ -141,6 +141,14 @@ that every slot was busy and that each entry had a job waiting, its 90th
 percentile and longest waits, and last week's jobs, Cut's by where they ran
 and every repository's on the Studio.
 
+The two weekly tables come from different records, so their Cut rows need
+not match. *Cut last week, from GitHub* is every Cut job GitHub ran, by
+runner. *Studio last week, from its runners* is the runners' own record of
+each job on the Studio, which began with HOMELAB-11 on 2026-12-19. Until
+that record is a week old, the table says how far back it goes. A trend
+window with less history than its span says so too, so a new install
+doesn't read as a quiet week.
+
 It is pulled, the way `monitoring/`'s hub pulls the Studio's Beszel agent
 ([decision 0002](../docs/decisions/0002-ci-feed-pulled-over-the-lan.md)):
 the web role calls `GET /v1/ci` on `mac/ci-feed` at `DASH_CI_FEED_ADDR`,

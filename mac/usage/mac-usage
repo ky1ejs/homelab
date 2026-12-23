@@ -1351,8 +1351,11 @@ def summarize_ci_repos(runs, since, now):
     and booting the VM) is shown but not priced: GitHub's runner is ready
     when the job starts."""
     repos = {}
+    first = None
     for r in runs.values():
         start = parse_time(r.get("start"))
+        if start and (first is None or start < first):
+            first = start
         if not start or start < since or start > now:
             continue
         o = repos.setdefault(r["repo"], {"jobs": 0, "minutes": 0, "job_seconds": 0, "provision_seconds": 0})
@@ -1364,7 +1367,10 @@ def summarize_ci_repos(runs, since, now):
         o["savings_usd"] = round(o["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
     total = {k: sum(o[k] for o in repos.values()) for k in ("jobs", "minutes", "job_seconds", "provision_seconds")}
     total["savings_usd"] = round(total["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
-    return {"usd_per_min": HOSTED_MACOS_USD_PER_MIN, "repos": dict(sorted(repos.items())), "total": total}
+    # The record began with HOMELAB-11, so a window that starts before its
+    # first run holds fewer jobs than GitHub's figures for the same days.
+    return {"usd_per_min": HOSTED_MACOS_USD_PER_MIN, "repos": dict(sorted(repos.items())), "total": total,
+            "first_record": iso(first) if first else None}
 
 
 def merge_spans(spans):
