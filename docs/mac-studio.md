@@ -4968,8 +4968,8 @@ agent is not up yet.
 
 2. **The gateway.** In UniFi, add a policy *NAS to Mac Studio monitoring*:
    from `192.168.3.2` to the *Mac Studio* zone, Allow TCP 45876, with
-   replies, ahead of the zone's block. Then add it to [The
-   network](#the-network) and [`unifi.md`](unifi.md).
+   replies, ahead of the zone's block. [The network](#the-network) and
+   [`unifi.md`](unifi.md) record it.
 
 3. **Apply on the mac studio:**
 
@@ -5070,8 +5070,8 @@ The dashboard's half is in
 2. **The gateway.** In UniFi, add TCP 45877 to the policy from
    `192.168.3.2` to the *Mac Studio* zone that Beszel's port uses (*NAS to
    Mac Studio monitoring*, [Turning it on](#turning-it-on)), with replies,
-   ahead of the zone's block. Then record it in [The network](#the-network)
-   and [`unifi.md`](unifi.md).
+   ahead of the zone's block. [The network](#the-network) and
+   [`unifi.md`](unifi.md) record it with both ports.
 
 3. **Apply on the mac studio:**
 
@@ -5127,9 +5127,13 @@ on the LAN:
 | From | To | Allows |
 |---|---|---|
 | Trusted network | Studio | TCP 22 and 5900, and UDP 5900 to 5902 for High Performance Screen Sharing |
-| The NAS, `192.168.3.2` | Studio | TCP 22, for the [FileVault](#filevault) unlock from away |
+| The NAS, `192.168.3.2` | Studio | TCP 22, for the [FileVault](#filevault) unlock from away. TCP 45876 for [Beszel's hub](#monitoring) and TCP 45877 for the [CI feed](#ci-feed), in a policy of their own, *NAS to Mac Studio monitoring* |
 | Studio | Gateway | DNS (TCP and UDP 53) and DHCP (UDP 68 to 67), then a block on everything else, ping included |
 | Studio | Internet | Everything: UniFi's default |
+
+The NAS's two monitoring ports were added after that read-back, by the
+[Monitoring](#turning-it-on) and [CI feed](#turning-the-feed-on) runbooks,
+so read them back before relying on them.
 
 Replies come back on every Allow. UniFi refuses *allow return traffic* on a
 policy to the gateway, but there the default *Gateway → Mac Studio: Allow
@@ -5155,7 +5159,8 @@ the Studio to Trusted. Connect Screen Sharing to the tailnet name,
 The sidebar entry can also be a cached record of an address the Studio no
 longer has. `vnc://mac-studio.lan` works only while the laptop's Tailscale is
 disconnected: while it is connected, the NAS's route carries `192.168.40.2`,
-and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
+and UniFi lets the NAS in on TCP 22 ([FileVault](#filevault)) and the two
+monitoring ports only, not on 5900.
 
 ## Keeping it current
 

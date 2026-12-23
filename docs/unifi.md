@@ -49,9 +49,15 @@ the gateway. Each Allow below that has replies on gets a derived
 | Trusted to Mac Studio SSH+VNC | Trusted network | Mac Studio | Allow TCP 22, 5900, with replies |
 | Trusted to Mac Studio Screen Sharing UDP | Trusted network | Mac Studio | Allow UDP 5900–5902, with replies. High Performance Screen Sharing needs it |
 | NAS to Mac Studio SSH | `192.168.3.2` | Mac Studio | Allow TCP 22, with replies |
+| NAS to Mac Studio monitoring | `192.168.3.2` | Mac Studio | Allow TCP 45876 (Beszel's agent) and 45877 (the CI feed), with replies |
 | Mac Studio DNS | Mac Studio | Gateway | Allow TCP and UDP 53 |
 | Mac Studio DHCP | Mac Studio | Gateway | Allow UDP 68 to 67 |
 | Block Mac Studio to Gateway | Mac Studio | Gateway | Block all. It sits after the two above |
+
+*NAS to Mac Studio monitoring* was added by hand after the read-back above,
+as [`mac-studio.md`](mac-studio.md#monitoring)'s Monitoring and CI feed
+runbooks say. Its row comes from those runbooks, not from the API: read it
+back before relying on it.
 
 ## Changing it through the API
 
