@@ -11,9 +11,10 @@ name: check-api
 #   whatever dashboard it last deployed while the Studio takes each apply,
 #   so the two sides can run different versions of a schema for days.
 #
-# The types list below names all five events because a list replaces the
-# defaults, and labeled and unlabeled rerun this workflow alone when the
-# label changes.
+# The types list below names its events because a list replaces the
+# defaults. labeled and unlabeled rerun this workflow alone when the label
+# changes, and edited reruns it when the pull request's base changes, so a
+# pull request retargeted onto main is judged against main.
 on:
   push:
     branches: [main]
@@ -27,7 +28,7 @@ on:
   # outside its paths, and a required check that never reports blocks the
   # merge. Both jobs take about a minute.
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   workflow_dispatch:
 
 concurrency:
@@ -89,6 +90,18 @@ jobs:
           # checks. An empty config of our own takes their place.
           : > "$RUNNER_TEMP/oasdiff.yaml"
           export OASDIFF_CONFIG="$RUNNER_TEMP/oasdiff.yaml"
+          # oasdiff is built from the base's api/tools, outside any go.work,
+          # so a pull request can't swap the binary that judges it.
+          mkdir "$RUNNER_TEMP/tools"
+          git archive "$BASE" api/tools | tar -x -C "$RUNNER_TEMP/tools"
+          GOWORK=off go -C "$RUNNER_TEMP/tools/api/tools" build -o "$RUNNER_TEMP/oasdiff" github.com/oasdiff/oasdiff
+          # Which schema each side is generated from is part of the
+          # contract: pointing a side at a new copy is a break.
+          if [ "$(git show "$BASE:api/generate" | sed -n '/^targets=(/,/^)/p')" != \
+               "$(sed -n '/^targets=(/,/^)/p' api/generate)" ]; then
+            echo "api/generate's targets changed: a side reads another schema"
+            status=1
+          fi
           # The severity levels come from the base, never the pull request,
           # so a pull request that lowers a level is judged by the old ones
           # and needs the breaking-api label itself (api/README.md).
@@ -115,7 +128,7 @@ jobs:
               continue
             fi
             git show "$BASE:$schema" > "$RUNNER_TEMP/base.yaml"
-            if ! go -C api/tools tool oasdiff breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR \
+            if ! "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR \
                 "${levels[@]}"; then
               status=1
             fi

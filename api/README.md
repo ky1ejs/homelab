@@ -52,16 +52,27 @@ a new optional field in a response as an error, for a client that
 validates responses. No client here does: both decode with
 `encoding/json`, which skips a field it doesn't know, and
 `TestCIFeedToleratesANewField` in `dashboard/` holds the dashboard to it.
-So `oasdiff-levels.txt` lowers that one check, `response-optional-property-added`,
-to a warning. Every other check stays an error. `check-api` reads the file
-from the pull request's base, and counts any change to it as a break, so
-a pull request that changes a level needs the `breaking-api` label even
-when no schema changes. A schema the base has and the pull request
-doesn't, deleted or renamed, is a break too. oasdiff's own config file
-can't change the check: `check-api` points `OASDIFF_CONFIG` at an empty
-one, so a `.oasdiff.yaml` a pull request adds is never read. The Studio's own server
-does refuse a field it doesn't know, but it reads a feed written by the
-same commit, so a new field reaches it in the same apply.
+So `oasdiff-levels.txt` lowers that one check,
+`response-optional-property-added`, to a warning. The rest keep oasdiff's
+own levels, which rate a few changes, such as removing an optional
+response field, as information that passes. The Studio's own server does
+refuse a field it doesn't know, but it reads a feed written by the same
+commit, so a new field reaches it in the same apply.
+
+These count as a break too, whatever oasdiff says:
+
+- a change to `oasdiff-levels.txt`, which `check-api` reads from the base;
+- a schema the base has and the pull request doesn't, deleted or renamed;
+- a change to `api/generate`'s targets, which say which schema each side
+  is generated from.
+
+`check-api` also builds oasdiff from the base's `api/tools`, outside any
+`go.work`, and points `OASDIFF_CONFIG` at an empty file, so neither a
+`replace` nor an `.oasdiff.yaml` in a pull request changes the check.
+
+The check catches mistakes. A pull request can also change
+`check-api.yml` itself, which runs from the pull request, so a person's
+review is what stops a break made on purpose.
 
 A break on purpose needs a person: they read the pull request's reason
 and add the `breaking-api` label, which passes the check.
