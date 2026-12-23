@@ -2011,7 +2011,14 @@ not look for pushed work, as it does for Claude's sessions: that takes git,
 which would run commands a clone's config names, outside the sandbox the chat
 was held to. For the same reason it runs no script from a chat's folder.
 
-**What a chat may do.** Three files in `/etc/codex`, which no chat can change:
+**What a chat may do.** Three files in `/etc/codex`, which no chat can change.
+An apply that changes one holds for new chats. A chat already open keeps what
+it started with until the server restarts, which ends any turn in progress.
+In `worker-shell`:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
+```
 
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
   sandbox, `worker`, whatever the phone asks for, "full access" and "read
@@ -2029,14 +2036,28 @@ was held to. For the same reason it runs no script from a chat's folder.
   `simctl`, asks to run outside the sandbox, and then has all of worker's
   permissions, as a Claude session's does. A second Codex agent decides, by
   OpenAI's own policy and the limits this file adds, which are the ones
-  Claude's classifier gets. The phone can choose to be asked instead. Then
-  answer each command once, never "don't ask again" or the like: that can
-  save a rule in worker's `~/.codex/rules` that runs matching commands in
-  every later chat with no sandbox and no reviewer. The
-  [heartbeat](#the-heartbeat) reports a saved rule until it is deleted and
-  the server has restarted, since a chat already open keeps the rules it
-  started with. The report has the commands. The restart ends any chat's
-  turn in progress.
+  Claude's classifier gets.
+
+  It is always that agent, never the phone, by `allowed_approvals_reviewers`
+  in this file. The ChatGPT app still greys out "Approve for me", since that
+  choice is for Codex's own sandboxes, and shows `worker` instead: that is
+  the automatic mode here. A default was not enough. On 2026-12-23 the app's
+  chats came with the user as reviewer and asked about each `gh` command. If
+  a message ever fails with "`User` is not in the allowed set", the app has
+  asked for that again, and Codex refuses it in a chat already open: start a
+  new chat.
+
+  When the reviewer refuses a command you want, say in the chat that you
+  approve that exact command, and the chat asks again. The reviewer then
+  counts it as yours, and may pass it. It never passes what
+  `requirements.toml`'s policy denies: run that yourself in `worker-shell`.
+  After three refusals in a row it stops the chat's turn.
+
+  A rule saved in worker's `~/.codex/rules`, by an answer of "don't ask
+  again" from before this, runs matching commands in every chat with no
+  sandbox and no reviewer. The [heartbeat](#the-heartbeat) reports one until
+  it is deleted and the server has restarted, since a chat already open keeps
+  the rules it started with. The report has the commands.
 - [`homelab.rules`](../mac/codex/homelab.rules) refuses, always, commands that are the owner's
   (`app-store setup`, `builds login`, `codex login`) or that reach what every
   session shares (Xcode's MCP service).
@@ -2092,8 +2113,9 @@ Codex's settings, rules and sandbox are tested in CI on a macOS runner
   sweep's first run after the apply tries, because that test left a chat
   there. If it cannot, the heartbeat says so within the hour: allow it on
   worker's screen, with Screen Sharing;
-- a chat clones a private repo and pushes a branch, which asks the reviewer,
-  and commits as Kyle;
+- a chat clones a private repo and pushes a branch with no question on the
+  phone, and commits as Kyle. The app may say that the reviewer passed each
+  command;
 - a chat builds and tests Cut on its own simulator, outside the sandbox, and
   `session-cleanup` then deletes that simulator;
 - "full access" picked on the phone still cannot run

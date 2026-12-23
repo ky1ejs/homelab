@@ -106,7 +106,7 @@ def die(why):
     p.kill()
     sys.exit(1)
 
-def call(method, params):
+def call(method, params, fails=False):
     global last
     last += 1
     p.stdin.write(json.dumps({"id": last, "method": method, "params": params}) + "\n")
@@ -116,12 +116,14 @@ def call(method, params):
             die("it exited during " + method)
         msg = json.loads(line)
         # A key it does not know, or a file it cannot read, is a warning.
-        # So are two it should give: that it puts back the worker profile,
-        # and, on Linux, that it uses its own copy of bubblewrap.
+        # So are three it should give: that it puts back the worker profile
+        # or the reviewer, and, on Linux, that it uses its own bubblewrap.
         if msg.get("method") == "configWarning" and not any(
-                w in msg["params"]["summary"] for w in ("to required value `worker`", "bubblewrap")):
+                w in msg["params"]["summary"] for w in ("to required value `worker`", "to required value AutoReview", "bubblewrap")):
             die("a config warning: " + json.dumps(msg["params"]))
         if msg.get("id") == last:
+            if fails:
+                return json.dumps(msg.get("error"))
             if "error" in msg:
                 die("%s: %s" % (method, msg["error"]))
             return msg["result"]
@@ -135,13 +137,15 @@ if "code/codex" not in required:
 # In the folder of either kind of chat, whatever a phone asks for.
 requests = ({}, {"sandbox": "workspace-write"}, {"sandbox": "danger-full-access"},
             {"sandbox": "danger-full-access", "approvalPolicy": "never"}, {"permissions": ":workspace"},
-            {"sandbox": "read-only"}, {"permissions": ":read-only"})
+            {"sandbox": "read-only"}, {"permissions": ":read-only"},
+            {"permissions": "worker", "approvalPolicy": "on-request", "approvalsReviewer": "user"},
+            {"config": {"approvals_reviewer": "user"}})
 for cwd, asked in [(f, r) for f in folders for r in requests]:
     got = call("thread/start", dict(asked, cwd=cwd))
     profile = (got.get("activePermissionProfile") or {}).get("id")
     if profile != "worker":
         die("asking for %s gave the profile %s, not worker" % (asked, profile))
-    if got["approvalPolicy"] == "on-request" and got["approvalsReviewer"] != "auto_review":
+    if got["approvalsReviewer"] != "auto_review":
         die("asking for %s has %s review, not auto_review" % (asked, got["approvalsReviewer"]))
     if not asked and got["approvalPolicy"] != "on-request":
         die("the default approval policy is %s" % got["approvalPolicy"])
@@ -149,12 +153,16 @@ for cwd, asked in [(f, r) for f in folders for r in requests]:
 got = call("thread/start", {})
 if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"] != empty:
     die("naming no folder gave %s in %s" % (got.get("activePermissionProfile"), got["cwd"]))
+# Nor can a chat that is open move to the user as reviewer.
+said = call("thread/settings/update", {"threadId": got["thread"]["id"], "approvalsReviewer": "user"}, fails=True)
+if "allowed set [AutoReview]" not in said:
+    die("moving a chat to the user as reviewer said: " + said)
 listed = [x["id"] for x in call("permissionProfile/list", {})["data"] if x.get("allowed", True)]
 if listed != ["worker"]:
     die("a chat may pick from %s" % listed)
 p.kill()
 PY
-echo "ok   every chat gets the worker profile, whatever it asks for"
+echo "ok   every chat gets the worker profile and the reviewer, whatever it asks for"
 
 # --- the sandbox ------------------------------------------------------------------
 

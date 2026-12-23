@@ -7,6 +7,13 @@
 # this).
 default_permissions = "worker"
 
+# A command that asks to run outside the sandbox goes to Codex's reviewer
+# agent, never to the phone: a chat goes on while nobody looks, as Claude's
+# sessions do in auto mode. A default in config.toml is not enough: with a
+# profile of our own, the ChatGPT app offers no "Approve for me", and its
+# chats came with the user as reviewer.
+allowed_approvals_reviewers = ["auto_review"]
+
 # Added to the policy Codex's reviewer agent goes by when a command asks to
 # run outside the sandbox. The same facts and limits that mac/claude/
 # default.nix's autoMode gives Claude's classifier; keep the two in step.
