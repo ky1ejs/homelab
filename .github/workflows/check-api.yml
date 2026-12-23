@@ -76,13 +76,19 @@ jobs:
           cache-dependency-path: api/tools/go.sum
 
       # Each schema against the pull request's base. A schema the base does
-      # not have yet is new, and breaks nothing.
+      # not have yet is new, and breaks nothing. One the base has and the
+      # pull request doesn't, deleted or renamed, is a break.
       - name: oasdiff breaking
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-api') }}
         run: |
           status=0
+          # oasdiff reads .oasdiff.yaml or oasdiff.yaml from its working
+          # directory, which a pull request could add to change what it
+          # checks. An empty config of our own takes their place.
+          : > "$RUNNER_TEMP/oasdiff.yaml"
+          export OASDIFF_CONFIG="$RUNNER_TEMP/oasdiff.yaml"
           # The severity levels come from the base, never the pull request,
           # so a pull request that lowers a level is judged by the old ones
           # and needs the breaking-api label itself (api/README.md).
@@ -97,6 +103,12 @@ jobs:
             git show "$BASE:api/oasdiff-levels.txt" > "$RUNNER_TEMP/levels.txt"
             levels=(--severity-levels "$RUNNER_TEMP/levels.txt")
           fi
+          for schema in $(git ls-tree --name-only "$BASE" api/ | grep '\.yaml$'); do
+            if [ ! -e "$schema" ]; then
+              echo "$schema is gone: a client of it breaks"
+              status=1
+            fi
+          done
           for schema in api/*.yaml; do
             if ! git cat-file -e "$BASE:$schema" 2>/dev/null; then
               echo "$schema is new"

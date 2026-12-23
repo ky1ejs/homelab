@@ -56,7 +56,10 @@ So `oasdiff-levels.txt` lowers that one check, `response-optional-property-added
 to a warning. Every other check stays an error. `check-api` reads the file
 from the pull request's base, and counts any change to it as a break, so
 a pull request that changes a level needs the `breaking-api` label even
-when no schema changes. The Studio's own server
+when no schema changes. A schema the base has and the pull request
+doesn't, deleted or renamed, is a break too. oasdiff's own config file
+can't change the check: `check-api` points `OASDIFF_CONFIG` at an empty
+one, so a `.oasdiff.yaml` a pull request adds is never read. The Studio's own server
 does refuse a field it doesn't know, but it reads a feed written by the
 same commit, so a new field reaches it in the same apply.
 
