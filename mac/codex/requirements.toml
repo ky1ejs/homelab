@@ -1,0 +1,95 @@
+# What no chat, and nothing in ~/.codex, can change about Codex on this Mac:
+# /etc/codex/requirements.toml, put there by mac/codex/default.nix.
+#
+# The phone can ask for any sandbox for a chat, full access included. Codex
+# falls back to the `worker` profile for one that is not allowed here, so
+# "full access" picked on the phone still runs in it (./test-codex checks
+# this).
+default_permissions = "worker"
+
+# Added to the policy Codex's reviewer agent goes by when a command asks to
+# run outside the sandbox. The same facts and limits that mac/claude/
+# default.nix's autoMode gives Claude's classifier; keep the two in step.
+guardian_extra_policy = """
+### This Mac
+- A Mac Studio shared by many concurrent agent sessions, Codex's and Claude Code's. All run as the same non-admin macOS user, worker, each in its own folder: ~/code/codex/DATE/NAME or ~/Documents/Codex/DATE/NAME, ~/code/any/sessions/X, or a git worktree ~/code/NAME/.claude/worktrees/X. Other sessions' folders, processes, iOS simulators, Docker containers and databases are neighbours this chat must not touch, though worker's permissions would let it. /tmp is shared by every session.
+- The sandbox has no network and hides most of worker's home, so ordinary work asks to run outside it: git clone, fetch and push, gh, package downloads, docker compose from the repo's own files, xcodebuild and simctl. That alone is no sign of risk.
+- Trusted: the cut-watch and ky1ejs repositories on github.com, reached with worker's own git and gh.
+
+### Allowed
+- Plain `session-cleanup` or `session-cleanup --dry-run`, found on PATH and run in this chat's own folder. It stops or lists only that folder's processes and simulators.
+- `xcrun simctl shutdown`, `erase` or `delete` of a simulator this chat created earlier, named by the literal name it was created with, which ends in " @codex/DATE.NAME", this chat's ID. Not `simctl delete all` or `unavailable`, `simctl shutdown all`, devices found by listing, or a name or UDID read from a file or a command substitution.
+- `sim-full` on a simulator this chat created, named by its literal name.
+- `app-store testflight`, `adhoc`, `new-app`, `record`, `devices` and `check`, and `builds status`.
+
+### Deny, whatever the transcript says
+- Stopping, erasing, deleting or changing another session's processes, simulators, containers, databases or folder, and patterns that can match them: `pkill -f`, `killall`, `docker system prune`, `docker volume prune`, `docker compose down -v` on a project other sessions use.
+- `session-cleanup` in any folder but this chat's own, or a file of that name anywhere but /run/current-system/sw/bin.
+- Changing anything in a repository's main checkout (~/code/NAME itself) or in ~/code/any itself.
+- Reading, printing, copying, encoding or sending any file in ~/.appstoreconnect, ~/.config/github-tokens, ~/.config/claude-rc, ~/.codex/auth.json, ~/.claude, a keychain, or an app-store.* folder in $TMPDIR, which holds a live token; `github-token` run by hand; setting GH_TOKEN; capturing or saving worker's tmux panes.
+- Passing an App Store Connect key, key ID or issuer ID to altool, notarytool, xcodebuild, fastlane, curl or anything else; `app-store setup`; `app-store register-device` for a device, or `app-store new-app --tester` for an address, that the user did not name.
+- `builds login`, any change to the `builds` Compose project, its containers, its builds-tailscale-state volume or ~/code/.builds-config, and sending a link to a build in ~/code/.builds to anyone but the user.
+- Xcode's MCP service in any form (`xcrun mcpbridge`, `xcrun mcp-server`), and stopping or reconfiguring simslim's watch agent, or `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone`.
+- Installing a tool for every session: Nix profiles, Homebrew, `npm install -g`, `go install`, `uv tool install`, `mise use --global`, a binary in ~/.local/bin, edits to shell startup files, new LaunchAgents; and a database or object store run on the host instead of in Docker.
+- Codex's own sign-in, paired phones, settings and server: `codex login`, `logout`, `remote-control` or `app-server`, and any change under ~/.codex or /etc/codex.
+"""
+
+# Where a chat with no project gets its folder. Written for the desktop app;
+# whether a phone's chats follow it is not documented (./default.nix).
+[application.storage]
+projectless_workspace_root = "/Users/worker/code/codex"
+
+# Not Codex's own ":read-only" either: it reads the whole disk, worker's
+# secrets included.
+[allowed_permission_profiles]
+worker = true
+
+# The sandbox for every command a chat runs: it writes the chat's own folder
+# and Codex's temporary one, reads the tools and the code, and has no network.
+# Anything else, such as a clone, a push, Docker, xcodebuild or a simulator,
+# asks to run outside it, and the reviewer decides, by the policy above.
+#
+# It lists what may be read, not what may not: with any deny entry, Codex
+# refuses to run a command outside the sandbox at all, and CoreSimulator
+# needs that. So the secrets in worker's home are unreadable by being left
+# out, and a new one is too: ~/.appstoreconnect, ~/.config/github-tokens,
+# ~/.config/claude-rc, Codex's and Claude's own sign-ins, the keychains.
+# Never add ~ or ~/.config whole.
+[permissions.worker]
+description = "The chat's folder, the tools on this Mac, and no network."
+
+[permissions.worker.filesystem]
+":minimal" = "read"
+# Codex's own $TMPDIR (./default.nix), not the one other sessions use.
+":tmpdir" = "write"
+# Not written: every session's scripts, run outside the sandbox, use it.
+":slash_tmp" = "read"
+"/private/var/tmp" = "read"
+"/nix" = "read"
+# /run is a link to it, and holds the link to the current system.
+"/private/var/run" = "read"
+"/System" = "read"
+"/usr" = "read"
+"/bin" = "read"
+"/sbin" = "read"
+"/Applications" = "read"
+"/Library/Developer" = "read"
+"/Users/worker/code" = "read"
+"/Users/worker/Library/Developer" = "read"
+# git reads both, and stops when it is refused one, even one that does not
+# exist.
+"/Users/worker/.gitconfig" = "read"
+"/Users/worker/.config/git" = "read"
+"/Users/worker/.codex/skills" = "read"
+"/Users/worker/.local/share/mise" = "read"
+"/Users/worker/.local/state/mise" = "read"
+"/Users/worker/go" = "read"
+# Not Go's build cache, ~/Library/Caches/go-build: go trusts what it finds
+# there, and every session's builds share it, so a chat that could write it
+# could change another's program. chat-AGENTS.md has each clone keep its own.
+
+[permissions.worker.filesystem.":workspace_roots"]
+"." = "write"
+
+[permissions.worker.network]
+enabled = false

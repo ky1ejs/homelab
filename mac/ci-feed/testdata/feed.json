@@ -36,7 +36,8 @@
       }
     ],
     "cut_data_age_hours": 1.5,
-    "cut_data_stale": false
+    "cut_data_stale": false,
+    "record_started_at": "2026-11-25T09:12:00Z"
   },
   "queue": {
     "collected_at": "2026-11-28T14:58:00Z",

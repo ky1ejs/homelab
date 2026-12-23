@@ -160,6 +160,10 @@ let
   # from mac/colima.
   workerEnv = config.homelab.worker.environment;
 
+  # What the servers give every session's commands. mac/codex gives its own
+  # the same.
+  sessionEnv = gitEnv // workerEnv // { PATH = path; };
+
   # Apple's launchd agents that the activation script below disables in
   # worker's session (docs/mac-studio.md, "Diagnostics Reporter").
   # ./heartbeat reports one that is not disabled, and watches its relaunches,
@@ -241,8 +245,7 @@ let
       "${sessionSettings}"
     ];
     WorkingDirectory = dir;
-    EnvironmentVariables = gitEnv // workerEnv // {
-      PATH = path;
+    EnvironmentVariables = sessionEnv // {
       CLAUDE_CODE_PLUGIN_DIRS = "${xcodePlugin}";
     };
     StandardOutPath = logFile name;
@@ -490,7 +493,8 @@ let
         "$defaults"
         ("Host containment: a Mac Studio shared by many concurrent agent sessions. All of them run as the same "
           + "non-admin macOS user, worker, each in its own folder: a git worktree under ~/code/NAME/.claude/worktrees/ "
-          + "or a folder under ~/code/any/sessions/. Other sessions' processes, iOS simulators, Docker containers "
+          + "or a folder under ~/code/any/sessions/. OpenAI's Codex runs its chats here too, as worker, each in "
+          + "~/code/codex/DATE/NAME or ~/Documents/Codex/DATE/NAME, with simulators named ' @codex/DATE.NAME'. Other sessions' processes, iOS simulators, Docker containers "
           + "and databases are neighbours this session must not touch, though worker's permissions would let it. "
           + "/tmp is shared by every session.")
       ];
@@ -592,7 +596,15 @@ in
   options.homelab.worker.environment = lib.mkOption {
     type = lib.types.attrsOf lib.types.str;
     default = { };
-    description = "Environment variables for worker's Claude servers, their sessions, worker-shell, the heartbeat, sync and sweep.";
+    description = "Environment variables for worker's Claude and Codex servers, their sessions, worker-shell, the heartbeat, sync and sweep.";
+  };
+
+  options.homelab.worker.sessionEnvironment = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str;
+    readOnly = true;
+    default = sessionEnv;
+    defaultText = "worker's git config, homelab.worker.environment and PATH";
+    description = "The whole environment a coding agent's server gives its sessions' commands, for mac/codex to share.";
   };
 
   # Agents whose restart can kill work (mac/ci's runner slots). Before an
@@ -614,8 +626,8 @@ in
 
   config = {
     assertions = [{
-      assertion = !(repos ? any);
-      message = "mac/claude: \"any\" is the any-repo server's name, so no repo in `repos` can use it";
+      assertion = !(repos ? any) && !(repos ? codex);
+      message = "mac/claude: \"any\" is the any-repo server's folder in ~/code and \"codex\" is mac/codex's, so no repo in `repos` can use either name";
     }];
 
     # The CA bundle that nix-darwin gives login shells, for the launchd
@@ -632,18 +644,19 @@ in
     # mise (miseSessionStart above). Environment variables, which take
     # precedence over a repo's config:
     # - the global config is the empty file in the Nix store;
-    # - config files are looked for from a folder up to ~/code, not in
-    #   ~/code or ~ itself, so a file there cannot pin a tool for every
+    # - config files are looked for from a folder up to ~/code, or to
+    #   ~/Documents/Codex, where a Codex chat may be, not in either or ~, so a file there cannot pin a tool for every
     #   session. The heartbeat flags one in a folder above many sessions'
-    #   folders: ~/code/any, its sessions folder, and a repo's main
-    #   checkout, unless the repo commits it, and its .claude/worktrees;
+    #   folders: ~/code/any, its sessions folder, ~/code/codex and its date
+    #   folders, and a repo's main checkout, unless the repo commits it, and
+    #   its .claude/worktrees;
     # - a tool named the short way (`go`, `jq`) never comes from an asdf or
     #   vfox plugin, a script from someone's plugin repo run at install, but
     #   from mise's own installer or the tool's own release files. A config
     #   that names a plugin outright (`asdf:URL`) still gets one: mise does
     #   not block that, and it is no more than the repo's own scripts run.
     homelab.worker.environment.MISE_GLOBAL_CONFIG_FILE = "${miseGlobalConfig}";
-    homelab.worker.environment.MISE_CEILING_PATHS = "${home}/code";
+    homelab.worker.environment.MISE_CEILING_PATHS = "${home}/code:${home}/Documents/Codex";
     homelab.worker.environment.MISE_DISABLE_BACKENDS = "asdf,vfox";
 
     # On PATH too, for the one-time setup and `claude auth login` in

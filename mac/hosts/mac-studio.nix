@@ -41,9 +41,10 @@ in
   # to the owner's devices on the tailnet. mac/simslim slims worker's iOS
   # simulators, and `sim-full` turns one back to full. mac/diag-mcp answers
   # an agent's questions about the host directly, as a read-only connector.
+  # mac/codex is phase 3's other half, Codex Remote Control.
   # mac/iphone is `iphone`, which shares the iPhone cabled to the Studio
   # between the sessions, one at a time.
-  imports = [ ../app-store ../beszel ../builds ../ci ../ci-feed ../claude ../cli ../colima ../diag-mcp ../idb ../iphone ../periphery ../simslim ../usage ];
+  imports = [ ../app-store ../beszel ../builds ../ci ../ci-feed ../claude ../cli ../codex ../colima ../diag-mcp ../idb ../iphone ../periphery ../simslim ../usage ];
 
   nixpkgs.hostPlatform = "aarch64-darwin";
 

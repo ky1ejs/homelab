@@ -114,6 +114,9 @@ type LastWeek struct {
 	CutByRunner     []RunnerWeek     `json:"cut_by_runner"`
 	CutDataAgeHours *float64         `json:"cut_data_age_hours,omitempty"`
 	CutDataStale    *bool            `json:"cut_data_stale,omitempty"`
+
+	// RecordStartedAt The first run in the runners' own record, which by_repository counts. While it is inside the week, by_repository covers fewer days than cut_by_runner, which comes from GitHub.
+	RecordStartedAt *time.Time `json:"record_started_at,omitempty"`
 }
 
 // Queue defines model for Queue.

@@ -11,9 +11,10 @@ name: check-api
 #   whatever dashboard it last deployed while the Studio takes each apply,
 #   so the two sides can run different versions of a schema for days.
 #
-# The types list below names all five events because a list replaces the
-# defaults, and labeled and unlabeled rerun this workflow alone when the
-# label changes.
+# The types list below names its events because a list replaces the
+# defaults. labeled and unlabeled rerun this workflow alone when the label
+# changes, and edited reruns it when the pull request's base changes, so a
+# pull request retargeted onto main is judged against main.
 on:
   push:
     branches: [main]
@@ -27,7 +28,7 @@ on:
   # outside its paths, and a required check that never reports blocks the
   # merge. Both jobs take about a minute.
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   workflow_dispatch:
 
 concurrency:
@@ -49,7 +50,9 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: api/tools/go.mod
-          cache-dependency-path: api/tools/go.sum
+          # No module cache, so a pull request can't leave a changed
+          # generator in one for a later run to restore.
+          cache: false
 
       - name: shellcheck
         run: |
@@ -73,23 +76,69 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: api/tools/go.mod
-          cache-dependency-path: api/tools/go.sum
+          # No module cache: the generated job runs the pull request's own
+          # code with a cache under the same key, which could leave a
+          # changed oasdiff in it for this job to build.
+          cache: false
 
       # Each schema against the pull request's base. A schema the base does
-      # not have yet is new, and breaks nothing.
+      # not have yet is new, and breaks nothing. One the base has and the
+      # pull request doesn't, deleted or renamed, is a break.
       - name: oasdiff breaking
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-api') }}
         run: |
           status=0
+          # oasdiff reads .oasdiff.yaml or oasdiff.yaml from its working
+          # directory, which a pull request could add to change what it
+          # checks. An empty config of our own takes their place.
+          : > "$RUNNER_TEMP/oasdiff.yaml"
+          export OASDIFF_CONFIG="$RUNNER_TEMP/oasdiff.yaml"
+          # oasdiff is built from the base's api/tools, outside any go.work,
+          # so a pull request can't swap the binary that judges it.
+          mkdir "$RUNNER_TEMP/tools"
+          git archive "$BASE" api/tools | tar -x -C "$RUNNER_TEMP/tools"
+          GOWORK=off go -C "$RUNNER_TEMP/tools/api/tools" build -o "$RUNNER_TEMP/oasdiff" github.com/oasdiff/oasdiff
+          # What turns a schema into each side's code, and what judges a
+          # change to it, decide what the contract is as much as the schema
+          # does: the generator and its targets, its templates and each
+          # side's config, the tools, and the levels below. A change to any
+          # of them is a person's call, so it needs the label even when no
+          # schema changes (api/README.md).
+          if ! git diff --quiet "$BASE" HEAD -- api/generate api/oapi api/tools \
+              api/oasdiff-levels.txt ':(glob)**/oapi-codegen.yaml'; then
+            echo "the code generation or the check itself changed:"
+            git diff --name-only "$BASE" HEAD -- api/generate api/oapi api/tools \
+              api/oasdiff-levels.txt ':(glob)**/oapi-codegen.yaml'
+            status=1
+          fi
+          # A go.work anywhere can replace the generator api/generate builds,
+          # so adding or changing one is a person's call too.
+          if git diff --name-only "$BASE" HEAD | grep -E '(^|/)go\.work(\.sum)?$'; then
+            echo "a go.work changed: it can swap the code generator"
+            status=1
+          fi
+          # The severity levels come from the base, never the pull request.
+          levels=()
+          if git cat-file -e "$BASE:api/oasdiff-levels.txt" 2>/dev/null; then
+            git show "$BASE:api/oasdiff-levels.txt" > "$RUNNER_TEMP/levels.txt"
+            levels=(--severity-levels "$RUNNER_TEMP/levels.txt")
+          fi
+          for schema in $(git ls-tree --name-only "$BASE" api/ | grep '\.yaml$'); do
+            if [ ! -e "$schema" ]; then
+              echo "$schema is gone: a client of it breaks"
+              status=1
+            fi
+          done
           for schema in api/*.yaml; do
             if ! git cat-file -e "$BASE:$schema" 2>/dev/null; then
               echo "$schema is new"
               continue
             fi
             git show "$BASE:$schema" > "$RUNNER_TEMP/base.yaml"
-            if ! go -C api/tools tool oasdiff breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR; then
+            if ! "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.yaml" "$PWD/$schema" --fail-on ERR \
+                "${levels[@]}"; then
               status=1
             fi
           done

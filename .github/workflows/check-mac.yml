@@ -293,7 +293,7 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
             mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/codex/test-codex mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone
 
       # The usage collector's parsers and cost model (mac/usage). Python's
       # standard library only, as on the Mac.
@@ -448,7 +448,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/codex/test-codex mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -576,12 +576,31 @@ jobs:
           security find-identity "$keychain" | grep -q 'Developer ID Application: Test Person (TEAM123456)'
           security delete-keychain "$keychain"
 
+  # Codex's settings, rules and sandbox (mac/codex), against the codex that
+  # mac/flake.lock pins. On a macOS runner, because the sandbox there is the
+  # one the mac studio has. No sign-in and no model: Codex only reads its
+  # settings and runs a few commands in its sandbox.
+  codex:
+    name: codex's settings on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A third-party action, so pinned to a commit. v31.11.5.
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+
+      - name: test codex's settings and sandbox
+        run: |
+          codex="$(nix build --no-update-lock-file --no-link --print-out-paths --inputs-from ./mac nixpkgs-unstable#codex)"
+          nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#git nixpkgs#go_1_27 \
+            -c env CODEX="$codex/bin/codex" /bin/bash mac/codex/test-codex
+
   # One check that passes only when every job above passed, under the
   # job name the workflow had when it was one job, so a required status
   # check on it keeps working.
   check:
     if: always()
-    needs: [eval, go, nix-build, scripts, bash32, macos]
+    needs: [eval, go, nix-build, scripts, bash32, macos, codex]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed
