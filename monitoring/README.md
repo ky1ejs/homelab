@@ -165,7 +165,7 @@ keeps them off the LAN. It runs as `nobody`.
 | Off, at FileVault's unlock, or off the network | the hub's *Status* alert | the hub's email |
 | Disk past 90% | the hub's *Disk* alert | the hub's email |
 | CPU, load, swap, disk growth over the week | the weekly email | the email itself |
-| Memory pressure, swap over 8 GB, disk under 150 GB free, the mac-usage sampler | `mac/claude/heartbeat` | Healthchecks.io, its host check |
+| Memory pressure, swap over 8 GB, disk under 150 GB free, the mac-usage sampler, WindowServer's ports and what fills them (a desktop session in the background, a relaunch loop) | `mac/claude/heartbeat` | Healthchecks.io, its host check |
 | Remote Control servers | `mac/claude/heartbeat` | Healthchecks.io, its Remote Control check |
 | CI runners | `mac/ci/heartbeat` | Healthchecks.io |
 | CI queue: a job waiting over 30 minutes for a slot, or 8 or more queued (clears at 20 minutes and 5 or fewer) | `mac/ci/heartbeat` | Healthchecks.io, its *Mac CI scheduler* check |

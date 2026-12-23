@@ -680,23 +680,26 @@ background. From the host samples of December 2026:
 At 1,370 an hour an empty port space fills in about nine days. After
 desktop work as kylejs, choose **Log Out** from the Apple menu rather than
 closing the Screen Sharing window, which leaves the session logged in. Then
-check that this prints `worker`:
+run this, which prints who is in front, then each logged-in desktop's user:
 
 ```sh
-ssh ms 'stat -f %Su /dev/console'
+ssh ms 'stat -f %Su /dev/console; ps -axo user=,comm= | grep /loginwindow$'
 ```
 
-If it prints `root` or `kylejs`, worker is in the background: [log worker
-in](#logging-worker-in) at the login window.
+It should print `worker`, then one `loginwindow` line, worker's. A line of
+kylejs's means kylejs is still logged in. `root` or `kylejs` first means worker
+is in the background: [log worker in](#logging-worker-in) at the login
+window. `hl status`'s *console* row warns of both.
 
 **What holds them.** WindowServer itself, for programs that have exited. On
-23 December `sudo lsmp -p` on it showed 53,600 dead names, 13,800 ports of its
-own and 13,800 identity tokens of tasks that no longer exist, about seven
-ports for each of 13,800 past connections. No running program holds them,
-so stopping one frees nothing; only a new WindowServer does (inferred: no
-count has been seen to fall without one). What connects and exits that often
-is most likely an Apple agent in a [relaunch loop](#relaunch-loops), which is
-inferred from the timing.
+23 December `sudo lsmp -p` on it showed 53,600 dead names, 15,400 send
+rights to no process it could name, 13,800 ports of its own and 13,800
+identity tokens of tasks that no longer exist: about seven ports for each of
+13,800 past connections. No running program holds them, so stopping one frees
+nothing; only a new WindowServer does (inferred: no count has been seen to
+fall far without one). What connects and exits that often is most likely an
+Apple agent in a [relaunch loop](#relaunch-loops). That is inferred from the
+timing: neither looping agent's run count matches 13,800.
 
 Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
 WindowServer's port count from `top -stats pid,ports` into its host sample as
@@ -709,9 +712,9 @@ success ping, so a later failure still emails:
   50,000 after it;
 - worker's desktop session in the background, or another user's behind it, for
   12 hours;
-- a launchd job of worker's relaunching over 3 times a minute.
+- a launchd job of worker's relaunching over 3 times a minute, twice in a row.
 
-It also pings `/fail` on every run while the sample holds `null`, because
+A finding whose ping was lost pings `/fail` again. It also pings `/fail` on every run while the sample holds `null`, because
 top's output could not be read and the check would be blind.
 
 To read the count yourself, as kylejs:
@@ -770,8 +773,9 @@ files are Apple's, with no documented format.
   worker's session, from `launchctl print-disabled`, so a disable undone by a
   macOS update or never applied pings `/fail`. Run `hl apply` again;
 - no launchd job of worker's, Apple's or not, rose by more than 3 runs a minute
-  between two heartbeats at least 4 minutes apart, from the `runs` line of
-  `launchctl print`. The next agent to loop is caught without being on a
+  in two stretches in a row between heartbeats at least 4 minutes apart, from
+  the `runs` line of `launchctl print`. Two, because a build can start an
+  agent often for a few minutes. The next agent to loop is caught without being on a
   list. If it is Apple's and worker does not need it, add it to both lists.
 
 To check the disables, as kylejs:
@@ -1838,8 +1842,10 @@ tool for itself outside the Nix config
 and when the last sweep found a server running with no parent in a kept
 folder for over a day ([Fresh main, and any repo](#fresh-main-and-any-repo)), or
 stopped one whose session had ended. Like
-low disk, tools and leftover processes ping `/fail` only when a new one
-appears, and otherwise go with the success ping. A stopped process goes with
+low disk, tools, leftover processes, WindowServer's ports, a background
+session and a relaunch loop ping `/fail` only when a new one
+appears, and otherwise go with the success ping; the ports are new again at
+each 50,000. A `/fail` that didn't get through is sent again. A stopped process goes with
 the success ping once.
 Each group pings its check when all is well, and `/fail` with its problems
 otherwise. Healthchecks.io emails on `/fail`, and on silence: the mac studio
@@ -5007,8 +5013,7 @@ All remote. In this order:
    4. Turn Terminal's Full Disk Access off again.
    5. Choose **Log Out** from the Apple menu. Closing the window instead
       leaves kylejs logged in, which fills [WindowServer's
-      ports](#windowservers-ports). `ssh ms 'stat -f %Su /dev/console'` then
-      prints `worker`; if not, [log worker in](#logging-worker-in).
+      ports](#windowservers-ports), which has the command that checks it.
 
    On 2026-11-28 the apply in Terminal without step 2 failed with
    *permission denied when trying to create user _macdiag*. Without Full

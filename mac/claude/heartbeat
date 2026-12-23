@@ -62,9 +62,10 @@
 #   killed at 305,834 on 2026-12-12, which logged worker out;
 # - worker's desktop session has not been in the background, or had another
 #   user's behind it, for 12 hours, which is what fills those ports;
-# - launchd relaunched no job of worker's more than 3 times a minute since the
-#   last run, the loops that came with both climbs. Like tools, each of these
-#   three pings /fail when it is new, and the ports again at every 50,000;
+# - launchd relaunched no job of worker's more than 3 times a minute for two
+#   runs in a row, the loops that came with both climbs. Like tools, each of
+#   these three pings /fail when it is new, and the ports again at every
+#   50,000;
 # - each of Apple's agents in watched_apple_agents is disabled in worker's
 #   session;
 # - the disk has at least 150 GB free. Under that it names worker's biggest
@@ -407,7 +408,7 @@ done <"$state_dir/listeners"
 # config".
 #
 # These are housekeeping, not an outage, and stay until someone cleans up:
-# a run pings /fail only when one appears that the last run did not see, and
+# a run pings /fail only when one appears that no ping has carried yet, and
 # otherwise pings success with them in the body. Healthchecks.io emails only
 # when the check changes state, so a lasting /fail would hide a later real
 # failure.
@@ -558,12 +559,16 @@ for plist in Library/LaunchAgents/*.plist; do
 done
 
 # Findings that last until someone cleans up, one a line in $2. $1 keeps the
-# ones the last run saw. When one is new, they all ping /fail; otherwise they
-# go in lasting_notes for the success ping.
+# ones already reported. When one is new, they all ping /fail; otherwise they
+# go in lasting_notes for the success ping. What this run reports waits in
+# $1.new, and becomes $1 only once a ping has carried it (the end of this
+# script), so a finding whose ping was lost pings /fail again.
 lasting_notes=""
+reported_files=""
 report_lasting() {
   local file="$1" line
   printf '%s' "$2" | sort -u >"$file.new"
+  reported_files="${reported_files}$file"$'\n'
   touch "$file"
   if [ -n "$(comm -13 "$file" "$file.new")" ]; then
     while IFS= read -r line; do
@@ -572,7 +577,6 @@ report_lasting() {
   elif [ -s "$file.new" ]; then
     lasting_notes="${lasting_notes}$(cat "$file.new")"$'\n'
   fi
-  mv "$file.new" "$file"
 }
 report_lasting "$state_dir/tools" "$tools"
 
@@ -701,13 +705,14 @@ fi
 
 # launchd jobs of worker's relaunching in a loop, whoever's they are. launchd
 # starts a job again at most every 10 seconds unless it says otherwise, so 6
-# runs a minute is the usual loop; nothing here should run more than once a
-# minute. launchctl prints a job's runs since it was loaded, and the rate is
+# runs a minute is the usual loop. launchctl prints a job's runs since it was loaded, and the rate is
 # the runs since the last record over the time since then. A count lower than
 # the last means the job was loaded again, at a login, and is only recorded.
 # Runs closer together than 4 minutes, such as the run at load after an
 # apply, keep the older record, so one relaunch in a few seconds does not
-# read as a loop. Printing every job takes a few seconds.
+# read as a loop. A build can start an agent often for a few minutes, so only
+# a job over the limit twice in a row counts. Printing every job takes a few
+# seconds.
 job_runs() {
   local domain label
   for domain in "gui/$uid" "user/$uid"; do
@@ -725,18 +730,21 @@ runs_now="$(date +%s)"
 runs_at=""
 if [ -f "$runs_file" ]; then runs_at="$(sed -n '1s/^at \([0-9][0-9]*\)$/\1/p' "$runs_file")"; fi
 loops_file="$state_dir/launchd-loops"
+busy_file="$state_dir/launchd-busy" # over the limit at the last record
+touch "$loops_file" "$busy_file"
 if [ -z "$runs_at" ] || [ $((runs_now - runs_at)) -ge "$min_relaunch_window_seconds" ]; then
   { echo "at $runs_now"; job_runs; } >"$runs_file.new"
-  : >"$loops_file"
+  : >"$busy_file.new"
   if [ -n "$runs_at" ]; then
     awk -v max="$max_relaunches_per_minute" -v seconds="$((runs_now - runs_at))" '
       FNR == 1 { file++; next }
       file == 1 { last[$1] = $2; next }
-      ($1 in last) && ($2 - last[$1]) * 60 > max * seconds { print $1 }' "$runs_file" "$runs_file.new" >"$loops_file"
+      ($1 in last) && ($2 - last[$1]) * 60 > max * seconds { print $1 }' "$runs_file" "$runs_file.new" | sort >"$busy_file.new"
   fi
+  comm -12 "$busy_file" "$busy_file.new" >"$loops_file"
+  mv "$busy_file.new" "$busy_file"
   mv "$runs_file.new" "$runs_file"
 fi
-touch "$loops_file"
 while IFS= read -r job; do
   ws_findings="${ws_findings}launchd relaunches $job more than $max_relaunches_per_minute times a minute. Loops like this came before WindowServer's Mach ports filled. See docs/mac-studio.md, Relaunch loops"$'\n'
 done <"$loops_file"
@@ -788,11 +796,12 @@ if [ "$disk_level" -gt 0 ]; then
     disk_note="$disk_line"$'\n'
   fi
 fi
-echo "$disk_level" >"$disk_level_file"
+echo "$disk_level" >"$disk_level_file.new"
+reported_files="${reported_files}$disk_level_file"$'\n'
 
 stamp="$(date '+%Y-%m-%d %H:%M:%S')"
-# Tools, leftover processes and low disk already reported on an earlier run,
-# and processes the sweep stopped, ride along as the host's notes, with a
+# Findings already reported on an earlier run (report_lasting's: tools,
+# leftover processes, WindowServer's; and low disk), and processes the sweep stopped, ride along as the host's notes, with a
 # success ping when nothing else is wrong.
 notes="${disk_note}${lasting_notes}${stopped_notes}"
 # send_ping <url> <problems> <notes>: /fail with both as the body when there are
@@ -863,4 +872,10 @@ elif [ -n "$problems" ]; then
 else
   send_ping "$url" "" "$notes" || sent=0
 fi
-if [ "$sent" = 1 ]; then rm -f "$reading"; fi
+if [ "$sent" = 1 ]; then
+  rm -f "$reading"
+  # What this run reported counts as reported from here (report_lasting, disk).
+  while IFS= read -r file; do
+    if [ -n "$file" ]; then mv "$file.new" "$file"; fi
+  done <<<"$reported_files"
+fi

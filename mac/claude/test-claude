@@ -723,7 +723,7 @@ echo "ok   sweep drops only the Cut databases and Redis keys no checkout has"
 part="$tmp/heartbeat-part"
 {
   sed -n '/^# Processes the sweep stopped/,/^# A warning at one run/p' "$here/heartbeat"
-  echo 'notes="$stopped_notes"'
+  echo 'notes="$stopped_notes"; reported_files="$state_dir/lasting"; echo new >"$state_dir/lasting.new"'
   sed -n '/^# send_ping <url>/,$p' "$here/heartbeat"
 } >"$part"
 grep -q 'send_ping "\$host_url"' "$part" || fail "heartbeat: could not cut out the pings"
@@ -808,7 +808,13 @@ expect "https://host|2026-11-17 06:00 stopped bun (pid 1)"
 ping https://rc https://host-down "" "" "2026-11-17 06:00 stopped bun (pid 1)"
 grep -q "stopped bun" "$tmp/hb/state/stopped-processes.reading" 2>/dev/null \
   || fail "heartbeat: notes lost after a failed ping"
-echo "ok   heartbeat keeps stop notes until a ping carries them"
+# What a run reported counts as reported only once the host's ping went out.
+[ -e "$tmp/hb/state/lasting" ] && fail "heartbeat: a finding counts as reported after a failed ping"
+ping https://rc https://host "" ""
+[ "$(cat "$tmp/hb/state/lasting" 2>/dev/null)" = new ] || fail "heartbeat: a finding is not kept as reported after its ping"
+ping https://rc-down https://host "" ""
+[ -e "$tmp/hb/state/lasting" ] || fail "heartbeat: the first check's failed ping kept a host finding unreported"
+echo "ok   heartbeat keeps stop notes and new findings until a ping carries them"
 
 # --- the heartbeat's WindowServer and Apple agent checks -----------------------------
 
@@ -819,10 +825,15 @@ part="$tmp/heartbeat-apple"
 {
   sed -n '/^min_windowserver_ports=/p;/^windowserver_ports_step=/p;/^max_background_seconds=/p;/^max_relaunches_per_minute=/p;/^min_relaunch_window_seconds=/p;/^watched_apple_agents=/p' "$here/heartbeat"
   sed -n '/^lasting_notes=""$/,/^}$/p' "$here/heartbeat"
+  echo 'reading="$state_dir/none"'
   sed -n "/^# WindowServer's Mach ports, and what fills them/,/^done # Apple's agents\$/p" "$here/heartbeat"
   echo 'printf "%s" "$problems"; printf "%s" "$lasting_notes" | sed "s/^/note: /"'
+  # The end of the script, which keeps what a run reported. $la/lost stands
+  # for a ping that failed.
+  echo 'sent=1; if [ -e "$state_dir/../lost" ]; then sent=0; fi'
+  sed -n '/^if \[ "\$sent" = 1 \]; then$/,/^fi$/p' "$here/heartbeat"
 } >"$part"
-for cut in 'done # Apple' '^report_lasting()' '^report_lasting .*windowserver-reported' '^watched_apple_agents=' '^max_background_seconds='; do
+for cut in 'done # Apple' '^report_lasting()' '^report_lasting .*windowserver-reported' '^watched_apple_agents=' '^max_background_seconds=' 'mv "\$file.new" "\$file"'; do
   grep -q "$cut" "$part" || fail "heartbeat: could not cut out the WindowServer and Apple agent checks: no $cut"
 done
 
@@ -903,8 +914,14 @@ sample ',"windowserver_ports":100450'
 says problem "WindowServer holds over 100000 Mach ports" "100,450 ports"
 sample ',"windowserver_ports":101900'
 says note "WindowServer holds over 100000 Mach ports" "101,900 ports"
+# A lost ping: the finding is a problem again until one goes out.
+touch "$la/lost"
 sample ',"windowserver_ports":150200'
 says problem "WindowServer holds over 150000 Mach ports" "150,200 ports"
+says problem "WindowServer holds over 150000 Mach ports" "150,200 ports after a lost ping"
+rm "$la/lost"
+says problem "WindowServer holds over 150000 Mach ports" "150,200 ports after two lost pings"
+says note "WindowServer holds over 150000 Mach ports" "150,200 ports once reported"
 sample ',"windowserver_ports":null'
 says problem "could not read WindowServer's Mach ports" "unread ports"
 says problem "could not read WindowServer's Mach ports" "ports still unread"
@@ -948,29 +965,39 @@ disabled_list "" true
 quiet "missed the older 'true' form of disabled"
 disabled_list
 
-# Relaunch loops, in any of worker's jobs. The first run only records. 6 a
-# minute, launchd's usual loop, is a problem once and then a note; 3 is not
-# one. A lower count, a new login, is only recorded.
+# Relaunch loops, in any of worker's jobs. The first run only records. Over 3
+# runs a minute twice in a row is a problem once, then a note; 6 a minute is
+# launchd's usual loop. 3 a minute is not one, nor is a single busy window. A
+# lower count, a new login, is only recorded.
 rm -f "$la/state/launchd-runs"
 jobs() { printf 'gui/502/com.apple.loop %s\ngui/502/dev.kylejs.steady %s\nuser/502/com.apple.agent %s\n' "$@" >"$la/jobs"; }
 jobs 50 50 50; at 301000
 quiet "flagged first counts"
 jobs 80 65 65; at 301300
-says problem "launchd relaunches gui/502/com.apple.loop more than 3 times a minute" "6 relaunches a minute"
-grep -q steady "$la/state/launchd-loops" && fail "heartbeat: flagged 3 relaunches a minute"
+quiet "flagged one busy window"
 jobs 110 80 80; at 301600
+says problem "launchd relaunches gui/502/com.apple.loop more than 3 times a minute" "6 relaunches a minute, twice in a row"
+grep -q steady "$la/state/launchd-loops" && fail "heartbeat: flagged 3 relaunches a minute"
+jobs 140 95 95; at 301900
 says note "launchd relaunches gui/502/com.apple.loop" "a loop still going"
 # A run 10 seconds later, as at load after an apply: no new rate, the older
 # record stays, and the loop is still reported.
-jobs 112 81 81; at 301610
+jobs 142 96 96; at 301910
 says note "launchd relaunches gui/502/com.apple.loop" "a loop, 10 seconds on"
-[ "$(sed -n 1p "$la/state/launchd-runs")" = "at 301600" ] || fail "heartbeat: replaced the record after a short gap"
-jobs 3 95 125; at 301900
-says problem "launchd relaunches user/502/com.apple.agent more than" "a loop in the user domain"
-grep -q com.apple.loop "$la/state/launchd-loops" && fail "heartbeat: flagged a count that went down"
+[ "$(sed -n 1p "$la/state/launchd-runs")" = "at 301900" ] || fail "heartbeat: replaced the record after a short gap"
+# The count goes down, a new login, while another job turns busy, then loops.
+jobs 3 110 140; at 302200
+quiet "flagged a count that went down, or another job's first busy window"
 grep -q '^gui/502/com.apple.loop 3$' "$la/state/launchd-runs" || fail "heartbeat: did not record the new count"
-jobs 4 96 126; at 302200
+jobs 4 125 170; at 302500
+says problem "launchd relaunches user/502/com.apple.agent more than" "a loop in the user domain"
+jobs 5 126 171; at 302800
 quiet "flagged a loop that ended"
+# On and off: never twice in a row.
+for n in 1 2 3; do
+  jobs 5 126 $((171 + n * 40 - 20)); at $((302800 + n * 600 - 300)); quiet "flagged a job busy on and off, window $n"
+  jobs 5 126 $((171 + n * 40 - 20)); at $((302800 + n * 600)); quiet "flagged a job quiet in window $n"
+done
 
 # The heartbeat watches the same agents the apply disables.
 nix_list="$(sed -n 's/^ *disabledAppleAgents = \[ \(.*\) \];$/\1/p' "$here/default.nix" | tr -d '"')"
