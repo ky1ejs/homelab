@@ -15,7 +15,9 @@
 #                              -destination "id=..." and devicectl's --device
 #   iphone run [--wait S] -- CMD [ARG...]
 #                              holds the phone while CMD runs, with
-#                              IPHONE_UDID set to its UDID. Waits up to S
+#                              IPHONE_UDID set to its UDID (and
+#                              IPHONE_RUN_PID to its own pid, so a run
+#                              nested in CMD runs at once). Waits up to S
 #                              seconds (default 1800) for another session to
 #                              let it go, then exits 75. When this session
 #                              already holds it, runs CMD at once, and keeps
@@ -176,6 +178,23 @@ cmd_status() {
   return "$ready"
 }
 
+# True when this runs inside an `iphone run`'s CMD: IPHONE_RUN_PID, which
+# run sets for CMD, names a live ancestor of this process. That run keeps the
+# phone until CMD ends, through the main lock or its shared lock on `inside`.
+under_run() {
+  local pid="$$" i=0
+  [ "${IPHONE_UDID:-}" = "$udid" ] || return 1
+  is_seconds "${IPHONE_RUN_PID:-}" || return 1
+  while [ "$i" -lt 64 ]; do
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    is_seconds "$pid" || return 1
+    [ "$pid" -gt 1 ] || return 1
+    [ "$pid" != "$IPHONE_RUN_PID" ] || return 0
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # True when this session already holds the phone: the holder's session ID is
 # this one's, and either it names a session's folder or this runs inside
 # `iphone run`. A plain folder alone is not enough, since two shells can share
@@ -187,7 +206,7 @@ holds_it() {
   mine="$(session_id)"
   [ "${who%%, pid *}" = "$mine" ] || return 1
   case "$mine" in
-    /*) [ "${IPHONE_UDID:-}" = "$udid" ] ;;
+    /*) under_run ;;
     *) return 0 ;;
   esac
 }
@@ -256,13 +275,15 @@ cmd_run() {
   [ $# -gt 0 ] || { usage >&2; exit 2; }
   dev="$(device_json)"
   check_ready "$dev"
-  if holds_it && join "$wait_seconds"; then
+  if under_run; then
+    echo "iphone: this runs inside an iphone run that keeps the iPhone, so it runs at once" >&2
+  elif holds_it && join "$wait_seconds"; then
     echo "iphone: this session already holds the iPhone, so this runs at once and keeps it until CMD ends" >&2
   else
     take "$wait_seconds" "$*"
   fi
   set +e
-  IPHONE_UDID="$udid" "$@" 7>&- 9>&-
+  IPHONE_UDID="$udid" IPHONE_RUN_PID="$$" "$@" 7>&- 9>&-
   status=$?
   set -e
   return "$status"

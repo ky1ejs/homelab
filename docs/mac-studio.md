@@ -2547,7 +2547,9 @@ inside the session's own hold, or inside another `iphone run`, runs at once
 instead of waiting on itself, and one inside another session's hold waits.
 A run that went ahead takes a shared lock on `inside`, beside the main lock,
 for as long as its command runs, and the next holder waits for it: a hold
-that times out or is stopped mid-run doesn't hand the phone over early.
+that times out or is stopped mid-run doesn't hand the phone over early. A run
+nested inside another run's CMD always runs at once, since the outer run keeps
+the phone until CMD ends.
 Outside a session's folder, only a command inside `iphone run` counts as the
 holder's.
 

@@ -236,6 +236,44 @@ wait "$inner" || fail "the run inside the hold failed: $(cat "$tmp/inner")"
 wait "$hold" 2>/dev/null || true
 rm -f "$tmp/a-start"
 
+# A nested run inside a run that went ahead in the hold runs at once after
+# the hold ends, with another session waiting or not.
+for waiter in no yes; do
+  rm -f "$tmp/nested-out" "$tmp/b-done"
+  (cd "$wt" && exec "$script" hold 1) >"$tmp/hold" 2>&1 &
+  hold=$!; pids="$pids $hold"
+  await "$tmp/hold" "holding the iPhone for 1 seconds"
+  (cd "$wt" && "$script" run -- sh -c "echo started >'$tmp/a-start'; sleep 3; '$script' run --wait 5 -- true; echo \"nested exit=\$?\" >'$tmp/nested-out'") >"$tmp/inner" 2>&1 &
+  inner=$!; pids="$pids $inner"
+  await "$tmp/a-start" started
+  if [ "$waiter" = yes ]; then
+    (cd "$HOME/code/any/sessions/s1" && "$script" run --wait 20 -- touch "$tmp/b-done") >/dev/null 2>&1 &
+    waiting=$!; pids="$pids $waiting"
+  fi
+  wait "$inner" || fail "the outer run failed: $(cat "$tmp/inner")"
+  grep -q '^nested exit=0$' "$tmp/nested-out" || fail "a nested run after the hold ended (waiter: $waiter): $(cat "$tmp/nested-out" "$tmp/inner")"
+  grep -q "inside an iphone run that keeps the iPhone" "$tmp/inner" || fail "nested-run message: $(cat "$tmp/inner")"
+  if [ "$waiter" = yes ]; then
+    wait "$waiting" || fail "the waiting session's run failed"
+    [ -e "$tmp/b-done" ] || fail "the waiting session's run did not run"
+  fi
+  wait "$hold" 2>/dev/null || true
+  rm -f "$tmp/a-start"
+done
+
+# CMD gets neither lock's descriptor, on the take path or the join path.
+fds='ls -l /proc/$$/fd 2>/dev/null | grep -c dev.kylejs.iphone || true'
+if [ -d /proc/self/fd ]; then
+  (cd "$wt" && "$script" run -- sh -c "$fds") >"$out" 2>/dev/null || fail "fd probe on the take path failed"
+  [ "$(cat "$out")" = 0 ] || fail "CMD inherited a lock descriptor on the take path: $(cat "$out")"
+  (cd "$wt" && exec "$script" hold 60) >"$tmp/hold" 2>&1 &
+  hold=$!; pids="$pids $hold"
+  await "$tmp/hold" "holding the iPhone for 60 seconds"
+  (cd "$wt" && "$script" run -- sh -c "$fds") >"$out" 2>/dev/null || fail "fd probe on the join path failed"
+  [ "$(cat "$out")" = 0 ] || fail "CMD inherited a lock descriptor on the join path: $(cat "$out")"
+  kill -TERM "$hold"; wait "$hold" 2>/dev/null || true
+fi
+
 # Two runs from one session folder: the second keeps the phone after the
 # first ends.
 rm -f "$tmp/a-end" "$tmp/b-early" "$tmp/b-ok"
