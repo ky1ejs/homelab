@@ -667,13 +667,22 @@ class CIFeed(unittest.TestCase):
         self.assertIsNone(mc.ci_feed({}, FEED_NOW))
         self.assertIsNone(mc.ci_feed({"fast": {"collected": "2026-11-28T14:58:00Z", "ci": {"error": "x"}}}, FEED_NOW))
 
-    def test_failed_parts_read_as_empty(self):
+    def test_failed_parts_say_so(self):
         err = {"error": "collector failed (OSError)"}
         feed = mc.ci_feed({"fast": {"collected": "2026-11-28T14:58:00Z", "ci": [], "ci_queue": err,
                                     "ci_trend": err}}, FEED_NOW)
-        self.assertEqual(feed["queue"]["entries"], [])
+        self.assertEqual(feed["queue"], {"collected_at": "2026-11-28T14:58:00Z", "state": "unreadable",
+                                         "entries": []})
+        self.assertEqual(feed["trend"]["state"], "unreadable")
         self.assertEqual(feed["trend"]["last_24h"], {"samples": 0, "entries": []})
         self.assertNotIn("last_week", feed)
+
+    def test_no_queue_file_is_missing_not_empty(self):
+        # ci_queue is None when scheduler.queue does not exist.
+        feed = mc.ci_feed({"fast": {"collected": "2026-11-28T14:58:00Z", "ci": [], "ci_queue": None,
+                                    "ci_trend": {}}}, FEED_NOW)
+        self.assertEqual(feed["queue"]["state"], "missing")
+        self.assertEqual(feed["trend"]["state"], "ok")
 
     def test_written_whole_and_readable_by_anyone(self):
         with tempfile.TemporaryDirectory() as d:

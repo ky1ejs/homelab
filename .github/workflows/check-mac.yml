@@ -130,7 +130,7 @@ jobs:
           echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/dashboard-ci.pub
           nix eval --no-update-lock-file --json \
             ./mac#darwinConfigurations.mac-studio.config.launchd.daemons.mac-ci-feed.serviceConfig.UserName \
-            | grep -qx '"nobody"'
+            | grep -qx '"_cifeed"'
           nix eval --no-update-lock-file --raw ./mac#darwinConfigurations.mac-studio.config.system.build.toplevel.drvPath
           echo
           nix eval --no-update-lock-file --raw \

@@ -22,13 +22,12 @@ on:
       - 'mac/ci-feed/**'
       - 'dashboard/**'
       - '.github/workflows/check-api.yml'
+  # Every pull request, with no paths filter, so the workflow can be a
+  # required check: a filtered workflow never reports on a pull request
+  # outside its paths, and a required check that never reports blocks the
+  # merge. Both jobs take about a minute.
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-    paths:
-      - 'api/**'
-      - 'mac/ci-feed/**'
-      - 'dashboard/**'
-      - '.github/workflows/check-api.yml'
   workflow_dispatch:
 
 concurrency:

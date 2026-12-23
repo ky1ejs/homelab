@@ -4,9 +4,9 @@
 // the Beszel hub does from mac/beszel's agent, and the Studio starts
 // nothing (docs/decisions/0002).
 //
-// It runs as nobody and reads one file, the feed mac/diag-mcp's collector
-// writes. It runs no command, writes nothing but its own key, and holds no
-// credential to anything else.
+// It runs as _cifeed, a user of its own, and reads one file, the feed
+// mac/diag-mcp's collector writes. It runs no command, writes nothing but
+// its own key and its log, and holds no credential to anything else.
 package main
 
 import (
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -28,8 +29,14 @@ import (
 // maxConns caps the connections served at once. The dashboard opens one
 // a minute at most; the cap keeps a caller that opens many from holding
 // the server's memory, since each one costs a TLS handshake before its
-// key is known.
-const maxConns = 8
+// key is known. A caller with no key holds a place for handshakeTimeout
+// at most, so the cap is wide enough that a handful of them reconnecting
+// at once still leaves the dashboard a place.
+const maxConns = 64
+
+// handshakeTimeout bounds a TLS handshake and a request's headers. On the
+// LAN either takes milliseconds.
+const handshakeTimeout = 2 * time.Second
 
 func main() {
 	var (
@@ -98,13 +105,49 @@ func newServer(fs StrictServerInterface, logger *log.Logger) *http.Server {
 			w.Header().Set("Cache-Control", "no-store")
 			h.ServeHTTP(w, r)
 		}),
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: handshakeTimeout,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
-		ErrorLog:          logger,
+		// net/http logs every refused handshake. Each is a line a caller
+		// with no key can cause, and the log is never rotated, so they are
+		// kept to one a minute with a count of the rest.
+		ErrorLog: log.New(newRateLimited(logger.Writer(), time.Minute, time.Now), "", log.LstdFlags|log.LUTC),
 	}
+}
+
+// rateLimited passes on at most one line each period, and with the next
+// line it passes, how many it dropped since.
+type rateLimited struct {
+	mu      sync.Mutex
+	w       io.Writer
+	period  time.Duration
+	now     func() time.Time
+	last    time.Time
+	dropped int
+}
+
+func newRateLimited(w io.Writer, period time.Duration, now func() time.Time) *rateLimited {
+	return &rateLimited{w: w, period: period, now: now}
+}
+
+func (r *rateLimited) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.now()
+	if !r.last.IsZero() && t.Sub(r.last) < r.period {
+		r.dropped++
+		return len(p), nil
+	}
+	r.last = t
+	if r.dropped > 0 {
+		if _, err := fmt.Fprintf(r.w, "(%d more like it in the last %s)\n", r.dropped, r.period); err != nil {
+			return 0, err
+		}
+		r.dropped = 0
+	}
+	return r.w.Write(p)
 }
 
 // limitListener accepts at most n connections at once; the rest wait in

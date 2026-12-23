@@ -146,8 +146,14 @@ func validate(f *CIFeed) error {
 	if q.CollectedAt.IsZero() {
 		bad("queue.collected_at is missing")
 	}
+	if !q.State.Valid() {
+		bad("queue.state is not a state")
+	}
 	if q.Entries == nil {
 		bad("queue.entries is missing")
+	}
+	if q.State != QueueStateOk && len(q.Entries) > 0 {
+		bad("queue.entries is not empty while queue.state is %s", q.State)
 	}
 	if len(q.Entries) > 20 {
 		bad("queue.entries has %d entries", len(q.Entries))
@@ -161,6 +167,12 @@ func validate(f *CIFeed) error {
 		nonnegPtr(fmt.Sprintf("queue.entries[%d].oldest_wait_minutes", i), e.OldestWaitMinutes)
 	}
 
+	if f.Trend.CollectedAt.IsZero() {
+		bad("trend.collected_at is missing")
+	}
+	if !f.Trend.State.Valid() {
+		bad("trend.state is not a state")
+	}
 	for _, tw := range []struct {
 		name string
 		w    TrendWindow

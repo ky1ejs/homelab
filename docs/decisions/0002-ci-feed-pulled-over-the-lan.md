@@ -21,8 +21,10 @@ cannot carry these figures itself: its stats are a fixed set of fields.
 ## Decision
 
 `mac/ci-feed` is a second listener built the same way, on
-`192.168.40.2:45877`: run as `nobody`, one read-only endpoint, `GET
-/v1/ci`, declared in `api/ci-feed.yaml`, with the server's and the
+`192.168.40.2:45877`, but as `_cifeed`, a hidden user of its own rather
+than Beszel's `nobody`: anything running as `nobody` could otherwise read
+the server's key, or stop the server and take its port, and answer the
+dashboard as the Studio. One read-only endpoint, `GET /v1/ci`, declared in `api/ci-feed.yaml`, with the server's and the
 dashboard's code generated from it. The caller proves a key in TLS 1.3:
 the Studio holds only the dashboard's public key
 (`mac/keys/dashboard-ci.pub`) and its own server key, which it makes and
