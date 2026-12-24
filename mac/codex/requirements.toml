@@ -53,6 +53,12 @@ guardian_extra_policy = """
 # read-only or workspace sandbox, which read all of worker's home.
 allowed_sandbox_modes = ["read-only", "workspace-write"]
 
+# In Codex 0.167.1 connection sharing probes local stdio servers with
+# server/discover. Xcode rejects that method. Keep initialize first even
+# when a Remote Control client opts into sharing.
+[features]
+mcp_connection_sharing = false
+
 # Where a chat with no project gets its folder. Written for the desktop app;
 # whether a phone's chats follow it is not documented (./default.nix).
 [application.storage]
