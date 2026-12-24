@@ -9,9 +9,11 @@ default_permissions = "worker"
 
 # A command that asks to run outside the sandbox goes to Codex's reviewer
 # agent, never to the phone: a chat goes on while nobody looks, as Claude's
-# sessions do in auto mode. A default in config.toml is not enough: with a
-# profile of our own, the ChatGPT app offers no "Approve for me", and its
-# chats came with the user as reviewer. And only "on-request": with "never",
+# sessions do in auto mode.
+# On 2026-12-23 the phone hid "Approve for me" with the worker profile
+# and requested user review despite the default. When available, select
+# automated review and retry if the server rejects User.
+# Permit only "on-request". With "never",
 # which full access brings, such a command is refused and nobody is asked.
 # Codex puts a new chat right, but refuses a message that asks for another
 # value of either.

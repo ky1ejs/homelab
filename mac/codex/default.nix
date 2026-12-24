@@ -2,7 +2,7 @@
 # ChatGPT app on a phone, beside Claude's Remote Control (mac/claude).
 #
 # Like Claude's servers it runs headless as `worker`, in worker's own login
-# session, from launchd, at the version mac/flake.lock pins. No desktop app
+# session, from launchd, at the version mac/codex/package.nix selects. No desktop app
 # is installed (docs/decisions/0003-codex-remote-control-from-the-cli.md).
 #
 # What this sets, on every apply once worker exists:
@@ -36,15 +36,13 @@
 #   the sandbox cannot read.
 # - Limit how many chats run at once. Codex has no setting for it; the
 #   heartbeat's memory and swap checks cover the load.
-{ config, lib, pkgs, nixpkgs-unstable, ... }:
+{ config, lib, pkgs, studioCodex, ... }:
 
 let
   user = "worker";
   home = "/Users/${user}";
 
-  # The pin mac/claude takes claude-code from, as 26.05's codex is older
-  # than its `remote-control` commands. The monthly flake update moves it.
-  codex = nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.codex;
+  codex = studioCodex;
 
   # A folder holding the file itself: Codex skips a rules file that is a
   # link, without a word, and /etc's entries are links to the store.
