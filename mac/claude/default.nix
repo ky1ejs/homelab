@@ -841,7 +841,7 @@ in
             if launchctl print "$domain/$label" >/dev/null 2>&1; then
               echo "stopping $label for $who" >&2
               if ! launchctl bootout "$domain/$label" 2>/dev/null; then
-                echo "warning: launchctl could not stop $label; it runs until $who logs out. If it is relaunching in a loop, log $who out and in again (docs/mac-studio.md, Relaunch loops)" >&2
+                echo "warning: launchctl could not stop $label; it runs until $who logs out. Logging anyone out may end worker's sessions: first read docs/mac-studio.md, WindowServer's ports" >&2
               fi
             fi
           done

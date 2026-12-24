@@ -820,7 +820,9 @@ a second desktop left for 12 hours is reported anyway.
 
 If the apply warns that it could not stop a running copy, which System
 Integrity Protection may refuse for an Apple agent, the disable still counts
-from worker's next login, and the copy can run until then.
+from that user's next login, and the copy can run until then. Logging anyone out
+may end worker's sessions: read [WindowServer's ports](#windowservers-ports)
+first.
 
 The apply records the labels it disabled in
 `/var/db/homelab-disabled-apple-agents`, and kylejs's in
