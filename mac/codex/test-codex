@@ -62,6 +62,12 @@ export HOME="$home" CODEX_HOME="$home/.codex" TMPDIR="$home/Library/Caches/codex
 export TMPPREFIX="$TMPDIR/zsh"
 unset XDG_CONFIG_HOME
 
+# Starting a thread succeeds even when the first code-mode tool call cannot.
+# Check the sibling of the actual server binary, never a helper from PATH.
+host="$(dirname "$(command -v "$codex")")/codex-code-mode-host"
+[ -x "$host" ] || fail "missing code mode host: $host"
+"$host" --help >/dev/null || fail "cannot launch code mode host: $host"
+
 # Verify the effective tool list without starting Xcode on CI.
 "$codex" mcp get xcode --json | python3 -c '
 import json, sys

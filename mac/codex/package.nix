@@ -12,14 +12,18 @@ else
     pname = "codex";
     inherit version;
     src = pkgs.fetchurl {
-      url = "https://github.com/openai/codex/releases/download/rust-v${version}/codex-aarch64-apple-darwin.tar.gz";
-      sha256 = "831d567bcae971710c6f8ea876dc25c386d25b1f4c9149fad421e506ab5ade8a";
+      url = "https://github.com/openai/codex/releases/download/rust-v${version}/codex-package-aarch64-apple-darwin.tar.gz";
+      sha256 = "5f97f7d00c22de7823bfd2da5561a0f76c444749b7b0917fd6ffaa33831934b1";
     };
     sourceRoot = ".";
     # Preserve the upstream Mach-O signature.
     dontFixup = true;
     installPhase = ''
-      install -Dm755 codex-aarch64-apple-darwin "$out/bin/codex"
+      # The standalone CLI archive omits the host needed for tool calls.
+      # Keep the manifest and the executables at their upstream paths.
+      mkdir -p "$out"
+      cp -R bin codex-package.json codex-path "$out/"
+      if [ -d codex-resources ]; then cp -R codex-resources "$out/"; fi
     '';
     meta.platforms = [ "aarch64-darwin" ];
   }

@@ -5479,8 +5479,13 @@ monitoring ports only, not on 5900.
   changes the CI slots' plists, whose PATH names its store path, so the apply
   drains and restarts them; a new idb restarts nothing.
 - Codex uses the checksum-pinned Apple Silicon release 0.180.0 until
-  the monthly nixpkgs-unstable pin reaches that version or newer. Then
-  the flake automatically uses its package again. In both cases
+  the monthly nixpkgs-unstable pin reaches that version or newer.
+  At that point the flake switches back to nixpkgs automatically.
+  The interim pin uses the full `codex-package` archive. The standalone CLI can accept chats
+  but lacks `bin/codex-code-mode-host` for tool calls. After an upgrade,
+  ask a new remote chat to run `pwd` and check for a command result.
+  Restarting the server cannot supply a missing executable.
+  In both cases
   `check-mac.yml` tests the new version against `mac/codex`'s settings on a
   macOS runner. The apply that brings it restarts the server, so a chat in
   the middle of a turn loses that turn. If the heartbeat then says it is not
