@@ -2140,7 +2140,9 @@ under *remote control*. Its log is `hl logs codex-rc`.
 Codex's settings, rules and sandbox are tested in CI on a macOS runner
 ([`mac/codex/test-codex`](../mac/codex/test-codex)). These need the Studio:
 
-- after active turns finish, run `hl apply`, check the running agent's
+- for the [0.180.0 rollout](decisions/0004-codex-projectless-directories.md),
+  wait until 2026-12-30 01:47:07 UTC and let active turns finish before
+  running `hl apply`. Check the running agent's
   executable with `ps -axo command | grep '[c]odex app-server'`, then start
   a fresh **No project** chat from both Desktop and iPhone on `mac-studio`.
   Ask each for `pwd`. Expect separate folders under `~/code/codex`. Record

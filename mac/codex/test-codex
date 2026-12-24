@@ -226,11 +226,13 @@ if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"
 # Nor can a chat that is open move to another reviewer or policy, or to full
 # access, by itself or with a message: Codex refuses each, as
 # docs/mac-studio.md says.
-for asked, allowed in (({"approvalsReviewer": "user"}, "AutoReview"), ({"approvalPolicy": "never"}, "OnRequest"),
-                       ({"sandboxPolicy": {"type": "dangerFullAccess"}}, "ReadOnly, WorkspaceWrite")):
+for asked, rejection in (
+        ({"approvalsReviewer": "user"}, "allowed set [AutoReview]"),
+        ({"approvalPolicy": "never"}, "allowed set [OnRequest]"),
+        ({"sandboxPolicy": {"type": "dangerFullAccess"}}, "managed requirements do not allow `:danger-full-access`")):
     for method, more in (("thread/settings/update", {}), ("turn/start", {"input": [{"type": "text", "text": "hi"}]})):
         said = call(method, dict(asked, threadId=got["thread"]["id"], **more), fails=True)
-        if "allowed set [%s]" % allowed not in said:
+        if rejection not in said:
             die("%s with %s said: %s" % (method, asked, said))
 listed = [x["id"] for x in call("permissionProfile/list", {})["data"] if x.get("allowed", True)]
 if listed != ["worker"]:
