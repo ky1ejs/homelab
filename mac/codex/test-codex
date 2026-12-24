@@ -112,7 +112,33 @@ python3 - "$codex" "$tmp/server.log" "$tmp/empty" "$chat" "$home/Documents/Codex
 import json, subprocess, sys
 
 codex, log, empty, *folders = sys.argv[1:]
-p = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+# Use a fresh bridge per connection. Record even failed attempts so a
+# fallback to initialize after server/discover cannot hide the probe.
+bridge = log + ".py"
+trace = log + ".methods"
+with open(bridge, "w") as script:
+    script.write(r"""
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with open(sys.argv[1], "a") as trace:
+        print(method, file=trace)
+    if "id" not in request:
+        continue
+    reply = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        reply["result"] = dict(protocolVersion="2025-06-18", capabilities={"tools": {}},
+                               serverInfo=dict(name="xcode", version="1"))
+    elif method == "tools/list":
+        reply["result"] = {"tools": [dict(name="XcodeOpenWorkspace", inputSchema={"type": "object"})]}
+    else:
+        reply["error"] = dict(code=-32601, message="unknown method " + method)
+    print(json.dumps(reply), flush=True)
+""")
+cmd = [codex, "-c", "mcp_servers.xcode.command=" + json.dumps(sys.executable),
+       "-c", "mcp_servers.xcode.args=" + json.dumps([bridge, trace]), "app-server"]
+p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=open(log, "w"), text=True, bufsize=1, cwd=empty)
 last = 0
 
@@ -148,7 +174,17 @@ def call(method, params, fails=False):
 
 call("initialize", {"clientInfo": {"name": "test-codex", "version": "1"}, "capabilities": {"experimentalApi": True}})
 p.stdin.write('{"method":"initialized"}\n')
-required = json.dumps(call("configRequirements/read", None))
+servers = call("mcpServerStatus/list", {})["data"]
+if not any(s["name"] == "xcode" and "XcodeOpenWorkspace" in s["tools"] for s in servers):
+    die("Xcode tool listing failed: " + str(servers))
+with open(trace) as f:
+    methods = f.read().splitlines()
+if methods[:1] != ["initialize"] or "server/discover" in methods or "tools/list" not in methods:
+    die("unexpected Xcode handshake: " + str(methods))
+policy = call("configRequirements/read", None)
+required = json.dumps(policy)
+if (policy["requirements"].get("featureRequirements") or {}).get("mcp_connection_sharing") is not False:
+    die("the Xcode handshake needs MCP connection sharing pinned off")
 if "code/codex" not in required:
     die("requirements.toml's folder for chats is not in " + required)
 

@@ -2119,7 +2119,14 @@ launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
   diagnostics and file inspection. Keep edits in Codex and builds and tests
   in the repo's scripts. The server shares worker's access, so the chat
   must stick to its own workspace.
-  After `hl apply`, check `codex mcp get xcode` in worker-shell. In a new
+  Codex 0.167.1 probes local servers with `server/discover` when MCP
+  connection sharing is on. Xcode reported that method as unknown.
+  `requirements.toml` disables sharing for all Codex MCP servers on the
+  Studio so the bridge gets `initialize` first. Each session can start
+  its own bridge to the shared XcodeService.
+  After `hl apply`, wait for active turns to finish and restart Codex
+  with the `launchctl` command above in worker-shell. Check
+  `codex mcp get xcode` there. That only verifies configuration. In a new
   remote chat, open the absolute path of that chat's project with
   `XcodeOpenWorkspace`, call `XcodeRefreshCodeIssuesInFile` on a Swift
   file, then close with `XcodeCloseWorkspace`. Report missing tools or
