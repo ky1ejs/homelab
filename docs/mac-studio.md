@@ -703,22 +703,34 @@ identity tokens of tasks that no longer exist. No running program holds
 them, so stopping one frees nothing (inferred). A new WindowServer does: when
 it restarted on 23 December at 17:40 EST the count went from 100,812 to 1,835.
 
-**What leaves them behind is not known.** Two of Apple's agents ran in a
-[relaunch loop](#relaunch-loops) while worker was in the background, and
-stopped when it came to the front, as the fast growth did. Neither explains the
-climb by itself. `cloudpairing`'s run count is what its rate on 23 December,
-357 an hour, gives over all 98 hours, so it probably never changed, while the
-ports went from 700 to 1,370 an hour. `heard`'s is 78 hours of its rate that
-day, 3,383 an hour, so its loop probably began about 20 hours into the climb,
-when the ports' growth did not change. The other way, Diagnostics Reporter's
-launches from 9 to 12 December nearly match that climb, one port each.
+**What leaves them behind: `audioaccessoryd`,** the program of
+`com.apple.BTServer.cloudpairing`, which was in a [relaunch
+loop](#relaunch-loops) in the background session. WindowServer logs
+*SecTaskLoadEntitlements: failed to get cs_flags* with a pid for each exited
+program it still looks up. On 23 December, in the minute from 17:36 EST, it named
+12,815 pids, 13% of all there can be. Pids are reused, so about 13% of any program's
+starts match one by chance. Against launchd's starts since 02:47 that day:
 
-WindowServer also logged *SecTaskLoadEntitlements: failed to get cs_flags* 1,360
-times a second on 23 December, each with a pid. That is most likely it looking up
-programs that have exited, and the next WindowServer logged none in a minute
-soon after it started. The lines fill the unified log, which then reached back
-15 hours. Those pids, matched against the pids in launchd's *Successfully
-spawned* lines, may name the program; pids are reused, so some match by chance.
+| Program | Starts | Pids still looked up |
+|---|---|---|
+| `audioaccessoryd` | 5,324 | 4,658 (87%) |
+| `heard` | 45,214 | 5,766 (13%) |
+| Every other program | 4,131 | 553 (13%) |
+
+So `heard` started nearly nine times as often and matches no more than chance.
+That covers only the 15 hours launchd's log reached back. Three things don't
+fit yet:
+
+- `audioaccessoryd` probably started at one rate for all four days, while the
+  ports' growth doubled.
+- The 13,800 leftovers came to about seven ports each. At that, its 357 starts an
+  hour would leave over 2,000 ports on 23 December, not 1,370.
+- The 9 to 12 December climb was faster still. Diagnostics Reporter's launches
+  would nearly match it, one port each, if their rate held throughout, but
+  nobody counted `audioaccessoryd`'s then.
+
+The lookups came 1,360 times a second and filled the unified log, which then
+reached back only 15 hours.
 
 Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
 WindowServer's port count from `top -stats pid,ports` into its host sample as
@@ -767,25 +779,29 @@ over. Three of Apple's have done it in worker's session:
 | Agent | What it is for | Its loop |
 |---|---|---|
 | `com.apple.DiagnosticsReporter` | Offers to send crash reports to Apple | About 56 times a minute from 9 December until WindowServer was killed on the 12th, inferred from the unified log. launchd starts it while `/var/db/DiagnosticsReporter/` holds a file, and it left a `current.watchdog` marker from the 8 December crash there, probably because the marker is root's and worker is a standard user |
-| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again |
-| `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, each exiting with code 0 |
+| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again. It is the one that [fills WindowServer's ports](#windowservers-ports) |
+| `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, the last exiting with code 0. It leaves no ports behind |
 
 The apply disables all three in worker's session, the same as
 `sudo launchctl disable gui/<worker's uid>/<label>`, and boots out a running
 copy (`mac/claude/default.nix`, `disabledAppleAgents`). The disable lasts
 across logins and restarts. worker uses none of them, and crash reports are
-still written to `/Library/Logs/DiagnosticReports`. kylejs's own copies are
-left on, so log kylejs out after desktop work
-([WindowServer's ports](#windowservers-ports)).
+still written to `/Library/Logs/DiagnosticReports`.
+
+In kylejs's session it disables only `cloudpairing`
+(`adminDisabledAppleAgents`), because it loops in whichever session is in the
+background. The cost is iCloud pairing and switching of AirPods and the like
+while logged in to the Studio as kylejs. The heartbeat doesn't check this one:
+a second desktop left for 12 hours is reported anyway.
 
 If the apply warns that it could not stop a running copy, which System
 Integrity Protection may refuse for an Apple agent, the disable still counts
 from worker's next login, and the copy can run until then.
 
 The apply records the labels it disabled in
-`/var/db/homelab-disabled-apple-agents`. A label taken out of
-`disabledAppleAgents` is enabled again at the next apply, and loads at
-worker's next login. The apply leaves `/var/db/DiagnosticsReporter/` alone: its
+`/var/db/homelab-disabled-apple-agents`, and kylejs's in
+`/var/db/homelab-disabled-apple-agents-kylejs`. A label taken out of its list is
+enabled again at the next apply, and loads at that user's next login. The apply leaves `/var/db/DiagnosticsReporter/` alone: its
 files are Apple's, with no documented format.
 
 [The heartbeat](#the-heartbeat) checks two things:
@@ -803,6 +819,10 @@ To check the disables, as kylejs:
 
 ```sh
 launchctl print-disabled gui/$(id -u worker) | grep -E 'DiagnosticsReporter|heard|cloudpairing'
+```
+
+```sh
+launchctl print-disabled gui/$(id -u) | grep cloudpairing
 ```
 
 Each reads `=> disabled`, or `=> true` on older macOS.
@@ -1917,11 +1937,11 @@ Before 2026-11-21, the end of the return window:
   ([Relaunch loops](#relaunch-loops)). Whether `launchctl bootout` of a running
   copy is refused under System Integrity Protection is unknown: the apply
   only warns, and the disable counts from worker's next login;
-- with those two disabled, WindowServer's count grows no faster while worker
-  is in the background than in front. Whether they are what leaves the ports
-  behind is not known ([WindowServer's ports](#windowservers-ports)). To
-  test it, leave worker behind kylejs for an hour, then read the count's
-  growth: a few ports means they were, and hundreds that something else is;
+- with `cloudpairing` disabled for both users, WindowServer's count grows no
+  faster with a session in the background than without one. To test it, leave
+  worker behind kylejs for an hour and read the count's growth: a few ports
+  means it was the whole cause, and hundreds that something else leaks too
+  ([WindowServer's ports](#windowservers-ports));
 - worker's heartbeat reads its own jobs' `runs = N` lines with `launchctl
   print`, and kylejs's `loginwindow` process with `ps`. Both were read as
   root on 2026-12-23;

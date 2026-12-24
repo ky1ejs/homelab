@@ -45,8 +45,9 @@
 #   name and email), through git's GIT_CONFIG_* environment variables rather
 #   than a dotfile (gitEnv below).
 # - three of Apple's agents disabled in worker's session, after each
-#   relaunched in a loop while WindowServer's ports filled
-#   (disabledAppleAgents below, docs/mac-studio.md, "Relaunch loops").
+#   relaunched in a loop, and in kylejs's the one of them that fills
+#   WindowServer's ports (disabledAppleAgents and adminDisabledAppleAgents
+#   below, docs/mac-studio.md, "Relaunch loops").
 #
 # No Bash sandbox: it blocks CoreSimulator, which Cut's builds and tests need.
 # worker being a standard user, with no SSH or code-signing keys on the host,
@@ -167,6 +168,13 @@ let
   # ./heartbeat reports one that is not disabled, and holds the same list; it
   # watches every job's relaunches, these or not.
   disabledAppleAgents = [ "com.apple.DiagnosticsReporter" "com.apple.accessibility.heard" "com.apple.BTServer.cloudpairing" ];
+
+  # The same for the admin's own session, and only the one that fills
+  # WindowServer's ports: it loops in whichever session is in the background,
+  # kylejs's included. The cost is iCloud pairing and switching of AirPods and
+  # the like while logged in to the Studio as kylejs.
+  admin = config.system.primaryUser;
+  adminDisabledAppleAgents = [ "com.apple.BTServer.cloudpairing" ];
 
   # launchd agents start with a bare PATH.
   path = lib.concatStringsSep ":" [
@@ -789,58 +797,59 @@ in
           echo "warning: run mac/apply again once they finish, or mac/apply --no-wait to restart them now and kill their work" >&2
         fi
 
-        # Apple's agents that stay off for worker (disabledAppleAgents above).
-        # com.apple.DiagnosticsReporter relaunched about 56 times a minute in
-        # worker's session from 2026-12-09, and on 2026-12-12 macOS killed
-        # WindowServer for a full Mach port space, which logged worker out.
-        # The other two looped between 2026-12-19 and 23, while worker's session
-        # was in the background and the ports climbed again. Whether the
-        # relaunches are what leaves the ports behind is not shown. Crash reports are still written. A
-        # disable lasts across logins and
-        # restarts, so this only checks it. A loaded copy is booted out, so
-        # the disable counts now rather than at the next login. A refusal is
-        # a warning, not a failed apply; ./heartbeat reports a label that is
-        # still not disabled. A loop over one constant word is a shellcheck
-        # warning (SC2043), so the labels go in a variable first.
+        # Apple's agents that stay off (disabledAppleAgents and
+        # adminDisabledAppleAgents above), each after a relaunch loop. A
+        # disable lasts across logins and restarts, so this only checks it. A
+        # loaded copy is booted out, so the disable counts now rather than at
+        # the next login. A refusal is a warning, not a failed apply;
+        # ./heartbeat reports a label of worker's that is still not disabled.
         #
         # The labels this disabled are kept in a file only root writes, so a label
         # taken out of the list is enabled again at the next apply, as a
-        # removed agent above is booted out. It loads at worker's next login.
-        disabled_labels="${lib.concatStringsSep " " disabledAppleAgents}"
-        disabled_record=/var/db/homelab-disabled-apple-agents
-        if [ -f "$disabled_record" ]; then
-          while read -r label; do
-            [ -n "$label" ] || continue
-            case " $disabled_labels " in
-              *" $label "*) ;;
+        # removed agent above is booted out. It loads at the user's next login.
+        #
+        # keep_apple_agents_off <user> <uid> <record file> <label>...
+        keep_apple_agents_off() {
+          local who="$1" domain="gui/$2" record="$3" label disabled
+          shift 3
+          if [ -f "$record" ]; then
+            while read -r label; do
+              [ -n "$label" ] || continue
+              case " $* " in
+                *" $label "*) ;;
+                *)
+                  echo "enabling $label for $who again: no longer in the list" >&2
+                  if ! launchctl enable "$domain/$label"; then
+                    echo "warning: launchctl could not enable $label; run: sudo launchctl enable $domain/$label" >&2
+                  fi
+                  ;;
+              esac
+            done <"$record"
+          fi
+          for label in "$@"; do echo "$label"; done >"$record"
+          for label in "$@"; do
+            disabled=$(launchctl print-disabled "$domain" 2>/dev/null || true)
+            case "$disabled" in
+              *"\"$label\" => disabled"* | *"\"$label\" => true"*) ;;
               *)
-                echo "enabling $label for ${user} again: no longer in disabledAppleAgents" >&2
-                if ! launchctl enable "gui/$uid/$label"; then
-                  echo "warning: launchctl could not enable $label; run: sudo launchctl enable gui/$uid/$label" >&2
+                echo "disabling $label for $who" >&2
+                if ! launchctl disable "$domain/$label"; then
+                  echo "warning: launchctl could not disable $label; run: sudo launchctl disable $domain/$label" >&2
                 fi
                 ;;
             esac
-          done <"$disabled_record"
-        fi
-        for label in $disabled_labels; do echo "$label"; done >"$disabled_record"
-        for label in $disabled_labels; do
-          disabled=$(launchctl print-disabled "gui/$uid" 2>/dev/null || true)
-          case "$disabled" in
-            *"\"$label\" => disabled"* | *"\"$label\" => true"*) ;;
-            *)
-              echo "disabling $label for ${user}" >&2
-              if ! launchctl disable "gui/$uid/$label"; then
-                echo "warning: launchctl could not disable $label; run: sudo launchctl disable gui/$uid/$label" >&2
+            if launchctl print "$domain/$label" >/dev/null 2>&1; then
+              echo "stopping $label for $who" >&2
+              if ! launchctl bootout "$domain/$label" 2>/dev/null; then
+                echo "warning: launchctl could not stop $label; it runs until $who logs out. If it is relaunching in a loop, log $who out and in again (docs/mac-studio.md, Relaunch loops)" >&2
               fi
-              ;;
-          esac
-          if $has_session && launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
-            echo "stopping $label for ${user}" >&2
-            if ! launchctl bootout "gui/$uid/$label" 2>/dev/null; then
-              echo "warning: launchctl could not stop $label; it runs until ${user} logs out. If it is relaunching in a loop, log ${user} out and in again (docs/mac-studio.md, Relaunch loops)" >&2
             fi
-          fi
-        done
+          done
+        }
+        keep_apple_agents_off ${user} "$uid" /var/db/homelab-disabled-apple-agents ${lib.escapeShellArgs disabledAppleAgents}
+        if admin_uid=$(id -u ${admin} 2>/dev/null); then
+          keep_apple_agents_off ${admin} "$admin_uid" /var/db/homelab-disabled-apple-agents-${admin} ${lib.escapeShellArgs adminDisabledAppleAgents}
+        fi
       fi
     '';
   };
