@@ -1966,7 +1966,7 @@ Before 2026-11-21, the end of the return window:
 
 OpenAI's Codex on the Studio, driven from the ChatGPT app on a phone, set up
 as Claude's Remote Control is: headless, as `worker`, from launchd, at the
-version `mac/flake.lock` pins. [`mac/codex`](../mac/codex/) sets it. There is
+version [`mac/codex/package.nix`](../mac/codex/package.nix) selects. [`mac/codex`](../mac/codex/) sets it. There is
 no desktop app to keep signed in and updated
 ([decision 0003](decisions/0003-codex-remote-control-from-the-cli.md)).
 
@@ -1996,10 +1996,17 @@ empty one that it cannot write, and is told to ask for a new chat too. There is 
 
 **Where the folders are.** `requirements.toml` asks for `~/code/codex`, since
 Colima's VM mounts only `~/code` and macOS guards `~/Documents` with a prompt
-on worker's screen. OpenAI documents that setting for its desktop app, not
-for phones, and the first chat from a phone, on 2026-12-23 and before the
-setting, landed in `~/Documents/Codex/2026-12-23/`. So the
-[sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
+on worker's screen. Desktop build 43690 failed with
+`Unable to resolve projectless chat folder` in its fallback resolver.
+Codex 0.167.1 lacks the native `fs/createUniqueDirectory` operation.
+CI tests that operation and duplicate names. Only a live chat can tell
+us whether Desktop actually uses it.
+
+An iPhone chat still landed in `~/Documents/Codex` with the setting in place.
+There, Pillar hung loading frameworks before XCTest connected. A fresh build
+under `$TMPDIR` passed 752 unit and 41 UI tests. For chats under Documents,
+use a unique temporary build directory as described in
+[the chat guidance](../mac/codex/chat-AGENTS.md). The [sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
 looks in `~/Documents` only once one of Codex's transcripts names it, and
 reports it if the folder does not answer in 20 seconds. `session-cleanup` knows a chat by the ID
 `codex/DATE.NAME`.
@@ -2062,16 +2069,17 @@ launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
   Claude's classifier gets.
 
   It is always that agent, never the phone, by `allowed_approvals_reviewers`
-  and `allowed_approval_policies` in this file. The ChatGPT app still greys out "Approve for me", since that
-  choice is for Codex's own sandboxes, and shows `worker` instead: that is
-  the automatic mode here. A default was not enough. On 2026-12-23 the app's
+  and `allowed_approval_policies` in this file. If a message fails with
+  `User` outside the allowed set `[AutoReview]`, select automated review
+  ("Approve for me") on the phone and retry. This worked on the Studio.
+  A default was not enough. On 2026-12-23 the app's
   chats came with the user as reviewer and asked about each `gh` command.
 
   Codex puts a new chat right whatever the app asks for, but refuses a
   message that asks for the user again, with "`User` is not in the allowed
   set" (or `Never`, for the policy). If that happens once, start a new chat.
-  If a new chat's messages fail too, the app sends it with each one, and no
-  chat works: take the two settings out of `requirements.toml`, put
+  If a new chat still sends User with automated review selected and no
+  chat works, a fallback is to take the two settings out of `requirements.toml`, put
   `approval_policy = "on-request"` and `approvals_reviewer = "auto_review"`
   in `config.toml` as defaults, take the reviewer and policy checks out of
   `test-codex`, run `hl apply`, restart the server, and expect to be asked.
@@ -2132,11 +2140,12 @@ under *remote control*. Its log is `hl logs codex-rc`.
 Codex's settings, rules and sandbox are tested in CI on a macOS runner
 ([`mac/codex/test-codex`](../mac/codex/test-codex)). These need the Studio:
 
-- the paired phone still finds `mac-studio` after the apply, and a new chat
-  started there without a project answers `pwd`. A folder under
-  `~/code/codex` means phones follow the setting. One under
-  `~/Documents/Codex` means they don't: chats work there all the same, but a
-  container cannot mount their files;
+- after active turns finish, run `hl apply`, check the running agent's
+  executable with `ps -axo command | grep '[c]odex app-server'`, then start
+  a fresh **No project** chat from both Desktop and iPhone on `mac-studio`.
+  Ask each for `pwd`. Expect separate folders under `~/code/codex`. Record
+  any Documents fallback separately from a failure to start. Run Pillar's
+  simulator tests from each workspace and report where the products live;
 - macOS lets launchd's copies of the server and the sweep read
   `~/Documents`. The pairing test's server could, from `worker-shell`. The
   sweep's first run after the apply tries, because that test left a chat
@@ -5467,7 +5476,9 @@ monitoring ports only, not on 5900.
   nixpkgs-unstable, so they move with the same flake update. A new Softnet
   changes the CI slots' plists, whose PATH names its store path, so the apply
   drains and restarts them; a new idb restarts nothing.
-- Codex moves with the same flake update, from nixpkgs-unstable, and
+- Codex uses the checksum-pinned Apple Silicon release 0.180.0 until
+  the monthly nixpkgs-unstable pin reaches that version or newer. Then
+  the flake automatically uses its package again. In both cases
   `check-mac.yml` tests the new version against `mac/codex`'s settings on a
   macOS runner. The apply that brings it restarts the server, so a chat in
   the middle of a turn loses that turn. If the heartbeat then says it is not

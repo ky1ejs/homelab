@@ -14,7 +14,7 @@ control rather than having to manage the lifecycle of a desktop app".
 ## Decision
 
 `mac/codex` runs the CLI's server, `codex app-server --remote-control`, as a
-launchd agent in worker's session, at the version `mac/flake.lock` pins, and
+launchd agent in worker's session, at the version `mac/codex/package.nix` selects, and
 extends the Claude setup's heartbeat, sweep and `session-cleanup` rather
 than adding its own.
 
@@ -42,7 +42,10 @@ What worker runs outside the sandbox treats a chat's folder as untrusted: the
 sweep goes by its age and never runs git in it, so a chat's pushed work stays
 on disk for 14 days where a Claude session's goes after 4.
 
-Codex moves with the monthly flake update, like Claude Code. An update can
+The monthly flake pin originally supplied Codex 0.167.1. On 2026-12-24
+we added a temporary floor of 0.180.0 for Desktop's native projectless
+directory creation RPC. This leaves Claude and CI on the existing lock.
+The monthly pin supplies Codex again when it catches up. An update can
 change its remote control, its log lines (which the heartbeat reads) or its
 settings, so `mac/codex/test-codex` runs the pinned version against the
 settings in CI. Its connection is not tested there: the heartbeat finds that

@@ -3,7 +3,7 @@
 # itself writes, and what the phone picks for a chat come over it. What they
 # may not change is in requirements.toml beside this.
 
-# Nix pins the version (mac/flake.lock).
+# Nix pins the version (mac/codex/package.nix).
 check_for_update_on_startup = false
 
 # Shared XcodeService. Only expose inspection and workspace lifecycle tools.

@@ -11,6 +11,7 @@ You run as the user worker on a Mac that many agent sessions share, driven from 
 - Commit on a new branch and push it before you finish. Your folder is deleted once nothing in it has changed and the chat has said nothing for 14 days. A copy is kept in `~/code/salvage` for 30 days.
 - Never write access to `ky1ejs/homelab` or `ky1ejs/kylejs-macOS-bootstrap`: for a change there, say so and give the diff.
 
+- For simulator tests in `~/Documents/Codex`, keep build products outside Documents. XCTest can hang loading frameworks there. Create a fresh directory with `build_dir=$(mktemp -d "$TMPDIR/xctest.XXXXXXXX")` and stop if that fails. Pass `-derivedDataPath "$build_dir/DerivedData"` to both build and test, check that the test bundle and frameworks are outside Documents, and override any repo-specific product paths as needed. Keep edits in the clone. Save needed results before removing only your temporary build directory.
 - A container can bind-mount only files under `~/code`. If a task needs that and your folder is under `~/Documents`, say so.
 
 ## The sandbox

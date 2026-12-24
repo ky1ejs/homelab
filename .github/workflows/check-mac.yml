@@ -557,7 +557,7 @@ jobs:
           security delete-keychain "$keychain"
 
   # Codex's settings, rules and sandbox (mac/codex), against the codex that
-  # mac/flake.lock pins. On a macOS runner, because the sandbox there is the
+  # mac/codex/package.nix selects. On a macOS runner, because the sandbox there is the
   # one the mac studio has. No sign-in and no model: Codex only reads its
   # settings and runs a few commands in its sandbox.
   codex:
@@ -571,7 +571,7 @@ jobs:
 
       - name: test codex's settings and sandbox
         run: |
-          codex="$(nix build --no-update-lock-file --no-link --print-out-paths --inputs-from ./mac nixpkgs-unstable#codex)"
+          codex="$(nix build --no-update-lock-file --no-link --print-out-paths ./mac#codex)"
           nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#git nixpkgs#go_1_27 \
             -c env CODEX="$codex/bin/codex" /bin/bash mac/codex/test-codex
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # mac/codex/test-codex - checks Codex's settings against Codex itself, at the
-# version mac/flake.lock pins: that it reads every file, which command rules
+# version mac/codex/package.nix selects: that it reads every file, which command rules
 # match, that no chat gets past the `worker` sandbox whatever the phone asks
 # for, and what that sandbox lets a command read, write and reach.
 #
@@ -110,6 +110,7 @@ echo "ok   command rules"
 
 python3 - "$codex" "$tmp/server.log" "$tmp/empty" "$chat" "$home/Documents/Codex/2026-12-23/hello" <<'PY' || fail "server: $(tail -n 5 "$tmp/server.log")"
 import json, subprocess, sys
+from pathlib import Path
 
 codex, log, empty, *folders = sys.argv[1:]
 # Use a fresh bridge per connection. Record even failed attempts so a
@@ -187,6 +188,21 @@ if (policy["requirements"].get("featureRequirements") or {}).get("mcp_connection
     die("the Xcode handshake needs MCP connection sharing pinned off")
 if "code/codex" not in required:
     die("requirements.toml's folder for chats is not in " + required)
+
+# Exercise Desktop's native projectless RPC, including two chats with
+# the same prompt. Keep all writes inside the disposable worker fixture.
+root = Path(folders[0]).parents[1]
+target = root / "2026-12-24" / "hello"
+for suffix in ("", "-2"):
+    claimed = call("fs/createUniqueDirectory", {
+        "path": str(target), "resolveSymlinksThrough": str(root),
+        "subdirectories": ["outputs", "work"]})
+    expected = target.with_name(target.name + suffix)
+    if claimed["path"] != str(expected) or not claimed["subdirectoriesCreated"]:
+        die("unexpected chat directory: " + str(claimed))
+    for child in ("outputs", "work"):
+        if not (expected / child).is_dir():
+            die("missing chat subdirectory: " + str(expected / child))
 
 # In the folder of either kind of chat, whatever a phone asks for.
 requests = ({}, {"sandbox": "workspace-write"}, {"sandbox": "danger-full-access"},
