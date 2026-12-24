@@ -1,0 +1,27 @@
+#!/bin/bash
+# Run as kylejs after selecting Xcode. Keep both device families available.
+set -euo pipefail
+
+inventory() {
+  xcrun simctl list runtimes --json | jq -er '
+    [.runtimes[] | select(.isAvailable == true and
+      (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))
+      | .supportedDeviceTypes[]?.name] | unique | join("\n")'
+}
+
+devices=$(inventory)
+if ! grep -Fxq 'iPhone Duo' <<<"$devices"; then
+  xcodebuild -downloadPlatform iOS
+  devices=$(inventory)
+fi
+# Xcode 27.1 can return the Duo-only 24A94425 for an unversioned download.
+if ! grep -Fxq 'iPhone 18 Pro' <<<"$devices"; then
+  xcodebuild -downloadPlatform iOS -buildVersion 27.0
+  devices=$(inventory)
+fi
+for model in 'iPhone Duo' 'iPhone 18 Pro'; do
+  if ! grep -Fxq "$model" <<<"$devices"; then
+    echo "No available iOS runtime supports $model. Check Xcode Settings > Components and rerun mac/ios-runtimes." >&2
+    exit 1
+  fi
+done

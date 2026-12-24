@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export STATE="$tmp" PATH="$tmp:$PATH"
+cat >"$tmp/xcrun" <<'FAKE'
+#!/bin/bash
+[ "$*" = 'simctl list runtimes --json' ] || exit 1
+cat "$STATE/list"
+FAKE
+cat >"$tmp/xcodebuild" <<'FAKE'
+#!/bin/bash
+echo "$*" >>"$STATE/log"
+case "$*" in
+  '-downloadPlatform iOS') model='iPhone Duo' ;;
+  '-downloadPlatform iOS -buildVersion 27.0') model='iPhone 18 Pro' ;;
+  *) exit 1 ;;
+esac
+if [ -z "${NO_CHANGE:-}" ]; then
+  jq --arg model "$model" '.runtimes += [{isAvailable:true,
+    identifier:"com.apple.CoreSimulator.SimRuntime.iOS-27",
+    supportedDeviceTypes:[{name:$model}]}]' "$STATE/list" >"$STATE/new" &&
+    mv "$STATE/new" "$STATE/list"
+fi
+FAKE
+chmod +x "$tmp/xcrun" "$tmp/xcodebuild"
+latest='-downloadPlatform iOS'
+standard="$latest -buildVersion 27.0"
+echo '{"runtimes":[]}' >"$tmp/list"
+./ios-runtimes
+[ "$(cat "$tmp/log")" = "$latest
+$standard" ]
+./ios-runtimes
+[ "$(wc -l <"$tmp/log")" -eq 2 ]
+jq '.runtimes[1].isAvailable=false' "$tmp/list" >"$tmp/duo"
+cp "$tmp/duo" "$tmp/list"
+: >"$tmp/log"
+if NO_CHANGE=1 ./ios-runtimes 2>"$tmp/error"; then exit 1; fi
+grep -q 'iPhone 18 Pro' "$tmp/error"
+./ios-runtimes
+[ "$(cat "$tmp/log")" = "$standard
+$standard" ]
+jq '.runtimes |= .[1:]' "$tmp/list" >"$tmp/pro"
+cp "$tmp/pro" "$tmp/list"
+: >"$tmp/log"
+./ios-runtimes
+[ "$(cat "$tmp/log")" = "$latest" ]

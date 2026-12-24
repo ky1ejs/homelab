@@ -74,6 +74,12 @@ Tools:
   mise config in `~/code/any` or `~/code/any/sessions`: every session would
   use it. If the task needs a tool that is not here and the repo can't pin
   it, say so; it gets added to the Mac's config for every session.
+- For every project, use iPhone 18 Pro for iOS development, tests and
+  screenshots unless the user explicitly requests another device. In
+  `xcrun simctl list runtimes --json`, find the newest available iOS runtime
+  whose `supportedDeviceTypes` includes that exact model. Pass its identifier
+  to `simctl create`. iOS 27.1 build 24A94425 supports only iPhone Duo.
+  If no compatible runtime is available, report it instead of switching devices.
 - To drive an iOS simulator (tap, type, read the screen), use `idb`, which is
   on `PATH` with its companion.
 - `ffmpeg` and `ffprobe` are on `PATH`, to turn a screen recording into

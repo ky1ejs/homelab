@@ -152,9 +152,19 @@ that macOS still prints what the stand-ins copy.
 
 Xcode is pinned in [`mac/xcode-version`](../mac/xcode-version), to the
 version Cut's CI builds with. `mac/bootstrap` installs it with `xcodes`, with
-the iOS simulator and the Metal toolchain, and links it at
+standard and Duo iOS simulators and the Metal toolchain, and links it at
 `/Applications/Xcode.app`. The config cannot do this: `xcodes` signs in to
 Apple's developer site with an Apple ID.
+
+For an existing Studio, run `~/homelab/mac/ios-runtimes` as `kylejs`
+after updating the checkout. Bootstrap runs the same check. It reads
+`supportedDeviceTypes` from `xcrun simctl list runtimes --json`, downloads
+the current iOS runtime if Duo support is missing, then requests iOS 27.0
+if iPhone 18 Pro support is missing. It fails if either model still lacks
+an available runtime. iOS 27.1 build 24A94425 supports only iPhone Duo.
+For every project, use iPhone 18 Pro for development, tests and screenshots
+unless the user explicitly requests another device. Use the newest compatible
+runtime and keep the session suffix on simulator names.
 
 Nix keeps `trusted-users` at root alone. A trusted user can hand the daemon
 options it runs as root, so trusting `kylejs` would make anything running as
@@ -373,7 +383,7 @@ Left out, on purpose:
      That run has no `darwin-rebuild` yet, so it uses the one
      `mac/flake.lock` pins;
    - installs **Xcode** at the version in `mac/xcode-version`, links it at
-     `/Applications/Xcode.app`, and adds the iOS simulator and the Metal
+     `/Applications/Xcode.app`, and adds standard and Duo iOS simulators and the Metal
      toolchain. `xcodes` asks for your Apple ID and its two-factor code, and
      the first run asks you to agree to Xcode's licence. The download is
      large, so this step takes the longest.
@@ -5042,7 +5052,8 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   source image, not the host, so it doesn't move with this file.
   Then, once the new Xcode has opened once, delete the simulators no installed
   runtime supports, as worker in `worker-shell`: `xcrun simctl delete unavailable`.
-  Delete the runtimes the new Xcode has newer ones for, too. Cut's
+  Keep runtime coverage for both iPhone 18 Pro and iPhone Duo. Check
+  `supportedDeviceTypes` before removing an older runtime. Cut's
   `ios/scripts/test-modules.sh` picks the newest tvOS runtime, but for iOS
   the first available iPhone in `simctl`'s list, which can be on the older
   runtime: a run going then uses it. So delete them only while no Cut test
@@ -5056,7 +5067,7 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   `ios/scripts/verify-app-build.sh` stops at the start without it, unless
   given `--skip-tvos` or `CUT_VERIFY_SKIP_TVOS=1`. CI is unaffected, since
   Cut's `tvos-runtime` action installs it in any CI VM that lacks it. On
-  2026-11-28, with Xcode 27.1, iOS 27.0 (7.5 GB) was left over; tvOS 27.0,
+  2026-11-28, with Xcode 27.1, iOS 27.0 (7.5 GB) was present; tvOS 27.0,
   the only tvOS runtime, stays. Whether the delete runs
   over SSH without an admin prompt has not been tried.
   The sweep leaves this to you, because the same command run at the wrong

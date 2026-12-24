@@ -10,6 +10,10 @@ If your working directory is `~/code/NAME` itself, a repo's main checkout, or `~
 
 Sessions under `~/code/NAME/.claude/worktrees/` or `~/code/any/sessions/` are not standing sessions: this section does not apply to them.
 
+## iOS simulators
+
+For every project, use iPhone 18 Pro for iOS development, tests and screenshots unless the user explicitly requests another device. Choose the newest available iOS runtime whose `supportedDeviceTypes` in `xcrun simctl list runtimes --json` includes that exact model. Pass its runtime identifier to `simctl create`. iOS 27.1 build 24A94425 supports only iPhone Duo. If no compatible runtime is available, report the missing runtime instead of switching devices.
+
 ## Cleaning up what you start
 
 Every session on this Mac runs as the same user, worker, so worker's permissions let you stop any session's servers and simulators. Stop only your own: other sessions are using theirs.

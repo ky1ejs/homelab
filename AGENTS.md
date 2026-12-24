@@ -139,6 +139,10 @@ header comments carry the rationale, not just the mechanics:
   with the other arguments before it checks them, so only that copy's parser
   needs to know a new one; `mac/test-apply` checks this. `hl apply`
   (`mac/cli/homelab`) adds `--pull` unless given `--no-pull`
+- On the Mac Studio, use iPhone 18 Pro across projects for iOS development,
+  tests and screenshots unless the user explicitly requests another device.
+  Keep `mac/ios-runtimes`, `mac/test-ios-runtimes`, both shared instruction
+  files in `mac/claude/` and the runbook in sync when changing this default.
 - `mac/bootstrap` — day one fetches it from `main` by URL, so a merge
   changes what a fresh Mac runs. It runs under macOS's `/bin/bash` 3.2,
   before Nix or Homebrew exist, and every part must be safe to repeat when
