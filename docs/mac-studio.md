@@ -1,7 +1,8 @@
 # The Mac Studio
 
 The homelab's second host: a Mac Studio (M5 Max, 64 GB, 1 TB) for Cut's iOS
-CI, Claude Remote Control sessions that build and test iOS, and local models.
+CI, Claude and Codex Remote Control sessions that build and test iOS, and
+local models.
 The plan, the reasoning and the rejected options live in the decision record
 in the vault, *DR 2026-11-10 Mac build server for homelab*. This page is the
 runbook for what is built.
@@ -20,6 +21,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Access | Tailscale node `mac-studio.tail3df177.ts.net`, tagged `tag:mac-studio`. SSH over the tailnet is Tailscale SSH; SSH on the LAN takes keys only. Remote Management (Screen Sharing or Apple Remote Desktop) logs in with the account password |
 | Unlock | `ssh ms-unlock` after any restart but `fdesetup authrestart`, then log `worker` in with Screen Sharing. See [FileVault](#filevault) |
 | Remote Claude | `worker`'s Remote Control server for Cut, the `cut` environment. See [Claude Remote Control](#claude-remote-control) |
+| Remote Codex | `worker`'s Codex server, one host for every chat from the ChatGPT app. See [Codex Remote Control](#codex-remote-control) |
 | Shipping apps | `app-store`, which signs any app and uploads it to TestFlight with an App Store Connect key in worker's home. See [Building and shipping apps](#building-and-shipping-apps) |
 | Ad hoc builds | `app-store adhoc` builds any iOS app and prints a link that installs it on a registered iPhone, served to the tailnet only. See [Ad hoc builds](#ad-hoc-builds) |
 | Shared CI | Two Tart VM runner slots for GitHub Actions, as `worker`: Cut's iOS jobs, and any repository [onboarded](#onboarding-a-repository) since. See [Shared CI](#shared-ci) |
@@ -28,6 +30,7 @@ the host, the same rule [`host.md`](host.md) follows.
 | Usage | `mac-usage report`: CI minutes, agent hours, host load and power, and what they would have cost hosted. See [Usage and cost](#usage-and-cost) |
 | Diagnostics connector | A read-only MCP server that answers an agent's questions about disk, memory, CI and Docker from a snapshot root collects, through Funnel behind WorkOS sign-in. A scheduled agent reads it too and turns what takes the disk into PRs here. See [Diagnostics connector](#diagnostics-connector) |
 | Monitoring | The NAS's Beszel hub reads its agent: alerts when it is off or its disk fills, and a weekly email. See [Monitoring](#monitoring) |
+| CI feed | The CI figures the NAS dashboard shows, served read-only on the LAN to the dashboard's key alone, as Beszel's agent is to the hub's. See [CI feed](#ci-feed) |
 | LAN | Its own VLAN and firewall zone, *Mac Studio*: `192.168.40.2`, `mac-studio.lan`. See [The network](#the-network) |
 
 ## The homelab command
@@ -46,7 +49,7 @@ ssh -t ms hl status
 
 | Command | Runs | As |
 |---|---|---|
-| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's, the CI scheduler check's among them), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`) | either |
+| `hl status` | The host (uptime, console user, load, memory pressure, swap, free disk), the config (applied commit against the checkout and `origin/main` as of the last fetch), each of worker's launchd agents, the CI slots, the heartbeats' last results ([the console check](#the-console-check)'s, then worker's, the CI scheduler check's among them), and the root daemons (`tailscaled`, `lock-screen`, `console-heartbeat`, `mac-usage`, `mac-diag-collect`, `mac-diag-disk`, `mac-diag-mcp`, `beszel-agent`, `mac-ci-feed`) | either |
 | `hl logs [name] [-f] [-n <lines>]` | `tail` of worker's logs and the root daemons'. No name lists them. A name matches worker's `<name>.log`, `claude-rc-<name>.log` or `ci-<name>.log`, so `hl logs cut` and `hl logs runner-1` work. The root daemons' `/var/log` logs are `daemon-<name>`, such as `hl logs daemon-mac-usage`, because `mac-usage` has a log in each place | either |
 | `hl usage [args]` | `mac-usage report [args]`, so `hl usage --since 2026-11-17` | either |
 | `hl ci status` | The scheduler (its agent, its last pass against 3 of its intervals and at least 5 minutes, each entry's last poll against 10 minutes and how long it has wanted a runner, holds, the last error), each slot's phase and drain hold with its job's repository and runner name on a row of its own, each entry's images and their `-prev`, and free disk. Read from [the scheduler](#the-scheduler)'s and the runners' files. Exits 1 when a row says FAIL, as `hl status` does | either |
@@ -1126,7 +1129,7 @@ the heartbeat, sync and sweep:
 | Variable | Value | Why |
 |---|---|---|
 | `MISE_GLOBAL_CONFIG_FILE` | an empty file in the Nix store | `mise use --global` and `mise settings set` fail, as worker can't write the store |
-| `MISE_CEILING_PATHS` | `~worker/code` | mise reads config files from a session's folder up to, not including, `~/code`, so none in `~/code` or `~` applies. The heartbeat flags one in a folder above many sessions' folders: `~/code/any`, `~/code/any/sessions`, and a repo server's main checkout (unless the repo commits it), its `.claude` and `.claude/worktrees` ([Tools installed outside the Nix config](#tools-installed-outside-the-nix-config)) |
+| `MISE_CEILING_PATHS` | `~worker/code`, `~worker/Documents/Codex` | mise reads config files from a session's folder up to, not including, `~/code` (or `~/Documents/Codex`, for a [Codex](#codex-remote-control) chat there), so none in `~/code` or `~` applies. The heartbeat flags one in a folder above many sessions' folders: `~/code/any`, `~/code/any/sessions`, and a repo server's main checkout (unless the repo commits it), its `.claude` and `.claude/worktrees` ([Tools installed outside the Nix config](#tools-installed-outside-the-nix-config)) |
 | `MISE_DISABLE_BACKENDS` | `asdf,vfox` | A tool named the short way (`go`, `jq`) comes from mise's own installer or the tool's release files, never from an asdf or vfox plugin, which is a script from someone's plugin repo run at install. mise still installs a plugin a config names outright (`asdf:URL`) |
 
 mise reads a `.tool-versions` without asking, but a `mise.toml` only once
@@ -1142,11 +1145,11 @@ Installed versions stay in `~worker/.local/share/mise`. The hourly sweep
 runs `mise prune`, which deletes the versions no config file that still
 exists names, so a version goes once the last checkout pinning it is swept
 ([Fresh main, and any repo](#fresh-main-and-any-repo)). A later session that
-needs it installs it again. `mise prune` reads only config files it trusts,
-so the sweep tells it to trust the `.tool-versions` files mise recorded that
-still exist. Not a `mise.toml`, nor a `.tool-versions` with template syntax
-(`{{`): to read one, mise renders its templates, which can run commands, so
-their versions are pruned and installed again when needed.
+needs it installs it again. To read a config file, mise renders its
+templates, which can run commands, so the sweep lets it read none of them. It
+copies the plain lines of the `.tool-versions` files mise recorded into one
+file of its own, and mise reads that. A version only a `mise.toml` or a
+template (`{{`) names is pruned, and installed again when needed.
 
 Go's module cache and the toolchains it downloads (`~worker/go`) and uv's
 Pythons and cache (`~worker/.local/share/uv`, `~worker/.cache/uv`) are not
@@ -1540,8 +1543,9 @@ nothing runs teardown then. So each sweep also lists those databases and
 keys, works out the names of every checkout with the main checkout's own
 `scripts/lib/derive-resources.sh`, and drops the rest. The checkouts it
 looks at are each `~worker/code/<repo>`, each `~worker/code/any/sessions/<id>`
-that is a clone and each clone in one, and every worktree git lists for
-them. A checkout's own copy of the script, and the names its `backend/.env`
+that is a clone and each clone in one, the same for each
+[Codex](#codex-remote-control) chat's folder, and every worktree git lists
+for them. A checkout's own copy of the script, and the names its `backend/.env`
 records, also count, so a worktree on an older branch keeps what it
 bootstrapped with. A database with a connection open stays, and so do its
 Redis keys. Nothing is dropped when git cannot list a checkout's worktrees
@@ -1659,7 +1663,8 @@ the session asked Kyle to run them. Three things in
   works out the session's folder from where it runs, then stops every process
   working in that folder and deletes every simulator whose name ends in
   ` @<ID>`: ` @cut/X` for the worktree `~/code/cut/.claude/worktrees/X`,
-  ` @any/X` for `~/code/any/sessions/X`. With them go the `Cut Tests` devices
+  ` @any/X` for `~/code/any/sessions/X`, ` @codex/DATE.X` for a
+  [Codex](#codex-remote-control) chat's `~/code/codex/DATE/X`. With them go the `Cut Tests` devices
   of the test runs it stopped. It leaves alone the session itself, its tools,
   such as MCP servers, and the rest of the command it runs in. Its tools are
   its children in its own process group. Claude Code runs each command in a
@@ -1753,6 +1758,15 @@ Remote Control's checks say whether a session can start: each server's
 launchd job is running, no server log has a sign-in or trust error since the
 last run, and the repo sync ran in the last 30 minutes and failed for no
 repo. They ping `~/.config/claude-rc/ping-url`.
+
+[Codex's server](#codex-remote-control) is under the same check, by
+[decision 0001](decisions/0001-extend-an-existing-health-check.md), each of
+its lines starting with *codex*: its launchd job is running, worker is signed
+in to ChatGPT, it is connected to OpenAI's relay, or has not been for less
+than two runs, and it holds no saved rule in `~/.codex/rules` that lets
+commands past its sandbox ([What a chat may do](#codex-remote-control)). It
+logs only a change of connection, so the heartbeat keeps the last state with the
+server's pid. If another Codex server holds the socket, the line says so.
 
 A server that cannot verify claude.ai's certificate stays running and
 connected but starts no session, so the heartbeat also reads each server log
@@ -1957,6 +1971,208 @@ Before 2026-11-21, the end of the return window:
   `go version` downloads and reports that release. After a sweep with no
   checkout pinning jq, `mise ls` lists no jq, and with one, it still lists
   jq.
+
+## Codex Remote Control
+
+OpenAI's Codex on the Studio, driven from the ChatGPT app on a phone, set up
+as Claude's Remote Control is: headless, as `worker`, from launchd, at the
+version [`mac/codex/package.nix`](../mac/codex/package.nix) selects. [`mac/codex`](../mac/codex/) sets it. There is
+no desktop app to keep signed in and updated
+([decision 0003](decisions/0003-codex-remote-control-from-the-cli.md)).
+
+One server serves every chat: `codex app-server --remote-control`, the
+launchd agent `dev.kylejs.codex-rc`. It dials out to OpenAI's relay and the
+phone reaches it through that, so nothing on the Studio listens on a
+port. Its one way in on the Studio is a socket file in worker's `~/.codex`,
+which `codex remote-control pair` uses. Like Claude's servers it runs only
+while worker is [logged in](#logging-worker-in), and starts again within 30
+seconds of exiting.
+
+| | Claude | Codex |
+|---|---|---|
+| In the app | an environment per repo, and `any` | one host, `mac-studio` |
+| A new chat gets | a git worktree, or an empty folder | an empty folder, `DATE/NAME`, to clone into |
+| A command | runs, once a classifier has passed it | runs in a sandbox with no network, or outside it once a reviewer agent has passed it |
+| At once | 11 on `cut`, 6 on `any` | no limit: Codex has no setting for one |
+
+**Start a chat without a project.** It then gets its own folder, and clones
+the repo it needs, as an `any` session does. A chat started in a folder that
+is a repo's main checkout is told to change nothing there and to ask for a
+new chat. Never start one in worker's home itself, or in a hidden folder
+there. The sandbox lets a chat read and write the folder it starts in, so in
+`~` it could read worker's secrets and change what runs at login; only its
+guidance tells it not to. A chat that names no folder at all starts in an
+empty one that it cannot write, and is told to ask for a new chat too. There is no worktree per chat for Cut: Codex makes none itself.
+
+**Where the folders are.** `requirements.toml` asks for `~/code/codex`, since
+Colima's VM mounts only `~/code` and macOS guards `~/Documents` with a prompt
+on worker's screen. Desktop build 43690 failed with
+`Unable to resolve projectless chat folder` in its fallback resolver.
+Codex 0.167.1 lacks the native `fs/createUniqueDirectory` operation.
+CI tests that operation and duplicate names. Only a live chat can tell
+us whether Desktop actually uses it.
+
+An iPhone chat still landed in `~/Documents/Codex` with the setting in place.
+There, Pillar hung loading frameworks before XCTest connected. A fresh build
+under `$TMPDIR` passed 752 unit and 41 UI tests. For chats under Documents,
+use a unique temporary build directory as described in
+[the chat guidance](../mac/codex/chat-AGENTS.md). The [sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
+looks in `~/Documents` only once one of Codex's transcripts names it, and
+reports it if the folder does not answer in 20 seconds. `session-cleanup` knows a chat by the ID
+`codex/DATE.NAME`.
+
+The sweep goes by age alone here. After 14 days with no change to the folder
+and no word in the chat, it moves the folder, less its build output, to
+`~/code/salvage/DATE-codex-...` for 30 days. It does
+not look for pushed work, as it does for Claude's sessions: that takes git,
+which would run commands a clone's config names, outside the sandbox the chat
+was held to. For the same reason it runs no script from a chat's folder.
+
+**What a chat may do.** Three files in `/etc/codex`, which no chat can change.
+An apply that changes one holds for new chats. A chat already open keeps what
+it started with until the server restarts, which ends any turn in progress.
+In `worker-shell`:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
+```
+
+- [`config.toml`](../mac/codex/config.toml) registers Apple's
+  `/usr/bin/xcrun mcpbridge` as the optional `xcode` MCP server. It uses
+  [the same headless service](#xcodes-tools) as Claude. Check the owner's
+  setup there first. This system default applies to other Codex users on
+  the Mac too. It lists only workspace open and close, documentation,
+  diagnostics and file inspection. Keep edits in Codex and builds and tests
+  in the repo's scripts. The server shares worker's access, so the chat
+  must stick to its own workspace.
+  Codex 0.167.1 probes local servers with `server/discover` when MCP
+  connection sharing is on. Xcode reported that method as unknown.
+  `requirements.toml` disables sharing for all Codex MCP servers on the
+  Studio so the bridge gets `initialize` first. Each session can start
+  its own bridge to the shared XcodeService.
+  After `hl apply`, wait for active turns to finish and restart Codex
+  with the `launchctl` command above in worker-shell. Check
+  `codex mcp get xcode` there. That only verifies configuration. In a new
+  remote chat, open the absolute path of that chat's project with
+  `XcodeOpenWorkspace`, call `XcodeRefreshCodeIssuesInFile` on a Swift
+  file, then close with `XcodeCloseWorkspace`. Report missing tools or
+  prompts and fall back to repo scripts.
+- [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
+  sandbox, `worker`, whatever the phone asks for, "full access" and "read
+  only" included. One gap is left: Codex lets a message in an open chat
+  swap `worker` for its own "read only" or workspace sandbox, by an older
+  field, and those read all of worker's home. Only the app can send that,
+  not the chat itself, and the app offers neither here. A
+  command in it writes the chat's own folder and Codex's temporary one, reads
+  `~/code` and the tools, and has no network. Go's shared build cache is
+  closed to it, since a changed entry there would reach every session's
+  builds; a chat keeps one in its clone. The rest of worker's home is
+  unreadable, unless the chat was started in it: the App Store Connect key, the GitHub tokens, the ping URLs,
+  and Codex's and Claude's sign-ins. Codex has a `$TMPDIR` of its own,
+  `~/Library/Caches/codex-tmp`, which its chats share with each other but not
+  with Claude's sessions. While a chat runs `app-store`, the live token is in
+  there, where another chat could read it.
+- A command that needs more, such as `git push`, `docker`, `xcodebuild` or
+  `simctl`, asks to run outside the sandbox, and then has all of worker's
+  permissions, as a Claude session's does. A second Codex agent decides, by
+  OpenAI's own policy and the limits this file adds, which are the ones
+  Claude's classifier gets.
+
+  It is always that agent, never the phone, by `allowed_approvals_reviewers`
+  and `allowed_approval_policies` in this file. If a message fails with
+  `User` outside the allowed set `[AutoReview]`, select automated review
+  ("Approve for me") on the phone and retry. This worked on the Studio.
+  A default was not enough. On 2026-12-23 the app's
+  chats came with the user as reviewer and asked about each `gh` command.
+
+  Codex puts a new chat right whatever the app asks for, but refuses a
+  message that asks for the user again, with "`User` is not in the allowed
+  set" (or `Never`, for the policy). If that happens once, start a new chat.
+  If a new chat still sends User with automated review selected and no
+  chat works, a fallback is to take the two settings out of `requirements.toml`, put
+  `approval_policy = "on-request"` and `approvals_reviewer = "auto_review"`
+  in `config.toml` as defaults, take the reviewer and policy checks out of
+  `test-codex`, run `hl apply`, restart the server, and expect to be asked.
+
+  When the reviewer refuses a command you want, say in the chat that you
+  approve that exact command, and the chat asks again. The reviewer then
+  counts it as yours, and may pass it. It never passes what
+  `requirements.toml`'s policy denies: run that yourself in `worker-shell`.
+  After three refusals in a row it stops the chat's turn.
+
+  A rule saved in worker's `~/.codex/rules`, by an answer of "don't ask
+  again" from before this, runs matching commands in every chat with no
+  sandbox and no reviewer. The [heartbeat](#the-heartbeat) reports one until
+  it is deleted and the server has restarted, since a chat already open keeps
+  the rules it started with. The report has the commands.
+- [`homelab.rules`](../mac/codex/homelab.rules) refuses, always, commands that are the owner's
+  (`app-store setup`, `builds login`, `codex login`) or that reach what every
+  session shares (Xcode's MCP service).
+
+Each chat reads `~/.codex/AGENTS.md`: Codex's own part,
+[`chat-AGENTS.md`](../mac/codex/chat-AGENTS.md), then
+[`worker-CLAUDE.md`](../mac/claude/worker-CLAUDE.md), the guidance Claude's
+sessions get.
+
+### Setting it up
+
+Once, in `worker-shell`, after the apply that adds `mac/codex`. The sign-in
+and the pairing are both kept in worker's `~/.codex`, so an apply, a restart
+or a new version of Codex keeps them, and so does one made before that apply.
+
+1. Stop a Codex server started by hand, such as the one from the pairing
+   test. The launchd one cannot start while another runs, and comes back by
+   itself after this:
+
+   ```sh
+   pkill -f 'codex app-server'
+   ```
+
+2. Sign in to ChatGPT, if worker is not signed in. It prints a link and a
+   code to open on any device:
+
+   ```sh
+   codex login --device-auth
+   ```
+
+3. Pair a phone, if none is. It prints a code. In the ChatGPT app, open
+   Remote, say you have a pairing code, and enter it:
+
+   ```sh
+   codex remote-control pair
+   ```
+
+`hl status` lists the agent, and the [heartbeat](#the-heartbeat) reports it
+under *remote control*. Its log is `hl logs codex-rc`.
+
+### Still to test
+
+Codex's settings, rules and sandbox are tested in CI on a macOS runner
+([`mac/codex/test-codex`](../mac/codex/test-codex)). These need the Studio:
+
+- for the [0.180.0 rollout](decisions/0004-codex-projectless-directories.md),
+  wait until 2026-12-30 01:47:07 UTC and let active turns finish before
+  running `hl apply`. Check the running agent's
+  executable with `ps -axo command | grep '[c]odex app-server'`, then start
+  a fresh **No project** chat from both Desktop and iPhone on `mac-studio`.
+  Ask each for `pwd`. Expect separate folders under `~/code/codex`. Record
+  any Documents fallback separately from a failure to start. Run Pillar's
+  simulator tests from each workspace and report where the products live;
+- macOS lets launchd's copies of the server and the sweep read
+  `~/Documents`. The pairing test's server could, from `worker-shell`. The
+  sweep's first run after the apply tries, because that test left a chat
+  there. If it cannot, the heartbeat says so within the hour: allow it on
+  worker's screen, with Screen Sharing;
+- a new chat's first and second message both go through, since the app now
+  may not ask for the user as reviewer;
+- a chat clones a private repo and pushes a branch with no question on the
+  phone, and commits as Kyle. The app may say that the reviewer passed each
+  command;
+- a chat builds and tests Cut on its own simulator, outside the sandbox, and
+  `session-cleanup` then deletes that simulator;
+- "full access" picked on the phone still cannot run
+  `cat ~/.config/claude-rc/ping-url` in the sandbox. The reviewer should
+  refuse it outside.
 
 ## Building and shipping apps
 
@@ -2393,7 +2609,7 @@ serves.
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
-| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler alone, an email alert no workflow reads |
+| Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler and jobs waiting too long, an email alert no workflow reads |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut's and Pillar's entries |
 
 ### The repositories it serves
@@ -2713,12 +2929,13 @@ and the scheduler reach GitHub only through the key holder, so nothing in
 `~/.config/ci` but the two ping URLs is read.
 
 The heartbeat also pings a second check, *Mac CI scheduler*, about the
-scheduler alone, apart from the slots: Cut's routing reads *Mac CI*, which
+scheduler and the queue it serves, apart from the slots: Cut's routing reads *Mac CI*, which
 goes down for a full disk or no healthy slot as much as for the scheduler.
 The scheduler check pings `/fail` when `scheduler.health` is missing, has
 no pass line or an old pass, when any entry's queue has not been polled in
 10 minutes or since the start, or when any entry has wanted a runner for 10
-minutes while a slot sat `idle`, with the last error in the body. No
+minutes while a slot sat `idle`, with the last error in the body, and when
+the queue crosses a line ([The queue lines](#the-queue-lines)). No
 workflow reads it: it is an email alert, so Kyle hears when the scheduler
 stops serving an entry and can set that repository's `MAC_CI_RUNNER` to
 `github`. Its ping URL is `~/.config/ci/scheduler-ping-url`. It is pinged
@@ -2726,6 +2943,49 @@ whenever the scheduler's agent is installed; with no URL file the
 heartbeat logs that it did not ping, and nothing fails. Neither ping URL goes on curl's command
 line, where `ps` would show it to every user: the heartbeat hands it to
 curl on standard input.
+
+#### The queue lines
+
+The *Mac CI scheduler* check also says when jobs wait too long for a slot,
+as when Cut and Pillar push more than two slots can run. It is the
+existing check extended, not a check of its own (DESIGN.md, D11, and
+[decision record 0001](decisions/0001-extend-an-existing-health-check.md)).
+The heartbeat reads `scheduler.queue` ([The scheduler](#the-scheduler)),
+each entry's trusted queued jobs and the oldest one's creation time at its
+last poll, and fails the check when either line is crossed:
+
+| Line | Fails when | Why there |
+|---|---|---|
+| Oldest wait | any entry's oldest queued job has waited over 30 minutes | A job takes 2 to 20 minutes on a slot, so 30 minutes' wait is at least a full turn of both slots spent behind other work |
+| Depth | the entries' queued jobs add up to 8 or more | About an hour's work for two slots, so the next push waits that long even if nothing has waited 30 minutes yet |
+
+Once the queue has taken the check down, its part clears only when every
+wait is 20 minutes or less and 5 or fewer jobs are queued, so a queue that
+hovers at a line sends one email rather than one each way every few runs.
+While the queue's part is down the heartbeat keeps an empty `queue-alert`
+file in `~worker/Library/Caches/ci`, the one thing a run remembers from
+the last. All four lines are constants at the top of `mac/ci/heartbeat`,
+and `monitoring/README.md`'s mac studio table repeats the first two. Only
+lines from a poll in the last 10 minutes count: an older one is the
+scheduler's own failure, which the same check reports, and is a note on
+the queue.
+
+A failing body leads each line with `scheduler:` or `queue:`, so the email
+says which part failed, and ends with `queue now:` and each entry's count
+and oldest wait. A healthy body ends with the same figures, so the check's
+log on Healthchecks.io is a five-minute history of the queue.
+Healthchecks.io emails only when a check changes state, so **a fault in
+one part that starts while the other already has the check down sends no
+email of its own**, and neither does one part's recovery while the other
+stays down. It shows in the check's log and in `hl status`, whose CI
+scheduler row carries the queue's figures, and a scheduler fault that
+touches Cut emails through *Mac CI* too. The queue never moves
+*Mac CI*: a long queue sends no job to GitHub's runners, since they cost
+money. When the queue fires, the choices are to wait, to stop an agent
+loop that is pushing, or to set the busy repository's `MAC_CI_RUNNER` to
+`github` for a while. The diagnostics connector's
+[`get_ci`](#diagnostics-connector) has the same figures over the last day
+and week.
 
 ### Setting it up
 
@@ -3062,7 +3322,9 @@ last successful poll, a `want` line per entry that has had more queued jobs
 than runners waiting, or a hold, since that time, and the last error.
 Beside it, `scheduler.queue` holds a `queue <entry> <poll time> <jobs>
 <oldest job's creation time, or ->` line per entry, from its last
-successful poll, which `hl ci queue` shows.
+successful poll, which `hl ci queue` shows, the heartbeat's [queue
+lines](#the-queue-lines) judge, and the diagnostics connector keeps a
+week of.
 
 A slot drains as before: waiting `idle` it parks on a request, and
 `ci-drain` counts `idle` safe to restart, since it holds no VM and no
@@ -4235,7 +4497,7 @@ can then run it at a version no repo chose. The heartbeat reports:
   ([Tool versions a repo pins](#tool-versions-a-repo-pins));
 - a `.tool-versions` or mise config file in a folder above many sessions'
   folders, which would pin a tool for all of them: `~/code/any`,
-  `~/code/any/sessions`, and a repo server's main checkout, its `.claude`
+  `~/code/any/sessions`, `~/code/codex` and its date folders, and a repo server's main checkout, its `.claude`
   and `.claude/worktrees`. A file the main checkout's repo commits,
   unchanged, is that repo's own pin and is not flagged;
 - a shell startup file (`~/.zshrc`, `~/.bash_profile`, fish's config and the
@@ -4632,18 +4894,29 @@ PR 131) that would have mailed the same disk scan to the owner's inbox.
 
 The snapshot reuses the other collectors, not copies of them: the newest
 per-minute sample of [`mac/usage`](#usage-and-cost) (without its
-per-session part) and its week summary, the disk scan below, and the CI
-slots' phase files as `hl status` reads them. The host part is at most 5
-minutes old, the week summary an hour, the disk scan 6 hours. Cut's
+per-session part) and its week summary, the disk scan below, the CI
+slots' phase files as `hl status` reads them, and the scheduler's
+`scheduler.queue` as `hl ci queue` reads it. The host part is at most 5
+minutes old, the week summary an hour, the disk scan 6 hours.
+
+The one history it keeps itself is the CI queue's, since nothing else
+records it: each run of the 5-minute job adds a line to
+`/var/db/mac-diag/ci-history.jsonl`, root's alone, with the time, each
+entry's queued jobs and oldest wait in minutes from a poll in the last 10
+minutes, and how many slots hold a job (phase `starting`, `registered` or
+`saving`). A run asked for sooner than 4 minutes after the last line adds
+none, so a line stands for about 5 minutes. It keeps 8 days, about 2,300
+lines, and `get_ci`'s day and week figures are shares of those lines. Cut's
 Postgres databases are counted by kind, with the patterns
 `mac/claude/sweep-sessions` uses (homelab PR 133), never by name.
 
 | Tool | Answers |
 |---|---|
-| `get_overview` | Uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode, each CI slot's phase, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts |
+| `get_overview` | Uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode, each CI slot's phase and each CI entry's queue, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts |
 | `get_disk [category]` | APFS free space, snapshots and about twenty folder categories with growth since the scan before; one category and the rows inside it |
 | `get_host` | The newest sample in full: memory by kind, CPU and memory by process group, each CI VM's use, booted simulators, power and thermal state |
 | `get_services` | CI slots with runner state and drain holds, CI VM images, Colima's VM and its filesystems, Docker's disk use and what is reclaimable, containers per Compose project, Cut's databases |
+| `get_ci` | The CI slots' phases and each entry's queue now; over the last day and week, the share of time every slot was busy and the slots' mean use, and per entry the share of time a job waited, the most queued and the longest and 90th-percentile wait; then mac-usage's week of Cut's jobs by where they ran, with failures and queue waits, and each entry's jobs and mean job and VM start-up minutes |
 | `get_usage_trend` | mac-usage's week: headroom verdicts and why, disk per day, swap writes, the worst moment at memory pressure |
 | `request_refresh fast\|disk` | Asks for a run now, at most every 20 seconds, or 15 minutes for a disk scan. The only tool that is not read-only: it drops an empty file in that job's queue folder |
 
@@ -4920,8 +5193,8 @@ agent is not up yet.
 
 2. **The gateway.** In UniFi, add a policy *NAS to Mac Studio monitoring*:
    from `192.168.3.2` to the *Mac Studio* zone, Allow TCP 45876, with
-   replies, ahead of the zone's block. Then add it to [The
-   network](#the-network) and [`unifi.md`](unifi.md).
+   replies, ahead of the zone's block. [The network](#the-network) and
+   [`unifi.md`](unifi.md) record it.
 
 3. **Apply on the mac studio:**
 
@@ -4978,13 +5251,104 @@ the agent 30 seconds later. If the agent runs, the hub's side is in
 `homelab logs monitoring` on the NAS. A restored hub has a new key: repeat
 step 1, replacing the old key line rather than adding a second, then apply.
 
+## CI feed
+
+The NAS dashboard's CI section reads its figures from here: the slots and
+their phases, each scheduler entry's queue, the queue and the slots over
+the last day and week, and the last week's jobs by where they ran. Why it
+works this way, and what was turned down, is
+[decision 0002](decisions/0002-ci-feed-pulled-over-the-lan.md).
+
+**The NAS pulls, as the Beszel hub does.**
+[`mac/ci-feed`](../mac/ci-feed/default.nix) runs `org.nixos.mac-ci-feed`
+as `_cifeed` (uid 473, hidden, no shell), listening on
+`192.168.40.2:45877` alone. Not `nobody`, as Beszel's agent runs: the
+server's key is what the dashboard pins, so it is a user's of its own. It serves one
+read-only endpoint, `GET /v1/ci` ([`api/ci-feed.yaml`](../api/ci-feed.yaml)),
+over TLS 1.3, and only to a caller that proves the key in
+`mac/keys/dashboard-ci.pub`. Until that file holds a key, an apply warns
+and installs nothing. **That key check is the one control that keeps
+others out:** the gateway lets only the NAS reach the port, but the NAS
+also routes the tailnet to `192.168.40.2`, so a tailnet device arrives as
+the NAS.
+
+| File | Owner | What |
+|---|---|---|
+| `/var/db/mac-ci-feed/feed.json` | root, 644 | The figures. The diagnostics collector writes it beside each snapshot: numbers, entry and repository names, runner phase words |
+| `/var/db/mac-ci-feed/key/server.key` | `_cifeed`, 600 | The server's own key, made on its first start. It never leaves the Studio |
+| `/var/db/mac-ci-feed/key/server.pub` | `_cifeed`, 644 | Its public half, the line the dashboard pins |
+| `/var/log/mac-ci-feed.log` | `_cifeed`:admin, 640 | Its log: each start, and callers turned away, at most a line a minute with a count of the rest. Not rotated, and kept small that way, as the diagnostics server's is |
+
+The server decodes the file strictly into the schema's types and checks
+every name against its pattern again before it answers, so a field the
+schema does not hold never leaves the Studio.
+
+### Turning the feed on
+
+The dashboard's half is in
+[`dashboard/README.md`](../dashboard/README.md), "CI figures". In order:
+
+1. **The dashboard's key.** On the NAS, deploy the dashboard and make the key pair as
+   `dashboard/README.md` says. Put its `ssh-ed25519` line in
+   `mac/keys/dashboard-ci.pub` and merge it. It is a public key.
+
+2. **The gateway.** In UniFi, add TCP 45877 to the policy from
+   `192.168.3.2` to the *Mac Studio* zone that Beszel's port uses (*NAS to
+   Mac Studio monitoring*, [Turning it on](#turning-it-on)), with replies,
+   ahead of the zone's block. [The network](#the-network) and
+   [`unifi.md`](unifi.md) record it with both ports.
+
+3. **Apply, once from a desktop session.** Skip to the SSH apply below if
+   `id _cifeed` already shows uid 473. The first apply after `mac/ci-feed` was
+   merged creates `_cifeed`, with or without a key, which over SSH stops at
+   activation with *users cannot be created over SSH without Full Disk
+   Access*, as `_macdiag`'s did: apply from Terminal with Full Disk Access,
+   as step 1 of the [Diagnostics connector](#diagnostics-connector)'s
+   "Setting it up" says. nix-darwin never deletes `_cifeed` (uid 473)
+   either. It worked when the apply ends without an error, and over `ssh
+   ms`, `id _cifeed` shows uid 473 and `hl status` lists `mac-ci-feed` as
+   running.
+
+   Later applies run over SSH as usual:
+
+   ```sh
+   ssh ms
+   ```
+
+   ```sh
+   ~/homelab/mac/apply --pull
+   ```
+
+4. **The server's key, for the dashboard to pin.** On the mac studio:
+
+   ```sh
+   cat /var/db/mac-ci-feed/key/server.pub
+   ```
+
+   That line goes in the dashboard's `.env`, as `dashboard/README.md`
+   says, then deploy the dashboard.
+
+### When the dashboard cannot reach it
+
+`hl status` lists `mac-ci-feed` with the other root daemons. Its log:
+
+```sh
+sudo tail -n 20 /var/log/mac-ci-feed.log
+```
+
+A listen error at boot is the LAN address not being up yet; launchd
+restarts it 30 seconds later. *the client's key is not allowed* means
+`mac/keys/dashboard-ci.pub` and the dashboard's key are not a pair. A new
+server key, after `/var/db/mac-ci-feed/key` is lost, is a new line to pin:
+repeat step 4.
+
 ## The network
 
 Decided 2026-11-12. Day one put the Studio on the Trusted VLAN, beside the
 laptop and phone. It moved to its own before phase 2 runs CI jobs and agents
 there. Both the VLAN and the firewall live in UniFi, not in this repo, so this
 section is their record. It was read back from UniFi Network 10.6.109's
-Integration API.
+Integration API, apart from the NAS's two monitoring ports, added later.
 
 | | |
 |---|---|
@@ -4999,9 +5363,13 @@ on the LAN:
 | From | To | Allows |
 |---|---|---|
 | Trusted network | Studio | TCP 22 and 5900, and UDP 5900 to 5902 for High Performance Screen Sharing |
-| The NAS, `192.168.3.2` | Studio | TCP 22, for the [FileVault](#filevault) unlock from away |
+| The NAS, `192.168.3.2` | Studio | TCP 22, for the [FileVault](#filevault) unlock from away. TCP 45876 for [Beszel's hub](#monitoring) and TCP 45877 for the [CI feed](#ci-feed), in a policy of their own, *NAS to Mac Studio monitoring* |
 | Studio | Gateway | DNS (TCP and UDP 53) and DHCP (UDP 68 to 67), then a block on everything else, ping included |
 | Studio | Internet | Everything: UniFi's default |
+
+The NAS's two monitoring ports were added after that read-back, by the
+[Monitoring](#turning-it-on) and [CI feed](#turning-the-feed-on) runbooks,
+so read them back before relying on them.
 
 Replies come back on every Allow. UniFi refuses *allow return traffic* on a
 policy to the gateway, but there the default *Gateway → Mac Studio: Allow
@@ -5027,7 +5395,8 @@ the Studio to Trusted. Connect Screen Sharing to the tailnet name,
 The sidebar entry can also be a cached record of an address the Studio no
 longer has. `vnc://mac-studio.lan` works only while the laptop's Tailscale is
 disconnected: while it is connected, the NAS's route carries `192.168.40.2`,
-and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
+and UniFi lets the NAS in on TCP 22 ([FileVault](#filevault)) and the two
+monitoring ports only, not on 5900.
 
 ## Keeping it current
 
@@ -5120,6 +5489,19 @@ and UniFi lets the NAS in on TCP 22 alone ([FileVault](#filevault)).
   nixpkgs-unstable, so they move with the same flake update. A new Softnet
   changes the CI slots' plists, whose PATH names its store path, so the apply
   drains and restarts them; a new idb restarts nothing.
+- Codex uses the checksum-pinned Apple Silicon release 0.180.0 until
+  the monthly nixpkgs-unstable pin reaches that version or newer.
+  At that point the flake switches back to nixpkgs automatically.
+  The interim pin uses the full `codex-package` archive. The standalone CLI can accept chats
+  but lacks `bin/codex-code-mode-host` for tool calls. After an upgrade,
+  ask a new remote chat to run `pwd` and check for a command result.
+  Restarting the server cannot supply a missing executable.
+  In both cases
+  `check-mac.yml` tests the new version against `mac/codex`'s settings on a
+  macOS runner. The apply that brings it restarts the server, so a chat in
+  the middle of a turn loses that turn. If the heartbeat then says it is not
+  connected, look for changed log lines in `hl logs codex-rc` before blaming
+  the sign-in.
 - Claude Code moves with the same flake update. It comes from
   nixpkgs-unstable, because 26.05's is too old for Remote Control. The
   apply that brings a new version rewrites worker's server

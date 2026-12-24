@@ -132,6 +132,99 @@ Adopting also makes the root README's *"they share nothing with the stacks
 above ... so the shared contract does not reach them"* claim into a question that
 needs an answer rather than an observation.
 
+## CI figures
+
+The **mac studio CI** card shows the Mac Studio's CI as the Studio last
+wrote it: each slot's phase and how long it has held it, each scheduler
+entry's queue and its oldest job's wait, the share of the last day and week
+that every slot was busy and that each entry had a job waiting, its 90th
+percentile and longest waits, and last week's jobs, Cut's by where they ran
+and every repository's on the Studio.
+
+The two weekly tables come from different records, so their Cut rows need
+not match. *Cut last week, from GitHub* is every Cut job GitHub ran, by
+runner. *Studio last week, from its runners* is the runners' own record of
+each job on the Studio, which began when the Studio applied HOMELAB-11,
+merged on 2026-12-19. Until
+that record is a week old, the table says how far back it goes. A trend
+window with less history than its span says so too, so a new install
+doesn't read as a quiet week.
+
+It is pulled, the way `monitoring/`'s hub pulls the Studio's Beszel agent
+([decision 0002](../docs/decisions/0002-ci-feed-pulled-over-the-lan.md)):
+the web role calls `GET /v1/ci` on `mac/ci-feed` at `DASH_CI_FEED_ADDR`,
+over TLS 1.3, proving `DASH_CI_FEED_KEY` and checking that the Studio's key
+is `DASH_CI_FEED_SERVER_KEY`. The call and its types are generated from
+[`api/ci-feed.yaml`](../api/ci-feed.yaml) into `cifeed/`, so this module
+stays standard library only ([`api/README.md`](../api/README.md)). The
+answer is capped at 256 KB, kept for `DASH_CI_FEED_TTL`, and fetched beside
+the agent's state, so a Studio that does not answer costs a page load five
+seconds at most.
+
+**Stale figures say so.** The badge reads *stale* when the figures are more
+than 15 minutes old (the collector writes every 5) or the newest fetch
+failed, and the card then shows the last figures it had with their age and
+why the fetch failed, in words that name the fix. A queue or trend the
+Studio could not read says *no queue figures* or *no trend figures*, never
+an empty queue. An entry the scheduler
+last polled over 10 minutes before is marked *count is old*, and last
+week's tables are marked stale over 3 hours old or when Cut's GitHub
+figures are.
+
+Reading the card needs no identity, like the rest of the page: it is
+numbers and names, the same for every tailnet visitor. **The key reads
+these figures and nothing else.** It is the web role's: `docker-compose.yml`
+blanks it in the agent's environment, and the agent refuses to start if it
+is there anyway. It is still a line in `dashboard/.env`, in the checkout
+that the agent and the updater mount, so those two can read it as they can
+every other secret in that file; keeping it out of their environments only
+stops it being handed to them by default.
+
+### Turning the figures on
+
+The Studio's half is `docs/mac-studio.md`, "CI feed", and its steps
+interleave with these. On the NAS, from the checkout:
+
+```sh
+cd dashboard
+```
+
+1. **Deploy the image that has the CI card,** with the three
+   `DASH_CI_FEED_*` settings still blank, so the next step's flag exists:
+
+   ```sh
+   homelab deploy dashboard
+   ```
+
+2. **Make the key pair.** This appends the `DASH_CI_FEED_KEY=` line to
+   `.env` and prints its public half:
+
+   ```sh
+   docker compose -p dashboard run --rm --no-deps -T homelab-dash /usr/local/bin/homelab-dash -ci-feed-keygen >> .env
+   ```
+
+   It refuses if `.env` already sets the key. The printed `ssh-ed25519`
+   line goes in `mac/keys/dashboard-ci.pub`, through a merge.
+
+3. **Pin the Studio's key and set the address,** once the Studio is
+   applied: in `.env`, `DASH_CI_FEED_ADDR=192.168.40.2:45877` and
+   `DASH_CI_FEED_SERVER_KEY=` the line the Studio's `server.pub` holds.
+
+4. **Deploy again,** so the web role reads them:
+
+   ```sh
+   homelab deploy dashboard
+   ```
+
+To check the key in `.env` is the pair of the one in the repo:
+
+```sh
+docker compose -p dashboard run --rm --no-deps -T homelab-dash /usr/local/bin/homelab-dash -ci-feed-public-key
+```
+
+To make a new pair, delete the `DASH_CI_FEED_KEY=` line and start again at
+step 2, replacing the line in `mac/keys/dashboard-ci.pub`, not adding one.
+
 ## Who can press the buttons
 
 **Nothing is typed.** `tailscale serve` terminates TLS in front of this stack
@@ -256,6 +349,7 @@ token blank".
 | Reachable from `homelab-dash` | — | yes | **no**, separate network |
 | Holds `/var/run/docker.sock` | **no** | yes | **no** |
 | Holds the checkout | **no** | yes, read-only | yes, **read-write** |
+| Holds the CI feed's key in its environment | yes, [read-only figures](#ci-figures) | **no**: blanked, and it refuses to start with it | **no**: no `env_file` |
 | Runs as | `1002:100` | `0:0` | the checkout's owner, never root |
 
 The third column is new, and [Updating the checkout](#updating-the-checkout)

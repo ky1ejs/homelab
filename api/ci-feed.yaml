@@ -1,0 +1,318 @@
+# The Mac Studio's CI feed: the figures the NAS dashboard shows, served by
+# mac/ci-feed on the Studio's LAN address and read by dashboard/.
+#
+# This file is the contract. Both sides' code is generated from it
+# (api/generate), so change it here first, regenerate, then change the
+# handler and the page. api/README.md says how a change is checked.
+#
+# Numbers and the scheduler's entry and repository names only: no job or
+# branch name, no log text, no error text and no path. A field that could
+# carry free text does not belong here (docs/decisions/0002).
+openapi: 3.0.3
+info:
+  title: Mac Studio CI feed
+  version: 1.0.0
+  description: >-
+    Read-only figures about the Mac Studio's CI: its slots, each scheduler
+    entry's queue, the queue and slots over the last day and week, and the
+    last week's jobs. The server answers only callers whose TLS client key
+    it holds.
+paths:
+  /v1/ci:
+    get:
+      operationId: getCI
+      summary: The CI figures as the collector last wrote them
+      responses:
+        "200":
+          description: >-
+            The figures. Each part says when it was read, so a caller can
+            tell stale figures from current ones.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CIFeed"
+        "503":
+          description: The collector has written no figures the server can serve.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Unavailable"
+components:
+  schemas:
+    CIFeed:
+      type: object
+      additionalProperties: false
+      required: [generated_at, slots, queue, trend]
+      properties:
+        generated_at:
+          description: When the collector wrote these figures.
+          type: string
+          format: date-time
+        slots:
+          $ref: "#/components/schemas/Slots"
+        queue:
+          $ref: "#/components/schemas/Queue"
+        trend:
+          $ref: "#/components/schemas/Trend"
+        last_week:
+          $ref: "#/components/schemas/LastWeek"
+
+    Slots:
+      type: object
+      additionalProperties: false
+      required: [collected_at, total, busy, items]
+      properties:
+        collected_at:
+          type: string
+          format: date-time
+        total:
+          type: integer
+          minimum: 0
+        busy:
+          description: Slots holding a job, with their runner running.
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/Slot"
+    Slot:
+      type: object
+      additionalProperties: false
+      required: [slot, busy, held]
+      properties:
+        slot:
+          type: string
+          pattern: "^[0-9]{1,3}$"
+        phase:
+          description: mac/ci/runner's own word for the slot's phase, such as idle or registered.
+          type: string
+          pattern: "^[a-z-]{1,24}$"
+        phase_minutes:
+          type: integer
+          minimum: 0
+        busy:
+          type: boolean
+        runner_running:
+          type: boolean
+        held:
+          description: A drain hold that has not run out.
+          type: boolean
+
+    Queue:
+      type: object
+      additionalProperties: false
+      required: [collected_at, state, entries]
+      properties:
+        collected_at:
+          type: string
+          format: date-time
+        state:
+          description: >-
+            ok when the scheduler's queue file was read. missing when there
+            is none, as before the scheduler's first poll; unreadable when
+            the collector could not read it. Either way entries is empty,
+            which then means no figures, not an empty queue.
+          type: string
+          enum: [ok, missing, unreadable]
+        entries:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/QueueEntry"
+    QueueEntry:
+      type: object
+      additionalProperties: false
+      required: [name, queued, polled_seconds_ago]
+      properties:
+        name:
+          $ref: "#/components/schemas/EntryName"
+        queued:
+          type: integer
+          minimum: 0
+        oldest_wait_minutes:
+          type: integer
+          minimum: 0
+        polled_seconds_ago:
+          description: >-
+            How long before collected_at the scheduler last polled this
+            entry. Over 600 means the count is old.
+          type: integer
+          minimum: 0
+
+    Trend:
+      type: object
+      additionalProperties: false
+      required: [collected_at, state, last_24h, last_7d]
+      properties:
+        collected_at:
+          description: When the collector worked these out, with the slots and the queue.
+          type: string
+          format: date-time
+        state:
+          description: >-
+            ok, or unreadable when the collector could not work them out;
+            then both windows hold no samples, which means no figures.
+          type: string
+          enum: [ok, unreadable]
+        last_24h:
+          $ref: "#/components/schemas/TrendWindow"
+        last_7d:
+          $ref: "#/components/schemas/TrendWindow"
+    TrendWindow:
+      description: >-
+        The collector's samples, one about every 5 minutes, so a share of
+        samples is a share of the time it ran.
+      type: object
+      additionalProperties: false
+      required: [samples, entries]
+      properties:
+        samples:
+          type: integer
+          minimum: 0
+        first_sample:
+          type: string
+          format: date-time
+        slots_busy_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        all_slots_busy_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        entries:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/TrendEntry"
+    TrendEntry:
+      type: object
+      additionalProperties: false
+      required: [name, samples, waiting_pct, max_queued]
+      properties:
+        name:
+          $ref: "#/components/schemas/EntryName"
+        samples:
+          type: integer
+          minimum: 0
+        waiting_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        max_queued:
+          type: integer
+          minimum: 0
+        max_wait_minutes:
+          type: integer
+          minimum: 0
+        p90_wait_minutes:
+          type: integer
+          minimum: 0
+
+    LastWeek:
+      description: >-
+        mac-usage's weekly report, read about once an hour. Cut's jobs come
+        from GitHub by where they ran; every repository's Studio jobs come
+        from the runners' own record.
+      type: object
+      additionalProperties: false
+      required: [collected_at, cut_by_runner, by_repository]
+      properties:
+        collected_at:
+          type: string
+          format: date-time
+        cut_data_age_hours:
+          type: number
+          format: double
+          minimum: 0
+        cut_data_stale:
+          type: boolean
+        record_started_at:
+          description: >-
+            The first run in the runners' own record, which by_repository
+            counts. While it is inside the week, by_repository covers fewer
+            days than cut_by_runner, which comes from GitHub.
+          type: string
+          format: date-time
+        cut_by_runner:
+          type: array
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/RunnerWeek"
+        by_repository:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/RepositoryWeek"
+    RunnerWeek:
+      type: object
+      additionalProperties: false
+      required: [runner]
+      properties:
+        runner:
+          type: string
+          enum: [mac-studio, github-macos, github-linux]
+        jobs:
+          type: integer
+          minimum: 0
+        minutes:
+          type: number
+          format: double
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        never_ran:
+          type: integer
+          minimum: 0
+        wait_median_s:
+          type: number
+          format: double
+          minimum: 0
+        wait_p90_s:
+          type: number
+          format: double
+          minimum: 0
+        wait_max_s:
+          type: number
+          format: double
+          minimum: 0
+    RepositoryWeek:
+      type: object
+      additionalProperties: false
+      required: [repository]
+      properties:
+        repository:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$"
+        jobs:
+          type: integer
+          minimum: 0
+        minutes:
+          type: number
+          format: double
+          minimum: 0
+        job_minutes_mean:
+          type: number
+          format: double
+          minimum: 0
+        provision_minutes_mean:
+          type: number
+          format: double
+          minimum: 0
+
+    EntryName:
+      description: A scheduler entry's name, such as cut or app.
+      type: string
+      pattern: "^[A-Za-z0-9._-]{1,40}$"
+
+    Unavailable:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          enum: [no_feed, unreadable_feed]

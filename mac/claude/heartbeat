@@ -1,6 +1,6 @@
 #!/bin/bash
-# mac/claude/heartbeat - check worker's Claude Remote Control servers and ping
-# Healthchecks.io. launchd runs it in worker's session every 5 minutes.
+# mac/claude/heartbeat - check worker's Remote Control servers, Claude's and
+# Codex's, and ping Healthchecks.io. launchd runs it in worker's session every 5 minutes.
 #
 # The checks come in two groups. Remote Control's say whether a session can
 # start: the servers, their sign-in and the repo sync. The host's say whether
@@ -24,6 +24,9 @@
 #   the process still running at an earlier run: a server that cannot verify
 #   claude.ai's certificate stays running and connected but starts no
 #   session, so its job alone looks healthy;
+# - Codex's server (mac/codex) is running, signed in, and connected to
+#   OpenAI's relay, or not yet disconnected for two runs in a row, and has
+#   saved no rule that lets commands past its sandbox;
 # - the last repo sync (./sync-repos) ran in the last 30 minutes, and failed
 #   for no repo, since each session starts from the synced checkout.
 #
@@ -198,6 +201,94 @@ for plist in "$HOME"/Library/LaunchAgents/dev.kylejs.claude-rc.*.plist; do
   fi
   echo "$next_offset" >"$offset_file"
 done
+
+# Codex's server (mac/codex). Under this check too, not one of its own
+# (docs/decisions/0001-extend-an-existing-health-check.md): each line starts
+# with "codex". One server serves every chat, so it has one log.
+if [ -e "$HOME/Library/LaunchAgents/dev.kylejs.codex-rc.plist" ]; then
+  codex_job="$(launchctl print "gui/$uid/dev.kylejs.codex-rc" 2>/dev/null || true)"
+  codex_pid="$(awk '$1 == "pid" && $2 == "=" { print $3; exit }' <<<"$codex_job")"
+  codex_running=true
+  grep -q 'state = running' <<<"$codex_job" || codex_running=false
+
+  # What it logged since the last run, as for Claude's servers above.
+  codex_log="$logs/codex-rc.log"
+  codex_offset_file="$state_dir/codex-rc.offset"
+  codex_new="$state_dir/codex-rc.new"
+  : >"$codex_new"
+  if [ -f "$codex_log" ]; then
+    codex_offset=0
+    [ -f "$codex_offset_file" ] && codex_offset="$(cat "$codex_offset_file")"
+    [ "$(stat -f %z "$codex_log")" -lt "$codex_offset" ] && codex_offset=0
+    tail -c +"$((codex_offset + 1))" "$codex_log" >"$codex_new"
+    codex_offset=$((codex_offset + $(wc -c <"$codex_new")))
+    if [ "$codex_offset" -gt "$max_log_bytes" ]; then
+      tail -n 2000 "$codex_log" >"$state_dir/codex-rc.tail"
+      cat "$state_dir/codex-rc.tail" >"$codex_log"
+      rm -f "$state_dir/codex-rc.tail"
+      codex_offset="$(stat -f %z "$codex_log")"
+    fi
+    echo "$codex_offset" >"$codex_offset_file"
+  fi
+
+  # The connection's state, kept with the server's pid, since it logs only a
+  # change: a new process starts as not connected, and lines from before its
+  # own "loop started" are the old one's. "next_status=" is Connecting,
+  # Connected, Errored or Disabled in Codex 0.167.1.
+  codex_state_file="$state_dir/codex-rc.connection"
+  codex_state=""
+  if [ -f "$codex_state_file" ]; then
+    read -r codex_last_pid codex_state <"$codex_state_file" || true
+    [ "$codex_last_pid" = "$codex_pid" ] || codex_state=""
+  fi
+  codex_logged="$(awk '/remote control websocket loop started/ { s = "" }
+    /remote control websocket status changed/ && match($0, / next_status=[A-Za-z]+/) { s = substr($0, RSTART + 13, RLENGTH - 13) }
+    END { print s }' "$codex_new")"
+  [ -z "$codex_logged" ] || codex_state="$codex_logged"
+  echo "$codex_pid $codex_state" >"$codex_state_file"
+
+  # When it was first found not connected, and by which run after: a phone
+  # sees nothing wrong in a reconnect that takes seconds, so one run is not
+  # enough. Older marks are from before a logout or a longer stop.
+  codex_down="$state_dir/codex-rc-down"
+  if ! $codex_running; then
+    rm -f "$codex_down"
+    if grep -q 'control socket is already in use' "$codex_new"; then
+      add_rc_problem "codex: server not running, because another Codex server of worker's is, such as one started by hand in worker-shell. Stop that one, and this starts within 30 seconds"
+    else
+      add_rc_problem "codex: server not running (dev.kylejs.codex-rc; see codex-rc.log)"
+    fi
+  elif [ ! -s "$HOME/.codex/auth.json" ]; then
+    rm -f "$codex_down"
+    add_rc_problem "codex: not signed in to ChatGPT. In worker-shell, run: codex login --device-auth"
+  elif [ "$codex_state" = Connected ]; then
+    rm -f "$codex_down"
+  else
+    if [ -f "$codex_down" ] && [ "$(($(date +%s) - $(stat -f %m "$codex_down")))" -le $((15 * 60)) ]; then
+      add_rc_problem "codex: server running but not connected to OpenAI (${codex_state:-no state logged}; see codex-rc.log), so no phone reaches it. If its sign-in has lapsed, run in worker-shell: codex login --device-auth"
+    fi
+    touch "$codex_down"
+  fi
+  rm -f "$codex_new"
+
+  # An answer of "don't ask again" to a command on the phone could save one
+  # before mac/codex/requirements.toml sent them all to the reviewer, and it then holds for every chat (mac/codex/homelab.rules). A chat reads
+  # the rules once, so one started before the rule was deleted keeps it until
+  # the server restarts: noted here is the server that last had one.
+  codex_rule_pid_file="$state_dir/codex-rc-saved-rule"
+  codex_restart="launchctl kickstart -k gui/$uid/dev.kylejs.codex-rc"
+  codex_saved="$(cat "$HOME"/.codex/rules/*.rules 2>/dev/null | grep -cE '^[[:space:]]*[^#[:space:]]' || true)"
+  if [ "$codex_saved" != 0 ]; then
+    echo "$codex_pid" >"$codex_rule_pid_file"
+    add_rc_problem "codex: a saved rule lets commands run in every chat with no sandbox and no reviewer. In worker-shell, read it with: cat ~/.codex/rules/*.rules. Then delete it, and restart the server, since open chats keep it: $codex_restart"
+  elif [ -f "$codex_rule_pid_file" ]; then
+    if [ -n "$codex_pid" ] && [ "$(cat "$codex_rule_pid_file")" = "$codex_pid" ]; then
+      add_rc_problem "codex: a saved rule was deleted, but chats started before that still run commands by it. In worker-shell, restart the server: $codex_restart"
+    else
+      rm -f "$codex_rule_pid_file"
+    fi
+  fi
+fi # Codex's server
 
 # sync-repos and sweep-sessions each write when they last ran, and a line
 # per thing they failed on. A last-run time counts from the restart at the
@@ -414,11 +505,15 @@ done
 # mise reads config files from a session's folder up to ~/code. A file in a
 # folder above many sessions' folders pins a tool for all of them, where a
 # repo's own pin belongs in its checkout: ~/code/any and its sessions folder,
-# above every any-repo session's, and a repo server's main checkout, its
+# above every any-repo session's, ~/code/codex and its date folders, above
+# every Codex chat's, and a repo server's main checkout, its
 # .claude folder and .claude/worktrees, above every session of that repo. A
 # file the main checkout's repo commits, unchanged, is that repo's own pin
 # and stays. The names mise reads there.
-mise_dirs=(code/any code/any/sessions)
+mise_dirs=(code/any code/any/sessions code/codex)
+for dir in code/codex/*/; do
+  if [ -d "$dir" ]; then mise_dirs+=("${dir%/}"); fi
+done
 for repo in code/*/.git; do
   [ -d "$repo" ] || continue
   repo="${repo%/.git}"

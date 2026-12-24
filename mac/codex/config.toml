@@ -1,0 +1,18 @@
+# Codex's settings on this Mac: /etc/codex/config.toml, put there by
+# mac/codex/default.nix. The lowest layer: ~/.codex/config.toml, which Codex
+# itself writes, and what the phone picks for a chat come over it. What they
+# may not change is in requirements.toml beside this.
+
+# Nix pins the version (mac/codex/package.nix).
+check_for_update_on_startup = false
+
+# Shared XcodeService. Only expose inspection and workspace lifecycle tools.
+# Keep new tools out until reviewed. A missing bridge must not block chats.
+[mcp_servers.xcode]
+command = "/usr/bin/xcrun"
+args = ["mcpbridge"]
+enabled_tools = [
+  "XcodeOpenWorkspace", "XcodeCloseWorkspace",
+  "DocumentationSearch", "XcodeRefreshCodeIssuesInFile",
+  "XcodeListNavigatorIssues", "XcodeRead", "XcodeLS", "XcodeGlob", "XcodeGrep",
+]

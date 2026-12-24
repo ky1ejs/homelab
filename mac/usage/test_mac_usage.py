@@ -59,6 +59,8 @@ PS = """  101   350.0  8388608 /System/Library/Frameworks/Virtualization.framewo
   103    25.0  1048576 /nix/store/xyz-claude-code/bin/claude remote-control --name x
   104    80.0   524288 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild build
   105     0.5    10240 /usr/sbin/sshd
+  106     2.0   102400 /nix/store/xyz-codex-0.167.1/bin/codex app-server --remote-control --listen unix://
+  107     0.0    10240 /bin/zsh -lc cat /Users/worker/code/codex/2026-12-23/x/codex notes
 """
 
 
@@ -99,7 +101,8 @@ class Parsers(unittest.TestCase):
 
     def test_ps_groups_and_no_command_lines(self):
         groups, vms = mu.parse_ps(PS)
-        self.assertEqual(set(groups), {"vm", "tart", "claude", "xcode"})
+        self.assertEqual(set(groups), {"vm", "tart", "claude", "codex", "xcode"})
+        self.assertEqual(groups["codex"]["n"], 1)
         self.assertEqual(groups["vm"], {"n": 1, "cpu": 350.0, "rss_gb": 8.0})
         self.assertEqual(vms, [{"pid": 101, "cpu": 350.0, "rss_gb": 8.0}])
         self.assertNotIn("remote-control", repr(groups))
@@ -330,6 +333,11 @@ class CIRepos(unittest.TestCase):
         s = mu.summarize_ci_repos(runs, t(SINCE), t(NOW))
         self.assertEqual(s["total"]["jobs"], 1)
 
+    def test_first_record_is_the_oldest_run_inside_the_window_or_not(self):
+        runs = self.runs(ci_line(), ci_line(start="2026-10-01T00:00:00Z", end="2026-10-01T00:10:00Z"))
+        self.assertEqual(mu.summarize_ci_repos(runs, t(SINCE), t(NOW))["first_record"], "2026-10-01T00:00:00Z")
+        self.assertIsNone(mu.summarize_ci_repos({}, t(SINCE), t(NOW))["first_record"])
+
     def test_the_price_is_the_documented_standard_macos_rate(self):
         self.assertEqual(mu.HOSTED_MACOS_USD_PER_MIN, 0.062)
 
@@ -550,6 +558,10 @@ class SessionDetail(unittest.TestCase):
     def test_session_ids_from_folders(self):
         self.assertEqual(mu.session_id_of(WT + "/ios"), "cut/otter")
         self.assertEqual(mu.session_id_of("/Users/worker/code/any/sessions/fox/repo"), "any/fox")
+        # A Codex chat's folder, in either place (mac/codex).
+        self.assertEqual(mu.session_id_of("/Users/worker/code/codex/2026-12-23/fix-login/cut/ios"), "codex/2026-12-23.fix-login")
+        self.assertEqual(mu.session_id_of("/Users/worker/Documents/Codex/2026-12-23/fix-login"), "codex/2026-12-23.fix-login")
+        self.assertIsNone(mu.session_id_of("/Users/worker/code/codex/2026-12-23"))
         self.assertIsNone(mu.session_id_of("/Users/worker/code/cut"))
         self.assertIsNone(mu.session_id_of(None))
 

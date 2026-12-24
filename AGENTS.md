@@ -2,6 +2,10 @@
 
 Instructions for agents working in this repository.
 
+Settled choices that hold across the repo are records in
+[`docs/decisions/`](docs/decisions/README.md): read its index and open the
+records your change touches.
+
 ## Every code change must carry its documentation with it
 
 Before finishing any change to code or configuration, **check what documentation
@@ -28,6 +32,8 @@ a document still describes the old behaviour.
 | `dotfiles/profile.sh` | Login-shell setup that `homelab install` sources from the NAS profile: `PATH`, `hl`, `homelab cd`. POSIX sh, for busybox `ash` |
 | `docs/macos-signing.md` | Developer ID signing and notarization for macOS apps from the laptop: the two steps left on Apple's websites, the commands, the `release` environment's secrets, which `mac/macos-signing/release.yml` reads by name |
 | `docs/ci.md` | The per-stack workflows and what each publishes. A new workflow or a new published image belongs in its table |
+| `docs/decisions/` | Settled choices that hold across the repo, one numbered record each, listed in its `README.md`. A changed decision is a new record that supersedes the old |
+| `api/README.md` | The API schemas, which side serves and calls each, how `api/generate` makes their code and how a breaking change is passed |
 | `obsidian-vault/README.md` | Operating runbook — numbered setup steps, restore procedure, service table |
 | `obsidian-vault/ARCHITECTURE.md` | Mermaid diagrams, component tables, data flow |
 | `obsidian-vault/DECISIONS.md` | *Why* each choice was made, including rejected alternatives |
@@ -172,6 +178,31 @@ header comments carry the rationale, not just the mechanics:
   `disabledAppleAgents`, the Apple agents the apply disables in worker's
   session, and `heartbeat`'s `watched_apple_agents`, which it checks, are
   one list; change both
+- `mac/codex/` — Codex's Remote Control server for `worker`, beside Claude's.
+  `requirements.toml`'s sandbox lists what may be read, and never what may
+  not: a deny entry there stops Codex running anything outside the sandbox.
+  Never add worker's home, `~/.config` or `~/.codex` whole to it. The
+  reviewer's policy there and `homelab.rules` carry the same limits as
+  `mac/claude/default.nix`'s `sessionSettings`; a change to one is a change
+  to the other. Put no "allow" in the rules: it skips the sandbox and the
+  reviewer for any file of that name, one a chat wrote included. Let the
+  sandbox write nothing another session trusts, such as Go's build cache.
+  Codex skips a rules file that is a link without saying so, which is why
+  `default.nix` links the folder, and on macOS starts no chat in a folder
+  reached through a link. `chat-AGENTS.md` goes before
+  `mac/claude/worker-CLAUDE.md` in every chat's guidance, so a change to the
+  shared file has to hold for Codex too, or be put right in the first. Its
+  chats' folders are `~/code/codex/DATE/NAME`, or `~/Documents/Codex/DATE/NAME`
+  if a phone puts them there. `sweep-sessions`, `session-cleanup` and
+  `mac-usage`'s session IDs know both; `heartbeat`'s mise check and
+  `diskscan.py` know only the first, to keep them out of `~/Documents`, where
+  macOS can hold them up with a prompt. What runs outside the sandbox treats
+  a chat's folder, `/tmp` and Codex's `$TMPDIR` as hostile: it runs no file
+  from there and no git, whose config can name commands, reads no names from
+  there by the line, and never checks a file there and then reads it again. The server
+  listens on a socket file only: never give it a port. `test-codex` runs the
+  pinned Codex, on a macOS runner in CI, where its sandbox is the Studio's
+  kind: Linux passes what macOS refuses
 - `mac/ci/` — the Studio's shared CI, Cut's iOS jobs and any repository
   onboarded since: worker's runner slots, the VM image script, the CI
   heartbeat and the workflow template consumers copy. Its agents go in `homelab.worker.agents`, which
@@ -273,6 +304,13 @@ header comments carry the rationale, not just the mechanics:
   hands it to curl on standard input. A change to that file's lines
   (`mac/ci/scheduler/health.go`) is a change to the heartbeat, to
   `mac/ci/test-heartbeat`, which runs under bash 3.2 too, and to `hl ci`.
+  The scheduler check also fails on the queue (DESIGN.md, D11): an
+  entry's oldest queued job in `scheduler.queue` waiting over 30 minutes,
+  or 8 or more queued, its part clearing only at 20 minutes and 5 or
+  fewer, lines `docs/mac-studio.md`'s "The queue lines" and
+  `monitoring/README.md`'s mac studio table repeat. Its `queue-alert`
+  file in `CI_STATE` is the heartbeat's only state. The queue never moves
+  *Mac CI*: a long queue must not send Cut to GitHub's runners.
   Its two log lines a run are what `hl status` reads.
   An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
   plain name in `repositories.nix` and the runner both (`test-config` and
@@ -328,9 +366,10 @@ header comments carry the rationale, not just the mechanics:
   switch (DESIGN.md section 11). It writes `scheduler.health` after every
   pass, which `mac/ci/heartbeat` and `hl ci` read, and `scheduler.queue`
   (`queue.go`), each entry's queued job count and oldest job's creation
-  time, which `hl ci queue` reads. A change to either file's lines is a
-  change to their readers and to `test-homelab`'s or `test-heartbeat`'s
-  fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
+  time, which `hl ci queue`, `mac/ci/heartbeat`'s queue lines and
+  `mac/diag-mcp/mac-diag`'s `ci_queue` read. A change to either file's
+  lines is a change to their readers and to `test-homelab`'s,
+  `test-heartbeat`'s or `test_mac_diag.py`'s fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s
@@ -405,7 +444,10 @@ header comments carry the rationale, not just the mechanics:
   them, and its Cut database patterns copy `mac/claude/sweep-sessions`'s.
   `diskscan.py`, which it loads as a module, is the disk scan, and
   `ROUTINE.md` the standing instructions for the scheduled agent that turns
-  the figures into a PR here. The scan's categories and ROUTINE.md's table
+  the figures into a PR here. The one history the collector keeps of its
+  own is `ci-history.jsonl` beside the snapshot, root's alone, a line of
+  numbers and entry names a fast run, trimmed to 8 days; `get_ci`'s day
+  and week figures come from it. The scan's categories and ROUTINE.md's table
   are one list, and its tests fail when a category has no row. It names only
   folders whose names are not session or branch names, so a new category
   that lists children needs that check. Its `WORKTREE_REPOS` copies
@@ -416,7 +458,34 @@ header comments carry the rationale, not just the mechanics:
   fills every `"@name@"` placeholder in `mac-diag`, and a test checks the
   two lists match. Run its tests with
   `python3 -m unittest discover -s mac/diag-mcp`, and the server's with
-  `go test -race ./...` from `mac/diag-mcp` under Go 1.27
+  `go test -race ./...` from `mac/diag-mcp` under Go 1.27. Beside each
+  snapshot it writes `mac/ci-feed`'s `feed.json`, cut to
+  `api/ci-feed.yaml`'s schema; its tests check it writes
+  `mac/ci-feed/testdata/feed.json` from their fixture, so a change to the
+  feed's shape is a change to the schema, that file and both sides' tests
+- `api/` — the schemas for the APIs between this repo's services, each
+  with its server's and clients' code generated by `api/generate`
+  (oapi-codegen, pinned in `api/tools/go.mod` with `oasdiff`). Change the
+  schema first, then regenerate; never edit an `api.gen.go`. The generated
+  code is standard library only: `api/oapi/imports.tmpl` drops
+  oapi-codegen's runtime import and each module's `internal/oapiruntime`
+  stands in, so a new oapi-codegen means comparing that template with its
+  own. `check-api` fails when generated code is stale, and on a breaking
+  change unless a person adds the `breaking-api` label; the two sides
+  deploy apart, so add a field and remove the old one later
+- `mac/ci-feed/` — the CI feed's server, which the NAS dashboard pulls
+  from as the Beszel hub pulls `mac/beszel`'s agent (decision 0002). It
+  listens on the LAN address alone, runs as `_cifeed` (uid 473), reads
+  only `feed.json` and answers only callers whose key is in
+  `mac/keys/dashboard-ci.pub`, over TLS 1.3 with pinned keys on both sides;
+  nothing is installed while that file holds no key. A change that widens
+  any of these, or a schema field that could carry free text, is a change
+  to decision 0002. `settings.nix` holds its folders, address and port,
+  and `mac/diag-mcp/default.nix` reads it for the collector. Go 1.27,
+  standard library only; `deadcode` is its one dependency, a `tool` in
+  `go.mod`, so `package.nix`'s `vendorHash` moves with `go.sum`. CI runs
+  gofmt, vet, `go test -race`, `deadcode -test` and a darwin/arm64 build in
+  `check-mac`'s `go` job, and a Nix build in its `nix-build` job
 - `mac/app-store/` — `app-store`, which signs and ships the sessions' apps
   with an App Store Connect key in worker's home. The key and its IDs never
   go in this repo, which is public; the script holds only their path. Its
@@ -483,6 +552,15 @@ header comments carry the rationale, not just the mechanics:
   links, including any vault AGENTS.md that states it
 - `obsidian-vault/docker-compose.yml`, `Dockerfile` — comments justify mounts,
   pins, and the absence of published ports
+- `dashboard/cifeed.go` — the CI card's fetch from `mac/ci-feed`: the keys,
+  the cache and the staleness rules. `cifeed/api.gen.go` is generated from
+  `api/ci-feed.yaml` and never edited by hand. The key it holds reads the
+  CI figures alone and is the web role's; the agent's environment blanks
+  it and refuses to start with it, so a change that hands it to another
+  container is a change to `README.md`'s trust table and decision 0002. The module stays standard
+  library only: `internal/oapiruntime` stands in for oapi-codegen's
+  runtime, and the dead code check runs by `go run` at a pinned version,
+  not as a `tool` in `go.mod`
 - `dashboard/docker-compose.yml` — justifies the two mounts that are exceptions
   to this repo's usual posture: the Docker socket, and the checkout bound at its
   own host path

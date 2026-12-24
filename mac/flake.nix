@@ -36,6 +36,12 @@
     # mac/apply does this when it finds no darwin-rebuild.
     packages.aarch64-darwin.darwin-rebuild = nix-darwin.packages.aarch64-darwin.darwin-rebuild;
 
+    # One package for the launch agent, worker's shell and the macOS test.
+    packages.aarch64-darwin.codex = import ./codex/package.nix {
+      pkgs = nixpkgs.legacyPackages.aarch64-darwin;
+      unstable = nixpkgs-unstable.legacyPackages.aarch64-darwin;
+    };
+
     # The diagnostics connector's server (mac/diag-mcp), built on Linux so
     # check-mac.yml can check its vendorHash and build without a Mac. The
     # mac studio builds the same package.nix for itself.
@@ -48,6 +54,11 @@
     packages.x86_64-linux.ci-scheduler =
       nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci/scheduler/package.nix { };
 
+    # The CI feed's server (mac/ci-feed), for the same check. The mac
+    # studio builds the same package.nix for its mac-ci-feed daemon.
+    packages.x86_64-linux.mac-ci-feed =
+      nixpkgs.legacyPackages.x86_64-linux.callPackage ./ci-feed/package.nix { };
+
     # The Beszel agent (mac/beszel), for the same check: both of its hashes,
     # that its patches apply and that its CPU tests pass. The mac studio
     # builds the same package.nix for its beszel-agent daemon.
@@ -57,7 +68,10 @@
       };
 
     darwinConfigurations.mac-studio = nix-darwin.lib.darwinSystem {
-      specialArgs = { inherit nixpkgs-unstable; };
+      specialArgs = {
+        inherit nixpkgs-unstable;
+        studioCodex = self.packages.aarch64-darwin.codex;
+      };
       modules = [
         ./hosts/mac-studio.nix
         {

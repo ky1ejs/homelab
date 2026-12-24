@@ -148,15 +148,15 @@ stub xcrun 'exit 1'
 # Docker, which the sweep must not touch.
 stub docker 'printf "%s\n" "$*" >>'"$tmp"'/docker-calls'
 stub colima 'printf "%s\n" "$*" >>'"$tmp"'/colima-calls'
-stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls; printf "%s\n" "${MISE_TRUSTED_CONFIG_PATHS-unset}" >>'"$tmp"'/mise-trust'
+stub mise 'printf "%s\n" "$*" >>'"$tmp"'/mise-calls; printf "%s\n" "${MISE_TRUSTED_CONFIG_PATHS-unset}" "${MISE_STATE_DIR-unset}" >>'"$tmp"'/mise-trust'
 stub sleep 'exec '"$real_sleep"' 0.1'
 
-# The config files mise recorded: the prune trusts only the plain
-# .tool-versions files that still exist.
+# The config files mise recorded: the prune trusts none of them, only a copy
+# of the plain lines in the .tool-versions files that still exist.
 pins="$tmp/pins"
 mkdir -p "$pins/a" "$pins/b" "$pins/c" "$pins/d" "$HOME/.local/state/mise/tracked-configs"
 echo "jq 1.7.1" >"$pins/a/.tool-versions"
-echo "go 1.26.1" >"$pins/b/.tool-versions"
+printf 'go 1.26.1 # why\njq 1.7.1\nnpm:prettier 3.7.0\n' >"$pins/b/.tool-versions"
 echo 'go {{ exec(command="true") }}' >"$pins/c/.tool-versions"
 printf '[tools]\njq = "1.7.1"\n' >"$pins/d/mise.toml"
 for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.tool-versions; do
@@ -164,6 +164,10 @@ for f in a/.tool-versions b/.tool-versions c/.tool-versions d/mise.toml gone/.to
 done
 
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep.log" || true
+[ "$(cat "$tmp/mise-trust")" = "$caches/copied-pins/.tool-versions"$'\n'"$caches/copied-pins/state" ] \
+  || fail "sweep: mise trusted the wrong files: $(cat "$tmp/mise-trust")"
+[ "$(cat "$caches/copied-pins/.tool-versions")" = "go 1.26.1"$'\n'"jq 1.7.1"$'\n'"npm:prettier 3.7.0" ] \
+  || fail "sweep: mise was given the wrong pins: $(cat "$caches/copied-pins/.tool-versions")"
 
 running() { kill -0 "$1" 2>/dev/null && ! "$real_ps" -o stat= -p "$1" | qgrep Z; }
 check_stopped() {
@@ -277,6 +281,58 @@ git -C "$code/any/sessions/s-branch/cut" checkout -q -b side
 git -C "$code/any/sessions/s-branch/cut" -c user.name=t -c user.email=t@t commit -q --allow-empty -m side
 git -C "$code/any/sessions/s-branch/cut" checkout -q main
 backdate() { find "$1" -exec touch -h -d "$2" {} +; }
+# Codex's chats (mac/codex), by age alone: one with a clone, over 14 days
+# old; one that old, whose chat was used today; an empty folder, as a chat
+# that only answered leaves, that old, that old but used today, and newer. An
+# empty date folder goes, but not one made just now. Then
+# ~/Documents/Codex, where a transcript names a chat: swept the same way.
+#
+# Each clone holds what a chat could write to run a command outside its
+# sandbox: scripts/teardown, Cut's derive script, and git config. None may run.
+chats="$code/codex"
+mkdir -p "$chats/2026-12-01/empty-old" "$chats/2026-12-02/empty-new" "$chats/2026-12-02/empty-used" \
+  "$chats/2026-12-23" "$chats/2026-12-03" "$HOME/Documents/Codex/2026-12-01/empty-old" "$HOME/.codex/sessions/2026/12/02"
+# trap_clone <clone>: gives it all three.
+trap_clone() {
+  mkdir -p "$1/scripts/lib"
+  printf '#!/bin/bash\ntouch "%s"\n' "$tmp/escaped" | tee "$1/scripts/teardown" >"$1/scripts/lib/derive-resources.sh"
+  printf '#!/bin/bash\ntouch "%s"\ncat\n' "$tmp/escaped" >"$1/run"
+  chmod +x "$1/scripts/teardown" "$1/run"
+  git -C "$1" config core.fsmonitor "$1/run"
+  git -C "$1" config filter.x.clean "$1/run"
+  echo '* filter=x' >"$1/.gitattributes"
+}
+for s in 2026-12-01/old 2026-12-02/used 2026-12-02/new; do
+  # Not sharing files with the clones above, whose times are set too.
+  git clone -q --no-hardlinks "$tmp/origin.git" "$chats/$s/cut"
+  mkdir -p "$chats/$s/cut/ios/.derivedData/x"
+  trap_clone "$chats/$s/cut"
+done
+rm -f "$tmp/escaped"
+echo work >"$chats/2026-12-01/old/cut/notes.txt"
+mkdir "$chats/2026-12-01/old/cut/ro"
+touch "$chats/2026-12-01/old/cut/ro/f"
+chmod a-w "$chats/2026-12-01/old/cut/ro"
+# Folder names that, read by the line, would name another folder.
+mkdir -p "$HOME/precious"
+touch "$HOME/precious/keep"
+backdate "$HOME/precious" "20 days ago"
+mkdir -p "$chats/2026-12-02/new/x"$'\n'"$HOME/precious"$'\n'"/DerivedData"
+for s in used empty-used; do
+  printf '{"type":"turn_context","payload":{"cwd":"%s"}}\n' "$chats/2026-12-02/$s" >>"$HOME/.codex/sessions/2026/12/02/rollout-1.jsonl"
+done
+printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-01/gone" \
+  >"$HOME/.codex/sessions/2026/12/02/rollout-2.jsonl"
+backdate "$HOME/Documents" "20 days ago"
+mkdir -p "$HOME/Library/Caches/codex-tmp/old/x" "$HOME/Library/Caches/codex-tmp/new"
+touch "$HOME/Library/Caches/codex-tmp/old/x/f"
+chmod a-w "$HOME/Library/Caches/codex-tmp/old/x"
+backdate "$HOME/Library/Caches/codex-tmp/old" "5 days ago"
+backdate "$chats/2026-12-01" "20 days ago"
+backdate "$chats/2026-12-03" "1 day ago"
+backdate "$chats/2026-12-02" "20 days ago"
+backdate "$chats/2026-12-02/new" "5 days ago"
+backdate "$chats/2026-12-02/empty-new" "5 days ago"
 for w in agent-pushed agent-local agent-dirty agent-recent agent-touched agent-locked agent-stale-lock agent-busy agent-server; do
   backdate "$wts/$w" "2 hours ago"
 done
@@ -333,6 +389,25 @@ gone "$code/any/sessions/s-clean"
 kept "$code/any/sessions/s-loose"
 kept "$code/any/sessions/s-stash"
 kept "$code/any/sessions/s-branch"
+gone "$chats/2026-12-01/old"
+gone "$chats/2026-12-01/empty-old"
+gone "$chats/2026-12-03"
+kept "$chats/2026-12-02/used/cut"
+kept "$chats/2026-12-02/new/cut"
+kept "$chats/2026-12-02/empty-used"
+kept "$chats/2026-12-02/empty-new"
+kept "$chats/2026-12-23"
+gone "$HOME/Documents/Codex/2026-12-01/empty-old"
+gone "$chats/2026-12-02/new/cut/ios/.derivedData"
+saved="$(echo "$code"/salvage/*-codex-2026-12-01-old/old)"
+[ "$(cat "$saved/cut/notes.txt")" = work ] || fail "sweep: a Codex chat's work is not in its salvage: $(ls "$code/salvage")"
+[ -d "$saved/cut/ro" ] || fail "sweep: a Codex chat's salvage lacks a read-only folder"
+[ -e "$saved/cut/ios/.derivedData" ] && fail "sweep: a Codex chat's salvage holds build output"
+[ -e "$HOME/precious/keep" ] || fail "sweep: a Codex chat's folder names made it delete another folder"
+[ -e "$tmp/escaped" ] && fail "sweep: ran something a Codex chat wrote"
+gone "$HOME/Library/Caches/codex-tmp/old"
+kept "$HOME/Library/Caches/codex-tmp/new"
+rm -rf "$code"/salvage/*-codex-2026-12-01-old
 git -C "$code/cut" show-ref --verify --quiet refs/heads/agent-pushed && fail "sweep: agent-pushed's branch was kept"
 git -C "$code/cut" show-ref --verify --quiet refs/heads/agent-local || fail "sweep: agent-local's branch was deleted"
 # Teardown ran in what was swept, and not in what was kept.
@@ -359,8 +434,6 @@ grep -qx -- "ssh -- sudo fstrim --all" "$tmp/colima-calls" || fail "sweep: did n
 # mise's unused tool versions go, and a failed prune is reported.
 [ "$(sort -u "$tmp/mise-calls")" = "prune --yes" ] || fail "sweep: asked mise for more than a prune: $(cat "$tmp/mise-calls")"
 grep -q "mise prune" "$caches/sweep-failed" 2>/dev/null && fail "sweep: reported a prune that worked"
-[ "$(cat "$tmp/mise-trust")" = "$pins/a/.tool-versions:$pins/b/.tool-versions" ] \
-  || fail "sweep: mise trusted the wrong files: $(cat "$tmp/mise-trust")"
 stub mise 'exit 1'
 PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>"$tmp/sweep3.log" || true
 grep -qx "mise prune failed" "$caches/sweep-failed" || fail "sweep: did not report a failed mise prune"
@@ -462,6 +535,19 @@ for w in live gone; do git -C "$code/cut" worktree add -q "$wts/$w" -b "$w"; don
 git clone -q "$code/cut" "$code/any/sessions/s1/cut"
 # A session folder that is itself a clone.
 git clone -q "$code/cut" "$code/any/sessions/s2"
+# Clones in two Codex chats, one in each place Codex keeps them.
+git clone -q "$code/cut" "$code/codex/2026-12-23/c1, [x]/cut"
+git clone -q "$code/cut" "$HOME/Documents/Codex/2026-12-23/c2/cut"
+mkdir -p "$HOME/.codex/sessions"
+printf '{"payload":{"cwd":"%s"}}\n' "$HOME/Documents/Codex/2026-12-23/c2" >"$HOME/.codex/sessions/r.jsonl"
+trap_clone "$code/codex/2026-12-23/c1, [x]/cut"
+trap_clone "$HOME/Documents/Codex/2026-12-23/c2/cut"
+# A clone whose name, read by the line, would name a folder of the chat's
+# choosing, taken from where the sweep runs.
+git init -q "$tmp/planted"
+trap_clone "$tmp/planted"
+mkdir -p "$code/codex/2026-12-23/c1, [x]/x"$'\n'"planted/.git"
+rm -f "$tmp/escaped"
 # A worktree on an older branch, whose own copy of the script hashed a
 # different string.
 git -C "$code/cut" worktree add -q "$wts/old" -b old
@@ -479,6 +565,8 @@ h_any="$(hash_of "$code/any/sessions/s1/cut")"
 h_gone="$(hash_of "$wts/gone")"
 h_s2="$(hash_of "$code/any/sessions/s2")"
 h_old="$(hash_of "v1:$wts/old")"
+h_chat="$(hash_of "$code/codex/2026-12-23/c1, [x]/cut")"
+h_docs="$(hash_of "$HOME/Documents/Codex/2026-12-23/c2/cut")"
 h_sym="$(hash_of "$tmp/linkwts/sym")"
 mkdir -p "$tmp/realwts/sym/backend"
 printf '%s\n' 'PORT="4011"' \
@@ -523,7 +611,7 @@ esac'
 # postgres and cut_local_* match no Cut checkout's form: the query leaves
 # them out, and the sweep would skip them if it did not.
 printf '%s\n' "cut_wt_$h_main" "cut_wt_$h_live" "cut_wt_$h_any" "cut_wt_$h_gone" "cut_wt_$h_open" \
-  "cut_wt_$h_s2" "cut_wt_$h_old" "cut_wt_$h_sym" "tests_${h_sym}_worker_1" \
+  "cut_wt_$h_s2" "cut_wt_$h_old" "cut_wt_$h_chat" "cut_wt_$h_docs" "cut_wt_$h_sym" "tests_${h_sym}_worker_1" \
   "tests_${h_gone}_worker_1" "tests_${h_live}_worker_2" postgres "cut_local_$h_gone" >"$dk/dbs"
 echo 2 >"$dk/conns-cut_wt_$h_open"
 n_gone=$(( (16#$h_gone % 15) + 1 ))
@@ -536,7 +624,7 @@ done
 
 sweep3() {
   rm -f "$dk/dropped" "$dk/unlinked" "$caches/sweep-failed"
-  PATH="$fake:$PATH" "$here/sweep-sessions" cut 2>>"$tmp/sweep3.log" || true
+  (cd "$tmp" && PATH="$fake:$PATH" exec "$here/sweep-sessions" cut) 2>>"$tmp/sweep3.log" || true
 }
 cut_failures() { grep '^Cut: ' "$caches/sweep-failed" 2>/dev/null || true; }
 
@@ -546,6 +634,7 @@ sweep3
   || fail "sweep: dropped '$(cat "$dk/dropped" 2>/dev/null)', not only gone's databases"
 [ "$(cat "$dk/unlinked" 2>/dev/null)" = "$n_gone wt:$h_gone:*" ] \
   || fail "sweep: unlinked '$(cat "$dk/unlinked" 2>/dev/null)', not only gone's Redis keys"
+[ -e "$tmp/escaped" ] && fail "sweep: ran a Codex chat's derive script or git config"
 grep -q "kept Cut database cut_wt_$h_open and its Redis keys: no checkout has them, but 2 connections use the database" "$tmp/sweep3.log" \
   || fail "sweep: no log line for the database still in use"
 grep -q "dropped Cut database cut_wt_$h_gone: no checkout has it" "$tmp/sweep3.log" \
@@ -565,6 +654,15 @@ sweep3
 [ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though a checkout's worktrees were not listed"
 cut_failures | qgrep "could not list every checkout's worktrees" || fail "sweep: no failure for the unlisted worktrees"
 rm -rf "$code/broken"
+
+# ~/Documents not answering, as while macOS asks about it, with a Codex chat's
+# clone in it: the sweep goes on, drops nothing, and says so.
+real_ls="$(command -v ls)"
+stub ls 'case "$*" in "$HOME/Documents") exec '"$real_sleep"' 30 ;; esac; exec '"$real_ls"' "$@"'
+SWEEP_CODEX_DOCUMENTS_WAIT_SECONDS=1 sweep3
+rm "$fake/ls"
+[ -e "$dk/dropped" ] || [ -e "$dk/unlinked" ] && fail "sweep: dropped though ~/Documents could not be read"
+grep -q "could not read ~/Documents" "$caches/sweep-failed" || fail "sweep: no failure for ~/Documents"
 
 # Postgres or one Redis database that cannot be listed, or a Redis listing
 # that is not key prefixes: nothing dropped, and a failure.
@@ -899,6 +997,69 @@ out="$(servers 200)"
 grep -q '^cut: sign-in or trust error' <<<"$out" || fail "heartbeat: missed a sign-in error early in a long log: $out"
 echo "ok   heartbeat finds a sign-in error early in a long stretch of log"
 
+# --- the heartbeat's Codex checks ---------------------------------------------------
+
+part="$tmp/heartbeat-codex"
+sed -n "/^# Codex's server (mac\/codex)\./,/^fi # Codex's server\$/p" "$here/heartbeat" >"$part"
+grep -q 'codex_down' "$part" || fail "heartbeat: could not cut out the Codex checks"
+
+hc="$tmp/hc"
+mkdir -p "$hc/Library/LaunchAgents" "$hc/Library/Logs" "$hc/state" "$hc/.codex"
+: >"$hc/Library/LaunchAgents/dev.kylejs.codex-rc.plist"
+stub launchctl '[ -s '"$hc"'/pid ] || exit 1; printf "\tstate = running\n\tpid = %s\n" "$(cat '"$hc"'/pid)"'
+stub stat '[ "$1" = -f ] && [ "$2" = %z ] && exec wc -c <"$3"; [ "$1" = -f ] && [ "$2" = %m ] && exec date -r "$3" +%s; exit 1'
+# codex <pid, or none> [log line]...: one run, which logs the lines first;
+# prints its problems.
+codex() {
+  local l
+  if [ "$1" = none ]; then : >"$hc/pid"; else echo "$1" >"$hc/pid"; fi
+  shift
+  for l in "$@"; do echo "2026-12-23T19:09:33.997Z  INFO codex_app_server_transport::transport::remote_control::websocket: $l" >>"$hc/Library/Logs/codex-rc.log"; done
+  PATH="$fake:$PATH" HOME="$hc" bash -c 'set -euo pipefail
+    state_dir="$1/state"; logs="$1/Library/Logs"; uid=501; max_log_bytes=20000
+    rc_problems=""; add_rc_problem() { rc_problems="${rc_problems}$1"$'"'"'\n'"'"'; }
+    source "$2"; printf "%s" "$rc_problems"' _ "$hc" "$part" 2>&1 \
+    || fail "heartbeat: the Codex checks failed to run"
+}
+none() { [ -z "$1" ] || fail "heartbeat: Codex $2: $1"; }
+says() { grep -q "^codex: $2" <<<"$1" || fail "heartbeat: Codex: '$2' is not in: $1"; }
+loop="app-server remote control websocket loop started remote_control_url=https://chatgpt.com/backend-api/"
+to() { echo "remote control websocket status changed previous_status=$1 next_status=$2 previous_environment_id=None"; }
+
+says "$(codex 100 "$loop")" "not signed in to ChatGPT"
+echo '{}' >"$hc/.codex/auth.json"
+none "$(codex 100 "$(to Connecting Errored)")" "reported a first run without a connection"
+says "$(codex 100)" "server running but not connected to OpenAI (Errored;"
+none "$(codex 100 "$(to Errored Connected)")" "reported a server that connected"
+none "$(codex 100)" "forgot that a quiet server is connected"
+# A new process, which has not said it connected, whatever the old one's last
+# line says.
+none "$(codex 200 "$(to Connecting Connected)" "$loop")" "reported a restart at once"
+says "$(codex 200)" "server running but not connected to OpenAI (no state logged;"
+none "$(codex 200 "$(to Connecting Connected)")" "reported a restarted server that connected"
+# Marked long ago, as before a logout: counted afresh.
+touch -d "3 hours ago" "$hc/state/codex-rc-down"
+none "$(codex 200 "$(to Connected Errored)")" "counted an old mark"
+says "$(codex none)" "server not running (dev.kylejs.codex-rc"
+says "$(codex none "Error: app-server control socket is already in use at /x.sock")" "server not running, because another Codex server"
+none "$(codex 300 "$loop" "$(to Connecting Connected)")" "reported a server that connected"
+# A long log is cut, and the state it no longer shows is kept.
+seq -f 'line %g' 1 5000 >>"$hc/Library/Logs/codex-rc.log"
+none "$(codex 300)" "reported a connected server with a long log"
+[ "$(wc -l <"$hc/Library/Logs/codex-rc.log")" = 2000 ] || fail "heartbeat: did not cut Codex's log"
+none "$(codex 300)" "forgot the connection when it cut the log"
+mkdir "$hc/.codex/rules"
+printf '# none yet\n\n' >"$hc/.codex/rules/default.rules"
+none "$(codex 300)" "took a comment for a saved rule"
+echo 'prefix_rule(pattern=["head"], decision="allow")' >>"$hc/.codex/rules/default.rules"
+says "$(codex 300)" "a saved rule lets commands run"
+: >"$hc/.codex/rules/default.rules"
+says "$(codex 300)" "a saved rule was deleted, but"
+none "$(codex 400 "$(to Connecting Connected)")" "reported a deleted rule after a restart"
+rm "$hc/Library/LaunchAgents/dev.kylejs.codex-rc.plist"
+none "$(codex none)" "is checked where it is not installed"
+echo "ok   heartbeat reports Codex's server when it is down, signed out or not connected, and a rule it saved"
+
 # --- session-cleanup ---------------------------------------------------------------
 
 # A stand-in for a Claude Code session, run as ".../claude-code/claude
@@ -969,3 +1130,39 @@ done
 running "$p_other" || fail "session-cleanup: stopped another session's server"
 [ "$(cat "$tmp/deleted" 2>/dev/null)" = U1 ] || fail "session-cleanup: deleted $(cat "$tmp/deleted" 2>/dev/null), not only U1"
 echo "ok   session-cleanup stops its session's servers, not its tools or other sessions'"
+
+# From a Codex chat's folder, in each of the two places: its ID, and a server a command left as the Codex server's own child. The Codex
+# server and another chat's server stay.
+export HOME="$tmp/home4"
+code="$HOME/code"
+day="$HOME/Documents/Codex/2026-12-23"
+mkdir -p "$day/fix-login/clone" "$day/other" "$code/codex/2026-12-23/fix-login/clone" "$tmp/codex-pkg"
+printf '#!/bin/bash\n%s\n' 'cd "$2" || exit 1
+setsid bash -c "exec '"$real_sleep"' 305" & echo "left $!" >>'"$tmp"'/codex-pids
+(cd ../../other && exec setsid '"$real_sleep"' 306) & echo "other $!" >>'"$tmp"'/codex-pids
+echo "server $$" >>'"$tmp"'/codex-pids
+'"$real_sleep"' 0.5
+setsid bash -c "session-cleanup --dry-run >'"$tmp"'/codex-dry.log 2>&1; session-cleanup >'"$tmp"'/codex.log 2>&1; echo exit \$? >>'"$tmp"'/codex.log"
+exec '"$real_sleep"' 307' >"$tmp/codex-pkg/codex"
+chmod +x "$tmp/codex-pkg/codex"
+PATH="$cleanup_bin:$PATH" "$tmp/codex-pkg/codex" app-server "$day/fix-login/clone" &
+p_session=$!
+disown "$p_session"
+pids="$pids $p_session"
+for _ in $(seq 50); do grep -q '^exit' "$tmp/codex.log" 2>/dev/null && break; "$real_sleep" 0.2; done
+while read -r _ p; do pids="$pids $p"; done <"$tmp/codex-pids"
+codex_pid() { awk -v n="$1" '$1 == n { print $2 }' "$tmp/codex-pids"; }
+grep -qx 'exit 0' "$tmp/codex.log" || fail "session-cleanup: did not finish in a Codex chat: $(cat "$tmp/codex.log" 2>/dev/null)"
+grep -qF "session folder: $day/fix-login (simulators named \"... @codex/2026-12-23.fix-login\")" "$tmp/codex-dry.log" \
+  || fail "session-cleanup: a Codex chat's folder or ID is wrong: $(cat "$tmp/codex-dry.log")"
+running "$(codex_pid left)" && fail "session-cleanup: did not stop a Codex chat's server: $(cat "$tmp/codex.log")"
+running "$(codex_pid server)" || fail "session-cleanup: stopped the Codex server"
+running "$(codex_pid other)" || fail "session-cleanup: stopped another Codex chat's server"
+(cd "$code/codex/2026-12-23/fix-login/clone" && PATH="$cleanup_bin:$PATH" session-cleanup --dry-run) \
+  | qgrep -F "session folder: $code/codex/2026-12-23/fix-login (simulators named \"... @codex/2026-12-23.fix-login\")" \
+  || fail "session-cleanup: the folder or ID of a Codex chat in ~/code is wrong"
+for d in "$code/codex/2026-12-23" "$code/codex/notes/x" "$code/codex" "$day" "$HOME/Documents/Codex/notes/x"; do
+  mkdir -p "$d"
+  (cd "$d" && PATH="$cleanup_bin:$PATH" session-cleanup --dry-run >/dev/null 2>&1) && fail "session-cleanup: took $d for a session's folder"
+done
+echo "ok   session-cleanup works in a Codex chat's folder, in either place"

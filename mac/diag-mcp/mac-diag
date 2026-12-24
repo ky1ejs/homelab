@@ -34,6 +34,15 @@
 #   VM images by name, Colima and Docker's disk use, and Cut's Postgres
 #   databases by kind, counted the way mac/claude/sweep-sessions names them.
 # - versions: macOS's and the selected Xcode's.
+# - the CI feed: the same CI figures, cut to api/ci-feed.yaml's schema, in
+#   CI_FEED_DIR for mac/ci-feed to serve to the NAS dashboard. Numbers,
+#   entry and repository names and runner phase words only.
+# - ci_queue and ci_trend: each CI entry's queued jobs and its oldest job's
+#   wait, from the scheduler's scheduler.queue (as `hl ci queue` reads it),
+#   and how the queue and the slots went over the last day and week, from
+#   CI_HISTORY, one line a fast run that only this file writes and keeps
+#   for CI_HISTORY_DAYS. Every value in it is a number or an entry's name
+#   that passes NAME_RE.
 #
 # What it never writes: command lines, session ids or names, branch names,
 # file names below the levels ./diskscan.py lists, database names, or any
@@ -58,6 +67,7 @@ import getpass
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import plistlib
 import re
@@ -109,6 +119,12 @@ TART_VMS = WORKER_HOME + "/.tart/vms"
 CI_STATE = WORKER_HOME + "/Library/Caches/ci"
 # mac/usage's per-minute samples.
 HOST_DIR = "/var/log/mac-usage"
+# The CI queue's history, root's alone (0600), in DIR beside the snapshot.
+CI_HISTORY = DIR + "/ci-history.jsonl"
+# The CI feed mac/ci-feed serves to the NAS dashboard, written beside each
+# snapshot (write_ci_feed). Its folder is root's and mac/ci-feed's
+# default.nix makes it; the file is readable by anyone, nobody included.
+CI_FEED_DIR = "@ciFeedDir@"
 
 # --- How often ---------------------------------------------------------------
 
@@ -121,6 +137,19 @@ DISK_MIN_GAP_MIN = 15
 USAGE_EVERY_MIN = 60
 # The disk rows the overview lists.
 TOP_DISK = 10
+# The CI history: a line at most every CI_HISTORY_GAP_S (a requested fast
+# run sooner adds none, so each line stands for about RUN_EVERY_S), kept for
+# CI_HISTORY_DAYS, judged over CI_TREND_HOURS. A queue line from a poll
+# older than CI_QUEUE_FRESH_S is the scheduler's failure, not a queue, so
+# the history leaves it out: a copy of mac/ci/heartbeat's 10-minute poll
+# limit (max_poll_age_seconds), whose note lists this copy.
+CI_HISTORY_GAP_S = 240
+CI_HISTORY_DAYS = 8
+CI_TREND_HOURS = (24, 168)
+CI_QUEUE_FRESH_S = 600
+# mac/ci/runner's phases while a slot holds a VM for a job (set_phase).
+CI_BUSY_PHASES = ("starting", "registered", "saving")
+NUMBER_RE = re.compile(r"^[0-9]{1,12}$")
 
 REQUESTS = ("fast", "disk")
 # mac/claude/sweep-sessions's cut_project and cut_db_regex (homelab PR 133),
@@ -343,6 +372,143 @@ def read_small(path, limit=4096):
         os.close(fd)
 
 
+def ci_queue(state_dir=CI_STATE, now=None):
+    """scheduler.queue as mac/ci/scheduler/queue.go writes it, "queue
+    <entry> <poll epoch> <jobs> <oldest job's creation epoch, or ->": each
+    entry's trusted queued jobs at its last poll, how long ago that was and
+    how long the oldest has waited. A line that is not that, or names an
+    entry NAME_RE refuses, is left out. None with no file."""
+    now = now or utcnow()
+    text = read_small(os.path.join(state_dir, "scheduler.queue"), limit=16384)
+    if text is None:
+        return None
+    out = {}
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) != 5 or p[0] != "queue" or not NAME_RE.match(p[1]) or len(out) >= MAX_NAMES:
+            continue
+        if not (NUMBER_RE.match(p[2]) and NUMBER_RE.match(p[3])):
+            continue
+        polled, jobs = int(p[2]), int(p[3])
+        row = {"queued": jobs, "polled_seconds_ago": max(0, int(now.timestamp()) - polled)}
+        if jobs and NUMBER_RE.match(p[4]):
+            row["oldest_wait_minutes"] = max(0, int(now.timestamp()) - int(p[4])) // 60
+        out[p[1]] = row
+    return out
+
+
+def ci_sample(now, queue, slots):
+    """One line of CI_HISTORY: the time, each entry's queued jobs and oldest
+    wait in minutes from a fresh poll, and how many slots hold a job. A slot
+    holds one only while its runner agent is running: the runner's cleanup
+    leaves its last phase in the file, so a runner killed mid-job by a
+    logout or a crash still reads `registered` there."""
+    q = {}
+    for name, row in (queue or {}).items():
+        if row.get("polled_seconds_ago", CI_QUEUE_FRESH_S + 1) <= CI_QUEUE_FRESH_S:
+            q[name] = [row["queued"], row.get("oldest_wait_minutes", 0)]
+    rows = slots if isinstance(slots, list) else []
+    busy = sum(1 for r in rows if r.get("phase") in CI_BUSY_PHASES and r.get("runner") == "running")
+    return {"t": int(now.timestamp()), "q": q, "busy": busy, "slots": len(rows)}
+
+
+def read_ci_history(path=CI_HISTORY):
+    """CI_HISTORY's lines, oldest first. Root alone writes it, but a line
+    that is not one of ci_sample's is skipped all the same."""
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and isinstance(r.get("t"), int) and isinstance(r.get("q"), dict):
+            out.append(r)
+    return out
+
+
+def add_ci_sample(sample, path=CI_HISTORY):
+    """Appends the sample unless the last line is under CI_HISTORY_GAP_S
+    older, drops lines older than CI_HISTORY_DAYS, and writes the file whole
+    through a rename, so a reader never sees half of it."""
+    rows = read_ci_history(path)
+    if rows and sample["t"] - rows[-1]["t"] < CI_HISTORY_GAP_S:
+        return rows
+    cutoff = sample["t"] - CI_HISTORY_DAYS * 86400
+    rows = [r for r in rows if r["t"] >= cutoff] + [sample]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".ci-history.")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return rows
+
+
+def percentile(values, p):
+    """The nearest-rank percentile of a non-empty list."""
+    v = sorted(values)
+    return v[min(len(v), max(1, math.ceil(p * len(v)))) - 1]
+
+
+def ci_trend(rows, now):
+    """For each of CI_TREND_HOURS: how many samples it holds, the share of
+    them with every slot holding a job and the slots' mean use, and for each
+    entry the share with a job waiting, the most queued and the longest and
+    90th-percentile oldest wait. A sample stands for about RUN_EVERY_S, so a
+    share of samples is a share of the time the collector ran."""
+    out = {}
+    for hours in CI_TREND_HOURS:
+        since = int(now.timestamp()) - hours * 3600
+        win = [r for r in rows if r["t"] >= since]
+        w = {"samples": len(win)}
+        if win:
+            w["first_sample"] = iso(dt.datetime.fromtimestamp(win[0]["t"], dt.timezone.utc))
+            slotted = [r for r in win if isinstance(r.get("slots"), int) and r["slots"] > 0
+                       and isinstance(r.get("busy"), int)]
+            if slotted:
+                w["slots_busy_pct"] = round(100 * sum(r["busy"] / r["slots"] for r in slotted) / len(slotted))
+                w["all_slots_busy_pct"] = round(100 * sum(1 for r in slotted if r["busy"] >= r["slots"]) / len(slotted))
+            entries = {}
+            for r in win:
+                for name, v in r["q"].items():
+                    if not (NAME_RE.match(name) and isinstance(v, list) and len(v) == 2
+                            and all(isinstance(x, int) for x in v)):
+                        continue
+                    entries.setdefault(name, []).append(v)
+            per = {}
+            for name in sorted(entries)[:MAX_NAMES]:
+                vals = entries[name]
+                waits = [x[1] for x in vals if x[0] > 0]
+                e = {"samples": len(vals), "waiting_pct": round(100 * len(waits) / len(vals)),
+                     "max_queued": max(x[0] for x in vals)}
+                if waits:
+                    e["max_wait_minutes"] = max(waits)
+                    e["p90_wait_minutes"] = percentile(waits, 0.9)
+                per[name] = e
+            w["entries"] = per
+        out["last_%dh" % hours] = w
+    return out
+
+
+def ci_metrics(now, slots):
+    """ci_queue now, a line added to CI_HISTORY, and ci_trend over it."""
+    queue = ci_queue(now=now)
+    rows = add_ci_sample(ci_sample(now, queue, slots))
+    return {"queue": queue, "trend": ci_trend(rows, now)}
+
+
 def runner_state(slot):
     uid = run(["/usr/bin/id", "-u", WORKER])
     if not uid or not uid.strip().isdigit():
@@ -525,11 +691,17 @@ def colima_services():
 
 
 def collect_fast(now, slots):
+    ci = part(lambda: ci_slots(slots, now=now, launchd_state=runner_state))
+    metrics = part(ci_metrics, now, ci)
+    if "error" in metrics:
+        metrics = {"queue": metrics, "trend": metrics}
     return {
         "collected": iso(now),
         "host": part(host_sample, now),
         "versions": part(versions),
-        "ci": part(lambda: ci_slots(slots, now=now, launchd_state=runner_state)),
+        "ci": ci,
+        "ci_queue": metrics["queue"],
+        "ci_trend": metrics["trend"],
         "tart_images": part(tart_images),
         "colima": part(colima_services),
         "docker": part(docker_services),
@@ -581,6 +753,183 @@ def fast_due(snap, now, requested):
 def usage_due(snap, now):
     age = age_s(snap.get("usage"), now)
     return age is None or age >= USAGE_EVERY_MIN * 60
+
+
+# --- The CI feed -------------------------------------------------------------
+
+# api/ci-feed.yaml's caps and patterns. mac/ci-feed checks them all again,
+# so a feed that breaks one is refused there rather than served.
+CI_FEED_MAX_SLOTS = 16
+SLOT_RE = re.compile(r"^[0-9]{1,3}$")
+PHASE_RE = re.compile(r"^[a-z-]{1,24}$")
+REPOSITORY_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$")
+CI_FEED_RUNNERS = ("mac-studio", "github-macos", "github-linux")
+
+
+def feed_count(v):
+    """A whole number of at least 0, or None."""
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v >= 10 ** 12:
+        return None
+    return v
+
+
+def feed_number(v):
+    """A finite number of at least 0, or None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        return None
+    return v
+
+
+def feed_pct(v):
+    v = feed_count(v)
+    return v if v is not None and v <= 100 else None
+
+
+def set_if(out, key, v):
+    if v is not None:
+        out[key] = v
+
+
+def feed_window(w):
+    w = w if isinstance(w, dict) and "error" not in w else {}
+    out = {"samples": feed_count(w.get("samples")) or 0, "entries": []}
+    first = parse_time(w.get("first_sample"))
+    if first:
+        out["first_sample"] = iso(first)
+    set_if(out, "slots_busy_pct", feed_pct(w.get("slots_busy_pct")))
+    set_if(out, "all_slots_busy_pct", feed_pct(w.get("all_slots_busy_pct")))
+    entries = w.get("entries") if isinstance(w.get("entries"), dict) else {}
+    for name in sorted(entries)[:MAX_NAMES]:
+        e = entries[name]
+        if not (isinstance(name, str) and NAME_RE.match(name) and isinstance(e, dict)):
+            continue
+        row = {"name": name, "samples": feed_count(e.get("samples")) or 0,
+               "waiting_pct": feed_pct(e.get("waiting_pct")) or 0,
+               "max_queued": feed_count(e.get("max_queued")) or 0}
+        set_if(row, "max_wait_minutes", feed_count(e.get("max_wait_minutes")))
+        set_if(row, "p90_wait_minutes", feed_count(e.get("p90_wait_minutes")))
+        out["entries"].append(row)
+    return out
+
+
+def feed_last_week(usage):
+    """mac-usage's week from the usage section, or None with no report."""
+    usage = usage if isinstance(usage, dict) else {}
+    collected = parse_time(usage.get("collected"))
+    summary = usage.get("summary") if isinstance(usage.get("summary"), dict) else {}
+    ci = summary.get("ci")
+    if not collected or not isinstance(ci, dict):
+        return None
+    out = {"collected_at": iso(collected), "cut_by_runner": [], "by_repository": []}
+    set_if(out, "cut_data_age_hours", feed_number(ci.get("cut_data_age_hours")))
+    if isinstance(ci.get("cut_data_stale"), bool):
+        out["cut_data_stale"] = ci["cut_data_stale"]
+    started = parse_time(ci.get("record_started_at")) if isinstance(ci.get("record_started_at"), str) else None
+    if started:
+        out["record_started_at"] = iso(started)
+    kinds = ci.get("cut_by_runner") if isinstance(ci.get("cut_by_runner"), dict) else {}
+    for kind in CI_FEED_RUNNERS:
+        k = kinds.get(kind)
+        if not isinstance(k, dict):
+            continue
+        row = {"runner": kind}
+        for key in ("jobs", "failed", "never_ran"):
+            set_if(row, key, feed_count(k.get(key)))
+        for key in ("minutes", "wait_median_s", "wait_p90_s", "wait_max_s"):
+            set_if(row, key, feed_number(k.get(key)))
+        out["cut_by_runner"].append(row)
+    repos = ci.get("by_repository") if isinstance(ci.get("by_repository"), dict) else {}
+    for name in sorted(repos):
+        r = repos[name]
+        if len(out["by_repository"]) >= MAX_NAMES:
+            break
+        if not (isinstance(name, str) and REPOSITORY_RE.match(name) and ".." not in name and isinstance(r, dict)):
+            continue
+        row = {"repository": name}
+        set_if(row, "jobs", feed_count(r.get("jobs")))
+        for key in ("minutes", "job_minutes_mean", "provision_minutes_mean"):
+            set_if(row, key, feed_number(r.get(key)))
+        out["by_repository"].append(row)
+    return out
+
+
+def ci_feed(snap, now):
+    """The snapshot's CI figures as api/ci-feed.yaml's CIFeed, or None
+    before the fast section has slots in it. Only values this builds go
+    in: fixed keys, numbers, and names and words that pass a pattern. A
+    queue or trend the collector could not read says so in its state, so
+    a reader never takes no figures for an empty queue."""
+    fast = snap.get("fast") if isinstance(snap.get("fast"), dict) else {}
+    collected = parse_time(fast.get("collected"))
+    if not collected or not isinstance(fast.get("ci"), list):
+        return None
+    items = []
+    for row in fast["ci"][:CI_FEED_MAX_SLOTS]:
+        if not (isinstance(row, dict) and isinstance(row.get("slot"), str) and SLOT_RE.match(row["slot"])):
+            continue
+        item = {"slot": row["slot"], "held": row.get("held") is True,
+                "busy": row.get("phase") in CI_BUSY_PHASES and row.get("runner") == "running"}
+        if isinstance(row.get("phase"), str) and PHASE_RE.match(row["phase"]):
+            item["phase"] = row["phase"]
+        set_if(item, "phase_minutes", feed_count(row.get("phase_minutes")))
+        if isinstance(row.get("runner"), str):
+            item["runner_running"] = row["runner"] == "running"
+        items.append(item)
+    raw_queue = fast.get("ci_queue")
+    if raw_queue is None:
+        queue_state, queue = "missing", {}
+    elif isinstance(raw_queue, dict) and "error" not in raw_queue:
+        queue_state, queue = "ok", raw_queue
+    else:
+        queue_state, queue = "unreadable", {}
+    entries = []
+    for name in sorted(queue)[:MAX_NAMES]:
+        q = queue[name]
+        if not (isinstance(name, str) and NAME_RE.match(name) and isinstance(q, dict)):
+            continue
+        row = {"name": name, "queued": feed_count(q.get("queued")) or 0,
+               "polled_seconds_ago": feed_count(q.get("polled_seconds_ago")) or 0}
+        set_if(row, "oldest_wait_minutes", feed_count(q.get("oldest_wait_minutes")))
+        entries.append(row)
+    raw_trend = fast.get("ci_trend")
+    trend_ok = isinstance(raw_trend, dict) and "error" not in raw_trend
+    trend = raw_trend if trend_ok else {}
+    out = {
+        "generated_at": iso(now),
+        "slots": {"collected_at": iso(collected), "total": len(items),
+                  "busy": sum(1 for i in items if i["busy"]), "items": items},
+        "queue": {"collected_at": iso(collected), "state": queue_state, "entries": entries},
+        "trend": {"collected_at": iso(collected), "state": "ok" if trend_ok else "unreadable",
+                  "last_24h": feed_window(trend.get("last_24h")),
+                  "last_7d": feed_window(trend.get("last_168h"))},
+    }
+    week = feed_last_week(snap.get("usage"))
+    if week is not None:
+        out["last_week"] = week
+    return out
+
+
+def write_ci_feed(snap, now, folder=CI_FEED_DIR):
+    """CI_FEED_DIR/feed.json, whole or not at all, readable by anyone. Its
+    folder is root's, so nobody else can place a file or link in it; a
+    missing folder means mac/ci-feed is not applied yet, and nothing is
+    written."""
+    feed = ci_feed(snap, now)
+    if feed is None or not os.path.isdir(folder):
+        return False
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".feed.")
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w") as f:
+            json.dump(feed, f, sort_keys=True, separators=(",", ":"))
+        os.replace(tmp, os.path.join(folder, "feed.json"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
 
 
 # --- The files ---------------------------------------------------------------
@@ -648,6 +997,12 @@ def update_snapshot(change, path=SNAPSHOT, lock=LOCK, gid=None):
         snap["host_name"] = "mac-studio"
         change(snap)
         write_snapshot(snap, path, gid=gid)
+        # The feed follows each snapshot. A failure costs the dashboard its
+        # figures, never the snapshot.
+        try:
+            write_ci_feed(snap, utcnow())
+        except Exception as e:  # noqa: BLE001
+            print("could not write the CI feed (%s)" % type(e).__name__, file=sys.stderr)
         return snap
     finally:
         os.close(fd)

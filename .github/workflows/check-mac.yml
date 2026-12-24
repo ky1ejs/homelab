@@ -15,12 +15,16 @@ on:
       - 'mac/**'
       # The hub's Beszel version, which the mac studio's agent must match.
       - 'monitoring/docker-compose.yml'
+      # The schema mac/ci-feed's server is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/check-mac.yml'
   pull_request:
     paths:
       - 'mac/**'
       # The hub's Beszel version, which the mac studio's agent must match.
       - 'monitoring/docker-compose.yml'
+      # The schema mac/ci-feed's server is generated from (api/README.md).
+      - 'api/**'
       - '.github/workflows/check-mac.yml'
   workflow_dispatch:
 
@@ -117,11 +121,16 @@ jobs:
           mac/ci/test-config
 
       # mac/beszel installs nothing until mac/keys/beszel-hub.pub holds the
-      # hub's key, so the checks above never saw its daemon or its activation
-      # lines. Last, because it writes a made-up key into the checkout.
+      # hub's key, and mac/ci-feed nothing until mac/keys/dashboard-ci.pub
+      # holds the dashboard's, so the checks above never saw their daemons.
+      # Last, because it writes made-up keys into the checkout.
       - name: evaluate and shellcheck with a hub key
         run: |
           echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/beszel-hub.pub
+          echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhTXCGQphIff33c7VX4fss+MBT/qMjWdiXTX7CqCi5w ci' >> mac/keys/dashboard-ci.pub
+          nix eval --no-update-lock-file --json \
+            ./mac#darwinConfigurations.mac-studio.config.launchd.daemons.mac-ci-feed.serviceConfig.UserName \
+            | grep -qx '"_cifeed"'
           nix eval --no-update-lock-file --raw ./mac#darwinConfigurations.mac-studio.config.system.build.toplevel.drvPath
           echo
           nix eval --no-update-lock-file --raw \
@@ -133,7 +142,7 @@ jobs:
             --exclude=SC2016,SC1112 activate
 
   go:
-    name: the diagnostics connector and the CI scheduler in Go
+    name: the diagnostics connector, the CI scheduler and the CI feed in Go
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,13 +163,13 @@ jobs:
       # (vet, -race and darwin/arm64) is most of this job when they are cold.
       # -count=1 still runs every test; the caches only skip recompiling
       # packages whose inputs are unchanged. Keyed on the pinned Go (in the
-      # lock file) and both modules' go.sum, falling back to an older cache.
+      # lock file) and the modules' go.sum, falling back to an older cache.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum', 'mac/ci/scheduler/go.sum') }}
+          key: go-${{ hashFiles('mac/flake.lock', 'mac/diag-mcp/go.sum', 'mac/ci/scheduler/go.sum', 'mac/ci-feed/go.sum') }}
           restore-keys: |
             go-
 
@@ -204,6 +213,24 @@ jobs:
             GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/ci-scheduler
           '
 
+      # The CI feed's server (mac/ci-feed): the same checks, and the same
+      # pinned deadcode, which leaves out api.gen.go as generated code. Its
+      # tests serve testdata/feed.json, which the collector's tests check it
+      # writes, so a change to either side's shape fails one of them.
+      - name: test the CI feed's server
+        working-directory: mac/ci-feed
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          nix shell --no-update-lock-file --inputs-from .. nixpkgs#go_1_27 -c sh -ec '
+            test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
+            go vet ./...
+            go test -race -count=1 ./...
+            dead=$(go tool deadcode -test ./...)
+            test -z "$dead" || { echo "$dead"; echo "::error::dead code"; exit 1; }
+            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+          '
+
   nix-build:
     name: the Go programs built with Nix
     runs-on: ubuntu-latest
@@ -234,6 +261,11 @@ jobs:
         run: |
           nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.ci-scheduler
 
+      # The CI feed's server through Nix, for the same reason.
+      - name: build the CI feed with Nix
+        run: |
+          nix build --no-update-lock-file --no-link ./mac#packages.x86_64-linux.mac-ci-feed
+
       # The mac studio's Beszel agent, built from source with mac/beszel's
       # patches: checks its two hashes, that the patches still apply, and
       # runs the agent's CPU tests, the patched ones included.
@@ -255,7 +287,7 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
             mac/apply mac/test-apply mac/bootstrap mac/ios-runtimes mac/test-ios-runtimes mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
-            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
+            mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/codex/test-codex mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing
 
       # The usage collector's parsers and cost model (mac/usage). Python's
       # standard library only, as on the Mac.
@@ -404,7 +436,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/ios-runtimes mac/test-ios-runtimes mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/ios-runtimes mac/test-ios-runtimes mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/codex/test-codex mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -525,12 +557,31 @@ jobs:
           security find-identity "$keychain" | grep -q 'Developer ID Application: Test Person (TEAM123456)'
           security delete-keychain "$keychain"
 
+  # Codex's settings, rules and sandbox (mac/codex), against the codex that
+  # mac/codex/package.nix selects. On a macOS runner, because the sandbox there is the
+  # one the mac studio has. No sign-in and no model: Codex only reads its
+  # settings and runs a few commands in its sandbox.
+  codex:
+    name: codex's settings on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A third-party action, so pinned to a commit. v31.11.5.
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+
+      - name: test codex's settings and sandbox
+        run: |
+          codex="$(nix build --no-update-lock-file --no-link --print-out-paths ./mac#codex)"
+          nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#git nixpkgs#go_1_27 \
+            -c env CODEX="$codex/bin/codex" /bin/bash mac/codex/test-codex
+
   # One check that passes only when every job above passed, under the
   # job name the workflow had when it was one job, so a required status
   # check on it keeps working.
   check:
     if: always()
-    needs: [eval, go, nix-build, scripts, bash32, macos]
+    needs: [eval, go, nix-build, scripts, bash32, macos, codex]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed

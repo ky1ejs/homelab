@@ -620,8 +620,9 @@ status_heartbeats() {
   done
 
   # mac/ci/heartbeat logs two lines a run. The scheduler check's, "<UTC
-  # time> scheduler: ok...", "... scheduler: fail: a;b" or "... scheduler:
-  # not installed, so not pinged", carries its ping's failure on the line.
+  # time> scheduler: ok...; queue: <figures>", "... scheduler: fail: scheduler: a;queue:
+  # b;queue now: ..." or "... scheduler: not installed, so not pinged",
+  # carries its ping's failure on the line; the queue rides on it.
   # Then the Mac CI check's, "<UTC time> ok, ..." or "<UTC time> fail: a;b",
   # whose ping's curl writes to the same log, unstamped, only when the ping
   # fails. Each result is the last stamped line of its kind; an unstamped
@@ -684,7 +685,7 @@ status_daemons() {
 
   section "daemons"
 
-  for name in tailscaled lock-screen console-heartbeat mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent; do
+  for name in tailscaled lock-screen console-heartbeat mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent mac-ci-feed; do
     plist=""
     for f in /Library/LaunchDaemons/*."$name".plist; do
       if [ -e "$f" ]; then plist="$f"; break; fi
@@ -692,6 +693,8 @@ status_daemons() {
     if [ -z "$plist" ]; then
       if [ "$name" = beszel-agent ]; then
         row info "$name" "not installed: mac/keys/beszel-hub.pub holds no hub key"
+      elif [ "$name" = mac-ci-feed ]; then
+        row info "$name" "not installed: mac/keys/dashboard-ci.pub holds no dashboard key"
       else
         row bad "$name" "not installed"
       fi
@@ -753,7 +756,7 @@ cmd_status() {
 
 # The root daemons' logs, in /var/log, listed as daemon-<name> so they never
 # share a name with worker's: mac-usage has a log in each.
-ROOT_LOGS="lock-screen console-heartbeat mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent"
+ROOT_LOGS="lock-screen console-heartbeat mac-usage mac-diag-collect mac-diag-disk mac-diag-mcp beszel-agent mac-ci-feed"
 
 list_logs() {
   local f n

@@ -125,6 +125,9 @@ services:
       # DASH_AGENT_TOKEN. Without this line the agent has no updater: the
       # preview button disappears and nothing else changes.
       DASH_UPDATER_URL: http://homelab-dashu:8091
+      # BLANKED: the CI feed's key (cifeed.go) is the web role's, and this
+      # container has no use for it. env_file would hand it over otherwise.
+      DASH_CI_FEED_KEY: ""
     volumes:
       # The daemon. Read-write, because deploying is a write.
       - /var/run/docker.sock:/var/run/docker.sock

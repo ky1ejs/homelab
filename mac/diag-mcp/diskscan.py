@@ -100,7 +100,7 @@ WORKTREES = (WORKER + "/code", ".claude/worktrees")
 # session can make a folder under ~/code.
 WORKTREE_REPOS = ("cut",)
 # ~/code's children the scan may name; the rest are one "(other)" line.
-CODE_NAMES = WORKTREE_REPOS + ("any", "salvage", ".builds", ".builds-config")
+CODE_NAMES = WORKTREE_REPOS + ("any", "codex", "salvage", ".builds", ".builds-config")
 # Names the scan passes on at all. A session can name a folder anything,
 # up to an instruction to the agent that reads the snapshot, so anything
 # else is folded into "(other)".
@@ -431,6 +431,56 @@ def usage_summary(now):
         return None
 
 
+# A repository as mac/usage's parse_ci_records keeps it: owner/name.
+CI_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$")
+CI_RUNNER_KINDS = ("mac-studio", "github-macos", "github-linux")
+CI_KIND_KEYS = ("jobs", "minutes", "failed", "never_ran", "wait_median_s", "wait_p90_s", "wait_max_s")
+CI_REPO_KEYS = ("jobs", "minutes", "job_seconds", "provision_seconds")
+
+
+def number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def pick_ci(s):
+    """The CI part of mac-usage's summary: Cut's jobs from GitHub by where
+    they ran (the Studio, or GitHub's macOS runners as its fallback), with
+    failures and queue waits, and each Studio entry's jobs and minutes from
+    the runner's own record. Numbers and repository names only: never a
+    job's name, which is the speed table's key, or a day's figures."""
+    ci = s.get("ci") or {}
+    kinds = {}
+    for k in CI_RUNNER_KINDS:
+        o = ci.get(k)
+        if isinstance(o, dict):
+            kinds[k] = {key: number(o.get(key)) for key in CI_KIND_KEYS}
+    repos = {}
+    for name, o in ((s.get("ci_repos") or {}).get("repos") or {}).items():
+        if isinstance(name, str) and CI_REPO_RE.match(name) and ".." not in name and isinstance(o, dict):
+            r = {key: number(o.get(key)) for key in CI_REPO_KEYS}
+            if r["jobs"]:
+                r["job_minutes_mean"] = round((r["job_seconds"] or 0) / r["jobs"] / 60, 1)
+                r["provision_minutes_mean"] = round((r["provision_seconds"] or 0) / r["jobs"] / 60, 1)
+            repos[name] = r
+    # How old Cut's GitHub figures are: the collector that fetches them runs
+    # only while worker is logged in, so without these a stopped fetch
+    # would read as a quiet week.
+    # When the runners' own record begins: until it is a week old, the
+    # repository table covers fewer days than Cut's figures from GitHub.
+    first = (s.get("ci_repos") or {}).get("first_record")
+    # A time, rewritten here, or nothing: get_ci serves this to agents.
+    try:
+        t = dt.datetime.fromisoformat(first.replace("Z", "+00:00"))
+        t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+        first = t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (AttributeError, TypeError, ValueError):
+        first = None
+    return {"cut_by_runner": kinds, "by_repository": repos,
+            "record_started_at": first,
+            "cut_data_age_hours": number(s.get("ci_age_hours")),
+            "cut_data_stale": s.get("ci_stale") if isinstance(s.get("ci_stale"), bool) else None}
+
+
 def pick_usage(s):
     """The part of mac-usage's summary the snapshot needs: no session names."""
     h = s.get("headroom") or {}
@@ -454,6 +504,7 @@ def pick_usage(s):
         "at_worst": groups(h.get("at_worst")),
         "cpu_busy_p95": host.get("cpu_busy_p95"),
         "mem_used_max_gb": host.get("mem_used_max_gb"),
+        "ci": pick_ci(s),
     }
 
 

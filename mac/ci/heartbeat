@@ -1,7 +1,7 @@
 #!/bin/bash
-# mac/ci/heartbeat - check the CI runners and the scheduler, and ping
-# Healthchecks.io's "Mac CI" and "Mac CI scheduler" checks. launchd runs
-# it in worker's session every 5 minutes.
+# mac/ci/heartbeat - check the CI runners, the scheduler and the queue, and
+# ping Healthchecks.io's "Mac CI" and "Mac CI scheduler" checks. launchd
+# runs it in worker's session every 5 minutes.
 #
 # Cut's workflows read that check to pick a runner (docs/mac-studio.md, "iOS
 # CI"): up sends iOS jobs here, anything else sends them to GitHub's. So it
@@ -41,20 +41,48 @@
 #
 # The scheduler has a check of its own, "Mac CI scheduler", apart from the
 # slots. The Mac CI check is Cut's routing, and goes down for a full disk or
-# no healthy slot as much as for the scheduler; this one says only whether
-# the scheduler is serving every entry, not just Cut. It pings /fail when
+# no healthy slot as much as for the scheduler; this one says whether the
+# scheduler is serving every entry, not just Cut, and whether the queue it
+# serves has grown too long (below). It pings /fail when
 # scheduler.health is missing, has no pass line or an old pass (the rules
 # above), when any entry has not been polled in 10 minutes or since the
 # start, or when any entry has wanted a runner for 10 minutes while a slot
-# sat idle. The last error goes in its body. Its ping URL is
+# sat idle, or when the queue crosses a line. The last error goes in its
+# body. Its ping URL is
 # ~/.config/ci/scheduler-ping-url. It is pinged whenever the scheduler is
 # installed, its plist in ~/Library/LaunchAgents. With no URL file the run
 # logs that it did not ping: a note, never a failure of either check.
 #
+# The scheduler check carries the queue too (mac/ci/DESIGN.md, D11): an
+# existing check is extended before a new one is made
+# (docs/decisions/0001). It reads scheduler.queue
+# (mac/ci/scheduler/queue.go), each entry's trusted queued jobs and the
+# oldest one's creation time at its last poll, and pings /fail when any
+# entry's oldest queued job has waited over max_queue_wait_seconds, or when
+# the entries' queued jobs add up to max_queued_jobs or more. Once the queue
+# has taken it down, the queue's part clears only when every wait is at
+# most clear_queue_wait_seconds and at most clear_queued_jobs are queued,
+# so a queue that hovers at a line sends one email, not one each way every
+# few runs: queue-alert in CI_STATE, there while the queue's part is down,
+# is the one thing a run remembers. Only lines from a poll in the last 10
+# minutes count: an older one is the scheduler's own failure, and is a
+# note on the queue. A failing body leads each line with "scheduler:" or
+# "queue:", so the email says which, and always ends with the queue's
+# figures; a healthy one ends with them too, so the check's log on
+# Healthchecks.io is a 5-minute history of the queue. Healthchecks.io
+# emails only when the check changes state: a fault in one part that starts
+# while the other already has it down sends no new email, nor does one
+# part's recovery while the other stays down. Each shows only in the body
+# and hl status, and a scheduler fault also in the Mac CI check if it
+# touches Cut. The queue
+# never moves the Mac CI check: a long queue must not send Cut's jobs to
+# GitHub's runners, which cost money.
+#
 # Neither URL goes on curl's command line, where `ps` shows it to every user
 # of the Mac: ping() hands it to curl on standard input, as a config line.
 #
-# Each run logs two lines: the scheduler check's, "<time> scheduler: ok...",
+# Each run logs two lines: the scheduler check's, "<time> scheduler: ok...;
+# queue: <figures>",
 # "<time> scheduler: fail: ..." or "<time> scheduler: not installed...",
 # with "; ping failed: ..." or " (not pinged: ...)" on the same line; then
 # the Mac CI check's, "<time> ok, ..." or "<time> fail: ...", with its
@@ -71,18 +99,30 @@ sched_plist="$HOME/Library/LaunchAgents/dev.kylejs.ci-scheduler.plist"
 state="$CI_STATE"
 tart_home="${TART_HOME:-$HOME/.tart}"
 health_file="$state/scheduler.health"
+queue_file="$state/scheduler.queue"
+queue_alert_file="$state/queue-alert"
 uid="$(id -u)"
 now="$(date +%s)"
 max_error_age_seconds=$((15 * 60))
 # DESIGN.md section 7: 3 intervals and at least 5 minutes for the pass, 10
 # minutes for Cut's poll. These three limits, the 3 intervals and the
 # 10-minute want below are copied by hand into mac/cli/homelab's
-# ci_status() (pass, poll) and ci_queue() (want): a change is a change
-# there.
+# ci_status() (pass, poll) and ci_queue() (want), and the poll limit into
+# mac/diag-mcp/mac-diag's CI_QUEUE_FRESH_S: a change is a change there.
 min_pass_age_seconds=$((5 * 60))
 max_poll_age_seconds=$((10 * 60))
 # How long Cut may want a runner while a slot sits idle.
 max_want_age_seconds=$((10 * 60))
+# The scheduler check's queue lines. A Pillar or Cut job takes 2 to 20 minutes on a
+# slot, so a job that has waited 30 has sat behind at least one full turn
+# of both slots; 8 jobs queued is about an hour's work for two slots.
+# docs/mac-studio.md's "The queue lines" and monitoring/README.md's mac
+# studio table give both: a change is a change there.
+max_queue_wait_seconds=$((30 * 60))
+max_queued_jobs=8
+# Where the queue's part, once down, clears.
+clear_queue_wait_seconds=$((20 * 60))
+clear_queued_jobs=5
 
 fatal=""
 notes=""
@@ -205,6 +245,77 @@ else
   fi
 fi
 
+# The queue, for the scheduler check: each configured entry's line of
+# scheduler.queue,
+# "queue <entry> <poll epoch> <jobs> <oldest epoch, or ->". A name not in
+# the config is skipped, and a field that is not a number makes the line
+# unreadable, so nothing but the config's names and numbers reaches a ping.
+queue_fatal=""
+queue_summary=""
+queue_notes=""
+add_queue_fatal() { queue_fatal="${queue_fatal}$1"$'\n'; }
+queued_total=0
+queue_max_wait=0
+# num <word>: the word as a decimal number, if it is 1 to 12 digits;
+# nothing otherwise. A leading zero would read as octal in $(( )).
+num() {
+  case "$1" in
+    '' | *[!0-9]*) ;;
+    ?????????????*) ;;
+    *) printf '%s' "$((10#$1))" ;;
+  esac
+}
+queue=""
+[ ! -f "$queue_file" ] || queue="$(cat "$queue_file")"
+if [ ! -f "$queue_file" ]; then
+  queue_notes="no $queue_file yet: the scheduler writes it after each pass"
+else
+  while read -r name _; do
+    [ -n "$name" ] || continue
+    line="$(printf '%s\n' "$queue" | awk -v e="$name" '$1 == "queue" && $2 == e { print $3, $4, $5; exit }')"
+    polled="" jobs="" oldest=""
+    read -r polled jobs oldest <<<"$line" || true
+    polled="$(num "$polled")" jobs="$(num "$jobs")" oldest="$(num "$oldest")"
+    if [ -z "$polled" ] || [ -z "$jobs" ]; then
+      queue_notes="${queue_notes:+$queue_notes; }no queue figures for $name"
+      continue
+    fi
+    if [ $((now - polled)) -gt "$max_poll_age_seconds" ]; then
+      queue_notes="${queue_notes:+$queue_notes; }$name's queue figures are $((now - polled)) seconds old"
+      continue
+    fi
+    queued_total=$((queued_total + jobs))
+    if [ "$jobs" -eq 0 ]; then
+      queue_summary="${queue_summary:+$queue_summary; }$name 0 queued"
+      continue
+    fi
+    if [ -z "$oldest" ]; then
+      queue_summary="${queue_summary:+$queue_summary; }$name $jobs queued"
+      continue
+    fi
+    wait_s=$((now - oldest))
+    [ "$wait_s" -ge 0 ] || wait_s=0
+    [ "$wait_s" -le "$queue_max_wait" ] || queue_max_wait="$wait_s"
+    queue_summary="${queue_summary:+$queue_summary; }$name $jobs queued, oldest waited $((wait_s / 60)) minutes"
+    if [ "$wait_s" -gt "$max_queue_wait_seconds" ]; then
+      add_queue_fatal "$name's oldest queued job has waited $((wait_s / 60)) minutes, over $((max_queue_wait_seconds / 60))"
+    fi
+  done <<<"$entries"
+  if [ "$queued_total" -ge "$max_queued_jobs" ]; then
+    add_queue_fatal "$queued_total jobs queued, $max_queued_jobs or more"
+  fi
+  if [ -z "$queue_fatal" ] && [ -f "$queue_alert_file" ] &&
+    { [ "$queue_max_wait" -gt "$clear_queue_wait_seconds" ] || [ "$queued_total" -gt "$clear_queued_jobs" ]; }; then
+    add_queue_fatal "still down until every wait is $((clear_queue_wait_seconds / 60)) minutes or less and $clear_queued_jobs or fewer are queued"
+  fi
+fi
+if [ -n "$queue_fatal" ]; then
+  : >"$queue_alert_file"
+else
+  rm -f "$queue_alert_file"
+fi
+queue_line="${queue_summary:-no queue figures}${queue_notes:+; $queue_notes}"
+
 free_gb="$(df -g "$HOME" | awk 'NR == 2 { print $4 }')"
 if [ "$free_gb" -lt "$CI_MIN_FREE_GB" ]; then
   add_fatal "only ${free_gb} GB free, under ${CI_MIN_FREE_GB} GB"
@@ -260,17 +371,30 @@ else
   sched_url="$(read_url "$sched_ping_file")"
   sched_unsent=""
   err=""
+  # A failure's lines say which part failed, scheduler or queue, and the
+  # queue's figures end every body.
+  sched_down="${sched_fatal}${queue_fatal}"
+  if [ -n "$sched_down" ]; then
+    sched_body="$(printf '%s' "$sched_fatal" | sed 's/^/scheduler: /')"
+    sched_body="${sched_body:+$sched_body$'\n'}$(printf '%s' "$queue_fatal" | sed 's/^/queue: /')"
+    sched_body="${sched_body%$'\n'}"
+    # The scheduler's note, its last error, is kept when only the queue fails.
+    [ -n "$sched_fatal" ] || [ -z "$sched_notes" ] || sched_body="$sched_body"$'\n'"note: $sched_notes"
+    sched_body="$sched_body"$'\n'"queue now: $queue_line"
+  else
+    sched_body="${sched_notes:-ok}"$'\n'"queue: $queue_line"
+  fi
   if [ -z "$sched_url" ]; then
     sched_unsent=" (not pinged: no $sched_ping_file)"
-  elif [ -n "$sched_fatal" ]; then
-    err="$(ping "$sched_url" "$sched_fatal" fail 2>&1)" || sched_unsent="; ping failed: $(printf '%s' "${err:-curl failed}" | tr '\n' ' ')"
+  elif [ -n "$sched_down" ]; then
+    err="$(ping "$sched_url" "$sched_body" fail 2>&1)" || sched_unsent="; ping failed: $(printf '%s' "${err:-curl failed}" | tr '\n' ' ')"
   else
-    err="$(ping "$sched_url" "${sched_notes:-ok}" 2>&1)" || sched_unsent="; ping failed: $(printf '%s' "${err:-curl failed}" | tr '\n' ' ')"
+    err="$(ping "$sched_url" "$sched_body" 2>&1)" || sched_unsent="; ping failed: $(printf '%s' "${err:-curl failed}" | tr '\n' ' ')"
   fi
-  if [ -n "$sched_fatal" ]; then
-    echo "$stamp scheduler: fail: $(printf '%s' "$sched_fatal" | tr '\n' ';')$sched_unsent"
+  if [ -n "$sched_down" ]; then
+    echo "$stamp scheduler: fail: $(printf '%s' "$sched_body" | tr '\n' ';')$sched_unsent"
   else
-    echo "$stamp scheduler: ok${sched_notes:+: $sched_notes}$sched_unsent"
+    echo "$stamp scheduler: ok${sched_notes:+: $sched_notes}; queue: $queue_line$sched_unsent"
   fi
 fi
 

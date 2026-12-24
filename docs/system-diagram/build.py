@@ -194,9 +194,9 @@ heading('QNAP NAS', 608, 256, 'IoT VLAN 3 · 192.168.3.2 · kyles-nas', 560)
 heading('Mac Studio', 608, 1128, 'VLAN 5 · 192.168.40.2 · mac-studio', 560)
 heading('Outside services', OX, 248, w=OW)
 
-iphone = card(64, R[0] + 28, 176, 96, 'iPhone', 'Claude · Obsidian')
+iphone = card(64, R[0] + 28, 176, 96, 'iPhone', 'Claude · ChatGPT · Obsidian')
 macbook = card(64, R[2] + 28, 176, 96, 'MacBook', 'SSH · Screen Sharing')
-bridge = card(320, R[0], 208, CH, 'Anthropic', 'Remote Control bridge and claude.ai', way='bridge')
+bridge = card(320, R[0], 208, CH, 'Anthropic · OpenAI', 'Remote Control bridges, and claude.ai', way='bridge')
 funnel = card(320, R[1], 208, CH, 'Tailscale Funnel',
               'Public HTTPS to the MCP servers, OAuth via WorkOS', way='funnel')
 tailnet = card(320, R[2], 208, CH, 'Tailnet', 'tailscale serve, Tailscale SSH', way='tailnet')
@@ -219,7 +219,7 @@ others = card(C[1], R[2] + CH + 48, CW, 88, 'Not in this repo',
 
 # Mac Studio
 rc = card(C[0], M[0], CW, CH, 'Remote Control',
-          'worker’s Claude sessions for repos with an iOS app', 'agent', 'bridge')
+          'worker’s Claude and Codex sessions, which build and test iOS', 'agent', 'bridge')
 ship = card(C[1], M[0], CW, CH, 'app-store · builds', 'TestFlight uploads, ad hoc installs', way='tailnet')
 bagent = card(C[2], M[0], CW, CH, 'beszel-agent', 'Runs as nobody, answers only the hub’s key')
 card(C[0], M[1], CW, CH, 'diag-mcp', 'Read-only disk, memory, CI and Docker figures', way='funnel')
@@ -244,7 +244,7 @@ for name, sub, users in [
 
 # Me to the ways in. iPhone to the tailnet bends down the gap at x = 280.
 seg(iphone['r'], iphone['t'] + 32, bridge['l'] - 1, iphone['t'] + 32,
-    'From iPhone to Anthropic, to drive the agents')
+    'From iPhone to Anthropic and OpenAI, to drive the agents')
 seg(iphone['r'], iphone['t'] + 64, 280, iphone['t'] + 64, head=False)
 seg(280, iphone['t'] + 64, 280, tailnet['t'] + 48, head=False)
 seg(280, tailnet['t'] + 48, tailnet['l'] - 1, tailnet['t'] + 48, 'From iPhone to the tailnet')
@@ -300,7 +300,7 @@ for way in WAYS:
     labels.append(f'<div style="position: absolute; left: {x}px; top: {LY + 24}px; '
                   f'height: 32px; display: flex; align-items: center">{chip(way, 0)}</div>')
     x += 210
-for kind, words in [('agent', 'Runs a Claude Code agent'),
+for kind, words in [('agent', 'Runs a coding agent'),
                     ('priv', 'Touches the Docker socket'),
                     ('store', 'Data at rest')]:
     fill, border = KIND[kind]

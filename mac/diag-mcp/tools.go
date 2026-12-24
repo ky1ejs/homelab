@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The tool surface: five reads of the snapshot and one request for a fresh
+// The tool surface: six reads of the snapshot and one request for a fresh
 // one. No tool takes a path, a command, a name to look up or anything else
 // that reaches past the snapshot: the one input that names something,
 // get_disk's category, must be one of the snapshot's own keys.
@@ -107,12 +107,27 @@ func (t *tools) overview(s snapshot) (map[string]any, error) {
 	fast := s.section("fast")
 	disk := s.section("disk")
 	usage, _ := s.section("usage")["summary"].(map[string]any)
-	out := pick(fast, "host", "versions", "ci", "colima")
+	out := pick(fast, "host", "versions", "ci", "ci_queue", "colima")
 	if d, ok := fast["docker"].(map[string]any); ok {
 		out["cut_postgres"] = d["cut_postgres"]
 	}
 	out["disk"] = pick(disk, "apfs", "snapshots", "top")
 	out["usage_verdicts"] = pick(usage, "memory", "memory_why", "disk", "disk_why", "disk_gb_per_day", "disk_free_min_gb", "swap_written_per_day_gb")
+	return out, nil
+}
+
+// ci is the CI picture: the slots and each entry's queue now, how the
+// queue and the slots went over the last day and week (the collector's
+// ci_trend), and the week's jobs from mac-usage's report: Cut's by where
+// they ran, the Studio or GitHub's runners, with failures and waits, and
+// every entry's jobs and minutes on the Studio.
+func (t *tools) ci(s snapshot) (map[string]any, error) {
+	fast := s.section("fast")
+	usage, _ := s.section("usage")["summary"].(map[string]any)
+	out := map[string]any{"slots": fast["ci"], "queue": fast["ci_queue"], "trend": fast["ci_trend"]}
+	if week, ok := usage["ci"]; ok {
+		out["last_week"] = week
+	}
 	return out, nil
 }
 
@@ -231,7 +246,7 @@ func (t *tools) server() *mcp.Server {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_overview",
-		Description: "The mac studio at a glance: uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode versions, each CI slot's phase, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts. Start here.",
+		Description: "The mac studio at a glance: uptime, load, CPU, memory and pressure, swap, free disk, macOS and Xcode versions, each CI slot's phase and each CI entry's queue, Colima, Cut's Postgres, the largest disk categories and the week's memory and disk verdicts. Start here.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, any, error) {
 		t.audit(ctx, "get_overview")
@@ -271,6 +286,16 @@ func (t *tools) server() *mcp.Server {
 		r, err := t.read(func(s snapshot) (map[string]any, error) {
 			return pick(s.section("fast"), "ci", "tart_images", "colima", "docker"), nil
 		})
+		return r, nil, err
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_ci",
+		Description: "The CI picture: each slot's phase, each repository entry's queued jobs and how long the oldest has waited, and over the last 24 hours and 7 days the share of time every slot was busy, the slots' mean use, and per entry the share of time a job was waiting, the most queued and the longest and 90th-percentile wait (sampled every 5 minutes). Then the past week from mac-usage: Cut's jobs by where they ran (the Studio or GitHub's runners, its fallback) with failures and queue waits, and each entry's jobs, minutes, and mean job and VM start-up minutes on the Studio.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, any, error) {
+		t.audit(ctx, "get_ci")
+		r, err := t.read(t.ci)
 		return r, nil, err
 	})
 

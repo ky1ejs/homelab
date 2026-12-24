@@ -27,10 +27,10 @@ the card it reaches, and each outside service says which stacks use it.
 
 | Mark | Means |
 |---|---|
-| Orange chip, *dials out to the bridge* | A Remote Control agent. It connects out to Anthropic, and the phone drives it from there. Nothing reaches in |
+| Orange chip, *dials out to the bridge* | A Remote Control agent. It connects out to Anthropic, or to OpenAI for Codex, and the phone drives it from there. Nothing reaches in |
 | Pink chip, *in through Funnel* | Public HTTPS through a Tailscale Funnel, behind WorkOS sign-in. The three MCP servers |
 | Indigo chip, *on the tailnet* | `tailscale serve`, reachable only from the tailnet. No NAS stack publishes a port beyond loopback |
-| Orange card | Runs a Claude Code agent |
+| Orange card | Runs a coding agent: Claude Code, and Codex too on the Mac Studio |
 | Red card | Touches the Docker socket. `dashboard` acts through it; `monitoring` reads four GET routes through a proxy |
 | Green card | Data at rest: the vault |
 | Dashed card | On the host, not managed by this repo |
