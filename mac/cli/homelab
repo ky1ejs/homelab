@@ -286,7 +286,7 @@ status_host() {
       # Every logged-in desktop has its user's loginwindow process.
       behind="$(ps -axo user=,comm= 2>/dev/null | awk -v w="$WORKER" '$2 ~ /\/loginwindow$/ && $1 != w && $1 != "root" { print $1; exit }' || true)"
       if [ -n "$behind" ]; then
-        row warn "console" "$WORKER, with $behind still logged in behind: WindowServer's ports climb that way, so log $behind out"
+        row warn "console" "$WORKER, with $behind still logged in behind: WindowServer's ports climb that way. Logging $behind out may end $WORKER's session: docs/mac-studio.md, WindowServer's ports"
       else
         row ok "console" "$WORKER is logged in at the console"
       fi ;;

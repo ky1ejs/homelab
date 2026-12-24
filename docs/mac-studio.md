@@ -683,9 +683,15 @@ about 02:40 UTC: four days to the limit. The samples of those days hold no
 port count, but they do hold who was in front (`console`), which nobody has
 read yet. So that climb may have had another cause. At 1,370 an hour a new
 WindowServer reaches the limit in about nine days, and one at 100,000 ports in
-six. After desktop work as kylejs, choose **Log Out** from the Apple menu rather than
-closing the Screen Sharing window, which leaves the session logged in. Then
-run this, which prints who is in front, then each logged-in desktop's user:
+six.
+
+**Leaving the desktop as kylejs.** Closing the Screen Sharing window leaves
+the session logged in. **Log Out** in the Apple menu ends it, but it may end
+worker's too. On 23 December [WindowServer crashed](#the-23-december-crash)
+with both logged in, and whether logging kylejs out set it off isn't known.
+Until it is, use kylejs's desktop only when worker's sessions and CI jobs can
+stop, and hold both CI slots with `hl drain wait` before you log out. Then run
+this, which prints who is in front, then each logged-in desktop's user:
 
 ```sh
 ssh ms 'stat -f %Su /dev/console; ps -axo user=,comm= | grep /loginwindow$'
@@ -700,10 +706,10 @@ window. `hl status`'s *console* row warns of both.
 23 December `sudo lsmp -p` on it showed 53,600 dead names, 15,400 send
 rights to no process it could name, 13,800 ports of its own and 13,800
 identity tokens of tasks that no longer exist. No running program holds
-them, so stopping one frees nothing (inferred). A new WindowServer does: when
-it restarted on 23 December at 17:40 EST the count went from 100,812 to 1,835.
+them, so stopping one frees nothing (inferred). A new WindowServer does: on
+23 December the count went from 100,812 to 1,835.
 
-**What leaves them behind: `audioaccessoryd`,** the program of
+**What likely leaves them behind: `audioaccessoryd`,** the program of
 `com.apple.BTServer.cloudpairing`, which was in a [relaunch
 loop](#relaunch-loops) in the background session. WindowServer logs
 *SecTaskLoadEntitlements: failed to get cs_flags* with a pid for each exited
@@ -718,9 +724,15 @@ starts match one by chance. Against launchd's starts since 02:47 that day:
 | Every other program | 4,131 | 553 (13%) |
 
 So `heard` started nearly nine times as often and matches no more than chance.
-That covers only the 15 hours launchd's log reached back. Three things don't
+That covers only the 15 hours launchd's log reached back. Five things don't
 fit yet:
 
+- Most of its runs over the four days left nothing. It ran 35,138 times and
+  WindowServer held 13,800 leftovers, so at most 39% of its runs left one.
+- The same loop left far fewer ports in kylejs's session. With kylejs in the
+  background it ran 376 times an hour while the count rose by about 220, or
+  0.6 ports a run. With worker there it was 357 against 1,370, or 3.8 a run.
+  `heard` stopped at the same moment, so the two together may be the cause.
 - `audioaccessoryd` probably started at one rate for all four days, while the
   ports' growth doubled.
 - The 13,800 leftovers came to about seven ports each. At that, its 357 starts an
@@ -762,12 +774,24 @@ To read how it grew, one line an hour:
 jq -r 'select(.windowserver_ports) | [.t, .windowserver_ports, .console] | @tsv' /var/log/mac-usage/host-*.jsonl | awk '{ h = substr($1, 1, 13) } h != last { print; last = h }'
 ```
 
-**Bringing the count down** takes a new WindowServer, at the cost of
+#### The 23 December crash
+
+WindowServer went down again on 23 December at 17:40:19 EST, and worker's
+session ended with it. It held about 100,800 ports, a third of the 12 December
+count, so a full port space doesn't explain it. macOS wrote a crash report at
+that second,
+`/Library/Logs/DiagnosticReports/WindowServer-2026-12-23-174019.ips`, so it
+crashed or was killed. Its reason is not known yet. Nor is whether logging
+kylejs out set it off, or whether the leftover ports played a part.
+
+#### Bringing the count down
+
+It takes a new WindowServer, at the cost of
 everything worker runs: its sessions, its CI jobs and its servers. Pick a
-quiet moment, hold both CI slots with `hl drain wait`, log kylejs out, then
-log worker out, and [log worker in](#logging-worker-in) again. Then read the
-count: a new WindowServer holds a few thousand. If it still holds the old
-count, [restart the Mac](#restarting), which always starts a new one.
+quiet moment, hold both CI slots with `hl drain wait`, and [restart the
+Mac](#restarting), which always starts a new one. Logging both users out may
+do it too, but nobody has tested that. A new WindowServer holds a few
+thousand.
 
 ### Relaunch loops
 
@@ -779,8 +803,8 @@ over. Three of Apple's have done it in worker's session:
 | Agent | What it is for | Its loop |
 |---|---|---|
 | `com.apple.DiagnosticsReporter` | Offers to send crash reports to Apple | About 56 times a minute from 9 December until WindowServer was killed on the 12th, inferred from the unified log. launchd starts it while `/var/db/DiagnosticsReporter/` holds a file, and it left a `current.watchdog` marker from the 8 December crash there, probably because the marker is root's and worker is a standard user |
-| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again. It is the one that [fills WindowServer's ports](#windowservers-ports) |
-| `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, the last exiting with code 0. It leaves no ports behind |
+| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again. It is the likeliest to [fill WindowServer's ports](#windowservers-ports) |
+| `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, the last exiting with code 0. On 23 December it matched WindowServer's leftovers no more than chance |
 
 The apply disables all three in worker's session, the same as
 `sudo launchctl disable gui/<worker's uid>/<label>`, and boots out a running
@@ -1937,17 +1961,22 @@ Before 2026-11-21, the end of the return window:
   ([Relaunch loops](#relaunch-loops)). Whether `launchctl bootout` of a running
   copy is refused under System Integrity Protection is unknown: the apply
   only warns, and the disable counts from worker's next login;
-- with `cloudpairing` disabled for both users, WindowServer's count grows no
-  faster with a session in the background than without one. To test it, leave
-  worker behind kylejs for an hour and read the count's growth: a few ports
-  means it was the whole cause, and hundreds that something else leaks too
-  ([WindowServer's ports](#windowservers-ports));
+- a disable also holds when it is made while its user is logged out of the
+  desktop. For kylejs that is the usual case, an apply over SSH. Check it with
+  the second `print-disabled` command in [Relaunch loops](#relaunch-loops):
+  the heartbeat doesn't check kylejs's;
+- with these agents disabled, WindowServer's count grows no faster with a
+  session in the background than without one. To test it, leave worker behind
+  kylejs for an hour and read the count's growth. A few ports means `heard` and
+  `cloudpairing` together were the cause, since the apply turns off both for
+  worker. Hundreds means something else leaks too. Pick a quiet moment: until
+  [the 23 December crash](#the-23-december-crash) is explained, this could end
+  worker's session;
 - worker's heartbeat reads its own jobs' `runs = N` lines with `launchctl
   print`, and kylejs's `loginwindow` process with `ps`. Both were read as
   root on 2026-12-23;
-- logging both users out starts a new WindowServer
-  ([WindowServer's ports](#windowservers-ports)). One started on 23 December
-  as worker's session ended; that a logout ended it is inferred;
+- logging kylejs out leaves worker's session running, and logging both out
+  starts a new WindowServer ([WindowServer's ports](#windowservers-ports));
 - after the apply, `pmset -g | grep displaysleep` reads `0`: the config sets
   it with `systemsetup -setDisplaySleep never`;
 - `sysadminctl -screenLock` takes worker's own password without admin rights;
@@ -5109,9 +5138,9 @@ All remote. In this order:
       is per app, so use Terminal for step 3, not Ghostty.
    3. Run `hl apply` in that Terminal.
    4. Turn Terminal's Full Disk Access off again.
-   5. Choose **Log Out** from the Apple menu. Closing the window instead
-      leaves kylejs logged in, and WindowServer's ports climb. Then run the
-      check in [WindowServer's ports](#windowservers-ports): if worker isn't in
+   5. Leave the desktop as [WindowServer's ports](#windowservers-ports)
+      says: **Log Out** may end worker's session, and closing the window
+      leaves kylejs logged in, and the ports climb. Then run the check in [WindowServer's ports](#windowservers-ports): if worker isn't in
       front, [log worker in](#logging-worker-in).
 
    On 2026-11-28 the apply in Terminal without step 2 failed with

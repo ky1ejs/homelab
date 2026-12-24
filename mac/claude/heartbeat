@@ -649,11 +649,12 @@ fi
 # WindowServer's Mach ports, and what came with their climbs. On 2026-12-12 macOS killed
 # WindowServer when its port space filled at 305,834, which logged worker out.
 # From 2026-12-19 the count climbed again, from 6,000 to 100,000 in four days,
-# while worker's desktop session was in the background behind kylejs's: one of
-# Apple's agents relaunched in a loop there, and WindowServer kept ports for
-# most of its exited copies (docs/mac-studio.md, "WindowServer's ports"). Each of the three findings below lasts until
-# someone acts, so they go through report_lasting: a new one pings /fail once,
-# and then rides with the success ping, so a later failure still emails.
+# while worker's desktop session was in the background behind kylejs's: two of
+# Apple's agents relaunched in a loop there, and on 23 December WindowServer
+# still held entries for most of one's exited copies (docs/mac-studio.md,
+# "WindowServer's ports"). Each of the three findings below lasts until someone
+# acts, so they go through report_lasting: a new one pings /fail once, and then
+# rides with the success ping, so a later failure still emails.
 ws_findings=""
 
 # The count, which mac/usage's root sampler reads with top into each host
@@ -703,7 +704,7 @@ if [ -n "$others" ] || { [ -n "$console" ] && [ "$console" != "$me" ]; }; then
     '' | *[!0-9]*) background_since="$background_now"; echo "$background_since" >"$background_file" ;;
   esac
   if [ $((background_now - background_since)) -ge "$max_background_seconds" ]; then
-    ws_findings="${ws_findings}$me has not been the only desktop session, in front, since $(date -r "$background_since" '+%Y-%m-%d %H:%M'). WindowServer's Mach ports climbed fast while that held in December 2026. Log anyone else out and $me in: docs/mac-studio.md, WindowServer's ports"$'\n'
+    ws_findings="${ws_findings}$me has not been the only desktop session, in front, since $(date -r "$background_since" '+%Y-%m-%d %H:%M'). WindowServer's Mach ports climbed fast while that held in December 2026. Logging the other user out may end $me's session, so first read docs/mac-studio.md, WindowServer's ports"$'\n'
   fi
 else
   rm -f "$background_file"

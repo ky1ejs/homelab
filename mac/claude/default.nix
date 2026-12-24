@@ -45,7 +45,7 @@
 #   name and email), through git's GIT_CONFIG_* environment variables rather
 #   than a dotfile (gitEnv below).
 # - three of Apple's agents disabled in worker's session, after each
-#   relaunched in a loop, and in kylejs's the one of them that fills
+#   relaunched in a loop, and in kylejs's the one likeliest to fill
 #   WindowServer's ports (disabledAppleAgents and adminDisabledAppleAgents
 #   below, docs/mac-studio.md, "Relaunch loops").
 #
@@ -169,8 +169,8 @@ let
   # watches every job's relaunches, these or not.
   disabledAppleAgents = [ "com.apple.DiagnosticsReporter" "com.apple.accessibility.heard" "com.apple.BTServer.cloudpairing" ];
 
-  # The same for the admin's own session, and only the one that fills
-  # WindowServer's ports: it loops in whichever session is in the background,
+  # The same for the admin's own session, and only the one
+  # likeliest to fill WindowServer's ports: it loops in whichever session is in the background,
   # kylejs's included. The cost is iCloud pairing and switching of AirPods and
   # the like while logged in to the Studio as kylejs.
   admin = config.system.primaryUser;

@@ -1050,6 +1050,71 @@ hb_list="$(sed -n 's/^watched_apple_agents="\(.*\)"$/\1/p' "$here/heartbeat")"
   || fail "heartbeat: watched_apple_agents '$hb_list' is not default.nix's disabledAppleAgents '$nix_list'"
 echo "ok   heartbeat reports WindowServer's ports, background sessions and relaunch loops"
 
+# --- the apply's Apple agents ---------------------------------------------------------
+
+# The function from default.nix's activation script, against a stand-in
+# launchctl. $ag/off holds the disabled "<domain>/<label>"s, $ag/loaded the
+# running ones, and $ag/calls what changed.
+ag="$tmp/agents"; mkdir -p "$ag/bin"; : >"$ag/off"; : >"$ag/loaded"; : >"$ag/calls"
+part="$ag/keep"
+{
+  echo 'set -euo pipefail'
+  sed -n '/^ *keep_apple_agents_off() {$/,/^        }$/p' "$here/default.nix"
+  echo 'keep_apple_agents_off "$@"'
+} >"$part"
+[ "$(grep -c '^        }$' "$part")" = 1 ] || fail "apply: could not cut keep_apple_agents_off out of default.nix"
+cat >"$ag/bin/launchctl" <<EOF
+#!/usr/bin/env bash
+ag="$ag"
+EOF
+cat >>"$ag/bin/launchctl" <<'EOF'
+case "$1" in
+  print-disabled) sed -n "s|^$2/\(.*\)|\"\1\" => disabled|p" "$ag/off" ;;
+  print) grep -qxF "$2" "$ag/loaded" ;;
+  disable | enable | bootout)
+    echo "$1 $2" >>"$ag/calls"
+    [ ! -e "$ag/refuse-$1" ] || exit 1
+    f=off; [ "$1" != bootout ] || f=loaded
+    grep -vxF "$2" "$ag/$f" >"$ag/new" || true
+    mv "$ag/new" "$ag/$f"
+    [ "$1" != disable ] || echo "$2" >>"$ag/off" ;;
+  *) exit 64 ;;
+esac
+EOF
+chmod +x "$ag/bin/launchctl"
+
+# keep <expected calls, joined with "; "> <what> <label>...
+keep() {
+  local want="$1" what="$2" got; shift 2
+  : >"$ag/calls"
+  PATH="$ag/bin:$PATH" bash "$part" someone 501 "$ag/record" "$@" 2>"$ag/err" \
+    || fail "apply: $what: keep_apple_agents_off failed: $(cat "$ag/err")"
+  got="$(paste -sd ';' "$ag/calls" | sed 's/;/; /g')"
+  [ "$got" = "$want" ] || fail "apply: $what: launchctl was told '$got', not '$want'"
+}
+
+echo gui/501/a.one >"$ag/loaded"
+keep "disable gui/501/a.one; bootout gui/501/a.one; disable gui/501/b.two" "a first run" a.one b.two
+keep "" "a second run" a.one b.two
+keep "enable gui/501/a.one" "a label taken off the list" b.two
+[ "$(cat "$ag/record")" = b.two ] || fail "apply: the record holds '$(cat "$ag/record")', not b.two"
+echo gui/501/b.two >"$ag/loaded"; touch "$ag/refuse-bootout"
+keep "bootout gui/501/b.two" "a copy that can't be stopped" b.two
+grep -q "could not stop b.two" "$ag/err" || fail "apply: no warning for a copy that can't be stopped"
+: >"$ag/off"; : >"$ag/loaded"; touch "$ag/refuse-disable"
+keep "disable gui/501/b.two" "a refused disable" b.two
+grep -q "could not disable b.two" "$ag/err" || fail "apply: no warning for a refused disable"
+
+# kylejs's list holds the agent that loops in any background session, and is
+# the one the apply hands over for kylejs, as worker's is for worker.
+grep -q '^ *adminDisabledAppleAgents = \[ .*"com.apple.BTServer.cloudpairing".* \];$' "$here/default.nix" \
+  || fail "apply: adminDisabledAppleAgents lacks com.apple.BTServer.cloudpairing"
+grep -q '^ *keep_apple_agents_off \${admin} "\$admin_uid" .*\${lib.escapeShellArgs adminDisabledAppleAgents}$' "$here/default.nix" \
+  || fail "apply: kylejs's list is not handed to keep_apple_agents_off"
+grep -q '^ *keep_apple_agents_off \${user} "\$uid" .*\${lib.escapeShellArgs disabledAppleAgents}$' "$here/default.nix" \
+  || fail "apply: worker's list is not handed to keep_apple_agents_off"
+echo "ok   apply disables, stops and re-enables Apple's agents"
+
 # --- the heartbeat's mise config check ---------------------------------------------
 
 # The check, from the script itself, run in a home with a repo server's
