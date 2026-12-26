@@ -391,6 +391,8 @@ Left out, on purpose:
      the first run asks you to agree to Xcode's licence. The download is
      large, so this step takes the longest.
 
+   If the checkout lacks an executable `mac/ios-runtimes`, bootstrap stops
+   before apply. Save local changes, update to current main and rerun it.
    It skips any part already done, so run it again after a failure. A
    `pmset ... was refused` warning means that setting does not exist on this
    Mac, not that the apply failed. If the first switch stops on *unexpected

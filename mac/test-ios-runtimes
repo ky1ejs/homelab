@@ -4,6 +4,26 @@ cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export STATE="$tmp" PATH="$tmp:$PATH"
+# Run bootstrap's checkout step in isolation, before it changes the push URL.
+mkdir -p "$tmp/old/.git" "$tmp/old/mac"
+sed -n '/^if .*repo_dir.*\.git/,/^# Pulls stay/p' bootstrap >"$tmp/checkout"
+checkout() (
+  set -eu
+  # The extracted bootstrap block uses both repo_dir and git.
+  # shellcheck disable=SC2034
+  repo_dir="$tmp/old"
+  # shellcheck disable=SC2329
+  git() { echo "$*" >>"$tmp/git-log"; return 1; }
+  # shellcheck source=/dev/null
+  . "$tmp/checkout"
+)
+if checkout 2>"$tmp/error"; then exit 1; fi
+grep -q 'pull --ff-only' "$tmp/git-log"
+grep -q 'ios-runtimes' "$tmp/error"
+grep -q 'current main.*rerun bootstrap' "$tmp/error"
+cp ios-runtimes "$tmp/old/mac/"
+checkout 2>"$tmp/error"
+
 cat >"$tmp/xcrun" <<'FAKE'
 #!/bin/bash
 [ "$*" = 'simctl list runtimes --json' ] || exit 1
