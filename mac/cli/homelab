@@ -269,7 +269,7 @@ access_row() {
 }
 
 status_host() {
-  local v boot up console load ncpu level swap used unit used_mb
+  local v boot up console behind load ncpu level swap used unit used_mb
 
   section "mac studio"
 
@@ -282,10 +282,18 @@ status_host() {
 
   console="$(stat -f %Su /dev/console 2>/dev/null || true)"
   case "$console" in
-    "$WORKER") row ok "console" "$WORKER is logged in at the console" ;;
+    "$WORKER")
+      # Every logged-in desktop has its user's loginwindow process.
+      behind="$(ps -axo user=,comm= 2>/dev/null | awk -v w="$WORKER" '$2 ~ /\/loginwindow$/ && $1 != w && $1 != "root" { print $1; exit }' || true)"
+      if [ -n "$behind" ]; then
+        row warn "console" "$WORKER, with $behind still logged in behind: WindowServer's ports climb that way. Logging $behind out may end $WORKER's session: docs/mac-studio.md, WindowServer's ports"
+      else
+        row ok "console" "$WORKER is logged in at the console"
+      fi ;;
     root) row bad "console" "login window: log $WORKER in with Screen Sharing" ;;
     "") row warn "console" "could not read /dev/console" ;;
-    *) row info "console" "$console" ;;
+    # mac/claude/heartbeat reports this too, once it has lasted 12 hours.
+    *) row warn "console" "$console: $WORKER's desktop session is in the background, and WindowServer's ports climb that way" ;;
   esac
 
   # vm.loadavg: { 1.50 2.00 3.00 }

@@ -627,8 +627,8 @@ hours later. Since 2026-12-09 the display never sleeps on its own
 after Screen Sharing, so a wake can still follow one: this lowers the odds
 of a repeat, and this check is what catches one. kylejs's idle session had
 been up 9.8 days; that it added to WindowServer's load is inferred from a
-CPU report that morning, not shown. Keeping only worker logged in is the
-safer habit.
+CPU report that morning, not shown. Keep only worker logged in:
+[WindowServer's ports](#windowservers-ports) has what a second desktop costs.
 
 It caught the next logout, on 2026-12-12 at 21:16 EST, which had another
 cause: macOS killed WindowServer because its Mach port space was full. See
@@ -673,22 +673,106 @@ Its log is `/var/log/console-heartbeat.log`, one line a run, which
 
 ### WindowServer's ports
 
-On 2026-12-12 at 21:16:05 EST the kernel killed WindowServer because it held
-305,834 Mach ports, the most its port space holds, which logged worker out.
-There was no display wake and no watchdog this time, and WindowServer left no
-crash report. The leak is inferred from the timing: from worker's login on
-9 December at about 02:40 UTC, [Diagnostics Reporter](#diagnostics-reporter)
-was relaunched about 56 times a minute in worker's session, and stopped at
-the crash. About one leaked port per launch accounts for the count.
+WindowServer runs once for the whole Mac, and macOS kills it when it holds
+about 306,000 Mach ports, the most its port space holds. That logs every
+user out. It happened on 2026-12-12 at 21:16:05 EST, at 305,834 ports, with
+no display wake, no watchdog and no crash report.
+
+**Keep worker the only one logged in at the desktop, and in front.** Since the
+samples began to hold the count, on 13 December 2026, it has climbed fast only
+while a second desktop session was logged in:
+
+| When | Desktops | Ports an hour |
+|---|---|---|
+| 9 to 12 December, the climb that reached the limit | not known | about 3,100, with [Diagnostics Reporter](#relaunch-loops) relaunching about 3,400 times an hour |
+| 15 to 18 December | worker alone, in front | 4 |
+| 13 and 14 December | worker alone, simulators booting | 60 to 100 |
+| 19 to 23 December, 18:50 to 21:10 UTC | kylejs in front, worker in the background | 700, rising to 1,370 |
+| 23 December, from 21:10 UTC | worker in front, kylejs in the background | about 220 |
+
+The first row is from the count at the end and worker's login on 9 December at
+about 02:40 UTC: four days to the limit. The samples of those days hold no
+port count, but they do hold who was in front (`console`), which nobody has
+read yet. So that climb may have had another cause. At 1,370 an hour a new
+WindowServer reaches the limit in about nine days, and one at 100,000 ports in
+six.
+
+**Leaving the desktop as kylejs.** Closing the Screen Sharing window leaves
+the session logged in. **Log Out** in the Apple menu ends it, but it may end
+worker's too. On 23 December [WindowServer crashed](#the-23-december-crash)
+with both logged in, and whether logging kylejs out set it off isn't known.
+Until it is, use kylejs's desktop only when worker's sessions and CI jobs can
+stop, and hold both CI slots with `hl drain wait` before you log out. Then run
+this, which prints who is in front, then each logged-in desktop's user:
+
+```sh
+ssh ms 'stat -f %Su /dev/console; ps -axo user=,comm= | grep /loginwindow$'
+```
+
+It should print `worker`, then one `loginwindow` line, worker's. A line of
+kylejs's means kylejs is still logged in. `root` or `kylejs` first means worker
+is in the background: [log worker in](#logging-worker-in) at the login
+window. `hl status`'s *console* row warns of both.
+
+**What holds them.** WindowServer itself, for programs that have exited. On
+23 December `sudo lsmp -p` on it showed 53,600 dead names, 15,400 send
+rights to no process it could name, 13,800 ports of its own and 13,800
+identity tokens of tasks that no longer exist. No running program holds
+them, so stopping one frees nothing (inferred). A new WindowServer does: on
+23 December the count went from 100,812 to 1,835.
+
+**What likely leaves them behind: `audioaccessoryd`,** the program of
+`com.apple.BTServer.cloudpairing`, which was in a [relaunch
+loop](#relaunch-loops) in the background session. WindowServer logs
+*SecTaskLoadEntitlements: failed to get cs_flags* with a pid for each exited
+program it still looks up. On 23 December, in the minute from 17:36 EST, it named
+12,815 pids, 13% of all there can be. Pids are reused, so about 13% of any program's
+starts match one by chance. Against launchd's starts since 02:47 that day:
+
+| Program | Starts | Pids still looked up |
+|---|---|---|
+| `audioaccessoryd` | 5,324 | 4,658 (87%) |
+| `heard` | 45,214 | 5,766 (13%) |
+| Every other program | 4,131 | 553 (13%) |
+
+So `heard` started nearly nine times as often and matches no more than chance.
+That covers only the 15 hours launchd's log reached back. Five things don't
+fit yet:
+
+- Most of its runs over the four days left nothing. It ran 35,138 times and
+  WindowServer held 13,800 leftovers, so at most 39% of its runs left one.
+- The same loop left far fewer ports in kylejs's session. With kylejs in the
+  background it ran 376 times an hour while the count rose by about 220, or
+  0.6 ports a run. With worker there it was 357 against 1,370, or 3.8 a run.
+  `heard` stopped at the same moment, so the two together may be the cause.
+- `audioaccessoryd` probably started at one rate for all four days, while the
+  ports' growth doubled.
+- The 13,800 leftovers came to about seven ports each. At that, its 357 starts an
+  hour would leave over 2,000 ports on 23 December, not 1,370.
+- The 9 to 12 December climb was faster still. Diagnostics Reporter's launches
+  would nearly match it, one port each, if their rate held throughout, but
+  nobody counted `audioaccessoryd`'s then.
+
+The lookups came 1,360 times a second and filled the unified log, which then
+reached back only 15 hours.
 
 Every minute, [`mac/usage`](../mac/usage/mac-usage)'s root sampler reads
 WindowServer's port count from `top -stats pid,ports` into its host sample as
 `windowserver_ports`. Root, because worker cannot read another user's
-process's ports. [The heartbeat](#the-heartbeat) reads the newest sample and
-pings the host check's `/fail` while the count is over **100,000**, a third of
-the way to the limit; the 12 December leak passed that after about a day of
-its three. It also pings `/fail` when the sample holds `null`, because top's
-output could not be read and the check would be blind.
+process's ports. [The heartbeat](#the-heartbeat) reports three things on the
+host check, each with one `/fail` when it is new and then as a note with the
+success ping, so a later failure still emails:
+
+- the count at 100,000, a third of the way to the limit, and again at each
+  50,000 after it;
+- worker's desktop session in the background, or another user's behind it, for
+  12 hours;
+- a launchd job of worker's relaunching over 3 times a minute, twice in a row.
+
+A step holds until the count is 10,000 under it. A finding whose ping was
+lost pings `/fail` again. It also pings `/fail` on every run while the check
+would be blind: the sample holds `null`, because top's output could not be
+read, or `launchctl` lists none of worker's jobs.
 
 To read the count yourself, as kylejs:
 
@@ -696,65 +780,90 @@ To read the count yourself, as kylejs:
 sudo top -l 1 -stats pid,command,ports -pid "$(pgrep -x WindowServer)"
 ```
 
-When the alert fires, look for what is talking to WindowServer over and over:
-a launchd job relaunching in a loop is the first suspect. Worker's session
-can only be reset by logging worker out, which restarts WindowServer and
-stops the leak, at the cost of everything worker runs; log worker back in
-with [Screen Sharing](#logging-worker-in).
-
-### Diagnostics Reporter
-
-`com.apple.DiagnosticsReporter` is Apple's per-user agent that offers to send
-crash and hang reports to Apple. launchd starts it whenever
-`/var/db/DiagnosticsReporter/` holds a file. After the 2026-12-08 WindowServer
-crash that folder held a `current.watchdog` marker, and in worker's session
-the agent was relaunched about 56 times a minute from 9 December, inferred
-from the unified log: it could not clear the marker, so launchd started it
-again. That the marker is root's and worker is a standard user is the likely
-reason, not confirmed. The loop came before [WindowServer's
-ports](#windowservers-ports) filled.
-
-The apply disables it in worker's session, the same as
-`sudo launchctl disable gui/<worker's uid>/com.apple.DiagnosticsReporter`, and
-boots out a running copy (`mac/claude/default.nix`, `disabledAppleAgents`). The
-disable lasts across logins and restarts. Nobody reads worker's screen, so
-nothing is lost: crash reports are still written to
-`/Library/Logs/DiagnosticReports`. kylejs's own copy is left on.
-
-If the apply warns that it could not stop the running copy, which System
-Integrity Protection may refuse for an Apple agent, the disable still counts
-from worker's next login, and the copy keeps running until then. When the
-heartbeat says it is relaunching, log worker out from the Apple menu while
-connected as kylejs, then [log worker in](#logging-worker-in) again.
-
-The apply records the labels it disabled in
-`/var/db/homelab-disabled-apple-agents`. A label taken out of
-`disabledAppleAgents` is enabled again at the next apply, and loads at
-worker's next login.
-
-The apply leaves the marker folder alone. Its files are Apple's, with no
-documented format, and with the agent off in worker's session the marker
-starts nothing there. kylejs's agent may clear it at kylejs's next login.
-
-[The heartbeat](#the-heartbeat) checks two things for each label in its
-`watched_apple_agents`, the same list:
-
-- it is disabled in worker's session, from `launchctl print-disabled`, so a
-  disable undone by a macOS update or never applied pings `/fail`. Run
-  `hl apply` again;
-- launchd's run count for it, from `launchctl print`, rises by no more than
-  5 a minute between two heartbeats at least 4 minutes apart, so the run at
-  load after an apply does not count one relaunch in seconds as a loop. A disabled agent is not loaded, so this
-  watches for the loop coming back if the disable is lost.
-
-To check the disable, as kylejs:
+To read how it grew, one line an hour:
 
 ```sh
-launchctl print-disabled gui/$(id -u worker) | grep DiagnosticsReporter
+jq -r 'select(.windowserver_ports) | [.t, .windowserver_ports, .console] | @tsv' /var/log/mac-usage/host-*.jsonl | awk '{ h = substr($1, 1, 13) } h != last { print; last = h }'
 ```
 
-It reads `"com.apple.DiagnosticsReporter" => disabled`, or `=> true` on older
-macOS.
+#### The 23 December crash
+
+WindowServer went down again on 23 December at 17:40:19 EST, and worker's
+session ended with it. It held about 100,800 ports, a third of the 12 December
+count, so a full port space doesn't explain it. macOS wrote a crash report at
+that second,
+`/Library/Logs/DiagnosticReports/WindowServer-2026-12-23-174019.ips`, so it
+crashed or was killed. Its reason is not known yet. Nor is whether logging
+kylejs out set it off, or whether the leftover ports played a part.
+
+#### Bringing the count down
+
+It takes a new WindowServer, at the cost of
+everything worker runs: its sessions, its CI jobs and its servers. Pick a
+quiet moment, hold both CI slots with `hl drain wait`, and [restart the
+Mac](#restarting), which always starts a new one. Logging both users out may
+do it too, but nobody has tested that. A new WindowServer holds a few
+thousand.
+
+### Relaunch loops
+
+launchd starts an agent again as soon as something needs it, at most once
+every 10 seconds, 6 times a minute, or about once a second for some. An agent
+that exits at once without doing what it was started for is started over and
+over. Three of Apple's have done it in worker's session:
+
+| Agent | What it is for | Its loop |
+|---|---|---|
+| `com.apple.DiagnosticsReporter` | Offers to send crash reports to Apple | About 56 times a minute from 9 December until WindowServer was killed on the 12th, inferred from the unified log. launchd starts it while `/var/db/DiagnosticsReporter/` holds a file, and it left a `current.watchdog` marker from the 8 December crash there, probably because the marker is root's and worker is a standard user |
+| `com.apple.BTServer.cloudpairing` | Pairs Bluetooth accessories across a user's Apple devices | 35,138 runs by 23 December, 6 a minute over the 98 hours worker was in the background. kylejs's copy did the same once kylejs was in the background: 376 runs in the first hour. It exits with code 0, and something asks for it again. It is the likeliest to [fill WindowServer's ports](#windowservers-ports) |
+| `com.apple.accessibility.heard` | Settings of hearing devices | 56 times a minute all through 23 December until worker came to the front, then none. 265,552 runs by then, the last exiting with code 0. On 23 December it matched WindowServer's leftovers no more than chance |
+
+The apply disables all three in worker's session, the same as
+`sudo launchctl disable gui/<worker's uid>/<label>`, and boots out a running
+copy (`mac/claude/default.nix`, `disabledAppleAgents`). The disable lasts
+across logins and restarts. worker uses none of them, and crash reports are
+still written to `/Library/Logs/DiagnosticReports`.
+
+In kylejs's session it disables only `cloudpairing`
+(`adminDisabledAppleAgents`), because it loops in whichever session is in the
+background. The cost is iCloud pairing and switching of AirPods and the like
+while logged in to the Studio as kylejs. The heartbeat doesn't check this one:
+a second desktop left for 12 hours is reported anyway.
+
+If the apply warns that it could not stop a running copy, which System
+Integrity Protection may refuse for an Apple agent, the disable still counts
+from that user's next login, and the copy can run until then. Logging anyone out
+may end worker's sessions: read [WindowServer's ports](#windowservers-ports)
+first.
+
+The apply records the labels it disabled in
+`/var/db/homelab-disabled-apple-agents`, and kylejs's in
+`/var/db/homelab-disabled-apple-agents-kylejs`. A label taken out of its list is
+enabled again at the next apply, and loads at that user's next login. The apply leaves `/var/db/DiagnosticsReporter/` alone: its
+files are Apple's, with no documented format.
+
+[The heartbeat](#the-heartbeat) checks two things:
+
+- each label in its `watched_apple_agents`, the same list, is disabled in
+  worker's session, from `launchctl print-disabled`, so a disable undone by a
+  macOS update or never applied pings `/fail`. Run `hl apply` again;
+- no launchd job of worker's, Apple's or not, rose by more than 3 runs a minute
+  in two stretches in a row between heartbeats at least 4 minutes apart, from
+  the `runs` line of `launchctl print`. Two, because a build can start an
+  agent often for a few minutes. The next agent to loop is caught without being on a
+  list. If it is Apple's and worker does not need it, add it to both lists.
+
+To check the disables, as kylejs:
+
+```sh
+launchctl print-disabled gui/$(id -u worker) | grep -E 'DiagnosticsReporter|heard|cloudpairing'
+```
+
+```sh
+launchctl print-disabled gui/$(id -u) | grep cloudpairing
+```
+
+Each reads `=> disabled`, or `=> true` on older macOS.
 
 ### What the unlock from away needs
 
@@ -1794,10 +1903,11 @@ The host's checks: the session sweep ran
 in the last 6 hours and kept no folder it should have swept. It kills any xcodebuild of
 worker's older than 2 hours and reports swap over 8 GB, memory pressure that
 is critical or at warning for two runs in a row, a mac-usage sampler that has
-written nothing for 10 minutes, WindowServer over 100,000 Mach ports
-([WindowServer's ports](#windowservers-ports)), Diagnostics Reporter enabled
-or relaunching over 5 times a minute in worker's session
-([Diagnostics Reporter](#diagnostics-reporter)), and under 150 GB of
+written nothing for 10 minutes, WindowServer over 100,000 Mach ports and
+worker's desktop session in the background for 12 hours
+([WindowServer's ports](#windowservers-ports)), a launchd job of worker's
+relaunching over 3 times a minute, or one of the three Apple agents that did
+no longer disabled ([Relaunch loops](#relaunch-loops)), and under 150 GB of
 free disk, naming worker's biggest folders from the last sweep. That leaves
 room before the CI runners stop at 50 GB ([Shared CI](#shared-ci)). Low disk pings
 `/fail` only when it first falls under 150 GB, and again under 75 GB; while
@@ -1811,8 +1921,10 @@ tool for itself outside the Nix config
 and when the last sweep found a server running with no parent in a kept
 folder for over a day ([Fresh main, and any repo](#fresh-main-and-any-repo)), or
 stopped one whose session had ended. Like
-low disk, tools and leftover processes ping `/fail` only when a new one
-appears, and otherwise go with the success ping. A stopped process goes with
+low disk, tools, leftover processes, WindowServer's ports, a background
+session and a relaunch loop ping `/fail` only when a new one
+appears, and otherwise go with the success ping; the ports are new again at
+each 50,000. A `/fail` that didn't get through is sent again. A stopped process goes with
 the success ping once.
 Each group pings its check when all is well, and `/fail` with its problems
 otherwise. Healthchecks.io emails on `/fail`, and on silence: the mac studio
@@ -1858,17 +1970,27 @@ Before 2026-11-21, the end of the return window:
   is inferred, not seen. Log worker out from the Apple menu while connected
   as kylejs, and within 5 minutes the check is down with *worker is not
   logged in*; log worker back in and it comes back up;
-- the apply's `launchctl disable gui/<uid>/com.apple.DiagnosticsReporter`
-  works for a system agent with System Integrity Protection on, and while
-  worker is logged out; `launchctl print-disabled` then lists it. Whether
-  `launchctl bootout` of a running copy is refused under SIP is unknown: the
-  apply only warns, and the disable counts from worker's next login;
-- worker's heartbeat can run `launchctl print-disabled` and `launchctl print`
-  on its own gui domain, and `print` shows a `runs = N` line that counts
-  each relaunch of a QueueDirectories job;
-- `sudo top -l 1 -stats pid,ports -pid <WindowServer's pid>` prints a plain
-  count in the `#PORTS` column, and mac-usage's sample records it as
-  `windowserver_ports`, not `null`;
+- the apply's `launchctl disable` of `com.apple.accessibility.heard` and
+  `com.apple.BTServer.cloudpairing` holds, as it did for Diagnostics Reporter
+  ([Relaunch loops](#relaunch-loops)). Whether `launchctl bootout` of a running
+  copy is refused under System Integrity Protection is unknown: the apply
+  only warns, and the disable counts from worker's next login;
+- a disable also holds when it is made while its user is logged out of the
+  desktop. For kylejs that is the usual case, an apply over SSH. Check it with
+  the second `print-disabled` command in [Relaunch loops](#relaunch-loops):
+  the heartbeat doesn't check kylejs's;
+- with these agents disabled, WindowServer's count grows no faster with a
+  session in the background than without one. To test it, leave worker behind
+  kylejs for an hour and read the count's growth. A few ports means `heard` and
+  `cloudpairing` together were the cause, since the apply turns off both for
+  worker. Hundreds means something else leaks too. Pick a quiet moment: until
+  [the 23 December crash](#the-23-december-crash) is explained, this could end
+  worker's session;
+- worker's heartbeat reads its own jobs' `runs = N` lines with `launchctl
+  print`, and kylejs's `loginwindow` process with `ps`. Both were read as
+  root on 2026-12-23;
+- logging kylejs out leaves worker's session running, and logging both out
+  starts a new WindowServer ([WindowServer's ports](#windowservers-ports));
 - after the apply, `pmset -g | grep displaysleep` reads `0`: the config sets
   it with `systemsetup -setDisplaySleep never`;
 - `sysadminctl -screenLock` takes worker's own password without admin rights;
@@ -5041,6 +5163,10 @@ All remote. In this order:
       is per app, so use Terminal for step 3, not Ghostty.
    3. Run `hl apply` in that Terminal.
    4. Turn Terminal's Full Disk Access off again.
+   5. Leave the desktop as [WindowServer's ports](#windowservers-ports)
+      says: **Log Out** may end worker's session, and closing the window
+      leaves kylejs logged in, and the ports climb. Then run the check in [WindowServer's ports](#windowservers-ports): if worker isn't in
+      front, [log worker in](#logging-worker-in).
 
    On 2026-11-28 the apply in Terminal without step 2 failed with
    *permission denied when trying to create user _macdiag*. Without Full
@@ -5051,7 +5177,7 @@ All remote. In this order:
    one creates a user, and run over SSH as usual. nix-darwin never deletes
    `_macdiag` (uid 471): it deletes only users above uid 501, so removing
    this module leaves the account behind for `sudo dscl . -delete
-   /Users/_macdiag`. The server stays down until step 5; `hl status` shows
+   /Users/_macdiag`. The server stays down until step 5 of this list (not of the one above); `hl status` shows
    it as stopped.
 
 2. **Tailnet policy.** In the Tailscale admin console, Access controls, add
