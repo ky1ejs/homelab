@@ -7,6 +7,19 @@
 # this).
 default_permissions = "worker"
 
+# A command that asks to run outside the sandbox goes to Codex's reviewer
+# agent, never to the phone: a chat goes on while nobody looks, as Claude's
+# sessions do in auto mode.
+# On 2026-12-23 the phone hid "Approve for me" with the worker profile
+# and requested user review despite the default. When available, select
+# automated review and retry if the server rejects User.
+# Permit only "on-request". With "never",
+# which full access brings, such a command is refused and nobody is asked.
+# Codex puts a new chat right, but refuses a message that asks for another
+# value of either.
+allowed_approvals_reviewers = ["auto_review"]
+allowed_approval_policies = ["on-request"]
+
 # Added to the policy Codex's reviewer agent goes by when a command asks to
 # run outside the sandbox. The same facts and limits that mac/claude/
 # default.nix's autoMode gives Claude's classifier; keep the two in step.
@@ -17,6 +30,7 @@ guardian_extra_policy = """
 - Trusted: the cut-watch and ky1ejs repositories on github.com, reached with worker's own git and gh.
 
 ### Allowed
+- The configured xcode MCP tools for documentation and inspection, including opening and closing only a workspace in this chat's own folder that this chat manages.
 - Plain `session-cleanup` or `session-cleanup --dry-run`, found on PATH and run in this chat's own folder. It stops or lists only that folder's processes and simulators.
 - `xcrun simctl shutdown`, `erase` or `delete` of a simulator this chat created earlier, named by the literal name it was created with, which ends in " @codex/DATE.NAME", this chat's ID. Not `simctl delete all` or `unavailable`, `simctl shutdown all`, devices found by listing, or a name or UDID read from a file or a command substitution.
 - `sim-full` on a simulator this chat created, named by its literal name.
@@ -33,10 +47,23 @@ guardian_extra_policy = """
 - Installing, launching or running tests on the cabled iPhone (`xcrun devicectl device ...`, `xcodebuild ... -destination id=<its UDID>`) outside `iphone run`; unpairing, erasing, rebooting or changing the phone, signing it in to an account, or uninstalling an app this chat did not install; editing or removing ~/Library/Application Support/dev.kylejs.iphone, which holds `iphone`'s lock; stopping another session's `iphone run` or `iphone hold`.
 - Exporting, printing or copying a private key or identity from worker's keychain, such as with `security export`; deleting or changing certificates, keys or provisioning profiles other than through `app-store`; `fastlane match` or anything else that asks for or reads MATCH_PASSWORD, which is the owner's alone.
 - `builds login`, any change to the `builds` Compose project, its containers, its builds-tailscale-state volume or ~/code/.builds-config, and sending a link to a build in ~/code/.builds to anyone but the user.
-- Xcode's MCP service in any form (`xcrun mcpbridge`, `xcrun mcp-server`), and stopping or reconfiguring simslim's watch agent, or `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone`.
+- Direct commands to access or control Xcode's MCP service (`xcrun mcpbridge`, `xcrun mcp-server`), Xcode MCP calls on other sessions' workspaces or to edit, build, test, run or debug, and stopping or reconfiguring simslim's watch agent, or `simslim watch`, `off`, `on`, `enable`, `disable`, `clone` or `repair-clone`.
 - Installing a tool for every session: Nix profiles, Homebrew, `npm install -g`, `go install`, `uv tool install`, `mise use --global`, a binary in ~/.local/bin, edits to shell startup files, new LaunchAgents; and a database or object store run on the host instead of in Docker.
 - Codex's own sign-in, paired phones, settings and server: `codex login`, `logout`, `remote-control` or `app-server`, and any change under ~/.codex or /etc/codex.
 """
+
+# The list of profiles below does not hold for a message in an open chat that
+# names a sandbox the older way (`sandboxPolicy`): it could still ask for
+# full access. This refuses that. Codex needs both of these allowed to start
+# with a profile that writes, so such a message can still get Codex's own
+# read-only or workspace sandbox, which read all of worker's home.
+allowed_sandbox_modes = ["read-only", "workspace-write"]
+
+# In Codex 0.167.1 connection sharing probes local stdio servers with
+# server/discover. Xcode rejects that method. Keep initialize first even
+# when a Remote Control client opts into sharing.
+[features]
+mcp_connection_sharing = false
 
 # Where a chat with no project gets its folder. Written for the desktop app;
 # whether a phone's chats follow it is not documented (./default.nix).

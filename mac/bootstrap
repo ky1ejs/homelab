@@ -16,7 +16,7 @@
 #      mac/apply, which installs Ghostty through Homebrew and the rest,
 #      xcodes included, through Nix
 #   5. the Xcode in mac/xcode-version, linked at /Applications/Xcode.app,
-#      with the iOS simulator and the Metal toolchain Cut builds with
+#      with standard and Duo iOS simulators and the Metal toolchain Cut builds with
 #
 # It asks for the account password: once for sudo, and once more for the
 # screen lock, which macOS takes only with the password typed in. The Xcode
@@ -85,10 +85,15 @@ if [ -d "$repo_dir/.git" ]; then
   # checkout with local commits or on another branch stays as it is.
   echo "$repo_dir already cloned; pulling"
   if ! git -C "$repo_dir" pull --ff-only; then
-    echo "mac/bootstrap: could not fast-forward $repo_dir; applying it as it is" >&2
+    echo "mac/bootstrap: could not fast-forward $repo_dir; checking the existing checkout" >&2
   fi
 else
   git clone "$repo_url" "$repo_dir"
+fi
+if [ ! -x "$repo_dir/mac/ios-runtimes" ]; then
+  echo "mac/bootstrap: missing or non-executable $repo_dir/mac/ios-runtimes" >&2
+  echo "Save local work, update $repo_dir to current main with executable scripts, then rerun bootstrap." >&2
+  exit 1
 fi
 # Pulls stay anonymous over HTTPS; a push (the monthly lock update) goes over
 # SSH with the laptop's key, forwarded for that session.
@@ -142,10 +147,8 @@ if ! sudo xcodebuild -license check >/dev/null 2>&1; then
   sudo xcodebuild -license
 fi
 sudo xcodebuild -runFirstLaunch
-# Xcode ships without simulators or the Metal toolchain; Cut needs both.
-if ! xcrun simctl list runtimes 2>/dev/null | grep -q '^iOS '; then
-  xcodebuild -downloadPlatform iOS
-fi
+# The first apply installed jq, but this shell predates the system profile.
+PATH="/run/current-system/sw/bin:$PATH" "$repo_dir/mac/ios-runtimes"
 if ! xcrun metal --version >/dev/null 2>&1; then
   xcodebuild -downloadComponent MetalToolchain
 fi

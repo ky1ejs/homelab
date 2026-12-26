@@ -156,9 +156,19 @@ that macOS still prints what the stand-ins copy.
 
 Xcode is pinned in [`mac/xcode-version`](../mac/xcode-version), to the
 version Cut's CI builds with. `mac/bootstrap` installs it with `xcodes`, with
-the iOS simulator and the Metal toolchain, and links it at
+standard and Duo iOS simulators and the Metal toolchain, and links it at
 `/Applications/Xcode.app`. The config cannot do this: `xcodes` signs in to
 Apple's developer site with an Apple ID.
+
+For an existing Studio, run `~/homelab/mac/ios-runtimes` as `kylejs`
+after updating the checkout. Bootstrap runs the same check. It reads
+`supportedDeviceTypes` from `xcrun simctl list runtimes --json`, downloads
+the current iOS runtime if Duo support is missing, then requests iOS 27.0
+if iPhone 18 Pro support is missing. It fails if either model still lacks
+an available runtime. iOS 27.1 build 24A94425 supports only iPhone Duo.
+For every project, use iPhone 18 Pro for development, tests and screenshots
+unless the user explicitly requests another device. Use the newest compatible
+runtime and keep the session suffix on simulator names.
 
 Nix keeps `trusted-users` at root alone. A trusted user can hand the daemon
 options it runs as root, so trusting `kylejs` would make anything running as
@@ -377,11 +387,13 @@ Left out, on purpose:
      That run has no `darwin-rebuild` yet, so it uses the one
      `mac/flake.lock` pins;
    - installs **Xcode** at the version in `mac/xcode-version`, links it at
-     `/Applications/Xcode.app`, and adds the iOS simulator and the Metal
+     `/Applications/Xcode.app`, and adds standard and Duo iOS simulators and the Metal
      toolchain. `xcodes` asks for your Apple ID and its two-factor code, and
      the first run asks you to agree to Xcode's licence. The download is
      large, so this step takes the longest.
 
+   If the checkout lacks an executable `mac/ios-runtimes`, bootstrap stops
+   before apply. Save local changes, update to current main and rerun it.
    It skips any part already done, so run it again after a failure. A
    `pmset ... was refused` warning means that setting does not exist on this
    Mac, not that the apply failed. If the first switch stops on *unexpected
@@ -1967,7 +1979,7 @@ Before 2026-11-21, the end of the return window:
 
 OpenAI's Codex on the Studio, driven from the ChatGPT app on a phone, set up
 as Claude's Remote Control is: headless, as `worker`, from launchd, at the
-version `mac/flake.lock` pins. [`mac/codex`](../mac/codex/) sets it. There is
+version [`mac/codex/package.nix`](../mac/codex/package.nix) selects. [`mac/codex`](../mac/codex/) sets it. There is
 no desktop app to keep signed in and updated
 ([decision 0003](decisions/0003-codex-remote-control-from-the-cli.md)).
 
@@ -1997,10 +2009,17 @@ empty one that it cannot write, and is told to ask for a new chat too. There is 
 
 **Where the folders are.** `requirements.toml` asks for `~/code/codex`, since
 Colima's VM mounts only `~/code` and macOS guards `~/Documents` with a prompt
-on worker's screen. OpenAI documents that setting for its desktop app, not
-for phones, and the first chat from a phone, on 2026-12-23 and before the
-setting, landed in `~/Documents/Codex/2026-12-23/`. So the
-[sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
+on worker's screen. Desktop build 43690 failed with
+`Unable to resolve projectless chat folder` in its fallback resolver.
+Codex 0.167.1 lacks the native `fs/createUniqueDirectory` operation.
+CI tests that operation and duplicate names. Only a live chat can tell
+us whether Desktop actually uses it.
+
+An iPhone chat still landed in `~/Documents/Codex` with the setting in place.
+There, Pillar hung loading frameworks before XCTest connected. A fresh build
+under `$TMPDIR` passed 752 unit and 41 UI tests. For chats under Documents,
+use a unique temporary build directory as described in
+[the chat guidance](../mac/codex/chat-AGENTS.md). The [sweep](#fresh-main-and-any-repo) and `session-cleanup` know both. The sweep
 looks in `~/Documents` only once one of Codex's transcripts names it, and
 reports it if the folder does not answer in 20 seconds. `session-cleanup` knows a chat by the ID
 `codex/DATE.NAME`.
@@ -2012,11 +2031,41 @@ not look for pushed work, as it does for Claude's sessions: that takes git,
 which would run commands a clone's config names, outside the sandbox the chat
 was held to. For the same reason it runs no script from a chat's folder.
 
-**What a chat may do.** Three files in `/etc/codex`, which no chat can change:
+**What a chat may do.** Three files in `/etc/codex`, which no chat can change.
+An apply that changes one holds for new chats. A chat already open keeps what
+it started with until the server restarts, which ends any turn in progress.
+In `worker-shell`:
 
+```sh
+launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
+```
+
+- [`config.toml`](../mac/codex/config.toml) registers Apple's
+  `/usr/bin/xcrun mcpbridge` as the optional `xcode` MCP server. It uses
+  [the same headless service](#xcodes-tools) as Claude. Check the owner's
+  setup there first. This system default applies to other Codex users on
+  the Mac too. It lists only workspace open and close, documentation,
+  diagnostics and file inspection. Keep edits in Codex and builds and tests
+  in the repo's scripts. The server shares worker's access, so the chat
+  must stick to its own workspace.
+  Codex 0.167.1 probes local servers with `server/discover` when MCP
+  connection sharing is on. Xcode reported that method as unknown.
+  `requirements.toml` disables sharing for all Codex MCP servers on the
+  Studio so the bridge gets `initialize` first. Each session can start
+  its own bridge to the shared XcodeService.
+  After `hl apply`, wait for active turns to finish and restart Codex
+  with the `launchctl` command above in worker-shell. Check
+  `codex mcp get xcode` there. That only verifies configuration. In a new
+  remote chat, open the absolute path of that chat's project with
+  `XcodeOpenWorkspace`, call `XcodeRefreshCodeIssuesInFile` on a Swift
+  file, then close with `XcodeCloseWorkspace`. Report missing tools or
+  prompts and fall back to repo scripts.
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
   sandbox, `worker`, whatever the phone asks for, "full access" and "read
-  only" included. A
+  only" included. One gap is left: Codex lets a message in an open chat
+  swap `worker` for its own "read only" or workspace sandbox, by an older
+  field, and those read all of worker's home. Only the app can send that,
+  not the chat itself, and the app offers neither here. A
   command in it writes the chat's own folder and Codex's temporary one, reads
   `~/code` and the tools, and has no network. Go's shared build cache is
   closed to it, since a changed entry there would reach every session's
@@ -2030,14 +2079,35 @@ was held to. For the same reason it runs no script from a chat's folder.
   `simctl`, asks to run outside the sandbox, and then has all of worker's
   permissions, as a Claude session's does. A second Codex agent decides, by
   OpenAI's own policy and the limits this file adds, which are the ones
-  Claude's classifier gets. The phone can choose to be asked instead. Then
-  answer each command once, never "don't ask again" or the like: that can
-  save a rule in worker's `~/.codex/rules` that runs matching commands in
-  every later chat with no sandbox and no reviewer. The
-  [heartbeat](#the-heartbeat) reports a saved rule until it is deleted and
-  the server has restarted, since a chat already open keeps the rules it
-  started with. The report has the commands. The restart ends any chat's
-  turn in progress.
+  Claude's classifier gets.
+
+  It is always that agent, never the phone, by `allowed_approvals_reviewers`
+  and `allowed_approval_policies` in this file. If a message fails with
+  `User` outside the allowed set `[AutoReview]`, select automated review
+  ("Approve for me") on the phone and retry. This worked on the Studio.
+  A default was not enough. On 2026-12-23 the app's
+  chats came with the user as reviewer and asked about each `gh` command.
+
+  Codex puts a new chat right whatever the app asks for, but refuses a
+  message that asks for the user again, with "`User` is not in the allowed
+  set" (or `Never`, for the policy). If that happens once, start a new chat.
+  If a new chat still sends User with automated review selected and no
+  chat works, a fallback is to take the two settings out of `requirements.toml`, put
+  `approval_policy = "on-request"` and `approvals_reviewer = "auto_review"`
+  in `config.toml` as defaults, take the reviewer and policy checks out of
+  `test-codex`, run `hl apply`, restart the server, and expect to be asked.
+
+  When the reviewer refuses a command you want, say in the chat that you
+  approve that exact command, and the chat asks again. The reviewer then
+  counts it as yours, and may pass it. It never passes what
+  `requirements.toml`'s policy denies: run that yourself in `worker-shell`.
+  After three refusals in a row it stops the chat's turn.
+
+  A rule saved in worker's `~/.codex/rules`, by an answer of "don't ask
+  again" from before this, runs matching commands in every chat with no
+  sandbox and no reviewer. The [heartbeat](#the-heartbeat) reports one until
+  it is deleted and the server has restarted, since a chat already open keeps
+  the rules it started with. The report has the commands.
 - [`homelab.rules`](../mac/codex/homelab.rules) refuses, always, commands that are the owner's
   (`app-store setup`, `builds login`, `codex login`) or that reach what every
   session shares (Xcode's MCP service).
@@ -2083,18 +2153,24 @@ under *remote control*. Its log is `hl logs codex-rc`.
 Codex's settings, rules and sandbox are tested in CI on a macOS runner
 ([`mac/codex/test-codex`](../mac/codex/test-codex)). These need the Studio:
 
-- the paired phone still finds `mac-studio` after the apply, and a new chat
-  started there without a project answers `pwd`. A folder under
-  `~/code/codex` means phones follow the setting. One under
-  `~/Documents/Codex` means they don't: chats work there all the same, but a
-  container cannot mount their files;
+- for the [0.180.0 rollout](decisions/0004-codex-projectless-directories.md),
+  wait until 2026-12-30 01:47:07 UTC and let active turns finish before
+  running `hl apply`. Check the running agent's
+  executable with `ps -axo command | grep '[c]odex app-server'`, then start
+  a fresh **No project** chat from both Desktop and iPhone on `mac-studio`.
+  Ask each for `pwd`. Expect separate folders under `~/code/codex`. Record
+  any Documents fallback separately from a failure to start. Run Pillar's
+  simulator tests from each workspace and report where the products live;
 - macOS lets launchd's copies of the server and the sweep read
   `~/Documents`. The pairing test's server could, from `worker-shell`. The
   sweep's first run after the apply tries, because that test left a chat
   there. If it cannot, the heartbeat says so within the hour: allow it on
   worker's screen, with Screen Sharing;
-- a chat clones a private repo and pushes a branch, which asks the reviewer,
-  and commits as Kyle;
+- a new chat's first and second message both go through, since the app now
+  may not ask for the user as reviewer;
+- a chat clones a private repo and pushes a branch with no question on the
+  phone, and commits as Kyle. The app may say that the reviewer passed each
+  command;
 - a chat builds and tests Cut on its own simulator, outside the sandbox, and
   `session-cleanup` then deletes that simulator;
 - "full access" picked on the phone still cannot run
@@ -5560,7 +5636,8 @@ monitoring ports only, not on 5900.
   source image, not the host, so it doesn't move with this file.
   Then, once the new Xcode has opened once, delete the simulators no installed
   runtime supports, as worker in `worker-shell`: `xcrun simctl delete unavailable`.
-  Delete the runtimes the new Xcode has newer ones for, too. Cut's
+  Keep runtime coverage for both iPhone 18 Pro and iPhone Duo. Check
+  `supportedDeviceTypes` before removing an older runtime. Cut's
   `ios/scripts/test-modules.sh` picks the newest tvOS runtime, but for iOS
   the first available iPhone in `simctl`'s list, which can be on the older
   runtime: a run going then uses it. So delete them only while no Cut test
@@ -5574,7 +5651,7 @@ monitoring ports only, not on 5900.
   `ios/scripts/verify-app-build.sh` stops at the start without it, unless
   given `--skip-tvos` or `CUT_VERIFY_SKIP_TVOS=1`. CI is unaffected, since
   Cut's `tvos-runtime` action installs it in any CI VM that lacks it. On
-  2026-11-28, with Xcode 27.1, iOS 27.0 (7.5 GB) was left over; tvOS 27.0,
+  2026-11-28, with Xcode 27.1, iOS 27.0 (7.5 GB) was present; tvOS 27.0,
   the only tvOS runtime, stays. Whether the delete runs
   over SSH without an admin prompt has not been tried.
   The sweep leaves this to you, because the same command run at the wrong
@@ -5627,7 +5704,14 @@ monitoring ports only, not on 5900.
   nixpkgs-unstable, so they move with the same flake update. A new Softnet
   changes the CI slots' plists, whose PATH names its store path, so the apply
   drains and restarts them; a new idb restarts nothing.
-- Codex moves with the same flake update, from nixpkgs-unstable, and
+- Codex uses the checksum-pinned Apple Silicon release 0.180.0 until
+  the monthly nixpkgs-unstable pin reaches that version or newer.
+  At that point the flake switches back to nixpkgs automatically.
+  The interim pin uses the full `codex-package` archive. The standalone CLI can accept chats
+  but lacks `bin/codex-code-mode-host` for tool calls. After an upgrade,
+  ask a new remote chat to run `pwd` and check for a command result.
+  Restarting the server cannot supply a missing executable.
+  In both cases
   `check-mac.yml` tests the new version against `mac/codex`'s settings on a
   macOS runner. The apply that brings it restarts the server, so a chat in
   the middle of a turn loses that turn. If the heartbeat then says it is not

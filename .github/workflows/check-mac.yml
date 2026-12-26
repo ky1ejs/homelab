@@ -292,7 +292,7 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt \
             koalaman/shellcheck:v0.11.0 \
             --severity=style --shell=bash \
-            mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
+            mac/apply mac/test-apply mac/bootstrap mac/ios-runtimes mac/test-ios-runtimes mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat \
             mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/codex/test-codex mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone
 
       # The usage collector's parsers and cost model (mac/usage). Python's
@@ -313,6 +313,7 @@ jobs:
       - name: test mac/apply
         run: |
           mac/test-apply
+          mac/test-ios-runtimes
 
       # The console check (mac/console-heartbeat), against stand-ins for
       # macOS's commands and curl: which URL it pings with what, and when it
@@ -448,7 +449,7 @@ jobs:
 
       - name: executable bit
         run: |
-          for script in mac/apply mac/test-apply mac/bootstrap mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/codex/test-codex mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone; do
+          for script in mac/apply mac/test-apply mac/bootstrap mac/ios-runtimes mac/test-ios-runtimes mac/lock-screen mac/console-heartbeat mac/test-console-heartbeat mac/claude/heartbeat mac/claude/sync-repos mac/claude/any-session mac/claude/sweep-sessions mac/claude/session-cleanup mac/claude/worker-session mac/claude/worker-attach mac/claude/github-token mac/claude/test-github-token mac/ci/runner mac/ci/test-runner mac/ci/key-holder mac/ci/test-key-holder mac/ci/test-config mac/ci/test-build-image mac/ci/drain mac/ci/test-drain mac/ci/test-heartbeat mac/ci/test-workflow-template mac/ci/image-setup mac/ci/build-image mac/ci/services-image-setup mac/ci/build-services-image mac/ci/heartbeat mac/colima/start mac/cli/homelab mac/cli/test-homelab mac/claude/test-claude mac/claude/test-worker-tmux mac/codex/test-codex mac/usage/mac-usage mac/diag-mcp/mac-diag mac/app-store/app-store mac/app-store/test-app-store mac/simslim/sim-full mac/simslim/test-sim-full mac/builds/builds mac/builds/test-builds mac/macos-signing/macos-signing mac/macos-signing/test-macos-signing mac/iphone/iphone mac/iphone/test-iphone; do
             test -x "$script" || {
               echo "::error::$script is not executable (git update-index --chmod=+x $script)"
               exit 1
@@ -577,7 +578,7 @@ jobs:
           security delete-keychain "$keychain"
 
   # Codex's settings, rules and sandbox (mac/codex), against the codex that
-  # mac/flake.lock pins. On a macOS runner, because the sandbox there is the
+  # mac/codex/package.nix selects. On a macOS runner, because the sandbox there is the
   # one the mac studio has. No sign-in and no model: Codex only reads its
   # settings and runs a few commands in its sandbox.
   codex:
@@ -591,7 +592,7 @@ jobs:
 
       - name: test codex's settings and sandbox
         run: |
-          codex="$(nix build --no-update-lock-file --no-link --print-out-paths --inputs-from ./mac nixpkgs-unstable#codex)"
+          codex="$(nix build --no-update-lock-file --no-link --print-out-paths ./mac#codex)"
           nix shell --no-update-lock-file --inputs-from ./mac nixpkgs#git nixpkgs#go_1_27 \
             -c env CODEX="$codex/bin/codex" /bin/bash mac/codex/test-codex
 

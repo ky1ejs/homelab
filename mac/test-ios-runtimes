@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export STATE="$tmp" PATH="$tmp:$PATH"
+# Run bootstrap's checkout step in isolation, before it changes the push URL.
+mkdir -p "$tmp/old/.git" "$tmp/old/mac"
+sed -n '/^if .*repo_dir.*\.git/,/^# Pulls stay/p' bootstrap >"$tmp/checkout"
+checkout() (
+  set -eu
+  # The extracted bootstrap block uses both repo_dir and git.
+  # shellcheck disable=SC2034
+  repo_dir="$tmp/old"
+  # shellcheck disable=SC2329
+  git() { echo "$*" >>"$tmp/git-log"; return 1; }
+  # shellcheck source=/dev/null
+  . "$tmp/checkout"
+)
+if checkout 2>"$tmp/error"; then exit 1; fi
+grep -q 'pull --ff-only' "$tmp/git-log"
+grep -q 'ios-runtimes' "$tmp/error"
+grep -q 'current main.*rerun bootstrap' "$tmp/error"
+cp ios-runtimes "$tmp/old/mac/"
+checkout 2>"$tmp/error"
+
+cat >"$tmp/xcrun" <<'FAKE'
+#!/bin/bash
+[ "$*" = 'simctl list runtimes --json' ] || exit 1
+cat "$STATE/list"
+FAKE
+cat >"$tmp/xcodebuild" <<'FAKE'
+#!/bin/bash
+echo "$*" >>"$STATE/log"
+case "$*" in
+  '-downloadPlatform iOS') model='iPhone Duo' ;;
+  '-downloadPlatform iOS -buildVersion 27.0') model='iPhone 18 Pro' ;;
+  *) exit 1 ;;
+esac
+if [ -z "${NO_CHANGE:-}" ]; then
+  jq --arg model "$model" '.runtimes += [{isAvailable:true,
+    identifier:"com.apple.CoreSimulator.SimRuntime.iOS-27",
+    supportedDeviceTypes:[{name:$model}]}]' "$STATE/list" >"$STATE/new" &&
+    mv "$STATE/new" "$STATE/list"
+fi
+FAKE
+chmod +x "$tmp/xcrun" "$tmp/xcodebuild"
+latest='-downloadPlatform iOS'
+standard="$latest -buildVersion 27.0"
+echo '{"runtimes":[]}' >"$tmp/list"
+./ios-runtimes
+[ "$(cat "$tmp/log")" = "$latest
+$standard" ]
+./ios-runtimes
+[ "$(wc -l <"$tmp/log")" -eq 2 ]
+jq '.runtimes[1].isAvailable=false' "$tmp/list" >"$tmp/duo"
+cp "$tmp/duo" "$tmp/list"
+: >"$tmp/log"
+if NO_CHANGE=1 ./ios-runtimes 2>"$tmp/error"; then exit 1; fi
+grep -q 'iPhone 18 Pro' "$tmp/error"
+./ios-runtimes
+[ "$(cat "$tmp/log")" = "$standard
+$standard" ]
+jq '.runtimes |= .[1:]' "$tmp/list" >"$tmp/pro"
+cp "$tmp/pro" "$tmp/list"
+: >"$tmp/log"
+./ios-runtimes
+[ "$(cat "$tmp/log")" = "$latest" ]
