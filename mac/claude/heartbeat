@@ -688,10 +688,12 @@ fi
 
 # worker's desktop session in the background, or another user's behind it.
 # Each logged-in desktop has a loginwindow process of its user's, root's at
-# the login window; the console's owner is the one in front. An hour of
-# maintenance as kylejs is fine, so only half a day of it is a finding. The
-# time it began is kept for the message, which must not change between runs,
-# nor when the two swap places: a changed one would ping /fail again.
+# the login window; the console's owner is the one in front. An hour as kylejs
+# adds few ports, so only half a day of it is a finding. Logging kylejs out may
+# still crash WindowServer (docs/mac-studio.md, "The 23 December crash"), so
+# the message says so, whoever is in front. The time it began is kept for the
+# message, which must not change between runs, nor when the two swap places: a
+# changed one would ping /fail again.
 me="$(id -un)"
 console="$(stat -f %Su /dev/console 2>/dev/null || true)"
 others="$(ps -axo user=,comm= | awk -v me="$me" '$2 ~ /\/loginwindow$/ && $1 != me && $1 != "root" && !seen[$1]++ { printf "%s%s", sep, $1; sep = ", " }')"
@@ -704,7 +706,7 @@ if [ -n "$others" ] || { [ -n "$console" ] && [ "$console" != "$me" ]; }; then
     '' | *[!0-9]*) background_since="$background_now"; echo "$background_since" >"$background_file" ;;
   esac
   if [ $((background_now - background_since)) -ge "$max_background_seconds" ]; then
-    ws_findings="${ws_findings}$me has not been the only desktop session, in front, since $(date -r "$background_since" '+%Y-%m-%d %H:%M'). WindowServer's Mach ports climbed fast while that held in December 2026. Logging the other user out may end $me's session, so first read docs/mac-studio.md, WindowServer's ports"$'\n'
+    ws_findings="${ws_findings}$me has not been the only desktop session, in front, since $(date -r "$background_since" '+%Y-%m-%d %H:%M'). WindowServer's Mach ports climbed fast while that held in December 2026. Logging another user out may crash WindowServer, which ends $me's session, so wait until $me is idle. See docs/mac-studio.md, WindowServer's ports"$'\n'
   fi
 else
   rm -f "$background_file"
