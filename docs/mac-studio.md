@@ -699,11 +699,17 @@ six.
 
 **Leaving the desktop as kylejs.** Closing the Screen Sharing window leaves
 the session logged in. **Log Out** in the Apple menu ends it, but it may end
-worker's too. On 23 December [WindowServer crashed](#the-23-december-crash)
-with both logged in, and whether logging kylejs out set it off isn't known.
-Until it is, use kylejs's desktop only when worker's sessions and CI jobs can
-stop, and hold both CI slots with `hl drain wait` before you log out. Then run
-this, which prints who is in front, then each logged-in desktop's user:
+worker's too: on 23 December [WindowServer crashed](#the-23-december-crash)
+while cleaning up a desktop session that had ended. So use SSH, and log in at
+the desktop as kylejs only when nothing else will do and worker's sessions and
+CI jobs can stop.
+
+If kylejs is already logged in, leave it until worker is idle. The ports take
+days to fill, and a logout may end worker's session a minute later. When
+worker is idle, hold each CI slot with `hl drain wait <slot>`, then log out.
+Wait two minutes, because macOS cleans up the session a little after the
+logout. Then run this, which prints who is in front, then each logged-in
+desktop's user:
 
 ```sh
 ssh ms 'stat -f %Su /dev/console; ps -axo user=,comm= | grep /loginwindow$'
@@ -792,18 +798,32 @@ WindowServer went down again on 23 December at 17:40:19 EST, and worker's
 session ended with it. It held about 100,800 ports, a third of the 12 December
 count, so a full port space doesn't explain it. macOS wrote a crash report at
 that second,
-`/Library/Logs/DiagnosticReports/WindowServer-2026-12-23-174019.ips`, so it
-crashed or was killed. Its reason is not known yet. Nor is whether logging
-kylejs out set it off, or whether the leftover ports played a part.
+`/Library/Logs/DiagnosticReports/WindowServer-2026-12-23-174019.ips`.
+
+**What it shows:** WindowServer crashed by itself. It used a bad memory address
+(`EXC_BAD_ACCESS`, `SIGSEGV`) on its main thread, in Apple's SkyLight
+framework, while it cleaned up a desktop session that had ended. The calls run
+from `sessionDeallocateCallback` through `spaces_will_destroy_session_callback`
+and `PKGSpaceDestroy` to `remove_connection_death_notification`. So the
+cause was neither the watchdog, as on 8 December, nor a full port space, as on
+the 12th. It is a bug in macOS, and nothing in this repo can fix it.
+
+**What is inferred:** the session was kylejs's. worker's was not logged out by
+hand, and the only other desktop was kylejs's. The login window was in front at
+17:39:43, 36 seconds before the crash, which fits a logout whose cleanup runs
+on a timer.
+
+**What isn't known:** whether every such logout does this, since only one has
+been caught. Nor is whether the entries WindowServer held for exited programs
+played a part in the bad address.
 
 #### Bringing the count down
 
 It takes a new WindowServer, at the cost of
 everything worker runs: its sessions, its CI jobs and its servers. Pick a
-quiet moment, hold both CI slots with `hl drain wait`, and [restart the
-Mac](#restarting), which always starts a new one. Logging both users out may
-do it too, but nobody has tested that. A new WindowServer holds a few
-thousand.
+quiet moment, hold each CI slot with `hl drain wait <slot>`, and [restart the
+Mac](#restarting), which always starts a new one. A new WindowServer
+holds a few thousand.
 
 ### Relaunch loops
 
@@ -1967,9 +1987,9 @@ Before 2026-11-21, the end of the return window:
 - `fdesetup authrestart` with worker's password logs worker in;
 - [the console check](#the-console-check) pings `/fail` once worker is
   logged out: `launchctl print gui/<uid>` failing after a WindowServer crash
-  is inferred, not seen. Log worker out from the Apple menu while connected
-  as kylejs, and within 5 minutes the check is down with *worker is not
-  logged in*; log worker back in and it comes back up;
+  is inferred, not seen. The next time WindowServer crashes, the check should
+  go down within 5 minutes with *worker is not logged in*, and come back up
+  once worker is logged in. Don't log worker out to test it;
 - the apply's `launchctl disable` of `com.apple.accessibility.heard` and
   `com.apple.BTServer.cloudpairing` holds, as it did for Diagnostics Reporter
   ([Relaunch loops](#relaunch-loops)). Whether `launchctl bootout` of a running
@@ -1980,17 +2000,15 @@ Before 2026-11-21, the end of the return window:
   the second `print-disabled` command in [Relaunch loops](#relaunch-loops):
   the heartbeat doesn't check kylejs's;
 - with these agents disabled, WindowServer's count grows no faster with a
-  session in the background than without one. To test it, leave worker behind
-  kylejs for an hour and read the count's growth. A few ports means `heard` and
-  `cloudpairing` together were the cause, since the apply turns off both for
-  worker. Hundreds means something else leaks too. Pick a quiet moment: until
-  [the 23 December crash](#the-23-december-crash) is explained, this could end
-  worker's session;
+  session in the background than without one. Don't log kylejs in at the
+  desktop to test it, because the test ends in a logout that [may crash
+  WindowServer](#the-23-december-crash). The next time worker is behind
+  another desktop for an hour anyway, read the count's growth. A few ports
+  means `heard` and `cloudpairing` together were the cause, since the apply
+  turns off both for worker. Hundreds means something else leaks too;
 - worker's heartbeat reads its own jobs' `runs = N` lines with `launchctl
   print`, and kylejs's `loginwindow` process with `ps`. Both were read as
   root on 2026-12-23;
-- logging kylejs out leaves worker's session running, and logging both out
-  starts a new WindowServer ([WindowServer's ports](#windowservers-ports));
 - after the apply, `pmset -g | grep displaysleep` reads `0`: the config sets
   it with `systemsetup -setDisplaySleep never`;
 - `sysadminctl -screenLock` takes worker's own password without admin rights;
@@ -5164,9 +5182,10 @@ All remote. In this order:
    3. Run `hl apply` in that Terminal.
    4. Turn Terminal's Full Disk Access off again.
    5. Leave the desktop as [WindowServer's ports](#windowservers-ports)
-      says: **Log Out** may end worker's session, and closing the window
-      leaves kylejs logged in, and the ports climb. Then run the check in [WindowServer's ports](#windowservers-ports): if worker isn't in
-      front, [log worker in](#logging-worker-in).
+      says, when worker is idle: **Log Out** may end worker's session, and
+      closing the window leaves kylejs logged in, and the ports climb. Then
+      run the check there: if worker isn't in front, [log worker
+      in](#logging-worker-in).
 
    On 2026-11-28 the apply in Terminal without step 2 failed with
    *permission denied when trying to create user _macdiag*. Without Full
