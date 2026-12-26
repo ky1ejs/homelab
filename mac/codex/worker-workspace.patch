@@ -1,0 +1,29 @@
+--- a/app-server/src/request_processors/turn_processor.rs
++++ b/app-server/src/request_processors/turn_processor.rs
+@@ -1018,6 +1018,26 @@
+             ));
+         }
+ 
++        // Remote Control echoes a legacy workspace policy on the first
++        // message. Re-select the active managed profile by name so normal
++        // policy validation still runs. Never import the client's roots.
++        let (sandbox_policy, permissions) = if matches!(
++            &sandbox_policy,
++            Some(codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
++                network_access: false,
++                ..
++            })
++        ) && thread
++            .config_snapshot()
++            .await
++            .active_permission_profile
++            .is_some_and(|profile| profile.id == "worker")
++        {
++            (None, Some("worker".to_string()))
++        } else {
++            (sandbox_policy, permissions)
++        };
++
+         let collaboration_mode =
+             collaboration_mode.map(|mode| self.normalize_collaboration_mode(mode));
+         let has_environment_override = environment_requests.is_some();

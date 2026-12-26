@@ -1,10 +1,8 @@
 # What no chat, and nothing in ~/.codex, can change about Codex on this Mac:
 # /etc/codex/requirements.toml, put there by mac/codex/default.nix.
 #
-# The phone can ask for any sandbox for a chat, full access included. Codex
-# falls back to the `worker` profile for one that is not allowed here, so
-# "full access" picked on the phone still runs in it (./test-codex checks
-# this).
+# thread/start falls back to worker. On a later message Codex checks the
+# requested sandbox separately, even on the first turn (./test-codex).
 default_permissions = "worker"
 
 # A command that asks to run outside the sandbox goes to Codex's reviewer
@@ -48,11 +46,10 @@ guardian_extra_policy = """
 - Codex's own sign-in, paired phones, settings and server: `codex login`, `logout`, `remote-control` or `app-server`, and any change under ~/.codex or /etc/codex.
 """
 
-# The list of profiles below does not hold for a message in an open chat that
-# names a sandbox the older way (`sandboxPolicy`): it could still ask for
-# full access. This refuses that. Codex needs both of these allowed to start
-# with a profile that writes, so such a message can still get Codex's own
-# read-only or workspace sandbox, which read all of worker's home.
+# Keep the legacy mode limit as well as the profile allowlist. Codex
+# needs both modes for a writable profile. The phone's offline workspace
+# request reselects worker (./worker-workspace.patch). Never allow the
+# built-in :workspace profile here, as it could read worker's secrets.
 allowed_sandbox_modes = ["read-only", "workspace-write"]
 
 # In Codex 0.167.1 connection sharing probes local stdio servers with
