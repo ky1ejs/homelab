@@ -21,6 +21,11 @@ env:
   # -> ghcr.io/<owner>/homelab/gmail-mcp
   IMAGE_NAME: ${{ github.repository }}/gmail-mcp
 
+# Read-only by default. A job that needs more, such as build's push to GHCR
+# and its provenance attestation, asks for it in its own permissions.
+permissions:
+  contents: read
+
 jobs:
   # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
   #   cd gmail-mcp && docker run --rm -v "$PWD:/mnt" -w /mnt \
