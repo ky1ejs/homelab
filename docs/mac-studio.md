@@ -804,26 +804,27 @@ that second,
 (`EXC_BAD_ACCESS`, `SIGSEGV`) on its main thread, in Apple's SkyLight
 framework, while it cleaned up a desktop session that had ended. The calls run
 from `sessionDeallocateCallback` through `spaces_will_destroy_session_callback`
-and `PKGSpaceDestroy` to `remove_connection_death_notification`. So the
-cause was neither the watchdog, as on 8 December, nor a full port space, as on
-the 12th. It is a bug in macOS, and nothing in this repo can fix it.
+and `PKGSpaceDestroy` to `remove_connection_death_notification`.
 
-**What is inferred:** the session was kylejs's. worker's was not logged out by
-hand, and the only other desktop was kylejs's. The login window was in front at
-17:39:43, 36 seconds before the crash, which fits a logout whose cleanup runs
-on a timer.
+**What is inferred:**
+
+- It is a bug in macOS, since the fault is inside SkyLight.
+- The session was kylejs's. No one can confirm a kylejs logout, but worker was
+  not logged out by hand, and kylejs's was the only other desktop. The
+  login window was in front at 17:39:43, 36 seconds before the crash, which
+  fits a logout whose cleanup runs on a timer.
 
 **What isn't known:** whether every such logout does this, since only one has
 been caught. Nor is whether the entries WindowServer held for exited programs
-played a part in the bad address.
+played a part in the bad address, and so whether turning `cloudpairing` off
+makes a crash less likely.
 
 #### Bringing the count down
 
 It takes a new WindowServer, at the cost of
 everything worker runs: its sessions, its CI jobs and its servers. Pick a
 quiet moment, hold each CI slot with `hl drain wait <slot>`, and [restart the
-Mac](#restarting), which always starts a new one. A new WindowServer
-holds a few thousand.
+Mac](#restarting), which always starts a new one. It holds a few thousand.
 
 ### Relaunch loops
 
@@ -967,6 +968,9 @@ may not be needed:
    Sharing, then again in High Performance mode. kylejs's session should run
    in the background: the Studio's monitor stays on worker's lock screen, and
    its keyboard cannot reach kylejs's desktop. If so, Curtain isn't needed.
+   Test it only when worker's sessions and CI jobs can stop: it ends in a
+   logout that may end worker's session, so leave as [WindowServer's
+   ports](#windowservers-ports) says.
 
 ## Claude Remote Control
 
@@ -1985,11 +1989,6 @@ Before 2026-11-21, the end of the return window:
   only opening a browser on the Studio's screen;
 - the heartbeat's error patterns match what a lapsed sign-in really prints;
 - `fdesetup authrestart` with worker's password logs worker in;
-- [the console check](#the-console-check) pings `/fail` once worker is
-  logged out: `launchctl print gui/<uid>` failing after a WindowServer crash
-  is inferred, not seen. The next time WindowServer crashes, the check should
-  go down within 5 minutes with *worker is not logged in*, and come back up
-  once worker is logged in. Don't log worker out to test it;
 - the apply's `launchctl disable` of `com.apple.accessibility.heard` and
   `com.apple.BTServer.cloudpairing` holds, as it did for Diagnostics Reporter
   ([Relaunch loops](#relaunch-loops)). Whether `launchctl bootout` of a running
@@ -2019,7 +2018,8 @@ Before 2026-11-21, the end of the return window:
   picked clones but won't push, and a `git push --dry-run` from a clone of
   this repo fails with a 403;
 - a Screen Sharing session as kylejs keeps the Studio's monitor on worker's
-  lock screen ([The screen lock](#the-screen-lock), test 5);
+  lock screen ([The screen lock](#the-screen-lock), test 5). Only when
+  worker's sessions and CI jobs can stop: the logout after it may end them;
 - a Cut session pushes a branch over HTTPS and runs a simulator test;
 - a new `cut` session's `git log -1 origin/main` matches GitHub's
   main, which shows the worktree branches from `origin/main` after the sync;

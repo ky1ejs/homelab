@@ -947,10 +947,13 @@ quiet "flagged a background session before 12 hours"
 at $((10000 + 43200))
 says problem "worker has not been the only desktop session, in front, since at-10000." "worker behind kylejs for 12 hours"
 at $((10000 + 50000))
+says note "Logging another user out may crash WindowServer, which ends worker's session, so wait until worker is idle" "a logout's cost, with kylejs in front"
+at $((10000 + 50000))
 says note "in front, since at-10000." "worker still behind kylejs"
 # The two swapping places, as in a Screen Sharing visit, is not a new finding.
 desktops worker worker kylejs
 says note "in front, since at-10000." "kylejs behind worker"
+says note "Logging another user out may crash WindowServer, which ends worker's session, so wait until worker is idle" "a logout's cost, with kylejs behind"
 desktops root worker root
 says note "in front, since at-10000." "worker behind the login window"
 desktops worker worker
