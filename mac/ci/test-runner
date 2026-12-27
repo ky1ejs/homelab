@@ -8,7 +8,8 @@
 # without Docker, then the paths that remove a runner at organisation scope
 # (the drain, the idle limit and the exit, each through the key holder),
 # then other entries (one at organisation scope with no services, a public
-# one, one whose owner has no installation, and one at repository scope),
+# one, one whose owner has no installation, one at repository scope, and
+# Pillar's, whose bootSimulator has the image's simulator booted),
 # every request going to a stand-in key holder, then the
 # scheduler's side (waiting idle, taking an assignment, a missing, empty or
 # malformed one, one that differs from its entry, a hold, a release, a
@@ -70,7 +71,8 @@ export CI_SERVICES_CPU=2 CI_SERVICES_MEMORY_MB=2048
 # writes the slots' file: Cut's, copied from testdata/repositories.json; an
 # organisation entry with its own image and job limit and no services;
 # a public one like it; the same with an owner the App is not installed on;
-# a repository-scope entry; and two whose owner or repository is a name that
+# a repository-scope entry; Pillar's, public, on Cut's image, with
+# bootSimulator; and two whose owner or repository is a name that
 # would read as another path or an option. None names an `app`: the file
 # carries none since HOMELAB-32.
 export CI_REPOSITORIES="$tmp/repositories.json"
@@ -109,6 +111,12 @@ cat >"$CI_REPOSITORIES" <<'EOF'
       "group": null, "label": "pr-bar-mac", "maxSlots": 1, "owner": "ky1ejs",
       "priority": 5, "profile": "macos", "public": false, "repo": "pr-bar", "scope": "repository",
       "services": null
+    },
+    "pillar": {
+      "allowPublicRepositories": true, "caches": [ ], "bootSimulator": true,
+      "group": null, "label": "pillar-mac", "maxSlots": 1, "owner": "ky1ejs",
+      "priority": 5, "profile": "ios", "public": true, "repo": "pillar", "scope": "repository",
+      "services": null, "maxJobSeconds": 3600
     },
     "dotowner": {
       "allowPublicRepositories": false, "caches": [ ],
@@ -223,6 +231,8 @@ case "$1" in
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
     case "$*" in
+      # The simulator boot fails while $T/sim-fails exists.
+      *"xcrun simctl boot "*) [ ! -e "$T/sim-fails" ] || exit 1 ;;
       # The copy in: TERM to the timer the runner forks next, at once, as a
       # TERM to the process group would come, without waiting for its mark.
       *"/usr/bin/rsync -a --delete '"'"'/Volumes/"*)
@@ -314,6 +324,7 @@ case "$2" in
   cut-watch/cut) id=555 config=JITCONFIGSECRET ;;
   ky1ejs-ci/mac-app | ky1ejs-ci/pub-app) id=556 config=OTHERJITSECRET ;;
   ky1ejs/pr-bar) id=777 config=REPOJITSECRET ;;
+  ky1ejs/pillar) id=778 config=PILLARJITSECRET ;;
   nobody-org/app)
     echo "key-holder: the App has no installation on the organisation nobody-org" >&2
     exit 1 ;;
@@ -1523,6 +1534,45 @@ grep -q '^exec -i ci-macos-1 ' "$T/tart.log" || fail "the public run did not run
   fail "the public run made a cache folder: $(find "$state" -name 'swiftpm-pubapp*')"
 no_assignment_files "the public run"
 pass "a public repository's job boots with no shared folder and no SwiftPM cache"
+
+# An entry with bootSimulator: the image's simulator is booted, and waited
+# for, once the guest agent answers and before the key holder is asked for
+# a runner, so the boot is off the job's clock (Orca PILLAR-D49). A boot
+# that fails is a warning, and the job runs.
+sim_boot="exec cut-ci-1 /bin/zsh -l -c xcrun simctl boot 'CI iPhone' && xcrun simctl bootstatus 'CI iPhone' -b >/dev/null"
+for sim_case in boots fails; do
+  reset
+  [ "$sim_case" = boots ] || touch "$T/sim-fails"
+  run_entry=pillar
+  run_runner
+  run_entry="cut"
+  [ "$rc" -eq 0 ] || fail "the pillar run ($sim_case) exited $rc: $(cat "$T/out")"
+  [ "$(grep -cxF "$sim_boot" "$T/tart.log")" = 1 ] ||
+    fail "the pillar run ($sim_case) did not boot the simulator once: $(grep simctl "$T/tart.log")"
+  boot_at="$(grep -nxF "$sim_boot" "$T/tart.log" | cut -d: -f1)"
+  agent_at="$(grep -nx 'exec cut-ci-1 /usr/bin/true' "$T/tart.log" | tail -n 1 | cut -d: -f1)"
+  job_at="$(grep -n '^exec -i cut-ci-1 ' "$T/tart.log" | cut -d: -f1)"
+  [ -n "$job_at" ] || fail "the pillar run ($sim_case) ran no job: $(cat "$T/tart.log")"
+  [ "$agent_at" -lt "$boot_at" ] && [ "$boot_at" -lt "$job_at" ] ||
+    fail "the pillar run ($sim_case) booted the simulator out of order: $(cat "$T/tart.log")"
+  [ "$(cat "$T/jit.seen")" = PILLARJITSECRET ] || fail "the pillar job read $(cat "$T/jit.seen")"
+  if [ "$sim_case" = boots ]; then
+    grep -q 'simulator CI iPhone booted in [0-9]* seconds' "$T/out" || fail "no boot line: $(cat "$T/out")"
+    grep -q 'warning: booting simulator' "$T/out" && fail "a warning on a boot that worked: $(cat "$T/out")"
+  else
+    grep -q 'warning: booting simulator CI iPhone failed (1): the job boots its own' "$T/out" ||
+      fail "no warning for the failed boot: $(cat "$T/out")"
+  fi
+  # The 10-minute limit, which the stand-in sleep holds until the boot ends.
+  grep -qx 600 "$T/sleeps" || fail "the boot had no 10-minute limit: $(tr '\n' ' ' <"$T/sleeps")"
+  no_assignment_files "the pillar run ($sim_case)"
+done
+pass "bootSimulator: the image's simulator booted before the runner registers, and a failed boot only warns"
+# Every other entry's runs, Cut's full run among them, boot none.
+reset
+run_runner
+grep -q 'simctl' "$T/tart.log" && fail "Cut's run booted a simulator: $(grep simctl "$T/tart.log")"
+pass "an entry without bootSimulator boots no simulator"
 
 # Files a run left without its cleanup, as after a crash or a kill -9: the
 # next run deletes them before it waits, so a stale assignment is never

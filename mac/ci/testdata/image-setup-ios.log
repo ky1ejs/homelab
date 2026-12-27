@@ -6,6 +6,17 @@ xcrun metal --version
 xcrun simctl list runtimes
 xcodebuild -downloadPlatform iOS
 xcrun simctl list runtimes
+xcrun simctl runtime dyld_shared_cache update --all
+xcrun simctl list -j runtimes
+xcrun simctl list -j devicetypes
+xcrun simctl list -j devices
+xcrun simctl delete OLD-UDID
+xcrun simctl create CI iPhone com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0
+xcrun simctl boot NEW-UDID
+xcrun simctl bootstatus NEW-UDID -b
+sysctl -n vm.loadavg
+xcrun simctl shutdown NEW-UDID
+xcrun simctl list devices CI iPhone
 curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o @T@/guest-tmp/xcodegen.zip
 unzip -q -o @T@/guest-tmp/xcodegen.zip -d @T@/guest-tmp
 sudo mkdir -p /usr/local/bin /usr/local/share

@@ -69,7 +69,9 @@ let
   # writes the same JSON as before they existed.
   # maxJobSeconds: the entry's job limit, which ./runner reads in place of
   # the slots' maxJobSeconds.
-  optional = [ "maxJobSeconds" ];
+  # bootSimulator: true has ./runner boot the image's simulator before the
+  # entry's runner registers (Orca PILLAR-D49).
+  optional = [ "maxJobSeconds" "bootSimulator" ];
 
   scopes = [ "organization" "repository" ];
   cacheKinds = [ "swiftpm" ];
@@ -280,6 +282,13 @@ in
       "maxSlots must be between 1 and slots")
     (each (e: e ? maxJobSeconds && !(isInt e.maxJobSeconds && e.maxJobSeconds > 0))
       "maxJobSeconds must be a whole number of seconds over 0")
+    (each (e: e ? bootSimulator && !(builtins.isBool e.bootSimulator))
+      "bootSimulator must be true or false")
+    # ./image-setup makes the simulator only in the ios-simulator step, so
+    # on another profile's image the runner's boot would fail every job.
+    (each (e: (e.bootSimulator or false) == true
+        && !(lib.elem "ios-simulator" ((ci.profiles.${toString e.profile} or { }).tools or [ ])))
+      ''bootSimulator needs a profile whose tools include "ios-simulator", which makes the simulator'')
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
       ''caches may hold only "swiftpm"'')
     (each (e: e.services != null && fullName e != servicesRepository)

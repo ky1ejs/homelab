@@ -8,7 +8,9 @@
 # Actions runner and its tool cache. Then each of the profile's `tools`, in
 # the order below whatever order the profile lists them:
 #   metal           the Metal toolchain, which Xcode 27 ships without
-#   ios-simulator   the iOS simulator runtime
+#   ios-simulator   the iOS simulator runtime, its dyld shared cache, and
+#                   one simulator, $simulator below, booted once and shut
+#                   down
 #   xcodegen, apollo-ios-cli, periphery
 #                   what Cut's .github/actions/ios-setup and dead code check
 #                   would otherwise download, at the paths they look in
@@ -38,6 +40,10 @@ if has xcodegen; then : "${XCODEGEN_VERSION:?}"; fi
 if has apollo-ios-cli; then : "${APOLLO_CLI_VERSION:?}"; fi
 if has periphery; then : "${PERIPHERY_VERSION:?}" "${PERIPHERY_SHA256:?}"; fi
 xcode="/Applications/Xcode_${XCODE_VERSION}.app"
+# The simulator the ios-simulator step leaves in the image. ./runner boots
+# it by this name for an entry with bootSimulator, on a line of its own that
+# ./test-build-image checks says the same.
+simulator="CI iPhone"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -63,6 +69,47 @@ if has ios-simulator; then
     xcodebuild -downloadPlatform iOS
   fi
   xcrun simctl list runtimes
+
+  # Pillar's jobs waited 100 to 150 s from booting a simulator they had just
+  # created to their first unit test, against 11 to 12 s on the Studio
+  # outside a VM (Orca PILLAR-D49). Each VM is a fresh clone of an image
+  # that had never booted a simulator, so each paid the first boot of this
+  # runtime. The likely cost, unmeasured, is its dyld shared cache, which a
+  # first boot builds, so the image builds it here, then boots one
+  # simulator through its own first-boot work and shuts it down. Every
+  # clone starts after both.
+  step "simulator $simulator"
+  # The boot below builds the cache when this command is missing or fails.
+  xcrun simctl runtime dyld_shared_cache update --all ||
+    echo "warning: could not build the runtime's dyld shared cache ahead: the first boot builds it"
+  # The newest iOS runtime, and the iPhone simctl lists last, which is
+  # usually the newest.
+  runtime="$(xcrun simctl list -j runtimes |
+    jq -r '[.runtimes[] | select(.platform == "iOS" and .isAvailable == true)] | last | .identifier // empty')"
+  devicetype="$(xcrun simctl list -j devicetypes |
+    jq -r '[.devicetypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')"
+  [[ -n "$runtime" ]] || { echo "no available iOS runtime for $simulator" >&2; exit 1; }
+  [[ -n "$devicetype" ]] || { echo "no iPhone device type for $simulator" >&2; exit 1; }
+  # One simulator of this name: ./runner and the jobs find it by its name.
+  for old in $(xcrun simctl list -j devices |
+    jq -r --arg n "$simulator" '.devices[][] | select(.name == $n) | .udid'); do
+    xcrun simctl delete "$old"
+  done
+  udid="$(xcrun simctl create "$simulator" "$devicetype" "$runtime")"
+  xcrun simctl boot "$udid"
+  xcrun simctl bootstatus "$udid" -b
+  # After the boot the simulator keeps working for a while. Wait until the
+  # VM's 1-minute load is under 2, for at most 5 minutes, so that work is in
+  # the image too. Both numbers are guesses, not measurements.
+  waited=0
+  until awk -v l="$(sysctl -n vm.loadavg | awk '{ print $2 }')" 'BEGIN { exit !(l < 2) }' ||
+    [[ "$waited" -ge 300 ]]; do
+    sleep 10
+    waited=$((waited + 10))
+  done
+  echo "waited $waited seconds after the boot"
+  xcrun simctl shutdown "$udid"
+  xcrun simctl list devices "$simulator"
 fi
 
 # ios-setup copies XcodeGen to /usr/local unless `xcodegen` is on PATH.

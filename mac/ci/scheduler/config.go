@@ -124,6 +124,10 @@ type fileEntry struct {
 	// that names the entry. Optional: the file carries it only when the
 	// entry sets it.
 	MaxJobSeconds int `json:"maxJobSeconds"`
+	// Whether ./runner boots the image's simulator before the entry's
+	// runner registers, which only ./runner reads. Optional, as
+	// maxJobSeconds is.
+	BootSimulator bool `json:"bootSimulator"`
 }
 
 // LoadConfig reads and validates the repositories file.

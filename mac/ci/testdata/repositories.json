@@ -32,6 +32,7 @@
     },
     "pillar": {
       "allowPublicRepositories": true,
+      "bootSimulator": true,
       "caches": [],
       "group": null,
       "label": "pillar-mac",
