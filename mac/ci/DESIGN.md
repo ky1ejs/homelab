@@ -1674,7 +1674,8 @@ the default branch changes what a later job starts from.
      commit of a merged pull request, one it later undid included (found
      in review of ky1ejs/homelab#251). Nor that the branch once ended
      there: a tag could run what the branch has since reverted. GitHub
-     created the runs of Pillar's pushes 3 seconds after them.
+     created all 500 runs of Pillar's last 100 pushes within 5 seconds of
+     them (read 2026-12-27).
 
   The job's workflow, its environment and its VM have no part in the
   answer, and the runner reads no file of the VM's before it. A pull
