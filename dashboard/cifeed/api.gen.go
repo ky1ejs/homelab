@@ -169,13 +169,13 @@ type JobsDay struct {
 	// Date A day as YYYY-MM-DD.
 	Date Day `json:"date"`
 
-	// Github Whether Cut's jobs from GitHub cover this day: false before the first and after the last fetch.
+	// Github Whether Cut's jobs from GitHub cover this day: false before the first, and from the day of the last fetch unless that fetch is current, by the same rule as runner_record.
 	Github bool `json:"github"`
 
 	// Results Whether the record held results by this day and covers it, so a repository's failed counts.
 	Results bool `json:"results"`
 
-	// RunnerRecord Whether the runners' record covers this day, so by_repository does: false before it began and after mac-usage last copied it.
+	// RunnerRecord Whether the runners' record covers this day, so by_repository does: false before it began, and from the day mac-usage last copied it unless that copy is current (within 2 hours, and from today or the last half hour of yesterday). A day the copy ended partway through is not covered.
 	RunnerRecord bool `json:"runner_record"`
 }
 
