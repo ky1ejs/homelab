@@ -1601,6 +1601,13 @@ for plant in dir-new dir-store link-store stray; do
     echo "$plant" >"$T/store-plant"
   done
 done
+# A run that saves nothing still clears it, as it starts.
+reset
+mkdir -p "${store%/*}/other"
+echo empty >"$T/store-save"
+run_runner
+after_store_run "a run with a stray folder and nothing to save"
+[ ! -e "${store%/*}/other" ] || fail "a run that saved nothing left a stray folder: $(ls "${store%/*}")"
 pass "whatever a job leaves in the compile store's folder is cleared: a folder or a link in a file's place, and stray files"
 
 # A share that never appears costs the job its store, and the slot keeps it.

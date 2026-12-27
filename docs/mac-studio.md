@@ -4442,7 +4442,8 @@ Not yet tested: the package cache. After the apply that adds it, each slot's
 second job should log `SwiftPM cache copied in` with a size near 1.2 GB, and
 its *Resolve SPM dependencies* step should take seconds, not a minute.
 
-Not yet tested: the compile store. After the apply that adds it, each slot's
+Not yet tested: the compile store. It stays empty until Cut's workflows read
+`CI_COMPILATION_CACHE`. After that merge and the apply that adds it, each slot's
 first Cut test job should log `compile store saved` with its size, the
 second `compile store copied in`, and that job's `xcodebuild` log a count of
 cache hits above 0. `~worker/Library/Caches/ci/compilation-cut-<slot>` then
