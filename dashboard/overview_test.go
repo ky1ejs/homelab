@@ -1,0 +1,108 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ky1ejs/homelab/dashboard/cifeed"
+)
+
+func TestStackSummary(t *testing.T) {
+	run := Container{State: "running"}
+	for name, c := range map[string]struct {
+		s                 Stack
+		state, class, why string
+	}{
+		"all up":        {Stack{EnvPresent: true, EnvMode: "600", Containers: []Container{run, run}}, "2 up", "ok", ""},
+		"one stopped":   {Stack{EnvPresent: true, EnvMode: "600", Containers: []Container{run, {State: "exited"}}}, "1 of 2 up", "bad", "1 not running"},
+		"unhealthy":     {Stack{EnvPresent: true, EnvMode: "600", Containers: []Container{{State: "running", Health: "unhealthy"}}}, "1 up", "bad", "1 unhealthy"},
+		"no containers": {Stack{EnvPresent: true, EnvMode: "600"}, "no containers", "muted", ""},
+		"no .env":       {Stack{Containers: []Container{run}}, "1 up", "ok", "no .env"},
+		"loose .env":    {Stack{EnvPresent: true, EnvMode: "644", Containers: []Container{run}}, "1 up", "ok", ".env is 0644"},
+	} {
+		got := stackSummary(c.s)
+		if got.State != c.state || got.Class != c.class || got.Why != c.why {
+			t.Errorf("%s: %+v, want %q %q %q", name, got, c.state, c.class, c.why)
+		}
+	}
+	stacks := []Stack{{EnvPresent: true, EnvMode: "600"}, {}, {EnvPresent: true, EnvMode: "600", Containers: []Container{{State: "exited"}}}}
+	if n := stacksNeedingLook(stacks); n != 2 {
+		t.Fatalf("stacks needing a look: %d, want 2", n)
+	}
+}
+
+func TestCILookWhy(t *testing.T) {
+	feed := &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{{Name: "cut", Queued: 1, OldestWaitMinutes: ptr(9)}}}}
+	ok := &ciView{Configured: true, Feed: feed}
+	if why := ciLookWhy(ok); why != "" {
+		t.Fatalf("a short queue needs no look: %q", why)
+	}
+	for name, v := range map[string]*ciView{
+		"not set up": {ConfigErr: "x"},
+		"no figures": {Configured: true},
+		"stale":      {Configured: true, Feed: feed, Stale: true},
+		"long wait": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
+			{Name: "pillar", Queued: 2, OldestWaitMinutes: ptr(31)}}}}},
+		"many queued": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
+			{Name: "pillar", Queued: 8}}}}},
+	} {
+		if !ciNeedsLook(v) {
+			t.Errorf("%s: should need a look", name)
+		}
+	}
+	if ciNeedsLook(nil) {
+		t.Fatal("no CI section needs no look")
+	}
+}
+
+func TestCIQueueText(t *testing.T) {
+	v := buildCIView(&cifeed.CIFeed{Queue: cifeed.Queue{State: cifeed.QueueStateOk, Entries: []cifeed.QueueEntry{
+		{Name: "cut", Queued: 0}, {Name: "pillar", Queued: 7, OldestWaitMinutes: ptr(64)}}}}, "", testNow)
+	if got := ciQueueText(v); got != "pillar 7 queued, oldest 1h 4m" {
+		t.Fatalf("queue text %q", got)
+	}
+	v.Queue = v.Queue[:1]
+	v.Queue[0].Queued = 0
+	if got := ciQueueText(v); got != "nothing queued" {
+		t.Fatalf("empty queue %q", got)
+	}
+	v.QueueNote = "no queue figures"
+	if got := ciQueueText(v); got != "no queue figures" {
+		t.Fatalf("no figures %q", got)
+	}
+}
+
+// The page is three views, picked by the address's #part: each stack's
+// card can be linked to, and the overview links to each.
+func TestPageHasItsViews(t *testing.T) {
+	tmpl := mustTemplate(t)
+	data := pageData{Now: testNow, CI: buildCIView(&cifeed.CIFeed{GeneratedAt: testNow,
+		Slots: cifeed.Slots{CollectedAt: testNow}, Queue: cifeed.Queue{CollectedAt: testNow, State: cifeed.QueueStateOk},
+		Trend: cifeed.Trend{CollectedAt: testNow, State: cifeed.TrendStateOk}}, "", testNow),
+		State: State{Stacks: []Stack{{Name: "mailer", EnvPresent: true, EnvMode: "600", Containers: []Container{{State: "exited"}}}},
+			Unmanaged: []Container{{Name: "esphome", State: "running"}}}}
+	var sb strings.Builder
+	if err := tmpl.Execute(&sb, data); err != nil {
+		t.Fatal(err)
+	}
+	page := sb.String()
+	for _, want := range []string{
+		`<nav class="tabs"`, `href="#overview"`, `href="#ci"`, `href="#stacks"`,
+		`class="view" id="overview"`, `class="view" id="ci"`, `class="view" id="stacks"`,
+		`id="stack-mailer"`, `href="#stack-mailer"`, `id="unmanaged"`, `href="#unmanaged"`,
+		`1 to check`, `1 not running`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %s", want)
+		}
+	}
+	// The views' CSS: no #part shows the overview, a #part shows its view.
+	for _, want := range []string{
+		`main:not(:has(.view:target, .view :target)) .view:not(#overview) { display: none; }`,
+		`main:has(.view:target, .view :target) .view:not(:target):not(:has(:target)) { display: none; }`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page's CSS has no %s", want)
+		}
+	}
+}

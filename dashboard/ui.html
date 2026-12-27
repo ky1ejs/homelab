@@ -66,7 +66,7 @@ tr:last-child td { border-bottom: 0; }
   background: currentColor; margin-right: .4rem; }
 
 /* The CI card's graphs: two a row, one on a phone. */
-.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: .4rem 1.6rem;
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: .4rem 1.6rem;
   margin-top: .4rem; }
 .meta.words { word-break: normal; }
 .chart { margin: .6rem 0 0; min-width: 0; }
@@ -75,12 +75,13 @@ tr:last-child td { border-bottom: 0; }
 .chart svg { display: block; width: 100%; height: auto; margin-top: .3rem; overflow: visible; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .chart .axis, .chart .endlabel { fill: var(--muted); font-size: 8.5px; }
+.chart .grid, .chart .axis, .chart .endlabel { pointer-events: none; }
 .chart .endlabel { fill: var(--fg); }
 .chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
 .chart .line.partial { stroke-dasharray: 4 3; }
 .chart .mark { stroke: var(--card); stroke-width: 1.5; pointer-events: none; }
 .chart .hit { fill: transparent; }
-.chart .hit:hover { fill: var(--line); }
+.chart .hit:hover, .chart .hit.on { fill: var(--line); }
 .chart .s1 { stroke: var(--s1); } .chart .s2 { stroke: var(--s2); } .chart .s3 { stroke: var(--s3); }
 .chart .s4 { stroke: var(--s4); } .chart .s5 { stroke: var(--s5); } .chart .s6 { stroke: var(--s6); }
 .chart .s7 { stroke: var(--s7); } .chart .s8 { stroke: var(--s8); }
@@ -113,6 +114,31 @@ tr:last-child td { border-bottom: 0; }
 .notice.bad { border-left-color: var(--bad); }
 .commits { margin: .5rem 0 0; padding-left: 1.1rem; }
 .commits li { margin: .15rem 0; }
+/* Navigation: three views of one page, picked by the address's #part, so
+   a view survives the page's reload and its link can be shared. With no
+   #part, or one the page doesn't know, the overview shows. A browser
+   without :has() shows every view in turn, and the links jump between
+   them. Notices are in no view, so they show in all of them. */
+.tabs { position: sticky; top: 0; z-index: 2; display: flex; gap: .3rem; flex-wrap: wrap;
+  background: var(--bg); padding: .45rem 0; margin: -.5rem 0 1rem; border-bottom: 1px solid var(--line); }
+.tabs a { text-decoration: none; color: var(--fg); font-size: .86rem; padding: .3rem .7rem;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+  display: inline-flex; gap: .35rem; align-items: center; }
+.tabs a .count { color: var(--muted); font-size: .78rem; }
+.tabs a .flag { font-size: .7rem; font-weight: 600; }
+.view, .view .card[id] { scroll-margin-top: 3.6rem; }
+main:has(.view:target, .view :target) .view:not(:target):not(:has(:target)) { display: none; }
+main:not(:has(.view:target, .view :target)) .view:not(#overview) { display: none; }
+main:not(:has(.view:target, .view :target)) .tabs a[href="#overview"],
+main:has(#overview:target) .tabs a[href="#overview"],
+main:has(#ci:target, #ci :target) .tabs a[href="#ci"],
+main:has(#stacks:target, #stacks :target) .tabs a[href="#stacks"] {
+  border-color: var(--accent); color: var(--accent); }
+.overview td a { color: var(--fg); }
+.overview td:first-child, .overview td:nth-child(2) { white-space: nowrap; }
+.overview .why { font-size: .78rem; }
+.chart .readout { font-size: .78rem; color: var(--fg); min-height: 1.2em; margin-top: .15rem; }
+
 footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
   border-top: 1px solid var(--line); padding-top: .75rem; }
 </style>
@@ -131,6 +157,12 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     <span class="badge bad" style="margin-left:auto">not identified</span>
   {{end}}
 </header>
+
+<nav class="tabs" aria-label="Views">
+  <a href="#overview">overview</a>
+  {{with .CI}}{{if or .Configured .ConfigErr}}<a href="#ci">CI{{if ciNeedsLook .}} <span class="flag warn" title="{{ciLookWhy .}}">check</span>{{end}}</a>{{end}}{{end}}
+  <a href="#stacks">stacks <span class="count">{{len .State.Stacks}}</span>{{with stacksNeedingLook .State.Stacks}} <span class="flag warn">{{.}} to check</span>{{end}}</a>
+</nav>
 
 {{if and .IdentityErr (not .ReadOnly)}}
   <div class="notice">
@@ -219,7 +251,36 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
   {{end}}
 {{end}}
 
+<div class="view" id="overview">
+<section class="card overview">
+  <div class="head"><h2>overview</h2></div>
+  <table>
+    <tr><th>what</th><th>state</th><th></th></tr>
+    {{with .CI}}{{if or .Configured .ConfigErr}}
+    <tr>
+      <td><a href="#ci">mac studio CI</a></td>
+      {{if .ConfigErr}}<td class="bad">not set up</td>
+      {{else if not .Feed}}<td class="bad">no figures</td>
+      {{else}}<td class="{{if .Stale}}warn{{else if ge .Busy .Total}}warn{{else}}ok{{end}}">{{.Busy}}/{{.Total}} busy{{if .Stale}}, stale{{end}}</td>{{end}}
+      <td class="why muted">{{ciQueueText .}}</td>
+    </tr>
+    {{end}}{{end}}
+    {{range .State.Stacks}}{{$s := stackSummary .}}
+    <tr>
+      <td><a href="#stack-{{.Name}}">{{.Name}}</a></td>
+      <td class="{{$s.Class}}">{{$s.State}}</td>
+      <td class="why {{if $s.Why}}warn{{else}}muted{{end}}">{{if $s.Why}}{{$s.Why}}{{else if .Update}}{{updateLabel .Update}}{{end}}</td>
+    </tr>
+    {{end}}
+    {{with .State.Unmanaged}}
+    <tr><td><a href="#unmanaged">not in this repo</a></td><td class="muted">{{len .}} container{{if ne (len .) 1}}s{{end}}</td><td></td></tr>
+    {{end}}
+  </table>
+</section>
+</div>
+
 {{with .CI}}{{if or .Configured .ConfigErr}}
+<div class="view" id="ci">
 <section class="card" data-ci>
   <div class="head">
     <h2>mac studio CI</h2>
@@ -292,7 +353,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     {{end}}
     {{if .Week}}<div class="meta">Last week's figures read {{.WeekAge}}{{if .WeekStale}}: <span class="warn">stale</span>, as Cut's GitHub figures or the weekly report are old{{end}}</div>{{end}}
     {{with .History}}
-    <div class="meta words">Day by day{{with .Days}}, {{.}}{{end}}, in the Studio's own days; hover a day for its figures{{if .Stale}}: <span class="warn">the jobs' days are stale: the hourly report, the runners' record or GitHub's figures stopped before today</span>{{end}}</div>
+    <div class="meta words">Day by day{{with .Days}}, {{.}}{{end}}, in the Studio's own days; tap or point at a day to see its figures, and each graph's table has them all{{if .Stale}}: <span class="warn">the jobs' days are stale: the hourly report, the runners' record or GitHub's figures stopped before today</span>{{end}}</div>
     {{with .Note}}<div class="meta">{{.}}</div>{{end}}
     <div class="charts">
       {{range .Charts}}
@@ -311,6 +372,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
           {{if .HasEnd}}<circle class="mark {{$c}}" cx="{{printf "%.1f" .End.X}}" cy="{{printf "%.1f" .End.Y}}" r="3.5"/>{{if .EndLabel}}<text class="endlabel" x="{{printf "%.1f" .Label.X}}" y="{{printf "%.1f" .Label.Y}}">{{.EndLabel}}</text>{{end}}{{end}}
           {{end}}
         </svg>
+        <div class="readout" aria-live="polite"></div>
         <details><summary>table</summary>
           <table>
             <tr><th>day</th>{{range .Head}}<th>{{.}}</th>{{end}}</tr>
@@ -325,10 +387,12 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     {{end}}
   {{end}}
 </section>
+</div>
 {{end}}{{end}}
 
+<div class="view" id="stacks">
 {{range .State.Stacks}}
-<section class="card" data-stack="{{.Name}}">
+<section class="card" id="stack-{{.Name}}" data-stack="{{.Name}}">
   <div class="head">
     <h2>{{.Name}}</h2>
     {{if .Self}}<span class="badge muted" title="This dashboard. It does not manage itself.">self</span>{{end}}
@@ -386,7 +450,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
 {{end}}
 
 {{if .State.Unmanaged}}
-<section class="card">
+<section class="card" id="unmanaged">
   <div class="head">
     <h2>not in this repo</h2>
     <span class="badge muted">read-only</span>
@@ -417,6 +481,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
   </table>
 </section>
 {{end}}
+</div>
 
 <footer>
   homelab-dash {{.Version}} &middot; refreshes every {{.RefreshS}}s while idle &middot;
@@ -446,6 +511,34 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     }, refreshMs);
   }
   scheduleRefresh();
+
+  // A view's link opens it at the top of the page, so the notices above
+  // the views stay in sight; a link to one stack's card still scrolls to it.
+  function viewTop() {
+    var h = location.hash;
+    if (['#overview', '#ci', '#stacks'].indexOf(h) >= 0 || !document.getElementById(h.slice(1))) window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', function () { setTimeout(viewTop, 0); });
+  window.addEventListener('load', function () { setTimeout(viewTop, 0); });
+
+  // The CI graphs: a tap, or the pointer, on a day shows that day's
+  // figures under the graph. A touch screen has no hover, so the <title>
+  // tooltips alone would show nothing there. textContent: the figures are
+  // text.
+  document.querySelectorAll('.chart').forEach(function (fig) {
+    var out = fig.querySelector('.readout');
+    if (!out) return;
+    fig.querySelectorAll('rect.hit').forEach(function (r) {
+      function show() {
+        var t = r.querySelector('title');
+        out.textContent = t ? t.textContent : '';
+        fig.querySelectorAll('rect.hit.on').forEach(function (o) { o.classList.remove('on'); });
+        r.classList.add('on');
+      }
+      r.addEventListener('click', show);
+      r.addEventListener('mouseenter', show);
+    });
+  });
 
   function setBusy(on) {
     busy = on;

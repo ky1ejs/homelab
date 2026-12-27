@@ -282,7 +282,7 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 	v.Charts = append(v.Charts, drawChart(waitChart, days, sorted(wait), slot, partial, minutes))
 	jobsNote := "Studio jobs a day, from its runners' own record"
 	lengthNote := "the mean Studio job's length"
-	failNote := "failed or stopped Studio jobs a day, not counting cancelled ones; a day with a job of no result is a gap"
+	failNote := "failed or stopped jobs a day, not cancelled ones; a gap where a job has no result"
 	if h.Jobs == nil {
 		jobsNote = "no figures yet: the Studio's hourly report has no days in it"
 		lengthNote, failNote = jobsNote, jobsNote
@@ -292,7 +292,7 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 			failNote += "; Cut's Studio jobs that failed, as GitHub counts them"
 		}
 	} else if cutGitHub != nil {
-		failNote += "; Cut's as GitHub counts them too"
+		failNote += "; and Cut's, as GitHub counts them"
 	}
 	v.Charts = append(v.Charts, drawChart(ciChart{Title: "jobs a day", Note: jobsNote}, days, sorted(jobsN), slot, partial, count))
 	v.Charts = append(v.Charts, drawChart(ciChart{Title: "mean job length", Note: lengthNote}, days, sorted(length), slot, partial, minutes))

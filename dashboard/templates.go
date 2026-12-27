@@ -23,6 +23,12 @@ func templateFuncs() template.FuncMap {
 		"updateLabel": updateLabel,
 		"updateClass": updateClass,
 		"actions":     actionsFor,
+		// The overview and the navigation (overview.go).
+		"stackSummary":      stackSummary,
+		"stacksNeedingLook": stacksNeedingLook,
+		"ciNeedsLook":       ciNeedsLook,
+		"ciLookWhy":         ciLookWhy,
+		"ciQueueText":       ciQueueText,
 	}
 }
 
