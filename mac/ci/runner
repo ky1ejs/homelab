@@ -28,7 +28,8 @@
 #   its job;
 # - its SwiftPM cache is swiftpm-<entry>-<slot>, and its compile store,
 #   for an entry whose caches name it, compilation-<entry>-<slot>; a public
-#   repository's job gets neither, and no shared folder at all;
+#   entry's are in store-<entry>, which no job can write to (see "A public
+#   entry's caches" below);
 # - at exit it deletes assigned-<slot>.json and release-<slot>. A run that
 #   fails keeps them through fail's 2-minute wait, so the scheduler sees
 #   phase `failed` with an assignment and backs the repository off.
@@ -56,15 +57,27 @@
 #    the VMs, and asks the key holder to remove the runner if it never took
 #    a job.
 #
+# A public entry's caches (DESIGN.md section 10 and D13). Its jobs run pull
+# requests' code, so none of them may change what a later job starts from.
+# Its store, store-<entry>, holds swiftpm.tar and compilation.tar, for the
+# kinds its caches name, and both slots use it. A job gets a copy, shared
+# with its VM read-only, and no other path to the Mac's disk. The store is
+# saved from a VM only after its job has ended and the key holder has
+# answered, from GitHub's own record, that the job was a push to the
+# repository's default branch which succeeded (its default-push). A pull
+# request's job, a job GitHub doesn't show, and any failure to find out all
+# save nothing. Nothing the VM says is part of that answer, and the runner
+# reads the VM's files only after it.
+#
 # Registering (DESIGN.md sections 1 and 2). One GitHub App, ci-der, serves
 # every entry (Orca HOMELAB-D9). It has repository Administration: write,
 # which is owner-level control of every repository it is installed on, so
 # its key is never worker's: the runner reads no key, mints no token and
 # calls no GitHub API, at either scope. It asks the key holder
 # (./key-holder, run as its own user through sudo by the command
-# CI_KEY_HOLDER names) for the two things DESIGN.md section 1 gives the
+# CI_KEY_HOLDER names) for the three things DESIGN.md section 1 gives the
 # runner, and nothing else: no GitHub path, method or request body is the
-# runner's to choose, and it gets no read. The key holder picks the scope
+# runner's to choose. The key holder picks the scope
 # from its allowlist: at organisation scope it registers in the entry's
 # runner group, whose ID it looks up itself, and deletes under
 # /orgs/<owner>; at repository scope, under /repos/<owner>/<repo>. What
@@ -74,7 +87,11 @@
 #             "encoded_jit_config": "<the config>"} and nothing else;
 #   $CI_KEY_HOLDER delete <owner>/<repo> <runner ID>
 #     deletes the runner unless it is busy, reading its status itself, and
-#     prints deleted, busy or gone (no such runner).
+#     prints deleted, busy or gone (no such runner);
+#   $CI_KEY_HOLDER default-push <owner>/<repo> <runner name>
+#     for a public entry that keeps caches: whether the job that runner
+#     took was a push to the default branch, as {"answer": "ok",
+#     "default_push": "yes", "no" or "running", ...}.
 # Each exits non-zero when the key holder refuses or fails, and one that
 # runs past its limit (90 seconds, 12 in cleanup) is killed, with anything
 # it started that the runner can signal, and fails, as does an answer over
@@ -155,8 +172,9 @@
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
 # ~/Library/Caches/ci/swiftpm-<entry>-<slot> and its compile store in
-# ~/Library/Caches/ci/compilation-<entry>-<slot>, for private entries only.
-# Deleting either folder resets it. Cut's first job on a slot starts from a
+# ~/Library/Caches/ci/compilation-<entry>-<slot>, for private entries, and
+# both in ~/Library/Caches/ci/store-<entry> for a public one.
+# Deleting a folder resets it. Cut's first job on a slot starts from a
 # copy of the slot's SwiftPM cache from before the scheduler,
 # swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
@@ -195,7 +213,7 @@ job_result_file="$state/jobresult-$slot"
 bg_dir="$state/bg-$slot"
 # The entry's store of compiled code on this slot (Xcode's compilation
 # cache), compile_dir, for a private entry whose caches name "compilation",
-# and empty for any other. The folder holds one file, store.tar, and the
+# and empty for any other: a public entry's is in store_dir, below. The folder holds one file, store.tar, and the
 # Mac never unpacks it. The job's builds use the store at $guest_compile,
 # which the runner names in the job's environment as CI_COMPILATION_CACHE:
 # a build that doesn't read that variable neither uses the store nor adds
@@ -208,8 +226,22 @@ guest_compile='$HOME/Library/Caches/ci-compilation'
 # without one. The builds are meant to keep theirs well under it with
 # COMPILATION_CACHE_LIMIT_SIZE; this bounds the disk if they don't.
 compile_max_mb=6144
+# A public entry's caches (see the header): store_dir, the entry's store,
+# given_dir, this run's copy of it, which its VM sees read-only at
+# $guest_given, and the kinds its caches name. All empty for a private
+# entry, and for a public one with no caches. $guest_stamp is a file made in the VM just before its job, so
+# a kind the job wrote nothing to is not saved again.
+store_dir=""
+given_dir=""
+store_kinds=""
+guest_given="/Volumes/My Shared Files/caches"
+# shellcheck disable=SC2016 # $HOME expands in the VM's shell.
+guest_stamp='$HOME/Library/Caches/ci-given'
+# shellcheck disable=SC2016 # $HOME expands in the VM's shell.
+guest_save='$HOME/Library/Caches/ci-save'
+swiftpm_max_mb=4096
 # The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
-# known, and empty for a public entry, which gets none. Tart shares it with
+# known, and empty for a public entry, whose is in store_dir. Tart shares it with
 # the VM, which sees it at $guest_share. The VM
 # copies it to and from its own disk rather than using it in place, so git
 # never works over the share.
@@ -420,13 +452,21 @@ jq -e --arg o "$owner" --arg r "$repo" --arg s "$scope" --arg g "$group" --arg l
 # plain_name, so it has no "/" or "..", and the slot is a number. DESIGN.md
 # section 10 records this as what the runner does, and why it has no Xcode
 # key or job record.
-# A public repository's job may be anyone's, and a shared folder is one the
-# job can write: whatever it left there, the entry's next job would start
-# from. So a public entry gets no folder and the VM no share. Its job has
-# no path to the Mac's disk, and starts with no SwiftPM cache, every time.
+# A public repository's job runs a pull request's code, and these folders
+# are shared for the job to write: whatever it left there, the entry's next
+# job would start from. So a public entry gets neither. Its caches are in
+# store_dir (see "A public entry's caches" in the header).
 if [ "$public" = true ]; then
   cache_dir=""
-  log "a public repository's job: no SwiftPM cache, and no folder shared with $vm"
+  store_kinds="$(jq -r --arg e "$entry" '.repositories[$e].caches // [] |
+    map(select(. == "swiftpm" or . == "compilation")) | join(" ")' "$CI_REPOSITORIES" 2>/dev/null)" || store_kinds=""
+  if [ -n "$store_kinds" ]; then
+    store_dir="$state/store-$entry"
+    given_dir="$state/given-$slot"
+    log "a public repository's job: a read-only copy of its caches ($store_kinds), kept only from a push to its default branch"
+  else
+    log "a public repository's job: its entry keeps no caches, and $vm gets no shared folder"
+  fi
 else
   cache_dir="$state/swiftpm-$entry-$slot"
 fi
@@ -447,8 +487,8 @@ fi
 [ -z "$cache_dir" ] || mkdir -p "$cache_dir"
 
 # The compile store's folder, on the same terms as the SwiftPM cache: the
-# entry's own, and none for a public repository's job, whatever its entry's
-# caches say. A job can write to the folder while its VM runs, so what it
+# entry's own, and none for a public repository's job, whose entry's is in
+# store_dir. A job can write to the folder while its VM runs, so what it
 # may have left there is cleared before each use: anything but a plain
 # store.tar, such as a half-written save, a folder or a link. Failing to
 # clear it never fails the run.
@@ -498,7 +538,9 @@ with_timeout() {
   shift
   "$@" &
   pid=$!
-  ( mark_started; sleep "$seconds"; kill "$pid" 2>/dev/null ) &
+  # No stdout: a sleep this leaves behind would hold open a pipe the
+  # command's output goes to, and whatever reads it would wait for the sleep.
+  ( mark_started; sleep "$seconds"; kill "$pid" 2>/dev/null ) >/dev/null &
   killer=$!
   wait "$pid" && status=0 || status=$?
   stop_bg "$killer"
@@ -643,20 +685,27 @@ if [ -z "${CI_KEY_HOLDER:-}" ] || [ ! -x "$CI_KEY_HOLDER" ]; then
 fi
 umask 077
 
-# The key holder's two requests, at the entry's scope, as decision
-# HOMELAB-D8 settled them (see "Registering" in the header).
+# The key holder's three requests, at the entry's scope, the first two as
+# decision HOMELAB-D8 settled them (see "Registering" in the header).
 # - key_holder_jitconfig: asks for the runner config, with the entry's
 #   repository, the runner's name and its label, and prints the answer;
 # - key_holder_delete [<seconds>]: asks it to delete the runner runner_id
 #   names unless it is busy, and prints its answer, deleted, busy or gone,
 #   or fails. Cleanup gives it key_holder_exit_seconds; the rest, the
-#   default.
-# Both go through key_holder, which bounds them.
+#   default;
+# - key_holder_default_push: asks it whether the job this run's runner took
+#   was a push to the default branch, and prints yes, no or running, or
+#   nothing for any other answer, such as a rate limit.
+# All go through key_holder, which bounds them.
 key_holder_jitconfig() {
   key_holder "$key_holder_seconds" jitconfig "$owner/$repo" "$name" "$label"
 }
 key_holder_delete() {
   key_holder "${1:-$key_holder_seconds}" delete "$owner/$repo" "$runner_id"
+}
+key_holder_default_push() {
+  key_holder "$key_holder_seconds" default-push "$owner/$repo" "$name" |
+    jq -r 'select(.answer == "ok") | .default_push | select(. == "yes" or . == "no" or . == "running")' 2>/dev/null
 }
 
 # Runs one key holder request, $2 on, and prints its answer. It gets $1
@@ -682,7 +731,7 @@ key_holder_delete() {
 # doesn't, or sudo is KILLed first, the key holder runs on by itself and
 # can still register or delete a runner after the runner gave up. Its own
 # limit bounds that: at most 4 calls of 10 seconds, so 40 seconds from the
-# start of the request (./key-holder). That is under key_holder_seconds, so
+# start of the request (./key-holder); default-push, which only reads, 70. That is under key_holder_seconds, so
 # a config can't come after the run gave up on it, but over
 # key_holder_exit_seconds: cleanup's delete can still go through after
 # cleanup has logged the runner as not removed, which leaves it removed.
@@ -996,6 +1045,7 @@ cleanup() {
     log "deleting the SwiftPM cache: $drop_cache"
     rm -rf "$cache_dir"
   fi
+  [ -z "$given_dir" ] || rm -rf "${given_dir:?}"
   # A runner that ran its job has already removed itself, and the key
   # holder answers gone.
   [ -z "$runner_id" ] || remove_runner
@@ -1007,6 +1057,11 @@ rm -rf "$bg_dir"
 mkdir "$bg_dir"
 trap cleanup EXIT
 trap 'exit 143' TERM INT
+
+# What a killed run of this slot left of a public entry's caches: its job's
+# copy, and a store half saved, whichever entry's it was.
+rm -rf "$state/given-${slot:?}"
+find "$state" -mindepth 2 -maxdepth 2 -path "$state/store-*/*.tar.new-$slot" -exec rm -f {} + || true
 
 # 2. Fresh VMs.
 for v in "$vm" "$svc_vm"; do
@@ -1023,13 +1078,31 @@ else
 fi
 tart clone "$image" "$vm"
 tart set "$vm" --cpu "$CI_CPU" --memory "$CI_MEMORY_MB"
+# The copies of a public entry's caches that this run's job gets. A clone
+# (cp -c) takes no room and no time on the Mac's APFS. The VM can only read
+# the folder, and the folder is only a copy: should a job ever write to it,
+# the store is untouched, and the folder goes with the run. It also stays
+# whole when the other slot saves a newer store.
+if [ -n "$store_dir" ]; then
+  mkdir -p "$store_dir"
+  mkdir "$given_dir"
+  for kind in $store_kinds; do
+    if [ -f "$store_dir/$kind.tar" ] && [ ! -L "$store_dir/$kind.tar" ]; then
+      cp -c "$store_dir/$kind.tar" "$given_dir/$kind.tar" 2>/dev/null ||
+        cp "$store_dir/$kind.tar" "$given_dir/$kind.tar" ||
+        { rm -f "${given_dir:?}/${kind:?}.tar"; log "warning: could not copy the $kind cache: none for this job"; }
+    fi
+  done
+fi
 log "booting $vm"
 vm_log="$HOME/Library/Logs/ci-vm-$slot.log"
 net_log="$HOME/Library/Logs/ci-net-$slot.log"
 printf '%s booting %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$vm" | tee -a "$net_log" >>"$vm_log"
 # Process substitution, not a pipe, so $! is Tart's PID rather than stamp's.
-# A public entry's VM gets no --dir: see cache_dir.
-if [ -n "$compile_dir" ]; then
+# A public entry's VM gets its caches' copy, read-only (:ro), or no --dir.
+if [ -n "$given_dir" ]; then
+  tart run --no-graphics --net-softnet --dir "caches:$given_dir:ro" "$vm" > >(stamp >>"$vm_log") 2>&1 &
+elif [ -n "$compile_dir" ]; then
   tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" --dir "compilation:$compile_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
 elif [ -n "$cache_dir" ]; then
   tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
@@ -1054,6 +1127,45 @@ done
 # would with no store. A copy cut short at its limit may still be running
 # in the VM, so the job isn't given that folder.
 compile_ready=""
+# The folder in the VM that a kind of a public entry's caches is for, as its
+# shell reads it, and the most MB a saved one may have.
+guest_folder() { case "$1" in swiftpm) echo "$guest_cache" ;; compilation) echo "$guest_compile" ;; esac; }
+max_mb() { case "$1" in swiftpm) echo "$swiftpm_max_mb" ;; compilation) echo "$compile_max_mb" ;; esac; }
+# A public entry's caches, unpacked on the VM's own disk before the runner
+# exists, so before any of a job's code. given_ready is set once a kind's
+# folder is as the store has it, and only such a kind may be saved. One that
+# fails to unpack goes from the store: this VM has run no job, so its tar is
+# bad, and the next push to the default branch saves a new one.
+given_ready=""
+if [ -n "$given_dir" ] && ! share_ready "$guest_given"; then
+  log "warning: $guest_given did not appear in $vm: no caches for this job"
+elif [ -n "$given_dir" ]; then
+  for kind in $store_kinds; do
+    folder="$(guest_folder "$kind")"
+    started="$(date +%s)"
+    status=0
+    if [ -f "$given_dir/$kind.tar" ]; then
+      copy_in_vm "mkdir -p \"$folder\" && /usr/bin/tar -C \"$folder\" -xf '$guest_given/$kind.tar'" || status=$?
+      if [ "$status" -ne 0 ]; then
+        rm -f "${store_dir:?}/${kind:?}.tar"
+        [ "$status" -ne 143 ] || fail "unpacking the $kind cache in $vm took over 10 minutes: deleted it"
+        log "warning: unpacking the $kind cache in $vm failed ($status): deleted it, and this job starts without one"
+        in_vm "rm -rf \"$folder\"" || fail "could not clear $vm's $kind cache"
+      else
+        log "$kind cache copied in ($(du -sh "$given_dir/$kind.tar" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
+      fi
+    else
+      log "no $kind cache yet for $owner/$repo: this job starts without one"
+    fi
+    if in_vm "mkdir -p \"$folder\""; then
+      given_ready="$given_ready $kind"
+      [ "$kind" != compilation ] || compile_ready=yes
+    else
+      log "warning: could not make $vm's $kind cache folder: none for this job"
+    fi
+  done
+  in_vm "touch \"$guest_stamp\"" || given_ready=""
+fi
 if [ -n "$compile_dir" ] && ! share_ready "$guest_compile_share"; then
   log "warning: $guest_compile_share did not appear in $vm: no compile store for this job"
 elif [ -n "$compile_dir" ]; then
@@ -1077,11 +1189,10 @@ elif [ -n "$compile_dir" ]; then
   fi
 fi
 
-# The SwiftPM cache. Any failure here leaves the job to resolve packages
-# from scratch, as it would with no cache. A public entry's VM has no share
-# to wait for, and its job starts with no cache.
+# A private entry's SwiftPM cache. Any failure here leaves the job to
+# resolve packages from scratch, as it would with no cache.
 if [ -z "$cache_dir" ]; then
-  log "no SwiftPM cache copied in: a public repository's job starts without one"
+  :
 elif ! share_ready "$guest_share"; then
   log "warning: $guest_share did not appear in $vm: no SwiftPM cache for this job"
 else
@@ -1103,6 +1214,78 @@ fi
 
 # Docker for the job, or a warning and none.
 [ -z "$svc_image" ] || connect_services || stop_services
+
+# Saves what a public entry's job left in its caches' folders, for every
+# later job of the entry, if the job was a push to the default branch. That
+# is the key holder's answer to give, from GitHub alone, and until it is yes
+# this neither reads a file from the VM nor writes one to the store. GitHub
+# can still show the job as running for a moment after its runner ends, so
+# that answer is asked for again, up to 6 times. Each kind comes as one tar
+# over tart exec, not through a shared folder: there is none the VM can
+# write to. The tar is made in the VM first, so its size is known: when one
+# is cut short the store keeps the one before, and when a kind has grown
+# over its limit the store starts it again from nothing. ulimit -f stops a
+# tar longer than its limit from filling the Mac's disk (bash's unit is
+# 1024 bytes).
+#
+# Every step that can take long has a limit, and is a program or a
+# background job the runner waits for, never one in $(...) or a pipe, so
+# that a TERM runs cleanup at once and not when the step ends: launchd
+# allows ExitTimeOut from there. Never fails the run.
+save_public() {
+  local answer="" tries=0 kind folder packed new size most free started
+  [ -n "$given_ready" ] || return 0
+  while :; do
+    key_holder_default_push >"$bg_dir/default-push" &
+    wait "$!" || true
+    answer="$(cat "$bg_dir/default-push")"
+    tries=$((tries + 1))
+    [ "$answer" = running ] && [ "$tries" -lt 6 ] || break
+    sleep 5
+  done
+  case "$answer" in
+    yes) ;;
+    no) log "GitHub doesn't show this job as a push to $owner/$repo's default branch that succeeded: nothing saved from it"; return 0 ;;
+    *) log "warning: could not tell which job runner $name took: nothing saved from it"; return 0 ;;
+  esac
+  for kind in $given_ready; do
+    folder="$(guest_folder "$kind")"
+    started="$(date +%s)"
+    if ! copy_in_vm "test -n \"\$(find \"$folder\" -type f -newer \"$guest_stamp\" | head -n 1)\""; then
+      log "the job added nothing to the $kind cache: kept as it was"
+      continue
+    fi
+    new="${store_dir:?}/${kind:?}.tar.new-${slot:?}"
+    # A name of its own: a pack that ran out of time may still be writing
+    # its tar in the VM while the next kind is packed.
+    packed="$guest_save-$kind.tar"
+    copy_in_vm "/usr/bin/tar -C \"$folder\" -cf \"$packed\" . && /usr/bin/wc -c <\"$packed\"" >"$bg_dir/size" || : >"$bg_dir/size"
+    size="$(head -c 64 "$bg_dir/size" | tr -d '[:space:]')"
+    case "$size" in
+      '' | 0* | *[!0-9]* | ????????????????*) log "warning: packing the $kind cache in $vm failed: the one before is kept"; continue ;;
+    esac
+    most=$(($(max_mb "$kind") * 1024 * 1024))
+    if [ "$size" -gt "$most" ]; then
+      rm -f "${store_dir:?}/${kind:?}.tar"
+      log "warning: the $kind cache is $((size / 1024 / 1024)) MB, over $(max_mb "$kind"): deleted, so the next job starts without one"
+      continue
+    fi
+    free="$(df -g "$HOME" | awk 'NR == 2 { print $4 }')" || free=""
+    if [ "${free:-0}" -lt $((CI_MIN_FREE_GB + size / 1024 / 1024 / 1024 + 1)) ]; then
+      log "warning: only $free GB free: the $kind cache is not saved"
+      continue
+    fi
+    # shellcheck disable=SC2016 # The inner bash expands them.
+    if with_timeout 600 /bin/bash -c 'ulimit -f "$1" && shift && exec "$@"' save "$((most / 1024))" \
+      tart exec "$vm" /bin/sh -c "cat \"$packed\"" >"$new" &&
+      [ "$(wc -c <"$new" | tr -d '[:space:]')" = "$size" ] && mv -f "$new" "$store_dir/$kind.tar"; then
+      log "$kind cache saved ($(du -sh "$store_dir/$kind.tar" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
+    else
+      rm -f "${store_dir:?}/${kind:?}.tar.new-${slot:?}"
+      log "warning: saving the $kind cache failed: the one before is kept"
+    fi
+  done
+}
 
 # 4. A one-job runner at the entry's scope, unless an apply is waiting to
 # restart this slot. Then the VM goes, and the next run parks.
@@ -1208,10 +1391,9 @@ if [ "$job_status" -eq 0 ]; then
   # Whatever the job resolved goes back for this entry's next job on this
   # slot. A VM
   # with no cache folder left the share untouched, so it stays as it was.
-  # A public repository's job may be anyone's, and nothing yet records which
-  # job ran (DESIGN.md section 10, D9): it had no share, so nothing goes back.
+  # A public repository's job may be anyone's: see save_public.
   if [ "$public" = true ]; then
-    log "a public repository's job: no SwiftPM cache to copy back"
+    save_public
   elif in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
     started="$(date +%s)"
     drop_cache="copying it back did not finish"
@@ -1225,7 +1407,7 @@ if [ "$job_status" -eq 0 ]; then
   # What the job's builds compiled goes back too, for this entry's next job
   # on this slot. A job that put nothing in an empty folder, as one with no
   # Xcode build does, leaves the slot with no store.
-  if [ -n "$compile_ready" ] && in_vm "test -n \"\$(ls -A \"$guest_compile\")\""; then
+  if [ -n "$compile_dir" ] && [ -n "$compile_ready" ] && in_vm "test -n \"\$(ls -A \"$guest_compile\")\""; then
     started="$(date +%s)"
     store="$compile_dir/store.tar"
     clear_compile_dir

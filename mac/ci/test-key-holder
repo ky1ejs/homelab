@@ -132,7 +132,8 @@ exec "$REAL_JQ" "$@"
 # query>, or $T/once-<...> for the next call alone: its first line the
 # code, the rest the body; and its headers with $T/headers-<...>, which
 # replace the default ETag and rate-limit lines; a runner list's page N
-# looks for $T/answer-<...>-p<N> first. $T/hang makes every call
+# looks for $T/answer-<...>-p<N> first, and any call for $T/at<its path,
+# each / made _> before all of them. $T/hang makes every call
 # wait until it is killed; $T/huge makes the answer 70000 bytes, and
 # $T/huge-<...> that call's over 4 MB. $T/block names a file in the
 # request's folder that each call then makes a folder, so the key holder's
@@ -172,7 +173,8 @@ bare="${path%%\?*}"
 key="$method-${bare##*/}"
 page="$(printf "%s" "$path" | sed -n "s/.*[?&]page=\([0-9]*\).*/\1/p")"
 file=""
-if [ -e "$T/once-$key" ]; then file="$T/once-$key"
+if [ -e "$T/at${bare//\//_}" ]; then file="$T/at${bare//\//_}"
+elif [ -e "$T/once-$key" ]; then file="$T/once-$key"
 elif [ -n "$page" ] && [ -e "$T/answer-$key-p$page" ]; then file="$T/answer-$key-p$page"
 elif [ -e "$T/answer-$key" ]; then file="$T/answer-$key"; fi
 if [ -n "$file" ]; then
@@ -422,11 +424,11 @@ refused() {
 # --- the requests: every refusal ----------------------------------------------------
 
 name=mac-studio-1-20261217204500
-refused "no request" "no request: jitconfig, delete, runs, jobs, fork-approval, permission, member and runners"
-refused "another request: the key" "unknown request 'key': only jitconfig, delete, runs, jobs, fork-approval, permission, member and runners" key ky1ejs/pr-bar
-refused "another request: a token" "unknown request 'token': only jitconfig, delete, runs, jobs, fork-approval, permission, member and runners" token ky1ejs/pr-bar
-refused "another request: a read" "unknown request 'list': only jitconfig, delete, runs, jobs, fork-approval, permission, member and runners" list ky1ejs/pr-bar
-refused "another endpoint, as a path" "unknown request '/repos/ky1ejs/pr-bar/collaborators': only jitconfig, delete, runs, jobs, fork-approval, permission, member and runners" /repos/ky1ejs/pr-bar/collaborators
+refused "no request" "no request: jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push"
+refused "another request: the key" "unknown request 'key': only jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push" key ky1ejs/pr-bar
+refused "another request: a token" "unknown request 'token': only jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push" token ky1ejs/pr-bar
+refused "another request: a read" "unknown request 'list': only jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push" list ky1ejs/pr-bar
+refused "another endpoint, as a path" "unknown request '/repos/ky1ejs/pr-bar/collaborators': only jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push" /repos/ky1ejs/pr-bar/collaborators
 refused "jitconfig with too few arguments" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig ky1ejs/pr-bar "$name"
 refused "jitconfig with a second label" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig ky1ejs/pr-bar "$name" pr-bar-mac self-hosted
 refused "delete with no ID" "delete takes <owner>/<repo> <runner ID>" delete ky1ejs/pr-bar
@@ -455,7 +457,7 @@ refused "a runner ID of 20 digits" "not a runner ID: '12345678901234567890'" del
 # scope too, for Cut's entry, with no call to GitHub.
 refused "org: jitconfig with too few arguments" "jitconfig takes <owner>/<repo> <runner name> <label>" jitconfig cut-watch/cut "$name"
 refused "org: delete with two IDs" "delete takes <owner>/<repo> <runner ID>" delete cut-watch/cut 888 889
-refused "org: another request" "unknown request 'groups': only jitconfig, delete, runs, jobs, fork-approval, permission, member and runners" groups cut-watch/cut
+refused "org: another request" "unknown request 'groups': only jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push" groups cut-watch/cut
 refused "org: an owner off the allowlist" "someone/cut is not on the allowlist" jitconfig someone/cut "$name" cut-mac
 refused "org: another repository of the organisation" "cut-watch/other is not on the allowlist" delete cut-watch/other 888
 refused "org: a label not in the config" "label 'self-hosted' is not cut-watch/cut's" jitconfig cut-watch/cut "$name" self-hosted
@@ -1401,6 +1403,202 @@ done
 [ -z "$(find "$keydir" -mindepth 1 -maxdepth 1 -name 'req.*')" ] || fail "parallel reads left a request folder: $(ls -A "$keydir")"
 pass "eight of the new reads at once: each answer whole, each cache file whole, nothing left over"
 
+# --- default-push: was the job this runner took a push to the default branch --------------
+
+# What the runner asks before it keeps what a public entry's job built
+# (DESIGN.md section 10), so each way a job that is not a finished push to
+# the default branch could pass for one has a case that must answer no.
+ran=mac-studio-1-20261219100002
+refused "default-push with no runner" "default-push takes <owner>/<repo> <runner name>" default-push ky1ejs/pr-bar
+refused "default-push with more" "default-push takes <owner>/<repo> <runner name>" default-push ky1ejs/pr-bar "$ran" yes
+refused "default-push for another machine's runner" "not one of this Studio's runner names: 'GitHub?Actions?12'" default-push ky1ejs/pr-bar "GitHub Actions 12"
+refused "default-push for a slot the config lacks" "not one of this Studio's runner names: 'mac-studio-3-20261219100002'" default-push ky1ejs/pr-bar mac-studio-3-20261219100002
+refused "default-push off the allowlist" "ky1ejs/orca is not on the allowlist" default-push ky1ejs/orca "$ran"
+
+repo_at=/repos/ky1ejs/pr-bar
+at() { printf '%s/at%s' "$T" "${1//\//_}"; }
+main_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+old_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+# A push to main whose second run's one Mac job went to $ran, and finished
+# well, on a commit main has since gone past: a merge moved main there 3
+# seconds before GitHub created the run. As Pillar's do, each run called a
+# workflow of its own repository by path. $1, a jq filter, changes the
+# runs' answer, and $2 the second run's jobs'.
+pushed() {
+  reset
+  printf '200\n{"id": 1, "full_name": "ky1ejs/pr-bar", "default_branch": "main", "description": "SECRETSTEP"}\n' >"$(at "$repo_at")"
+  { echo 200; jq -cn --arg main "$main_sha" --arg old "$old_sha" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    def run($id; $sha; $status): {id: $id, name: "SECRETSTEP", event: "push", status: $status, updated_at: $now,
+      created_at: "2026-12-19T09:00:03Z", run_attempt: 1,
+      referenced_workflows: [{path: "ky1ejs/pr-bar/.github/workflows/mac-runner.yml@\($sha)", sha: $sha, ref: "refs/heads/main"}],
+      head_branch: "main", head_sha: $sha, head_repository: {full_name: "ky1ejs/pr-bar"},
+      repository: {full_name: "ky1ejs/pr-bar"}};
+    {total_count: 2, workflow_runs: [run(31; $main; "in_progress"), run(32; $old; "completed")]}' | jq -c "${1:-.}"; } >"$(at "$repo_at/actions/runs")"
+  printf '200\n{"jobs": [{"id": 1, "run_id": 31, "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 7"}, {"id": 2, "run_id": 31, "status": "queued", "conclusion": null, "runner_name": null}]}\n' >"$(at "$repo_at/actions/runs/31/jobs")"
+  { echo 200; jq -cn --arg ran "$ran" '{jobs: [{id: 3, run_id: 32, status: "completed", conclusion: "success", runner_name: "mac-studio-1-20261219100001"},
+    {id: 4, run_id: 32, name: "SECRETSTEP", status: "completed", conclusion: "success", runner_name: $ran}]}' | jq -c "${2:-.}"; } >"$(at "$repo_at/actions/runs/32/jobs")"
+  moves "$main_sha" 2026-12-19T09:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+}
+# main's history, as GitHub lists it: a merge to each commit at each time.
+moves() {
+  { echo 200; jq -cn '$ARGS.positional as $a | [range(0; $a | length; 2) | {activity_type: "pr_merge", ref: "refs/heads/main",
+    before: "SECRETSTEP", after: $a[.], timestamp: $a[. + 1]}]' --args "$@"; } >"$(at "$repo_at/activity")"
+}
+# push_answer <check> <word>: that word, and nothing of GitHub's but it.
+push_answer() {
+  answered "$1" "{\"answer\":\"ok\",\"default_push\":\"$2\",$rate}" default-push KY1EJS/PR-Bar "$ran"
+  ! grep -q SECRETSTEP "$T/out" || fail "$1: printed a field of GitHub's: $(cat "$T/out")"
+  pass "default-push: $1: $2"
+}
+pushed
+push_answer "a finished job of a push to main, since moved on" yes
+calls_were "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" \
+  "GET /repos/ky1ejs/pr-bar" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?event=push&branch=main&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs/31/jobs?filter=latest&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs/32/jobs?filter=latest&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/activity?ref=refs/heads/main&per_page=100"
+token_asked 9 "$read_token"
+pass "default-push: its calls, with a read token for the one repository"
+pushed '.workflow_runs[1] |= (.head_sha = "'"$main_sha"'" | .referenced_workflows[0].path |= sub("@.*"; "@'"$main_sha"'"))'
+push_answer "the same on main's newest commit" yes
+
+# Everything else is no. A runner that took a pull request's job, or a
+# dispatch's, is in no run this lists; the filters are checked here again,
+# so a run GitHub listed anyway doesn't pass.
+pushed . '.jobs[1].runner_name = "mac-studio-1-20261219100003"'
+push_answer "a runner no push's job names, as a pull request's is" no
+[ "$(grep -c '/activity' "$T/curl.calls")" = 0 ] || fail "default-push read main's history for a job it never found"
+pushed '.workflow_runs = []'
+push_answer "no push at all" no
+for event in pull_request pull_request_target workflow_dispatch schedule workflow_run; do
+  pushed '.workflow_runs[1].event = "'"$event"'"'
+  push_answer "a run of event $event" no
+done
+pushed '.workflow_runs[1].head_branch = "feature"'
+push_answer "a push to another branch" no
+pushed '.workflow_runs[1].head_repository.full_name = "someone/pr-bar"'
+push_answer "a commit from a fork" no
+pushed '.workflow_runs[1].head_repository = null'
+push_answer "a run with no head repository" no
+pushed '.workflow_runs[1].repository.full_name = "ky1ejs/other"'
+push_answer "a run of another repository" no
+pushed '.workflow_runs[1].updated_at = "2026-01-01T00:00:00Z"'
+push_answer "a run that ended long before the question" no
+pushed '.workflow_runs[1].head_sha = "main"'
+push_answer "a run whose commit is not a SHA" no
+# A re-run runs a commit main may have reverted since.
+pushed '.workflow_runs[1].run_attempt = 2'
+push_answer "a re-run of a push to main" no
+pushed 'del(.workflow_runs[1].run_attempt)'
+push_answer "a run with no attempt number" no
+# A tag named main is a push whose head_branch is main, on main's newest
+# commit too, seconds after the merge (PR 251's second review). What tells
+# them apart is the ref of a workflow the run called by path. One called at
+# a written ref says main whatever the run came from, and so does another
+# repository's.
+called=".workflow_runs[1].referenced_workflows"
+pushed "${called}[0].ref = \"refs/tags/main\""
+push_answer "a tag named main, on main's newest commit" no
+pushed "$called += [${called}[0] | .ref = \"refs/tags/main\"]"
+push_answer "a run whose called workflows disagree on its ref" no
+pushed "${called}[0] |= del(.ref)"
+push_answer "a called workflow with no ref" no
+# unproven <check>: no, and a line that says what the workflow lacks.
+unproven() {
+  run default-push KY1EJS/PR-Bar "$ran"
+  [ "$rc" -eq 0 ] || fail "$1: exited $rc: $(cat "$T/err")"
+  [ "$(cat "$T/out")" = "{\"answer\":\"ok\",\"default_push\":\"no\",$rate}" ] || fail "$1: printed $(cat "$T/out")"
+  [ "$(cat "$T/err")" = 'key-holder: run 32 of ky1ejs/pr-bar called no workflow of its own repository by path, so GitHub does not record the ref it came from' ] ||
+    fail "$1: logged $(cat "$T/err")"
+  pass "default-push: $1: no, and it says why"
+}
+for from in "ky1ejs/pr-bar/.github/workflows/mac-runner.yml@main" "ky1ejs/pr-bar/.github/workflows/mac-runner.yml@$main_sha" \
+  "ky1ejs/other/.github/workflows/mac-runner.yml@$old_sha" "ky1ejs/pr-bar-2/.github/workflows/mac-runner.yml@$old_sha"; do
+  pushed "${called}[0].path = \"$from\""
+  unproven "a run that called only $from"
+done
+for none in "$called = []" "$called = null" "del($called)"; do
+  pushed "$none"
+  unproven "a run that called no workflow, $none"
+done
+pushed "$called += [{path: \"actions/shared/.github/workflows/x.yml@v1\", sha: \"$main_sha\", ref: \"refs/tags/v1\"}]"
+push_answer "a push that also called another repository's workflow" yes
+# Were that ref ever main's for a tag, main's history still stops a tag on
+# a commit main never moved to, one of a merged pull request's own included
+# (PR 251's first review), and on one main moved to long before.
+pushed
+moves "$main_sha" 2026-12-19T09:00:00Z
+push_answer "a tag named main, on a commit main never moved to" no
+pushed
+moves "$old_sha" 2026-12-19T08:00:00Z
+push_answer "a tag named main, on a commit main moved to an hour before" no
+pushed
+moves "$old_sha" 2026-12-19T09:30:00Z
+push_answer "a run from before main moved to its commit" no
+pushed
+moves "$old_sha" 2026-12-19T08:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+push_answer "a commit main moved to twice, the second time by this push" yes
+pushed
+sed -i 's|refs/heads/main|refs/tags/main|g' "$(at "$repo_at/activity")"
+push_answer "a move of another ref to the commit" no
+pushed . '.jobs[1].conclusion = "failure"'
+push_answer "a job that failed" no
+pushed . '.jobs[1].conclusion = "cancelled"'
+push_answer "a job that was cancelled" no
+pushed . '.jobs[1].conclusion = null'
+push_answer "a finished job with no conclusion" no
+pushed . '.jobs[0].runner_name = .jobs[1].runner_name'
+push_answer "two jobs on one runner's name" no
+pushed . '.jobs[1] |= (.status = "in_progress" | .conclusion = null)'
+push_answer "the job GitHub still shows running" running
+
+# What it can't read is a failure, never a yes.
+check="default-push with no default branch" message="GitHub gave no default branch for ky1ejs/pr-bar that this can ask about"
+pushed; printf '200\n{"full_name": "ky1ejs/pr-bar"}\n' >"$(at "$repo_at")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push with a branch name that would change the request"
+pushed; printf '200\n{"default_branch": "main&event=pull_request"}\n' >"$(at "$repo_at")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when GitHub refuses main's history" message="could not read the history of main of ky1ejs/pr-bar"
+pushed; printf '403\n{"message": "Resource not accessible by integration"}\n' >"$(at "$repo_at/activity")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when main's history is not a list" message="GitHub's answer for the history of main of ky1ejs/pr-bar is not a list of it"
+pushed; printf '200\n[{"ref": "refs/heads/main", "after": "%s", "timestamp": "then"}]\n' "$old_sha" >"$(at "$repo_at/activity")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when a run's jobs can't be read" message="could not read the jobs of ky1ejs/pr-bar"
+pushed; printf '500\n{}\n' >"$(at "$repo_at/actions/runs/31/jobs")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when the pushes are not a list" message="GitHub's answer for the pushes to main of ky1ejs/pr-bar is not a list of them"
+pushed; printf '200\n{"total_count": 1}\n' >"$(at "$repo_at/actions/runs")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+
+# It reads the jobs of at most DEFAULT_PUSH_RUNS runs, however many match.
+most="$(sed -n 's/^DEFAULT_PUSH_RUNS=//p' "$here/key-holder")"
+pushed ".workflow_runs = [range(0; $((most + 1))) as \$n | .workflow_runs[0] | .id = 100 + \$n]"
+printf '200\n{"jobs": []}\n' >"$T/answer-GET-jobs"
+check="default-push with $((most + 1)) runs it could be" message="ky1ejs/pr-bar has over $most pushes to main it could be"
+fails_read default-push ky1ejs/pr-bar "$ran"
+[ "$(grep -c '/jobs?' "$T/curl.calls")" = "$most" ] || fail "default-push read the jobs of $(grep -c '/jobs?' "$T/curl.calls") runs, not $most"
+# It starts no call past its time, the token's calls counted, so its time
+# with one call more is inside the runner's limit.
+pushed
+cp "$script" "$tmp/key-holder.whole"
+sed -i 's/^DEFAULT_PUSH_SECONDS=.*/DEFAULT_PUSH_SECONDS=-1/' "$script"
+check="default-push out of time" message="ran out of time finding the job of runner $ran in ky1ejs/pr-bar"
+fails_read default-push ky1ejs/pr-bar "$ran"
+cp "$tmp/key-holder.whole" "$script"
+[ "$(sed 1,2d "$T/curl.calls")" = "" ] || fail "default-push called GitHub past its time: $(cat "$T/curl.calls")"
+in_default_push="$(sed -n '/^default_push() {$/,/^}$/p' "$here/key-holder")"
+if [ "$(grep -c 'timed_read "' <<<"$in_default_push")" != 4 ] || grep -q 'read_call' <<<"$in_default_push"; then
+  fail "a call of default_push's is not timed"
+fi
+seconds="$(sed -n 's/^DEFAULT_PUSH_SECONDS=//p' "$here/key-holder")"
+call_seconds="$(sed -n 's/^MAX_TIME=//p' "$here/key-holder")"
+runner_seconds="$(sed -n 's/^key_holder_seconds=//p' "$here/runner")"
+[ $((seconds + call_seconds)) -lt "$runner_seconds" ] || fail "default-push may take $((seconds + call_seconds)) seconds, over the runner's $runner_seconds"
+pass "default-push: at most $most runs read, in at most $((seconds + call_seconds)) seconds, under the runner's $runner_seconds"
+
 # --- the token cache ------------------------------------------------------------------
 
 # A cached token within 5 minutes of its expiry, or past it, is replaced.
@@ -1816,6 +2014,7 @@ rm -f "$T/curl.pid"; term_case "jobs, with its token cached" jobs ky1ejs/pr-bar 
 reset; term_case "member, minting its token" member cut-watch/cut someone
 reset; answered "a first runner list" "$studio_runners" runners cut-watch/cut
 rm -f "$T/curl.pid"; term_case "runners, with its token cached" runners cut-watch/cut
+reset; term_case "default-push, minting its token" default-push ky1ejs/pr-bar "$ran"
 
 # --- worker's command ---------------------------------------------------------------
 

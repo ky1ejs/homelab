@@ -236,11 +236,11 @@ header comments carry the rationale, not just the mechanics:
   never read twice.
   At either scope it never reads a key, mints a token or calls GitHub's
   API, and asks the key holder (`CI_KEY_HOLDER`, in every slot's
-  environment) only for the two runner requests of
-  `mac/ci/DESIGN.md` section 1, `jitconfig` and `delete`, answered as decision
+  environment) only for the three runner requests of
+  `mac/ci/DESIGN.md` section 1: `jitconfig` and `delete`, answered as decision
   HOMELAB-D8 settled: the runner's ID and its config, and nothing else; a
-  delete unless busy, answered deleted, busy or gone. It gets no read,
-  takes nothing but deleted or gone for removed. Each request runs in its
+  delete unless busy, answered deleted, busy or gone; and `default-push`,
+  for a public entry's caches. It takes nothing but deleted or gone for removed. Each request runs in its
   own process group with a limit, 90 seconds or 12 in cleanup: the runner
   sends the group TERM, then KILL, kills what it left once it ends, reads
   at most 64 KB of its answer, and gives up on an answer still held open a
@@ -267,7 +267,8 @@ header comments carry the rationale, not just the mechanics:
   an organisation's config in the runner group whose ID it looks up itself
   by the entry's group name, refused when the organisation has none of
   that name, and the reads `runs`, `jobs`, `fork-approval`, `permission`,
-  `member` and `runners` at either. A read prints only the fields the
+  `member` and `runners` at either, and `default-push`, which answers one
+  word about a runner's job. A read prints only the fields the
   scheduler's `GitHub` interface returns for it, built by jq from named
   fields, and `runners` only this Studio's runners. A read's token has
   only the read permissions its endpoint needs, never a write, narrowed to
@@ -291,7 +292,7 @@ header comments carry the rationale, not just the mechanics:
   against one cache, and runs every case with a hostile HOME (a `.jq`, a
   `.curlrc`), PATH, proxies and openssl config. A new request is a new set
   of those cases, and a new token permission set a new cache file name.
-  The answers it checks, the reads' and the delete's, are the files in
+  The answers it checks, the scheduler's reads' and the delete's, are the files in
   `mac/ci/testdata/key-holder/`, which the scheduler's `keyholder_test.go`
   parses too, so a change to what the key holder prints is a change to
   those files and to the scheduler's parser, `mac/ci/scheduler/keyholder.go`.
@@ -320,8 +321,11 @@ header comments carry the rationale, not just the mechanics:
   An entry's caches are `swiftpm-<entry>-<slot>` and
   `compilation-<entry>-<slot>`, so an entry's name is a
   plain name in `repositories.nix` and the runner both (`test-config` and
-  `test-runner` have a case per bad name); a public entry's is never copied
-  back by the runner (DESIGN.md section 10, D9).
+  `test-runner` have a case per bad name). A public entry's are in
+  `store-<entry>`: its jobs get a read-only copy, and `save_public` in the
+  runner writes the store only after the key holder's `default-push`
+  answers `yes`. Never give a public entry's VM a writable share, or read
+  anything the VM said to decide what is saved (DESIGN.md section 10, D13).
   The images are profiles in `mac/ci/settings.nix`, each with its own
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs

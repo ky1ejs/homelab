@@ -2750,8 +2750,9 @@ serves.
 | GitHub | Just-in-time runners in cut-watch's `cut-mac` runner group, label `cut-mac`, and on `ky1ejs/pillar` at repository scope, label `pillar-mac`, registered and removed by [the key holder](#the-key-holder) with the one GitHub App, `ci-der`, once the scheduler assigns a slot a queued job |
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
-| Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
+| Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry's is in its store, below |
 | Compile store | For a private entry whose `caches` name `compilation` (Cut's): the compiler's results, one tar per entry and slot, `~worker/Library/Caches/ci/compilation-<entry>-<slot>/store.tar`, kept between jobs and deleted if it passes 6 GB. Only a build that reads `CI_COMPILATION_CACHE` uses it |
+| Public entries' store | Both kinds for a public entry whose `caches` name them (Pillar's), `~worker/Library/Caches/ci/store-<entry>`: `swiftpm.tar`, 4 GB at most, and `compilation.tar`, 6 GB, for both slots. Its jobs get a read-only copy, and only a successful push to its default branch, by GitHub's record, saves a new one |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler and jobs waiting too long, an email alert no workflow reads |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut's and Pillar's entries |
 
@@ -2772,7 +2773,7 @@ There are two entries. Cut's: `cut-watch/cut`, organisation scope, group
 and label `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache,
 compile store, and the services below. Pillar's: `ky1ejs/pillar`, public, repository scope,
 label `pillar-mac`, profile `ios`, priority 5, `maxSlots` 1, an hour's job
-limit, no cache and no services. Kyle's go-ahead for Pillar's entry and for
+limit, both caches, which only pushes to its `main` fill, and no services. Kyle's go-ahead for Pillar's entry and for
 the two flags it needs, `allowRepositoryScope` and
 `allowPublicRepositories`, is Orca HOMELAB-D18 option B: the entry went in
 before [`mac/ci/DESIGN.md`](../mac/ci/DESIGN.md) section 12 items 13 and
@@ -2892,8 +2893,10 @@ App, `ci-der`, serves every entry, and it has repository Administration:
 write, which is owner-level control of every repository it is installed
 on, so its key is never worker's. The run reads no key, mints no token and
 calls no GitHub API. It asks the key holder, a command run as another user
-that `CI_KEY_HOLDER` names, for two things only, as decision HOMELAB-D8
-settled them. A runner config, naming the repository, the runner's name
+that `CI_KEY_HOLDER` names, for two things, as decision HOMELAB-D8
+settled them, and for a public entry's job a third: whether that job was a
+push to the default branch that succeeded ([its answers](#the-key-holder)).
+A runner config, naming the repository, the runner's name
 and its label, answered with the runner's numeric ID and the encoded
 config and nothing else; the run refuses an answer with anything more.
 The key holder picks the scope from its allowlist: Cut's runner goes in
@@ -2901,9 +2904,8 @@ cut-watch's `cut-mac` group, whose ID the key holder looks up, a
 repository-scope entry's on the repository. And a delete, naming the
 repository and that ID, which means "delete unless busy": the key holder
 reads the runner's status itself and answers `deleted`, `busy` or `gone`.
-Worker gets no read. A drain, a release and the idle limit send that
-delete: `deleted` or `gone` is removed, `busy` leaves the runner to its
-job, and a failure or any other answer counts as not removed. Cleanup's
+A drain, a release and the idle limit send that delete: `deleted` or
+`gone` is removed, `busy` leaves the runner to its job, and a failure or any other answer counts as not removed. Cleanup's
 delete at exit can be answered `busy` too, as when a limit stopped the VM
 mid-job: the run logs it and ends as it would have, never retrying. That
 runner stays registered, offline, for the scheduler's cleanup (DESIGN.md
@@ -2923,7 +2925,8 @@ registration, which fails the run, and not removed anywhere else. A
 config request killed that way may still have registered a runner whose
 ID the run never learns; it is left registered the same way. The key
 holder can outlive the runner's limit if sudo doesn't pass the TERM on,
-for at most its own 40 seconds (four 10-second calls): under a config's
+for at most its own 40 seconds (four 10-second calls; 70 for the third
+question, which changes nothing): under a config's
 90, so no config comes late, but over cleanup's 12, so cleanup's delete
 may still go through after the run logged it as not removed.
 `mac/ci/repositories.nix` refuses a repository-scope entry unless
@@ -2974,11 +2977,8 @@ cache cloned all 14 of Cut's packages (about 1.2 GB) in every job. GitHub's
 folder, so Cut's workflows skip it on the Mac Studio. A failed copy only
 costs the job its cache: it resolves from scratch, as before. The cache
 is the entry's own, `swiftpm-<entry>-<slot>`, so a job reads only what
-its own repository's earlier jobs left. A public repository's job may be
-anyone's, so it gets no cache at all: its VM boots with no shared folder,
-nothing is copied in or back, and it has no folder of its own. It starts
-with an empty cache every time and has nothing on the Mac to write for the
-next job. Pillar's is the one public entry.
+its own repository's earlier jobs left. A public entry's works another
+way, below.
 
 An entry whose `caches` name `compilation` also keeps Xcode's compilation
 cache, a store of compiler results keyed by a hash of everything that went
@@ -2997,6 +2997,21 @@ of a build that ships: what an earlier job compiled then can't reach it.
 Leave it out of a build whose index store something reads too, such as a
 dead code check: a result from the store writes no index. Why each part is
 so is in DESIGN.md, D12.
+
+A public repository's jobs run pull requests' code, so none of them may
+change what a later job starts from. Its caches are two tars in
+`store-<entry>`. Each job's VM gets a copy of them, shared read-only at
+`/Volumes/My Shared Files/caches` and unpacked before its runner exists, to
+the same two folders a private entry's job has, with the same
+`CI_COMPILATION_CACHE`. When the job ends, the runner asks [the key
+holder](#the-key-holder) whether GitHub shows that its runner took a job of
+a push to the default branch, not to a tag of that name, on its first
+attempt, and that it succeeded. GitHub tells a branch from a tag only for a
+run that calls another workflow of its own repository, so the entry's
+workflow must. Only then does it pack what the job added and replace the
+store. Any other job, and any failure to find out, saves nothing, and
+`ci-runner-<slot>.log` says `nothing saved from it`. Pillar's is the one
+public entry. DESIGN.md section 10 has the checks, and D13 why.
 
 The VMs run in worker's session, not as a daemon: Apple's Virtualization
 framework refuses to run in one. So after a restart nothing runs until
@@ -3437,13 +3452,23 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   sudo rm -rf ~worker/Library/Caches/ci/swiftpm-cut-1
   ```
 
-  Another entry's is `swiftpm-<entry>-<slot>`. A public entry has none:
-  its jobs get no cache and no shared folder.
+  Another private entry's is `swiftpm-<entry>-<slot>`.
 - **To reset a slot's compile store**, delete its folder. The next job on
   that slot compiles from scratch and fills it again:
 
   ```sh
   sudo rm -rf ~worker/Library/Caches/ci/compilation-cut-1
+  ```
+
+- **To reset a public entry's caches**, delete its store. The next push to
+  its default branch fills it again. Do it after reverting anything
+  harmful, such as a bad dependency: the revert doesn't take back what its
+  jobs left in the store. First let the Studio's jobs of pushes from before
+  the revert end, or cancel them: one that ends later fills it again. A
+  re-run of one doesn't: only a run's first attempt fills the store.
+
+  ```sh
+  sudo rm -rf ~worker/Library/Caches/ci/store-pillar
   ```
 
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
@@ -3564,8 +3589,9 @@ left over is under [Accepted risks](#accepted-risks).
 - **A public repository needs three more things.** Its "Approval for
   running fork pull request workflows from contributors" is "Require
   approval for all external contributors", which the scheduler reads
-  before serving it at all; its jobs get no cache and no folder shared
-  with the Mac; and its workflows need no secret in a pull request's job.
+  before serving it at all; its jobs get its caches read-only, and only a
+  push to its default branch fills them; and its workflows need no secret
+  in a pull request's job.
   A fork's run only reaches the Studio if the fork edits `runs-on` and a
   maintainer approves it; the trust test then refuses it and it holds the
   repository until the maintainer cancels it, so cancelling is part of
@@ -3756,7 +3782,7 @@ installs `ci-der` and writes `allowRepositoryScope` and
      public = true;
      allowPublicRepositories = true;   # Kyle's line
      maxJobSeconds = 60 * 60;   # optional: over its longest job's timeout
-     caches = [ ];              # a public entry keeps none; a private one may take [ "swiftpm" "compilation" ]
+     caches = [ "swiftpm" "compilation" ];   # either, both or [ ]; a public entry's fill only from its default branch
      services = null;           # Cut's alone
    };
    ```
@@ -3807,7 +3833,11 @@ installs `ci-der` and writes `allowRepositoryScope` and
    secret delete HEALTHCHECKS_READ_KEY --repo <owner>/<repo>`. Give
    each macOS job `needs: runner` and `runs-on: ${{
    fromJSON(needs.runner.outputs.runs-on) }}`, as the template's `build` job does. Its jobs on Ubuntu stay as
-   they are. It worked when actionlint passes on it, and the pull request's
+   they are. For a public entry with `caches`, put the *choose a runner* job
+   in a workflow of its own (`on: workflow_call`) and call it by path
+   (`uses: ./.github/workflows/mac-runner.yml`), as `ky1ejs/pillar` does:
+   without such a call GitHub doesn't show that a run came from the default
+   branch, and nothing ever fills its caches. It worked when actionlint passes on it, and the pull request's
    *choose a runner* job logs `the Mac Studio, example-mac: a trusted
    run, and MAC_CI_RUNNER is unset`. Its log says which rule chose
    otherwise.
@@ -3817,10 +3847,12 @@ installs `ci-der` and writes `allowRepositoryScope` and
      so of queuing;
    - as kylejs, `sudo tail -n 30 ~worker/Library/Logs/ci-runner-<slot>.log`
      shows `took assignment example-...: entry example`, `booting
-     cut-ci-<slot>`, for a public entry `a public repository's job: no
-     SwiftPM cache, and no folder shared with cut-ci-<slot>`, then `runner
+     cut-ci-<slot>`, for a public entry `a public repository's job: a
+     read-only copy of its caches`, then `runner
      mac-studio-<slot>-... waiting for a job` and `runner ... finished`,
-     with no `the key holder refused` or `did not answer` line;
+     with no `the key holder refused` or `did not answer` line. For a
+     public entry the last line is `nothing saved from it`, and after the
+     merge the push's job logs `cache saved` instead;
    - once it ends, `hl ci status` shows the slot `idle`, `tart list` in
      `worker-shell` has no `cut-ci-<slot>`, and `ci-key-holder runners
      ky1ejs/example-app` lists no runner, or only one offline that the
@@ -3867,7 +3899,9 @@ What it leaves, to do by hand:
   stays in its Settings, Actions, Runners until deleted there.
 - **Its caches:** `swiftpm-<entry>-<slot>` and `compilation-<entry>-<slot>`,
   for a private entry with `caches`:
-  `sudo rm -rf ~worker/Library/Caches/ci/{swiftpm,compilation}-<entry>-{1,2}`.
+  `sudo rm -rf ~worker/Library/Caches/ci/{swiftpm,compilation}-<entry>-{1,2}`;
+  `store-<entry>` for a public one:
+  `sudo rm -rf ~worker/Library/Caches/ci/store-<entry>`.
 - **Its images:** a profile no other entry uses keeps its image and
   `-prev`: `tart delete <image>` and `tart delete <image>-prev` in
   `worker-shell`. A slot VM of that image a killed run left behind
@@ -4056,7 +4090,8 @@ fails Cut, this is not enough: [roll back](#rolling-back) by reverting it.
    with them, delete from `~worker/Library/Caches/ci` the scheduler's files
    (`scheduler.json`, `scheduler.health`, `scheduler.queue`, `assign-*`, `assigned-*`,
    `release-*`, `hold-*`, `rejected-*`) and the `swiftpm-<entry>-<slot>`
-   and `compilation-<entry>-<slot>` caches, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
+   and `compilation-<entry>-<slot>` caches, the public entries'
+   `store-<entry>` and `given-<slot>`, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
    read.
 
 Rolling back only the move to the key holder is reverting HOMELAB-30's
@@ -4086,7 +4121,8 @@ worker's HOME, PATH or proxies can't change what it does.
 
 What worker can ask, and nothing more (DESIGN.md section 1 has the whole
 interface): the slots send `jitconfig` and `delete`, for every entry,
-Cut's included, and the scheduler every read and `delete`:
+Cut's included, and `default-push`, for a public one with caches; the
+scheduler sends every other read and `delete`:
 
 - `ci-key-holder jitconfig <owner>/<repo> <runner name> <label>` registers a
   just-in-time runner and prints its ID and encoded config. For a
@@ -4113,6 +4149,13 @@ Cut's included, and the scheduler every read and `delete`:
   entry's target, the repository's or, at organisation scope, the whole
   organisation's: each one's ID, name, whether it is online and whether it
   is busy. Runners whose name isn't this Studio's are left out.
+- `ci-key-holder default-push <owner>/<repo> <runner name>` says whether the
+  job that runner took was a push to the repository's default branch that
+  succeeded: `yes`, `no`, or `running` while GitHub still shows it so. It
+  says `no` for a re-run, and for a run that called no workflow of its own
+  repository by path, with a line that says so. It
+  finds a job that ended in the last 30 minutes, and says `no` for one it
+  can't find.
 
 A read answers one line of JSON: `ok` with those fields, GitHub's ETag and
 its rate-limit numbers; `not_modified` for a 304 to the ETag given;
@@ -4410,8 +4453,8 @@ step 3 deletes; or revert only as far as the key holder.
   connection as soon as it accepts it.
 - A job can change its slot's package cache, which the next job on that
   slot starts from, a TestFlight deploy included. Another repository's jobs
-  never read it, and a public repository's job gets no cache and no shared
-  folder, so it has nothing to change.
+  never read it. A public repository's jobs can't change theirs, except a
+  push to its default branch.
   `Package.resolved` pins
   each package to a commit, so a changed clone can't change what is built,
   but a changed git config in one could run a command in the next job. Only
@@ -4421,6 +4464,11 @@ step 3 deletes; or revert only as far as the key holder.
   compiles. Cut's TestFlight and App Store builds don't read the store, so
   it can't change what ships, and only branches in Cut's private repository
   write it.
+- What is merged to a public entry's default branch, its dependencies
+  included, writes that entry's caches, which its later jobs start from,
+  and a revert doesn't take it back: delete the store then (above). A
+  build that ships leaves out `CI_COMPILATION_CACHE`, and Pillar's
+  TestFlight upload runs on GitHub's runners.
 
 ### Still to test
 
@@ -4565,8 +4613,10 @@ give the commands for those they name:
 8. The `macos` profile builds from its source, and both profiles with
    their `-prev`s leave more than 50 GB free (image profiles, above).
 9. Each entry's cache is `swiftpm-<entry>-<slot>`, its compile store, if
-   its `caches` name one, `compilation-<entry>-<slot>`, and a public entry's
-   job boots with no shared folder and leaves no folder.
+   its `caches` name one, `compilation-<entry>-<slot>`. A public entry's
+   are item 20 of DESIGN.md section 12: a pull request's job gets a
+   read-only copy and saves nothing, and a push to `main` fills
+   `store-<entry>`.
 10. Step 7's Softnet checks pass in a `macos` profile VM.
 11. Stopping the scheduler takes *Mac CI* down within 15 minutes while
     both slots are `idle`, and Cut's next push runs on GitHub's runner;

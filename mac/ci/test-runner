@@ -155,6 +155,13 @@ case "$1" in
   set) ;;
   run)
     echo "booted $last"
+    # What a public entry VM is given, as it boots. With $T/job-tampers, a
+    # job that got past the read-only share and wrote to it.
+    given="$(printf "%s\n" "$*" | sed -n "s/.*--dir caches:\([^ ]*\):ro .*/\1/p")"
+    if [ -n "$given" ]; then
+      cp -R "$given" "$T/given-seen"
+      if [ -e "$T/job-tampers" ]; then for f in swiftpm compilation; do echo poison >"$given/$f.tar"; done; fi
+    fi
     i=0
     while [ ! -e "$T/stopped-$last" ] && [ "$i" -lt 1200 ]; do
       "$REAL_SLEEP" 0.05
@@ -234,6 +241,39 @@ case "$1" in
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
     case "$*" in
+      # A public entry caches: packed into a tar whose size it prints, then
+      # read out, both only after its job. $T/given-save makes one kind go
+      # wrong: "<kind> fail", "<kind> short", "<kind> cut" (the read ends
+      # early with an error), "<kind> long", "<kind> flood" (it never
+      # ends), "<kind> hang", "<kind> huge", "<kind> words" or "<kind>
+      # same" (the job wrote nothing to it). find sees new files only once
+      # the stamp it compares them with is there.
+      *"touch "*"ci-given"*) [ -e "$T/jit.seen" ] || touch "$T/stamped" ;;
+      *"test -n "*"find "*"ci-given"*)
+        [ -e "$T/stamped" ] || exit 1
+        kind=swiftpm; case "$*" in *ci-compilation*) kind=compilation ;; esac
+        [ "$(cat "$T/given-save" 2>/dev/null)" != "$kind same" ] || exit 1 ;;
+      *"/usr/bin/tar -C "*"ci-save-"*".tar"*)
+        kind=swiftpm; case "$*" in *ci-compilation*) kind=compilation ;; esac
+        echo "$kind" >"$T/packed"
+        case "$(cat "$T/given-save" 2>/dev/null)" in
+          "$kind fail") exit 1 ;;
+          "$kind stuck") echo "$$" >"$T/hanging"; exec "$REAL_SLEEP" 30 ;;
+          "$kind huge") echo "   99999999999" ;;
+          "$kind words") echo "lots" ;;
+          *) printf "%8d\n" "$(printf "saved %s\n" "$kind" | wc -c)" ;;
+        esac ;;
+      *"cat "*"ci-save-"*".tar"*)
+        kind="$(cat "$T/packed")"
+        case "$(cat "$T/given-save" 2>/dev/null)" in
+          "$kind short") printf "saved" ;;
+          "$kind cut") printf "saved"; exit 1 ;;
+          "$kind long") printf "saved %s\n and more" "$kind" ;;
+          "$kind flood") exec yes flood ;;
+          "$kind hang") echo "$$" >"$T/hanging"; exec "$REAL_SLEEP" 30 ;;
+          *) printf "saved %s\n" "$kind" ;;
+        esac ;;
+      *"test -d "*"/caches"*) [ ! -e "$T/no-caches-share" ] || exit 1 ;;
       # The copy in: TERM to the timer the runner forks next, at once, as a
       # TERM to the process group would come, without waiting for its mark.
       *"/usr/bin/rsync -a --delete '"'"'/Volumes/"*)
@@ -310,7 +350,8 @@ esac
 # writes one, and keeps the assignment as it was then in
 # $T/assigned-at-jit and the name it was given in $T/jit-name; for
 # nobody-org/app it fails as the real one does with no installation on
-# the organisation. A delete of that ID gets deleted, or
+# the organisation. default-push, asked for the name the runner registered,
+# answers what $T/default-push says, no by default. A delete of that ID gets deleted, or
 # $T/keyholder-delete's word, which "fail" makes a failure. With
 # $T/keyholder-refuses it refuses all. A request named in $T/keyholder-hangs never answers, and with
 # $T/keyholder-ignores-term it ignores TERM too, as does the sleep it
@@ -369,6 +410,19 @@ case "$#:$1" in
     answer="$(cat "$T/keyholder-delete" 2>/dev/null || echo deleted)"
     [ "$answer" != fail ] || exit 1
     echo "$answer" ;;
+  3:default-push)
+    # $T/default-push: an answer a line, each for one request, the last for
+    # every later one; "fail" is a failure, "raw <line>" that line as it is.
+    # What was in the store when it was asked goes in $T/store-when-asked.
+    [ "$3" = "$(cat "$T/jit-name")" ] || exit 1
+    find "$HOME/Library/Caches/ci" -path "*/store-*" -type f -exec cat {} + >>"$T/store-when-asked"
+    answer="$(head -n 1 "$T/default-push" 2>/dev/null || echo no)"
+    [ "$(wc -l <"$T/default-push" 2>/dev/null || echo 0)" -le 1 ] || sed -i 1d "$T/default-push"
+    case "$answer" in
+      fail) exit 1 ;;
+      "raw "*) echo "${answer#raw }" ;;
+      *) echo "{\"answer\":\"ok\",\"default_push\":\"$answer\",\"etag\":\"\",\"rate\":{\"remaining\":4999,\"limit\":5000}}" ;;
+    esac ;;
   *) echo "key holder stand-in: refused $*" >&2; exit 2 ;;
 esac
 '
@@ -394,7 +448,8 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 # drain watcher's 10-second wait makes a drain request, once. A 90- or
 # 12-second wait, the key holder's time limits, is a long one, but lasts
 # 0.3 seconds while $T/keyholder-hangs exists, so a key holder that hangs
-# is killed.
+# is killed. While $T/pack-sticks exists, the 10-minute limit of a step in
+# the VM ends once a step hangs there.
 # The scheduler's side, for a slot waiting for an assignment: while
 # $T/assign-after holds a count, each 5-second wait records the phase and
 # whether tart has run in $T/waiting, and the last one renames
@@ -409,6 +464,11 @@ printf "%s\n" "$1" >>"$T/sleeps"
 ci="$HOME/Library/Caches/ci"
 if { [ "$1" = 90 ] || [ "$1" = 12 ]; } && [ -e "$T/keyholder-hangs" ]; then
   exec "$REAL_SLEEP" 0.3
+fi
+if [ "$1" = 600 ] && [ -e "$T/pack-sticks" ]; then
+  until [ -s "$T/hanging" ]; do "$REAL_SLEEP" 0.05; done
+  rm -f "$T/pack-sticks"
+  exit 0
 fi
 if [ -e "$T/drain-while-waiting" ] && [ "$1" = 10 ]; then
   rm -f "$T/drain-while-waiting"
@@ -535,7 +595,7 @@ run_runner() {
     assignment_for "$run_entry" "$run_entry-1" >"$state/assign-1.json"
   fi
   env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
-    timeout 60 "$here/runner" 1 >"$T/out" 2>&1 || rc=$?
+    timeout 60 "${runner_copy:-$here/runner}" 1 >"$T/out" 2>&1 || rc=$?
   touch "$T/exited"
   [ ! -e "$T/gave-up" ] || fail "the runner did not do what a stand-in waited for: $(cat "$T/gave-up")"
   [ "$rc" -ne 124 ] || fail "the runner was still running after a minute: $(tail -n 5 "$T/out")"
@@ -1706,32 +1766,283 @@ grep -qiF compilation "$T/tart.log" && fail "an entry without a compile store go
 [ -z "$(find "$state" -name 'compilation-*')" ] || fail "an entry without a compile store got a folder"
 pass "an entry whose caches don't name compilation gets no compile store"
 
-# A public repository's job may be anyone's, so it gets no cache:
-# the VM boots with no shared folder, so the job has nothing on the Mac to
-# write for the entry's next job to start from, and nothing is copied in or
-# back (DESIGN.md section 10). No folder is made for it on the Mac.
-# pubapp's entry lists both kinds of cache, which repositories.nix refuses
-# for a public entry, so this checks the runner keys them off public alone.
+# A public repository's job runs a pull request's code, so it can only read
+# its entry's caches, as a copy, and what it leaves is kept only when the
+# key holder says, from GitHub, that it was a push to the default branch
+# (DESIGN.md section 10 and D13). pub_run <what>: one pubapp job, which
+# ended well and left no copy, half-saved file or folder of its own.
+pub_store="$state/store-pubapp"
+pub_run() {
+  run_entry=pubapp
+  run_runner
+  run_entry="cut"
+  [ "$rc" -eq 0 ] || fail "$1 exited $rc: $(cat "$T/out")"
+  [ ! -e "$state/given-1" ] || fail "$1 left its copy: $(find "$state/given-1")"
+  [ -z "$(find "$state" -name '*.new-1')" ] || fail "$1 left a half-saved file: $(find "$state" -name '*.new-1')"
+  [ -z "$(find "$state" -name 'swiftpm-*' -o -name 'compilation-*')" ] || fail "$1 made a private entry's folder: $(ls "$state")"
+}
+# What the store holds: $1 and $2, its two files' contents.
+holds() {
+  [ "$(cat "$pub_store/swiftpm.tar" 2>/dev/null) / $(cat "$pub_store/compilation.tar" 2>/dev/null)" = "$1 / $2" ] ||
+    fail "$3: the store holds $(head "$pub_store"/* 2>/dev/null), not $1 / $2: $(cat "$T/out")"
+}
+# A fresh home whose store holds "old" of each kind.
+with_store() {
+  reset
+  macos_image
+  mkdir -p "$pub_store"
+  echo old >"$pub_store/swiftpm.tar"
+  echo old >"$pub_store/compilation.tar"
+}
+
+# The first push to the default branch fills an empty store, and asks for
+# the answer only once its job is over.
 reset
-macapp_home
-assignment_for pubapp pubapp-1 >"$T/assignment"
-echo 1 >"$T/assign-after"
+macos_image
+echo yes >"$T/default-push"
+pub_run "the first push"
+grep -qxF "run --no-graphics --net-softnet --dir caches:$state/given-1:ro ci-macos-1" "$T/tart.log" ||
+  fail "a public run's boot, with one read-only share: $(grep '^run' "$T/tart.log")"
+printf '%s\n' "jitconfig ky1ejs-ci/pub-app NAME pubapp-mac" "default-push ky1ejs-ci/pub-app NAME" \
+  "delete ky1ejs-ci/pub-app 556" >"$T/want"
+diff "$T/want" "$T/keyholder.calls" >&2 || fail "a public run's requests to the key holder, above"
+[ -z "$(ls "$T/given-seen")" ] || fail "the first run was given $(ls "$T/given-seen")"
+holds "saved swiftpm" "saved compilation" "the first push"
+case "$(job_line)" in *"$env_line"*) ;; *) fail "a public job does not hear of its compile store: $(job_line)" ;; esac
+grep -qF rsync "$T/tart.log" && fail "a public run used the private entries' copy: $(grep rsync "$T/tart.log")"
+pass "a push to a public repository's default branch fills its store, through one read-only share"
+
+# The next job starts from a copy of it. Whatever the job is or does, the
+# store changes only after a yes: the answers a pull request's job, one
+# GitHub doesn't show, or a key holder that fails can give save nothing, and
+# neither pack nor read a file of the VM's.
+for answer in no running fail 'raw {"answer":"rate_limited","until":1}' 'raw {"answer":"not_installed"}' \
+  'raw {"answer":"ok","default_push":true}' 'raw {"answer":"ok","default_push":"yes!"}' \
+  'raw {"answer":"no","default_push":"yes"}' 'raw yes' 'raw '; do
+  with_store
+  echo "$answer" >"$T/default-push"
+  touch "$T/job-tampers"
+  pub_run "a run answered '$answer'"
+  [ "$(cat "$T/given-seen/swiftpm.tar") $(cat "$T/given-seen/compilation.tar")" = "old old" ] ||
+    fail "a run answered '$answer' was not given the store: $(ls "$T/given-seen")"
+  holds old old "a run answered '$answer'"
+  grep -qF ci-save- "$T/tart.log" && fail "a run answered '$answer' packed or read the VM's files: $(cat "$T/tart.log")"
+  grep -q ': nothing saved from it$' "$T/out" || fail "a run answered '$answer' logged nothing of it: $(cat "$T/out")"
+done
+[ "$(grep -c '^exec ' "$T/tart.log")" -gt 0 ] || fail "the last run used no VM"
+pass "any answer but yes, from a job that wrote to its copy: the store is untouched, and nothing is read from the VM"
+
+# The store is asked about before it is written, and the VM's files are
+# packed after the job, never before.
+with_store
+echo yes >"$T/default-push"
+pub_run "a later push"
+[ "$(sort -u "$T/store-when-asked")" = old ] || fail "the store changed before the answer: $(cat "$T/store-when-asked")"
+job_at="$(grep -n '^exec -i ' "$T/tart.log" | cut -d: -f1)"
+[ "$(grep -n ci-save- "$T/tart.log" | head -n 1 | cut -d: -f1)" -gt "$job_at" ] || fail "a save before the job: $(cat "$T/tart.log")"
+holds "saved swiftpm" "saved compilation" "a later push"
+# The job's files are unpacked before the runner is registered, so before
+# any job's code could be in the VM.
+for kind in swiftpm compilation; do
+  [ "$(grep -n -- "-xf '/Volumes/My Shared Files/caches/$kind.tar'" "$T/tart.log" | cut -d: -f1)" -lt "$job_at" ] ||
+    fail "$kind was not unpacked before the job: $(cat "$T/tart.log")"
+done
+pass "a later push: the answer first, then the store, and the caches unpacked before the job"
+
+# GitHub still shows the job running: asked again, at most 6 times.
+with_store
+printf '%s\n' running running yes >"$T/default-push"
+pub_run "a run GitHub shows late"
+[ "$(grep -c '^default-push ' "$T/keyholder.calls")" = 3 ] || fail "asked $(grep -c '^default-push ' "$T/keyholder.calls") times, not 3"
+holds "saved swiftpm" "saved compilation" "a run GitHub shows late"
+with_store
+echo running >"$T/default-push"
+pub_run "a run GitHub never shows done"
+[ "$(grep -c '^default-push ' "$T/keyholder.calls")" = 6 ] || fail "asked $(grep -c '^default-push ' "$T/keyholder.calls") times, not 6"
+holds old old "a run GitHub never shows done"
+pass "a job GitHub still shows running: asked again, at most 6 times, then not saved"
+
+# A key holder that never answers is stopped at its limit.
+with_store
+echo default-push >"$T/keyholder-hangs"
+pub_run "a run whose key holder hangs"
+holds old old "a run whose key holder hangs"
+pass "a key holder that never answers: nothing saved, and the run ends well"
+
+# Each kind is saved whole or not at all, and one that fails leaves the
+# other to be saved.
+for how in fail short cut long words same; do
+  with_store
+  echo yes >"$T/default-push"
+  echo "swiftpm $how" >"$T/given-save"
+  pub_run "a push whose SwiftPM save is $how"
+  holds old "saved compilation" "a push whose SwiftPM save is $how"
+done
+with_store
+echo yes >"$T/default-push"
+echo "compilation huge" >"$T/given-save"
+pub_run "a push whose compile store is over its limit"
+holds "saved swiftpm" "" "a push whose compile store is over its limit"
+grep -q 'the compilation cache is 95367 MB, over 6144: deleted' "$T/out" || fail "no over the limit line: $(cat "$T/out")"
+with_store
+echo yes >"$T/default-push"
+echo 50 >"$T/free-gb"
+pub_run "a push with the disk at its floor"
+holds old old "a push with the disk at its floor"
+grep -q 'warning: only 50 GB free: the swiftpm cache is not saved' "$T/out" || fail "no floor line: $(cat "$T/out")"
+# A tar without end stops at its kind's limit, here 1 MB, not at the disk's.
+sed 's/^swiftpm_max_mb=.*/swiftpm_max_mb=1/' "$here/runner" >"$tmp/runner-1mb"
+chmod +x "$tmp/runner-1mb"
+with_store
+echo yes >"$T/default-push"
+echo "swiftpm flood" >"$T/given-save"
+runner_copy="$tmp/runner-1mb"
+pub_run "a push whose SwiftPM save never ends"
+runner_copy=""
+holds old "saved compilation" "a push whose SwiftPM save never ends"
+pass "a save that fails, comes short or long, never ends or adds nothing keeps that kind as it was; one over its limit is deleted; none is made at the disk's floor"
+
+# A pack that runs out of time can still be writing its tar in the VM, so the
+# next kind's has another name.
+with_store
+echo yes >"$T/default-push"
+echo "swiftpm stuck" >"$T/given-save"
+touch "$T/pack-sticks"
+started="$(date +%s)"
+pub_run "a push whose SwiftPM cache never finishes packing"
+[ $(($(date +%s) - started)) -lt 25 ] || fail "a pack that hangs has no time limit"
+holds old "saved compilation" "a push whose SwiftPM cache never finishes packing"
+grep -q "warning: packing the swiftpm cache in ci-macos-1 failed" "$T/out" || fail "a pack that ran out of time is not logged: $(cat "$T/out")"
+[ "$(grep -o 'ci-save-[a-z]*\.tar' "$T/tart.log" | sort -u | tr '\n' ' ')" = "ci-save-compilation.tar ci-save-swiftpm.tar " ] ||
+  fail "the kinds are packed to $(grep -o 'ci-save[^"]*' "$T/tart.log" | sort -u)"
+pass "a pack that never ends is given up on after 10 minutes, and the next kind's tar has its own name"
+
+# Files that aren't a store's are never given to a job, and half-saved ones
+# go: a link, a folder, and what a killed run of this slot left. The other
+# slot's half-saved file is its own.
+with_store
+mkdir -p "$T/outside"
+echo secret >"$T/outside/file"
+rm -f "$pub_store/swiftpm.tar" "$pub_store/compilation.tar"
+ln -s "$T/outside/file" "$pub_store/swiftpm.tar"
+mkdir "$pub_store/compilation.tar"
+echo half >"$pub_store/swiftpm.tar.new-1"
+echo theirs >"$pub_store/swiftpm.tar.new-2"
+mkdir -p "$state/given-1/left"
+pub_run "a run with a link and a folder in its store"
+[ -z "$(ls "$T/given-seen")" ] || fail "a run was given $(ls "$T/given-seen")"
+[ "$(cat "$pub_store/swiftpm.tar.new-2")" = theirs ] || fail "a run touched the other slot's file"
+pass "a link or a folder in the store is not given to a job, and this slot's half-saved files go"
+
+# What a killed run left goes at the slot's next run, a private entry's too.
+with_store
+mkdir -p "$state/given-1" "$state/given-2"
+echo left >"$state/given-1/swiftpm.tar"
+echo half >"$pub_store/compilation.tar.new-1"
+echo theirs >"$pub_store/compilation.tar.new-2"
 run_runner
-[ "$rc" -eq 0 ] || fail "the public run exited $rc: $(cat "$T/out")"
-grep -q "a public repository's job: no SwiftPM cache, and no folder shared with ci-macos-1" "$T/out" ||
-  fail "no public line: $(cat "$T/out")"
-grep -qxF "run --no-graphics --net-softnet ci-macos-1" "$T/tart.log" ||
-  fail "the public run's VM was not booted without a share: $(grep '^run' "$T/tart.log")"
-grep -q -- '--dir' "$T/tart.log" && fail "the public run shared a folder: $(grep '^run' "$T/tart.log")"
-grep -qF 'My Shared Files' "$T/tart.log" && fail "the public run used the share: $(grep 'My Shared Files' "$T/tart.log")"
-grep -qF /usr/bin/rsync "$T/tart.log" && fail "the public run copied a cache: $(grep rsync "$T/tart.log")"
-grep -q '^exec -i ci-macos-1 ' "$T/tart.log" || fail "the public run did not run its job: $(cat "$T/tart.log")"
-[ -e "$state/swiftpm-pubapp-1" ] && fail "the public run made swiftpm-pubapp-1: $(find "$state/swiftpm-pubapp-1")"
-[ -z "$(find "$state" -name '*-pubapp*')" ] ||
-  fail "the public run made a cache folder: $(find "$state" -name '*-pubapp*')"
-grep -qF CI_COMPILATION_CACHE "$T/tart.log" && fail "the public run's job was given a compile store: $(cat "$T/tart.log")"
+[ "$rc" -eq 0 ] || fail "a private run after a killed public one exited $rc: $(cat "$T/out")"
+[ ! -e "$state/given-1" ] && [ ! -e "$pub_store/compilation.tar.new-1" ] || fail "a killed run's files outlived the slot's next run"
+[ -e "$state/given-2" ] && [ -e "$pub_store/compilation.tar.new-2" ] || fail "a run cleared the other slot's files"
+holds old old "a private run after a killed public one"
+pass "a killed public run's copy and half-saved file go at the slot's next run, whichever entry's"
+
+# launchd's stop while a save hangs: cleanup runs at once, not when the
+# save's own limit ends it, and the store stays.
+with_store
+echo yes >"$T/default-push"
+echo "swiftpm hang" >"$T/given-save"
+mkdir -p "$state"
+assignment_for pubapp pubapp-1 >"$state/assign-1.json"
+env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" "$here/runner" 1 >"$T/out" 2>&1 &
+stopped=$!
+i=0
+until [ -s "$T/hanging" ]; do
+  i=$((i + 1)); [ "$i" -lt 600 ] || fail "the save never hung: $(cat "$T/out")"
+  "$real_sleep" 0.05
+done
+started="$(date +%s)"
+kill -TERM "$stopped"
+rc=0; wait "$stopped" || rc=$?
+[ "$rc" -eq 143 ] || fail "a run stopped mid-save exited $rc: $(cat "$T/out")"
+[ $(($(date +%s) - started)) -lt 10 ] || fail "a run stopped mid-save took $(($(date +%s) - started)) seconds to end"
+holds old old "a run stopped mid-save"
+[ ! -e "$state/given-1" ] || fail "a run stopped mid-save left its copy"
+case "$(vms)" in *-1*) fail "a run stopped mid-save left its VM: $(vms)" ;; esac
+# As launchd does with an agent's process group once it exits: the timer of
+# the save that was stopped, and the stand-in's hung VM command.
+for p in /proc/[0-9]*; do
+  ! tr '\0' '\n' 2>/dev/null <"$p/environ" | grep -qxF "TEST_RUNNER_RUN=$tmp" || kill "${p#/proc/}" 2>/dev/null || true
+done
+no_leftovers
+pass "a slot stopped while a save hangs cleans up at once, and the store is untouched"
+
+# The copy goes when the run fails too, and a share that never appears
+# costs the job its caches, with nothing asked or saved.
+with_store
+echo 1 >"$T/runner-exit"
+echo yes >"$T/default-push"
+run_entry=pubapp
+run_runner
+run_entry="cut"
+[ "$rc" -eq 1 ] || fail "a public run whose runner failed exited $rc"
+[ ! -e "$state/given-1" ] || fail "a failed public run left its copy"
+grep -q '^default-push ' "$T/keyholder.calls" && fail "a failed public run asked to save"
+holds old old "a failed public run"
+with_store
+echo yes >"$T/default-push"
+touch "$T/no-caches-share"
+pub_run "a run whose share never appears"
+grep -q '^default-push ' "$T/keyholder.calls" && fail "a run with no share asked to save"
+case "$(job_line)" in *CI_COMPILATION_CACHE*) fail "a run with no share hears of a compile store" ;; esac
+holds old old "a run whose share never appears"
+pass "a failed run, or one whose share never appears, saves nothing and leaves no copy"
+
+# A cache that does not unpack is deleted: the VM has run no job yet, so the
+# file is bad. The job starts without it and a push saves a new one.
+with_store
+echo 1 >"$T/store-unpack"
+pub_run "a pull request's run whose caches don't unpack"
+holds "" "" "a pull request's run whose caches don't unpack"
+grep -qxF 'exec ci-macos-1 /bin/sh -c rm -rf "$HOME/Library/Caches/ci-compilation"' "$T/tart.log" || fail "a half-unpacked store was left in the VM"
+with_store
+echo 143 >"$T/store-unpack"
+run_entry=pubapp
+run_runner
+run_entry="cut"
+[ "$rc" -eq 1 ] || fail "a public run whose unpacking never ended exited $rc"
+[ ! -e "$pub_store/swiftpm.tar" ] || fail "a cache that took over 10 minutes to unpack was kept"
+grep -q '^exec -i ' "$T/tart.log" && fail "a job ran in a VM that may still be unpacking"
+pass "a public entry's cache that does not unpack is deleted, and no job runs beside one still unpacking"
+
+# Per entry: one that names one kind gets that kind, one that names none
+# gets no share, no store and no question, and a private entry's job never
+# asks and never uses a public store.
+cp "$CI_REPOSITORIES" "$tmp/repositories.saved"
+jq '.repositories.pubapp.caches = ["swiftpm"]' "$tmp/repositories.saved" >"$CI_REPOSITORIES"
+with_store
+echo yes >"$T/default-push"
+pub_run "an entry that keeps packages alone"
+[ "$(ls "$T/given-seen")" = swiftpm.tar ] || fail "an entry that keeps packages alone was given $(ls "$T/given-seen")"
+holds "saved swiftpm" old "an entry that keeps packages alone"
+case "$(job_line)" in *CI_COMPILATION_CACHE*) fail "an entry with no compile store hears of one" ;; esac
+jq '.repositories.pubapp.caches = []' "$tmp/repositories.saved" >"$CI_REPOSITORIES"
+reset
+macos_image
+echo yes >"$T/default-push"
+pub_run "a public entry with no caches"
+grep -q -- '--dir' "$T/tart.log" && fail "a public entry with no caches shared a folder: $(grep '^run' "$T/tart.log")"
+grep -qF 'My Shared Files' "$T/tart.log" && fail "a public entry with no caches used a share"
+grep -q '^default-push ' "$T/keyholder.calls" && fail "a public entry with no caches asked to save"
+[ ! -e "$pub_store" ] || fail "a public entry with no caches made a store"
 no_assignment_files "the public run"
-pass "a public repository's job boots with no shared folder, no SwiftPM cache and no compile store"
+cp "$tmp/repositories.saved" "$CI_REPOSITORIES"
+reset
+run_runner
+[ "$rc" -eq 0 ] || fail "a private run exited $rc: $(cat "$T/out")"
+grep -q '^default-push ' "$T/keyholder.calls" && fail "a private run asked about a default branch"
+[ -z "$(find "$state" -name 'store-*' -o -name 'given-*')" ] || fail "a private run made a public store: $(ls "$state")"
+pass "caches are per entry: a public one gets the kinds it names, one that names none gets no share, and a private one is as before"
 
 # Files a run left without its cleanup, as after a crash or a kill -9: the
 # next run deletes them before it waits, so a stale assignment is never
