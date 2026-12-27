@@ -31,17 +31,24 @@ func ciLookWhy(v *ciView) string {
 		return "the CI figures are stale"
 	case v.QueueNote != "":
 		return v.QueueNote
+	case v.TrendNote != "":
+		return v.TrendNote
 	}
 	for _, s := range v.Slots {
 		if s.RunnerDown {
 			return "slot " + s.Slot + "'s runner is down"
 		}
 	}
+	// As the heartbeat does: an entry whose count is old is a note of its
+	// own and is left out of the total.
 	total := 0
-	for _, e := range v.Feed.Queue.Entries {
-		total += e.Queued
-		if e.Queued > 0 && intOr(e.OldestWaitMinutes, 0) > ciQueueAlertMinutes {
-			return fmt.Sprintf("%s's oldest queued job has waited over %d minutes", e.Name, ciQueueAlertMinutes)
+	for _, q := range v.Queue {
+		if q.Stale {
+			return q.Name + "'s queue count is " + q.PollAge + " old"
+		}
+		total += q.Queued
+		if q.Queued > 0 && q.OldestMinutes > ciQueueAlertMinutes {
+			return fmt.Sprintf("%s's oldest queued job has waited over %d minutes", q.Name, ciQueueAlertMinutes)
 		}
 	}
 	switch {

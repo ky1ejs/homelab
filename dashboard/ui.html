@@ -126,6 +126,8 @@ tr:last-child td { border-bottom: 0; }
   display: inline-flex; gap: .35rem; align-items: center; }
 .tabs a .count { color: var(--muted); font-size: .78rem; }
 .tabs a .flag { font-size: .7rem; font-weight: 600; }
+.tabs .paused-note { display: none; align-self: center; color: var(--warn); font-size: .78rem; }
+body.paused .tabs .paused-note { display: inline; }
 .view, .view .card[id] { scroll-margin-top: 3.6rem; }
 main:has(.view:target, .view :target) .view:not(:target):not(:has(:target)) { display: none; }
 main:not(:has(.view:target, .view :target)) .view:not(#overview) { display: none; }
@@ -162,6 +164,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
   <a href="#overview">overview</a>
   {{with .CI}}{{if or .Configured .ConfigErr}}<a href="#ci">CI{{if ciNeedsLook .}} <span class="flag warn" title="{{ciLookWhy .}}">check</span>{{end}}</a>{{end}}{{end}}
   <a href="#stacks">stacks <span class="count">{{len .State.Stacks}}</span>{{with stacksNeedingLook .State.Stacks .State.Unmanaged}} <span class="flag warn">{{.}} to check</span>{{end}}</a>
+  <span class="paused-note">updates paused while an action or its output is open</span>
 </nav>
 
 {{if and .IdentityErr (not .ReadOnly)}}
@@ -261,8 +264,8 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
       <td><a href="#ci">mac studio CI</a></td>
       {{if .ConfigErr}}<td class="bad">not set up</td>
       {{else if not .Feed}}<td class="bad">no figures</td>
-      {{else}}<td class="{{if .Stale}}warn{{else if ge .Busy .Total}}warn{{else}}ok{{end}}">{{.Busy}}/{{.Total}} busy{{if .Stale}}, stale{{end}}</td>{{end}}
-      <td class="why muted">{{ciQueueText .}}</td>
+      {{else}}<td class="{{if or .Stale (ciNeedsLook .)}}warn{{else if ge .Busy .Total}}warn{{else}}ok{{end}}">{{.Busy}}/{{.Total}} busy{{if .Stale}}, stale{{end}}</td>{{end}}
+      {{with ciLookWhy .}}<td class="why warn">{{.}}</td>{{else}}<td class="why muted">{{ciQueueText $.CI}}</td>{{end}}
     </tr>
     {{end}}{{end}}
     {{range .State.Stacks}}{{$s := stackSummary .}}
@@ -506,7 +509,10 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     if (timer) clearTimeout(timer);
     if (refreshMs <= 0) return;
     timer = setTimeout(function () {
-      if (busy || document.querySelector('.out.shown')) { scheduleRefresh(); return; }
+      // Say so: the panel may sit in a view that is not on screen.
+      var paused = busy || document.querySelector('.out.shown');
+      document.body.classList.toggle('paused', !!paused);
+      if (paused) { scheduleRefresh(); return; }
       location.reload();
     }, refreshMs);
   }

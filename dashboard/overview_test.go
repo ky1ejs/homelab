@@ -40,30 +40,41 @@ func TestStackSummary(t *testing.T) {
 }
 
 func TestCILookWhy(t *testing.T) {
-	feed := &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{{Name: "cut", Queued: 1, OldestWaitMinutes: ptr(9)}}}}
-	ok := &ciView{Configured: true, Feed: feed}
+	feed := &cifeed.CIFeed{}
+	short := []ciQueueRow{{Name: "cut", Queued: 1, OldestMinutes: 9}}
+	ok := &ciView{Configured: true, Feed: feed, Queue: short}
 	if why := ciLookWhy(ok); why != "" {
 		t.Fatalf("a short queue needs no look: %q", why)
 	}
 	for name, v := range map[string]*ciView{
-		"not set up": {ConfigErr: "x"},
-		"no figures": {Configured: true},
-		"stale":      {Configured: true, Feed: feed, Stale: true},
-		"long wait": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
-			{Name: "pillar", Queued: 2, OldestWaitMinutes: ptr(31)}}}}},
-		"many queued": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
-			{Name: "pillar", Queued: 8}}}}},
+		"not set up":  {ConfigErr: "x"},
+		"no figures":  {Configured: true},
+		"stale":       {Configured: true, Feed: feed, Stale: true},
+		"long wait":   {Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "pillar", Queued: 2, OldestMinutes: 31}}},
+		"many queued": {Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "pillar", Queued: 8}}},
 		// The heartbeat adds the entries up: 4 and 4 is the alert's 8.
-		"many queued in all": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
-			{Name: "cut", Queued: 4}, {Name: "pillar", Queued: 4}}}}},
-		"no queue figures": {Configured: true, Feed: feed, QueueNote: "no queue figures"},
-		"a runner down":    {Configured: true, Feed: feed, Slots: []ciSlotRow{{Slot: "2", RunnerDown: true}}},
-		"week stale":       {Configured: true, Feed: feed, WeekStale: true},
-		"graphs stale":     {Configured: true, Feed: feed, History: &ciHistoryView{Stale: true}},
+		"many queued in all": {Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "cut", Queued: 4}, {Name: "pillar", Queued: 4}}},
+		"no queue figures":   {Configured: true, Feed: feed, QueueNote: "no queue figures"},
+		"a runner down":      {Configured: true, Feed: feed, Slots: []ciSlotRow{{Slot: "2", RunnerDown: true}}},
+		"week stale":         {Configured: true, Feed: feed, WeekStale: true},
+		"graphs stale":       {Configured: true, Feed: feed, History: &ciHistoryView{Stale: true}},
+		"no trend figures":   {Configured: true, Feed: feed, TrendNote: "no trend figures"},
+		"a count gone old":   {Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "cut", Stale: true, PollAge: "15 minutes"}}},
 	} {
 		if !ciNeedsLook(v) {
 			t.Errorf("%s: should need a look", name)
 		}
+	}
+	// Left out of the total, as the heartbeat leaves it: its own note says so.
+	old := &ciView{Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "cut", Queued: 6, Stale: true, PollAge: "15 minutes"}, {Name: "pillar", Queued: 2}}}
+	if why := ciLookWhy(old); why != "cut's queue count is 15 minutes old" {
+		t.Fatalf("an old count: %q", why)
+	}
+	// Built from a feed: the rows carry the oldest wait.
+	built := buildCIView(&cifeed.CIFeed{Queue: cifeed.Queue{State: cifeed.QueueStateOk, Entries: []cifeed.QueueEntry{
+		{Name: "pillar", Queued: 2, OldestWaitMinutes: ptr(31)}}}}, "", testNow)
+	if len(built.Queue) != 1 || built.Queue[0].OldestMinutes != 31 {
+		t.Fatalf("built from a feed: %+v", built.Queue)
 	}
 	if ciNeedsLook(nil) {
 		t.Fatal("no CI section needs no look")

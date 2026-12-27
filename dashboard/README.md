@@ -146,10 +146,14 @@ shared:
   repo. `#stack-<name>` opens one stack's card, `#unmanaged` the last card.
 
 The navigation bar stays at the top and flags a view that needs a look. CI
-is flagged when its figures, queue figures, last week's figures or graphs
-are missing or stale, a slot's runner is down, or the queue passes the
-queue alert's limits (an entry's oldest job over 30 minutes, or 8 jobs in
-all, `mac/ci/heartbeat`'s). Stacks shows how many stacks have a container
+is flagged when its figures, queue figures, trend figures, last week's
+figures or graphs are missing or stale, an entry's queue count is over 10
+minutes old, a slot's runner is down, or the queue passes the queue
+alert's limits (an entry's oldest job over 30 minutes, or 8 jobs in all
+leaving out old counts, `mac/ci/heartbeat`'s). The overview's CI line
+gives the same reason, for a phone that can't show the flag's tooltip.
+The page doesn't reload itself while an action runs or its output is
+open, and the bar says so, since that output may sit in another view. Stacks shows how many stacks have a container
 down or unhealthy, or a missing or loose `.env`, counting the containers
 not in this repo as one more when one of them is down or unhealthy. Notices,
 such as a checkout that is behind, sit above every view. It is CSS
