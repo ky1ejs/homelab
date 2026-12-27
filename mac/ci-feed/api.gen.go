@@ -311,11 +311,28 @@ type Slot struct {
 	// Held A drain hold that has not run out.
 	Held bool `json:"held"`
 
+	// Job The job the slot's runner holds, as the scheduler's last poll of its entry saw it, present only while the slot is busy and that poll is under 10 minutes old: the dashboard's links to its run, commit and pull request. Never a job's name, a branch or a commit message.
+	Job *SlotJob `json:"job,omitempty"`
+
 	// Phase mac/ci/runner's own word for the slot's phase, such as idle or registered.
 	Phase         *string `json:"phase,omitempty"`
 	PhaseMinutes  *int    `json:"phase_minutes,omitempty"`
 	RunnerRunning *bool   `json:"runner_running,omitempty"`
 	Slot          string  `json:"slot"`
+}
+
+// SlotJob The job the slot's runner holds, as the scheduler's last poll of its entry saw it, present only while the slot is busy and that poll is under 10 minutes old: the dashboard's links to its run, commit and pull request. Never a job's name, a branch or a commit message.
+type SlotJob struct {
+	// Commit The run's head commit, when GitHub gave one.
+	Commit           *string `json:"commit,omitempty"`
+	PolledSecondsAgo int     `json:"polled_seconds_ago"`
+
+	// PullRequest The highest number of the run's pull requests from and into the repository, when it has one. A pull request from a fork is left out.
+	PullRequest *int `json:"pull_request,omitempty"`
+
+	// Repository The run's repository, owner/name.
+	Repository string `json:"repository"`
+	RunId      int64  `json:"run_id"`
 }
 
 // Slots defines model for Slots.

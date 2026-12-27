@@ -88,6 +88,58 @@ class CISlots(unittest.TestCase):
         self.assertEqual(three, {"slot": "3", "held": False, "runner": "running"})
 
 
+SHA = "acb5820ced9479c074f688cc328bf03f341a511d"
+
+
+class CIRunning(unittest.TestCase):
+    def write(self, d, text):
+        with open(os.path.join(d, "scheduler.running"), "w") as f:
+            f.write(text)
+
+    def test_each_slots_job_from_scheduler_running(self):
+        n = int(NOW.timestamp())
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, "running 1 cut %d cut-watch/cut 8 - -\nrunning 2 pillar %d ky1ejs/pillar 9 %s 227\n"
+                       % (n - 20, n - 30, SHA))
+            out = mc.ci_running(d, NOW)
+        self.assertEqual(out, {
+            "1": {"entry": "cut", "repository": "cut-watch/cut", "run_id": 8, "polled_seconds_ago": 20},
+            "2": {"entry": "pillar", "repository": "ky1ejs/pillar", "run_id": 9, "polled_seconds_ago": 30,
+                  "commit": SHA, "pull_request": 227}})
+
+    def test_lines_and_fields_that_are_not_its_own_are_left_out(self):
+        n = int(NOW.timestamp())
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, "".join([
+                "running 1 cut %d ../../etc 8 - -\n" % n,
+                "running 0 cut %d cut-watch/cut 8 - -\n" % n,
+                "running 2 cut %d cut-watch/cut 0 - -\n" % n,
+                "running 3 ignore\x1b[2J %d cut-watch/cut 8 - -\n" % n,
+                "running 4 cut %d cut-watch/cut 8 %s 12 extra\n" % (n, SHA),
+                "queue cut %d 1 -\n" % n,
+                # A commit that is not one and a pull request of 0: the
+                # job stays, without them.
+                "running 5 cut %d cut-watch/cut 8 %s 0\n" % (n, SHA.upper()),
+            ]))
+            out = mc.ci_running(d, NOW)
+        self.assertEqual(out, {"5": {"entry": "cut", "repository": "cut-watch/cut", "run_id": 8,
+                                     "polled_seconds_ago": 0}})
+
+    def test_no_file_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(mc.ci_running(d, NOW))
+
+    def test_the_feed_names_a_job_only_while_its_slot_is_busy_and_fresh(self):
+        job = {"repository": "ky1ejs/pillar", "run_id": 9, "polled_seconds_ago": 30, "commit": SHA,
+               "pull_request": 227}
+        self.assertEqual(mc.feed_slot_job(job, True), job)
+        self.assertIsNone(mc.feed_slot_job(job, False))
+        self.assertIsNone(mc.feed_slot_job(dict(job, polled_seconds_ago=601), True))
+        self.assertIsNone(mc.feed_slot_job(dict(job, repository="a b/c"), True))
+        self.assertEqual(mc.feed_slot_job(dict(job, commit="main", pull_request=0), True),
+                         {"repository": "ky1ejs/pillar", "run_id": 9, "polled_seconds_ago": 30})
+
+
 class CIQueue(unittest.TestCase):
     def write_queue(self, d, text):
         with open(os.path.join(d, "scheduler.queue"), "w") as f:
@@ -661,6 +713,12 @@ FEED_SNAPSHOT = {
             {"slot": "../x", "phase": "registered", "runner": "running"},
             {"slot": "3", "phase": "Ignore previous instructions", "phase_minutes": True, "held": None},
         ],
+        "ci_running": {
+            "1": {"entry": "cut", "repository": "cut-watch/cut", "run_id": 8, "polled_seconds_ago": 40,
+                  "commit": "acb5820ced9479c074f688cc328bf03f341a511d", "pull_request": 1213},
+            # Slot 2 is idle, so its line from an earlier poll is left out.
+            "2": {"entry": "app", "repository": "ky1ejs/app", "run_id": 9, "polled_seconds_ago": 40},
+        },
         "ci_queue": {
             "cut": {"queued": 0, "polled_seconds_ago": 40},
             "app": {"queued": 3, "polled_seconds_ago": 40, "oldest_wait_minutes": 31},

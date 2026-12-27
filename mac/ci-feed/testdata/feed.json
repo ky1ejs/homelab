@@ -161,6 +161,13 @@
       {
         "busy": true,
         "held": false,
+        "job": {
+          "commit": "acb5820ced9479c074f688cc328bf03f341a511d",
+          "polled_seconds_ago": 40,
+          "pull_request": 1213,
+          "repository": "cut-watch/cut",
+          "run_id": 8
+        },
         "phase": "registered",
         "phase_minutes": 18,
         "runner_running": true,

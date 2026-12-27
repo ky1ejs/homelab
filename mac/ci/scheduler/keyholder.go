@@ -309,6 +309,8 @@ type answerRun struct {
 	Actor           *string `json:"actor"`
 	TriggeringActor *string `json:"triggering_actor"`
 	Private         *bool   `json:"private"`
+	HeadSHA         *string `json:"head_sha"`
+	PullRequest     *int64  `json:"pull_request"`
 }
 
 type answerJob struct {
@@ -351,6 +353,13 @@ var okField = map[string]string{
 // keyHolderWord is the key holder's pattern for a policy or a permission:
 // 1 to 64 of a-z and _, as GitHub's values are.
 var keyHolderWord = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// commitSHA and maxPullRequest are the key holder's patterns for a run's
+// head_sha and pull_request: 40 lower-case hex digits, and a whole number
+// under a billion.
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+const maxPullRequest = 999999999
 
 // read is one read's answer, parsed and checked against its request.
 // notModifiedOK is whether the request sent an ETag.
@@ -468,12 +477,17 @@ func (k *KeyHolder) ListRuns(ctx context.Context, _ Installation, repo Repo, sta
 		return page, nil
 	}
 	for _, a := range *r.a.Runs {
-		if a.ID == nil || *a.ID < 1 || a.Event == nil || a.HeadRepository == nil || a.Actor == nil || a.TriggeringActor == nil || a.Private == nil {
+		if a.ID == nil || *a.ID < 1 || a.Event == nil || a.HeadRepository == nil || a.Actor == nil || a.TriggeringActor == nil || a.Private == nil ||
+			a.HeadSHA == nil || a.PullRequest == nil {
 			return Page[Run]{}, fmt.Errorf("the key holder's answer to runs %s is not one: a run without its fields", repo)
+		}
+		if (*a.HeadSHA != "" && !commitSHA.MatchString(*a.HeadSHA)) || *a.PullRequest < 0 || *a.PullRequest > maxPullRequest {
+			return Page[Run]{}, fmt.Errorf("the key holder's answer to runs %s is not one: a run's commit or pull request is not its pattern", repo)
 		}
 		page.Items = append(page.Items, Run{
 			ID: *a.ID, Event: *a.Event, HeadRepository: *a.HeadRepository,
 			Actor: *a.Actor, TriggeringActor: *a.TriggeringActor, Private: *a.Private,
+			HeadSHA: *a.HeadSHA, PullRequest: *a.PullRequest,
 		})
 	}
 	return page, nil

@@ -27,7 +27,8 @@ import (
 const testFeed = `{"generated_at":"2026-11-28T15:00:00Z",
 "slots":{"collected_at":"2026-11-28T14:58:00Z","total":2,"busy":1,"items":[
  {"slot":"2","phase":"idle","phase_minutes":3,"busy":false,"held":true,"runner_running":false},
- {"slot":"1","phase":"registered","phase_minutes":18,"busy":true,"held":false,"runner_running":true}]},
+ {"slot":"1","phase":"registered","phase_minutes":18,"busy":true,"held":false,"runner_running":true,
+  "job":{"repository":"ky1ejs/pillar","run_id":20512345678,"commit":"acb5820ced9479c074f688cc328bf03f341a511d","pull_request":227,"polled_seconds_ago":40}}]},
 "queue":{"collected_at":"2026-11-28T14:58:00Z","state":"ok","entries":[
  {"name":"cut","queued":0,"polled_seconds_ago":40},
  {"name":"app<b>","queued":3,"oldest_wait_minutes":31,"polled_seconds_ago":40}]},
@@ -462,5 +463,67 @@ func TestCIFeedToleratesANewField(t *testing.T) {
 	v := feedFor(t, s, key).view(context.Background(), testNow)
 	if v.Err != "" || v.Feed == nil || !v.Week {
 		t.Fatalf("a feed with a field this client doesn't know: err %q", v.Err)
+	}
+}
+
+// A running job's links: the run always, the commit and the pull request
+// when the feed has them, each built from a checked value.
+func TestSlotJobLinks(t *testing.T) {
+	sha := "acb5820ced9479c074f688cc328bf03f341a511d"
+	got := slotJob(&cifeed.SlotJob{Repository: "ky1ejs/pillar", RunId: 9, Commit: &sha, PullRequest: ptr(227)})
+	want := &ciSlotJob{Repo: "ky1ejs/pillar", Name: "pillar",
+		RunURL: "https://github.com/ky1ejs/pillar/actions/runs/9",
+		Commit: "acb5820", CommitURL: "https://github.com/ky1ejs/pillar/commit/" + sha,
+		PullRequest: 227, PullRequestURL: "https://github.com/ky1ejs/pillar/pull/227"}
+	if *got != *want {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	if got := slotJob(&cifeed.SlotJob{Repository: "cut-watch/cut", RunId: 8}); got.CommitURL != "" || got.PullRequestURL != "" || got.RunURL != "https://github.com/cut-watch/cut/actions/runs/8" {
+		t.Fatalf("no commit or pull request: %+v", got)
+	}
+	bad := "javascript:alert(1)"
+	if got := slotJob(&cifeed.SlotJob{Repository: "cut-watch/cut", RunId: 8, Commit: &bad, PullRequest: ptr(0)}); got.Commit != "" || got.PullRequest != 0 {
+		t.Fatalf("a commit that is not one: %+v", got)
+	}
+	for _, j := range []*cifeed.SlotJob{nil, {Repository: "../../etc", RunId: 8}, {Repository: "a/b", RunId: 0}} {
+		if got := slotJob(j); got != nil {
+			t.Fatalf("%+v: %+v", j, got)
+		}
+	}
+}
+
+// The card links the job slot 1 runs, and nothing on slot 2, which holds
+// none.
+func TestPageLinksTheRunningJob(t *testing.T) {
+	tmpl := mustTemplate(t)
+	pub, key := newKey(t)
+	s := newStudio(t, pub)
+	v := feedFor(t, s, key).view(context.Background(), testNow)
+	if v.Slots[0].Job == nil || v.Slots[1].Job != nil {
+		t.Fatalf("slots %+v", v.Slots)
+	}
+	// The feed was collected at 14:58 and the poll was 40 seconds before:
+	// at 15:08 that is 10m40s, so a feed kept through failed fetches links
+	// no job.
+	if old := buildCIView(v.Feed, "could not reach the Studio", time.Date(2026, 11, 28, 15, 8, 0, 0, time.UTC)); old.Slots[0].Job != nil {
+		t.Fatalf("an old feed's job: %+v", old.Slots[0].Job)
+	}
+	if fresh := buildCIView(v.Feed, "", time.Date(2026, 11, 28, 15, 7, 0, 0, time.UTC)); fresh.Slots[0].Job == nil {
+		t.Fatal("a job 9m40s old is not linked")
+	}
+	var sb strings.Builder
+	if err := tmpl.Execute(&sb, pageData{Now: testNow, CI: v}); err != nil {
+		t.Fatal(err)
+	}
+	page := sb.String()
+	for _, want := range []string{
+		`href="https://github.com/ky1ejs/pillar/actions/runs/20512345678"`,
+		`href="https://github.com/ky1ejs/pillar/pull/227"`,
+		`href="https://github.com/ky1ejs/pillar/commit/acb5820ced9479c074f688cc328bf03f341a511d"`,
+		`<code>acb5820</code>`, `>#227</a>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %s", want)
+		}
 	}
 }

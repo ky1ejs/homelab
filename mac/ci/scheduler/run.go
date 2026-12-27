@@ -47,6 +47,7 @@ func Serve(ctx context.Context, cfg Config, d Deps, vms VMs, sleep func(context.
 	}
 	polls, wants := map[string]time.Time{}, map[string]time.Time{}
 	queues := Queues{}
+	runningSlots := RunningSlots{}
 	for {
 		res, err := s.Pass(ctx)
 		for _, e := range res.Errors {
@@ -54,6 +55,7 @@ func Serve(ctx context.Context, cfg Config, d Deps, vms VMs, sleep func(context.
 		}
 		writeHealth(s.d, log, res, err, polls, wants)
 		writeQueues(s.d, log, res, queues)
+		writeRunning(s.d, log, res, runningSlots)
 		if err == nil {
 			if sleep(ctx, res.Interval) != nil {
 				return nil

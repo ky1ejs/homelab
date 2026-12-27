@@ -62,6 +62,7 @@ th, td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--
   font-size: .84rem; vertical-align: top; }
 th { color: var(--muted); font-weight: 500; font-size: .74rem; text-transform: uppercase; }
 tr:last-child td { border-bottom: 0; }
+td.job a { white-space: nowrap; }
 .dot { display: inline-block; width: .5rem; height: .5rem; border-radius: 50%;
   background: currentColor; margin-right: .4rem; }
 
@@ -299,12 +300,13 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     {{if .Feed}}
     <div class="meta">Written on the Studio {{.Age}}{{if .Stale}}: <span class="warn">stale</span>{{end}}</div>
     <table>
-      <tr><th>slot</th><th>phase</th><th>for</th><th></th></tr>
+      <tr><th>slot</th><th>phase</th><th>for</th><th>running</th><th></th></tr>
       {{range .Slots}}
       <tr>
         <td><code>{{.Slot}}</code></td>
         <td class="{{if .Busy}}ok{{else if .RunnerDown}}bad{{else}}muted{{end}}"><span class="dot"></span>{{if .Phase}}{{.Phase}}{{else}}&mdash;{{end}}</td>
         <td class="muted">{{.For}}</td>
+        <td class="job">{{with .Job}}<a href="{{.RunURL}}" title="{{.Repo}}: the run on GitHub" rel="noreferrer">{{.Name}}</a>{{if .PullRequest}} <a href="{{.PullRequestURL}}" title="pull request {{.PullRequest}}" rel="noreferrer">#{{.PullRequest}}</a>{{end}}{{if .Commit}} <a href="{{.CommitURL}}" title="commit {{.Commit}}" rel="noreferrer"><code>{{.Commit}}</code></a>{{end}}{{end}}</td>
         <td>{{if .Held}}<span class="badge muted" title="A drain hold: it takes no new job until the hold ends">held</span>{{end}}{{if .RunnerDown}} <span class="badge bad">runner down</span>{{end}}</td>
       </tr>
       {{end}}

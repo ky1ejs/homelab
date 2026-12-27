@@ -78,6 +78,13 @@ func TestParseFeedRefuses(t *testing.T) {
 		"a negative job length":                strings.Replace(good, `"job_minutes_p90": 8.0`, `"job_minutes_p90": -8.0`, 1),
 		"failures on a day with no results":    strings.Replace(good, `"job_minutes_p90": 8.0,`, `"job_minutes_p90": 8.0, "failed": 0,`, 1),
 		"a history repository path":            after(good, `"history"`, `"cut-watch/cut"`, `"../../etc"`),
+		"a job's commit that is not one":       strings.Replace(good, `"commit": "acb5820ced9479c074f688cc328bf03f341a511d"`, `"commit": "javascript:alert(1)"`, 1),
+		"a job's repository path":              after(good, `"job"`, `"cut-watch/cut"`, `"../../etc"`),
+		"a job's pull request of 0":            strings.Replace(good, `"pull_request": 1213`, `"pull_request": 0`, 1),
+		"a job's run of 0":                     strings.Replace(good, `"run_id": 8`, `"run_id": 0`, 1),
+		"a job from an old poll":               after(good, `"job"`, `"polled_seconds_ago": 40`, `"polled_seconds_ago": 601`),
+		"a job's branch":                       strings.Replace(good, `"run_id": 8`, `"run_id": 8, "branch": "main"`, 1),
+		"a job on a slot that is not busy":     after(good, `"items"`, `"busy": true`, `"busy": false`),
 	}
 	for name, text := range cases {
 		if text == good {

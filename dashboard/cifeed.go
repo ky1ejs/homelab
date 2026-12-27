@@ -34,7 +34,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -304,6 +306,46 @@ type ciSlotRow struct {
 	For         string
 	Busy, Held  bool
 	RunnerDown  bool
+	// Job is the job the slot runs, with its links, or nil.
+	Job *ciSlotJob
+}
+
+// ciSlotJob is a running job's links on GitHub, built here from the
+// feed's repository, run, commit and pull request, each checked again
+// against its pattern: the run's page always, the commit and the pull
+// request when the feed has them.
+type ciSlotJob struct {
+	Repo, Name     string // owner/name, and the name alone
+	RunURL         string
+	Commit         string // the first 7 hex digits
+	CommitURL      string
+	PullRequest    int
+	PullRequestURL string
+}
+
+var (
+	ciRepoRE   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$`)
+	ciCommitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// slotJob is a slot's job for the card, or nil when the feed has none or
+// one whose repository is not owner/name.
+func slotJob(j *cifeed.SlotJob) *ciSlotJob {
+	if j == nil || !ciRepoRE.MatchString(j.Repository) || j.RunId < 1 {
+		return nil
+	}
+	base := "https://github.com/" + j.Repository
+	out := &ciSlotJob{
+		Repo: j.Repository, Name: j.Repository[strings.IndexByte(j.Repository, '/')+1:],
+		RunURL: base + "/actions/runs/" + strconv.FormatInt(j.RunId, 10),
+	}
+	if j.Commit != nil && ciCommitRE.MatchString(*j.Commit) {
+		out.Commit, out.CommitURL = (*j.Commit)[:7], base+"/commit/"+*j.Commit
+	}
+	if j.PullRequest != nil && *j.PullRequest >= 1 && *j.PullRequest <= 999999999 {
+		out.PullRequest, out.PullRequestURL = *j.PullRequest, base+"/pull/"+strconv.Itoa(*j.PullRequest)
+	}
+	return out
 }
 
 type ciQueueRow struct {
@@ -363,6 +405,12 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 			row.Phase = *s.Phase
 		}
 		row.RunnerDown = s.RunnerRunning != nil && !*s.RunnerRunning
+		// Linked only while the scheduler's poll of it, counted from now,
+		// is under ciEntryStaleAfter: a feed kept through failed fetches
+		// never names a job that has ended as running.
+		if s.Busy && s.Job != nil && now.Sub(feed.Slots.CollectedAt)+time.Duration(s.Job.PolledSecondsAgo)*time.Second <= ciEntryStaleAfter {
+			row.Job = slotJob(s.Job)
+		}
 		v.Slots = append(v.Slots, row)
 	}
 	sort.Slice(v.Slots, func(i, j int) bool { return v.Slots[i].Slot < v.Slots[j].Slot })

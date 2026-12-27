@@ -495,7 +495,8 @@ func (f *fakeKeyHolder) Run(ctx context.Context, _ string, args []string, stdout
 			runs := []map[string]any{}
 			for _, r := range p.Items {
 				runs = append(runs, map[string]any{"id": r.ID, "event": r.Event, "head_repository": r.HeadRepository,
-					"actor": r.Actor, "triggering_actor": r.TriggeringActor, "private": r.Private})
+					"actor": r.Actor, "triggering_actor": r.TriggeringActor, "private": r.Private,
+					"head_sha": r.HeadSHA, "pull_request": r.PullRequest})
 			}
 			items = runs
 		} else {
