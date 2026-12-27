@@ -23,7 +23,8 @@
     "cut": {
       "allowPublicRepositories": false,
       "caches": [
-        "swiftpm"
+        "swiftpm",
+        "compilation"
       ],
       "group": "cut-mac",
       "label": "cut-mac",

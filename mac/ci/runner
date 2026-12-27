@@ -26,8 +26,9 @@
 # - once registered, a matching release-<slot> works as a drain request
 #   does: an idle runner is removed and the VM stopped, a busy one left to
 #   its job;
-# - its SwiftPM cache is swiftpm-<entry>-<slot>; a public repository's job
-#   gets no cache and no shared folder at all;
+# - its SwiftPM cache is swiftpm-<entry>-<slot>, and its compile store,
+#   for an entry whose caches name it, compilation-<entry>-<slot>; a public
+#   repository's job gets neither, and no shared folder at all;
 # - at exit it deletes assigned-<slot>.json and release-<slot>. A run that
 #   fails keeps them through fail's 2-minute wait, so the scheduler sees
 #   phase `failed` with an assignment and backs the repository off.
@@ -42,7 +43,8 @@
 #    beside it a Linux VM cloned from the entry's services image, also on
 #    Softnet, which serves Docker for the job (see "Docker for the job"
 #    below). An entry with no services gets neither that VM nor Docker.
-# 3. Once the VM's guest agent answers, copies the entry's SwiftPM cache into
+# 3. Once the VM's guest agent answers, unpacks the entry's compile store in
+#    it, if it keeps one (see compile_dir), and copies its SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
 #    cloning every package again.
 # 4. Asks the key holder for a just-in-time runner config with the entry's
@@ -50,8 +52,9 @@
 #    organisation scope; for its repository at repository scope. That runner
 #    takes one job and is gone.
 # 5. Runs the runner in the VM until its job ends, copies the VM's SwiftPM
-#    cache back for the next job, then stops and deletes the VMs, and asks
-#    the key holder to remove the runner if it never took a job.
+#    cache and compile store back for the next job, then stops and deletes
+#    the VMs, and asks the key holder to remove the runner if it never took
+#    a job.
 #
 # Registering (DESIGN.md sections 1 and 2). One GitHub App, ci-der, serves
 # every entry (Orca HOMELAB-D9). It has repository Administration: write,
@@ -151,10 +154,11 @@
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
-# ~/Library/Caches/ci/swiftpm-<entry>-<slot>, for private entries only.
-# Deleting that folder resets
-# the cache. Cut's first job on a slot starts from a copy of the slot's
-# cache from before the scheduler, swiftpm-<slot>, which it never changes.
+# ~/Library/Caches/ci/swiftpm-<entry>-<slot> and its compile store in
+# ~/Library/Caches/ci/compilation-<entry>-<slot>, for private entries only.
+# Deleting either folder resets it. Cut's first job on a slot starts from a
+# copy of the slot's SwiftPM cache from before the scheduler,
+# swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
 #
 # Logs, in ~/Library/Logs:
@@ -189,6 +193,21 @@ job_start_file="$state/jobstart-$slot"
 job_result_file="$state/jobresult-$slot"
 # A file for each background subshell this run has started (see stop_bg).
 bg_dir="$state/bg-$slot"
+# The entry's store of compiled code on this slot (Xcode's compilation
+# cache), compile_dir, for a private entry whose caches name "compilation",
+# and empty for any other. The folder holds one file, store.tar, and the
+# Mac never unpacks it. The job's builds use the store at $guest_compile,
+# which the runner names in the job's environment as CI_COMPILATION_CACHE:
+# a build that doesn't read that variable neither uses the store nor adds
+# to it. One tar, not a copied folder: renaming one file means the next job
+# finds a whole store or the one before it, never half of one.
+guest_compile_share="/Volumes/My Shared Files/compilation"
+# shellcheck disable=SC2016 # $HOME expands in the VM's shell.
+guest_compile='$HOME/Library/Caches/ci-compilation'
+# A store over this many MB is deleted, not kept, and the next job starts
+# without one. The builds are meant to keep theirs well under it with
+# COMPILATION_CACHE_LIMIT_SIZE; this bounds the disk if they don't.
+compile_max_mb=6144
 # The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
 # known, and empty for a public entry, which gets none. Tart shares it with
 # the VM, which sees it at $guest_share. The VM
@@ -427,6 +446,23 @@ if [ -n "$cache_dir" ] && [ "$entry" = cut ] && [ ! -e "$cache_dir" ] && [ -d "$
 fi
 [ -z "$cache_dir" ] || mkdir -p "$cache_dir"
 
+# The compile store's folder, on the same terms as the SwiftPM cache: the
+# entry's own, and none for a public repository's job, whatever its entry's
+# caches say. A job can write to the folder while its VM runs, so what it
+# may have left there is cleared before each use: anything but a plain
+# store.tar, such as a half-written save, a folder or a link. Failing to
+# clear it never fails the run.
+compile_dir=""
+clear_compile_dir() {
+  find "$compile_dir" -mindepth 1 -maxdepth 1 ! \( -name store.tar -type f \) -exec rm -rf {} + || true
+}
+if [ "$public" != true ] &&
+  jq -e --arg e "$entry" '.repositories[$e].caches // [] | index("compilation") != null' "$CI_REPOSITORIES" >/dev/null 2>&1; then
+  compile_dir="$state/compilation-$entry-$slot"
+  mkdir -p "$compile_dir"
+  clear_compile_dir
+fi
+
 # Background subshells this run kills. A forked subshell keeps the runner's
 # traps (below) until bash resets them, a moment after the fork. A TERM in
 # that moment either runs the runner's TERM trap in the subshell, or is lost
@@ -472,7 +508,17 @@ with_timeout() {
 
 # Runs a shell command in the VM. $HOME there is the VM's admin user's.
 in_vm() { tart exec "$vm" /bin/sh -c "$1"; }
-rsync_in_vm() { with_timeout 600 tart exec "$vm" /bin/sh -c "$1"; }
+copy_in_vm() { with_timeout 600 tart exec "$vm" /bin/sh -c "$1"; }
+# Waits up to a minute for a shared folder to appear in the VM, which mounts
+# them a moment after its guest agent answers.
+share_ready() {
+  local waited=0
+  until in_vm "test -d '$1'" >/dev/null 2>&1; do
+    waited=$((waited + 5))
+    [ "$waited" -le 60 ] || return 1
+    sleep 5
+  done
+}
 
 # A local VM is a folder in Tart's home. `tart list` would also read each
 # disk's size, which fails while any VM runs, so it can't answer this.
@@ -983,7 +1029,9 @@ net_log="$HOME/Library/Logs/ci-net-$slot.log"
 printf '%s booting %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$vm" | tee -a "$net_log" >>"$vm_log"
 # Process substitution, not a pipe, so $! is Tart's PID rather than stamp's.
 # A public entry's VM gets no --dir: see cache_dir.
-if [ -n "$cache_dir" ]; then
+if [ -n "$compile_dir" ]; then
+  tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" --dir "compilation:$compile_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
+elif [ -n "$cache_dir" ]; then
   tart run --no-graphics --net-softnet --dir "swiftpm:$cache_dir" "$vm" > >(stamp >>"$vm_log") 2>&1 &
 else
   tart run --no-graphics --net-softnet "$vm" > >(stamp >>"$vm_log") 2>&1 &
@@ -1000,22 +1048,45 @@ until tart exec "$vm" /usr/bin/true >/dev/null 2>&1; do
   sleep 5
 done
 
-# 3. The SwiftPM cache. Any failure here leaves the job to resolve packages
+# 3. The compile store, for an entry that keeps one. compile_ready is set
+# once $guest_compile is there for the job to use, and only then does the
+# job hear of it. Any failure leaves the job to compile everything, as it
+# would with no store. A copy cut short at its limit may still be running
+# in the VM, so the job isn't given that folder.
+compile_ready=""
+if [ -n "$compile_dir" ] && ! share_ready "$guest_compile_share"; then
+  log "warning: $guest_compile_share did not appear in $vm: no compile store for this job"
+elif [ -n "$compile_dir" ]; then
+  started="$(date +%s)"
+  status=0
+  if [ -f "$compile_dir/store.tar" ]; then
+    copy_in_vm "mkdir -p \"$guest_compile\" && /usr/bin/tar -C \"$guest_compile\" -xf '$guest_compile_share/store.tar'" || status=$?
+  fi
+  if [ "$status" -ne 0 ]; then
+    log "warning: unpacking the compile store in $vm failed ($status): deleting it, so this job compiles everything"
+    rm -f "$compile_dir/store.tar"
+  elif [ -f "$compile_dir/store.tar" ]; then
+    log "compile store copied in ($(du -sh "$compile_dir" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
+  fi
+  if [ "$status" -eq 143 ]; then
+    log "warning: no compile store for this job: the copy may still be running in $vm"
+  elif { [ "$status" -eq 0 ] || in_vm "rm -rf \"$guest_compile\""; } && in_vm "mkdir -p \"$guest_compile\""; then
+    compile_ready=yes
+  else
+    log "warning: could not make $vm's compile store folder: no compile store for this job"
+  fi
+fi
+
+# The SwiftPM cache. Any failure here leaves the job to resolve packages
 # from scratch, as it would with no cache. A public entry's VM has no share
 # to wait for, and its job starts with no cache.
-waited=0
-until [ -z "$cache_dir" ] || in_vm "test -d '$guest_share'" >/dev/null 2>&1; do
-  waited=$((waited + 5))
-  [ "$waited" -le 60 ] || break
-  sleep 5
-done
-started="$(date +%s)"
 if [ -z "$cache_dir" ]; then
   log "no SwiftPM cache copied in: a public repository's job starts without one"
-elif [ "$waited" -gt 60 ]; then
+elif ! share_ready "$guest_share"; then
   log "warning: $guest_share did not appear in $vm: no SwiftPM cache for this job"
 else
-  rsync_in_vm "mkdir -p \"\$HOME/Library/Caches\" && { [ ! -d '$guest_store' ] || /usr/bin/rsync -a --delete '$guest_store/' \"$guest_cache/\"; }" &&
+  started="$(date +%s)"
+  copy_in_vm "mkdir -p \"\$HOME/Library/Caches\" && { [ ! -d '$guest_store' ] || /usr/bin/rsync -a --delete '$guest_store/' \"$guest_cache/\"; }" &&
     status=0 || status=$?
   if [ "$status" -eq 0 ]; then
     log "SwiftPM cache copied in ($(du -sh "$cache_dir" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
@@ -1105,6 +1176,9 @@ if [ -n "$svc_ready" ]; then
     svc_ready=""
   fi
 fi
+# Like DOCKER_HOST, in the runner's .env, so every step has it.
+[ -z "$compile_ready" ] ||
+  vm_prelude="${vm_prelude}echo CI_COMPILATION_CACHE=\"$guest_compile\" >>~/actions-runner/.env; "
 log "runner $name waiting for a job"
 printf '%s runner %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >>"$net_log"
 printf 'ok %s waiting\n' "$(date +%s)" >"$status_file"
@@ -1141,11 +1215,32 @@ if [ "$job_status" -eq 0 ]; then
   elif in_vm "test -d \"$guest_cache\"" && in_vm "test -d '$guest_share'"; then
     started="$(date +%s)"
     drop_cache="copying it back did not finish"
-    if rsync_in_vm "mkdir -p '$guest_store' && /usr/bin/rsync -a --delete \"$guest_cache/\" '$guest_store/'"; then
+    if copy_in_vm "mkdir -p '$guest_store' && /usr/bin/rsync -a --delete \"$guest_cache/\" '$guest_store/'"; then
       drop_cache=""
       log "SwiftPM cache copied back ($(du -sh "$cache_dir" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
     else
       log "warning: copying the SwiftPM cache back failed"
+    fi
+  fi
+  # What the job's builds compiled goes back too, for this entry's next job
+  # on this slot. A job that put nothing in an empty folder, as one with no
+  # Xcode build does, leaves the slot with no store.
+  if [ -n "$compile_ready" ] && in_vm "test -n \"\$(ls -A \"$guest_compile\")\""; then
+    started="$(date +%s)"
+    store="$compile_dir/store.tar"
+    clear_compile_dir
+    if ! copy_in_vm "/usr/bin/tar -C \"$guest_compile\" -cf '$guest_compile_share/store.tar.new' ."; then
+      clear_compile_dir
+      log "warning: saving the compile store failed: the next job gets the one before"
+    elif [ ! -f "$store.new" ] || [ -L "$store.new" ]; then
+      clear_compile_dir
+      log "warning: the saved compile store is not a file: the next job gets the one before"
+    elif [ "$(du -m "$store.new" | awk '{ print $1 }')" -gt "$compile_max_mb" ]; then
+      rm -f "$store" "$store.new"
+      log "warning: the compile store is over $compile_max_mb MB: deleted, so the next job starts without one"
+    else
+      mv -f "$store.new" "$store"
+      log "compile store saved ($(du -sh "$compile_dir" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
     fi
   fi
 elif [ -e "$drained_file" ]; then

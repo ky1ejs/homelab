@@ -2751,6 +2751,7 @@ serves.
 | Scheduler | `dev.kylejs.ci-scheduler`, [`mac/ci/scheduler`](../mac/ci/scheduler/): polls each entry's queue and assigns the slots ([The scheduler](#the-scheduler)) |
 | Image | Profile `ios`: Cirrus Labs' Xcode image for the host's macOS, plus what Cut's `ios-setup` action and dead code check install. A build keeps the one it replaces as `cut-ci-prev` |
 | Package cache | One SwiftPM cache per entry and slot, `~worker/Library/Caches/ci/swiftpm-<entry>-<slot>` (Cut's `swiftpm-cut-1` and `-2`), kept between jobs. One repository's job never sees another's: each entry has its own folder, never inside another's. A public entry gets none: its job's VM has no shared folder and starts with no cache, and the config refuses a public entry whose `caches` is not empty |
+| Compile store | For a private entry whose `caches` name `compilation` (Cut's): the compiler's results, one tar per entry and slot, `~worker/Library/Caches/ci/compilation-<entry>-<slot>/store.tar`, kept between jobs and deleted if it passes 6 GB. Only a build that reads `CI_COMPILATION_CACHE` uses it |
 | Health | Healthchecks.io's *Mac CI* check, pinged every 5 minutes by [`mac/ci/heartbeat`](../mac/ci/heartbeat), which fails it when the scheduler isn't serving Cut too; Cut's workflows read it. And the *Mac CI scheduler* check, about the scheduler and jobs waiting too long, an email alert no workflow reads |
 | Config | [`mac/ci/settings.nix`](../mac/ci/settings.nix): the slots, the image profiles and `repositories`, with Cut's and Pillar's entries |
 
@@ -2768,8 +2769,8 @@ optionally `maxJobSeconds`, its own job limit. It names no App: there is
 one, `ci-der`, and the config refuses an entry that sets `app` (Orca
 HOMELAB-D9).
 There are two entries. Cut's: `cut-watch/cut`, organisation scope, group
-and label `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache, and
-the services below. Pillar's: `ky1ejs/pillar`, public, repository scope,
+and label `cut-mac`, profile `ios` (the `cut-ci` image), SwiftPM cache,
+compile store, and the services below. Pillar's: `ky1ejs/pillar`, public, repository scope,
 label `pillar-mac`, profile `ios`, priority 5, `maxSlots` 1, an hour's job
 limit, no cache and no services. Kyle's go-ahead for Pillar's entry and for
 the two flags it needs, `allowRepositoryScope` and
@@ -2849,7 +2850,8 @@ and an apply stops on any of these:
 - `public` different from `allowPublicRepositories` (D2);
 - a missing, empty or unknown attribute, a `priority` that isn't a whole number,
   `maxSlots` outside 1 to the slot count, a `maxJobSeconds` that isn't a
-  whole number over 0, a cache other than `swiftpm`;
+  whole number over 0, a cache other than `swiftpm`
+  and `compilation`;
 - `services` other than `ports` and `composeFile`, with no port or an empty
   Compose file; `services` on any entry but Cut's (each entry's Docker
   image is its own, `<entry>-services`, but a second one is still a decision
@@ -2977,6 +2979,24 @@ anyone's, so it gets no cache at all: its VM boots with no shared folder,
 nothing is copied in or back, and it has no folder of its own. It starts
 with an empty cache every time and has nothing on the Mac to write for the
 next job. Pillar's is the one public entry.
+
+An entry whose `caches` name `compilation` also keeps Xcode's compilation
+cache, a store of compiler results keyed by a hash of everything that went
+into each, so an unchanged file isn't compiled again. Tart shares its
+folder at `/Volumes/My Shared Files/compilation`. Before the job the VM
+unpacks `store.tar` to `~/Library/Caches/ci-compilation`, and the job's
+environment names that folder in `CI_COMPILATION_CACHE`. After the job the
+VM packs the folder to `store.tar.new`, and the runner renames it over
+`store.tar`, so the next job finds a whole store or the one before it. The
+Mac never unpacks the tar. A store that won't unpack is deleted, and one
+over 6 GB isn't kept: either way the next job compiles from scratch and
+starts a new one. A build opts in by passing
+`COMPILATION_CACHE_CAS_PATH="$CI_COMPILATION_CACHE"` to `xcodebuild`, and
+sets `COMPILATION_CACHE_LIMIT_SIZE` well under 6 GB. Leave the variable out
+of a build that ships: what an earlier job compiled then can't reach it.
+Leave it out of a build whose index store something reads too, such as a
+dead code check: a result from the store writes no index. Why each part is
+so is in DESIGN.md, D12.
 
 The VMs run in worker's session, not as a daemon: Apple's Virtualization
 framework refuses to run in one. So after a restart nothing runs until
@@ -3419,6 +3439,12 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
 
   Another entry's is `swiftpm-<entry>-<slot>`. A public entry has none:
   its jobs get no cache and no shared folder.
+- **To reset a slot's compile store**, delete its folder. The next job on
+  that slot compiles from scratch and fills it again:
+
+  ```sh
+  sudo rm -rf ~worker/Library/Caches/ci/compilation-cut-1
+  ```
 
 - **A job is stopped 2 hours after it starts**, longer than any of Cut's
   iOS timeouts, so a VM that hangs in a job can't hold a slot. The clock
@@ -3730,7 +3756,7 @@ installs `ci-der` and writes `allowRepositoryScope` and
      public = true;
      allowPublicRepositories = true;   # Kyle's line
      maxJobSeconds = 60 * 60;   # optional: over its longest job's timeout
-     caches = [ ];              # a public entry keeps none; a private one may take [ "swiftpm" ]
+     caches = [ ];              # a public entry keeps none; a private one may take [ "swiftpm" "compilation" ]
      services = null;           # Cut's alone
    };
    ```
@@ -3839,9 +3865,9 @@ What it leaves, to do by hand:
 - **Its runners on GitHub:** the scheduler's cleanup lists runners only
   for configured entries, so one the repository was left with, offline,
   stays in its Settings, Actions, Runners until deleted there.
-- **Its caches:** `swiftpm-<entry>-<slot>`, for a private entry with
-  `caches`:
-  `sudo rm -rf ~worker/Library/Caches/ci/swiftpm-<entry>-1 ~worker/Library/Caches/ci/swiftpm-<entry>-2`.
+- **Its caches:** `swiftpm-<entry>-<slot>` and `compilation-<entry>-<slot>`,
+  for a private entry with `caches`:
+  `sudo rm -rf ~worker/Library/Caches/ci/{swiftpm,compilation}-<entry>-{1,2}`.
 - **Its images:** a profile no other entry uses keeps its image and
   `-prev`: `tart delete <image>` and `tart delete <image>-prev` in
   `worker-shell`. A slot VM of that image a killed run left behind
@@ -4030,7 +4056,7 @@ fails Cut, this is not enough: [roll back](#rolling-back) by reverting it.
    with them, delete from `~worker/Library/Caches/ci` the scheduler's files
    (`scheduler.json`, `scheduler.health`, `scheduler.queue`, `assign-*`, `assigned-*`,
    `release-*`, `hold-*`, `rejected-*`) and the `swiftpm-<entry>-<slot>`
-   caches, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
+   and `compilation-<entry>-<slot>` caches, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
    read.
 
 Rolling back only the move to the key holder is reverting HOMELAB-30's
@@ -4390,6 +4416,11 @@ step 3 deletes; or revert only as far as the key holder.
   each package to a commit, so a changed clone can't change what is built,
   but a changed git config in one could run a command in the next job. Only
   branches in Cut's private repository run here.
+- A job can change its slot's compile store too, and nothing pins that: a
+  job that put a false result in it could change what a later test job
+  compiles. Cut's TestFlight and App Store builds don't read the store, so
+  it can't change what ships, and only branches in Cut's private repository
+  write it.
 
 ### Still to test
 
@@ -4410,6 +4441,13 @@ job ends, with the job passing.
 Not yet tested: the package cache. After the apply that adds it, each slot's
 second job should log `SwiftPM cache copied in` with a size near 1.2 GB, and
 its *Resolve SPM dependencies* step should take seconds, not a minute.
+
+Not yet tested: the compile store. It stays empty until Cut's workflows read
+`CI_COMPILATION_CACHE`. After that merge and the apply that adds it, each slot's
+first Cut test job should log `compile store saved` with its size, the
+second `compile store copied in`, and that job's `xcodebuild` log a count of
+cache hits above 0. `~worker/Library/Caches/ci/compilation-cut-<slot>` then
+holds `store.tar` alone.
 
 Docker for a job works (added 2026-11-23, checked 2026-11-25): Cut PR
 1146's *iOS end-to-end* job ran its suite against Docker on mac-studio-1
@@ -4526,7 +4564,8 @@ give the commands for those they name:
    assignment waits for its job (draining, above).
 8. The `macos` profile builds from its source, and both profiles with
    their `-prev`s leave more than 50 GB free (image profiles, above).
-9. Each entry's cache is `swiftpm-<entry>-<slot>`, and a public entry's
+9. Each entry's cache is `swiftpm-<entry>-<slot>`, its compile store, if
+   its `caches` name one, `compilation-<entry>-<slot>`, and a public entry's
    job boots with no shared folder and leaves no folder.
 10. Step 7's Softnet checks pass in a `macos` profile VM.
 11. Stopping the scheduler takes *Mac CI* down within 15 minutes while

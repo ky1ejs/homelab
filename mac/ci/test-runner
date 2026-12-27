@@ -3,7 +3,8 @@
 # stand-ins for tart, curl, openssl, socat and the macOS commands it reads the
 # disk and the network with: one full run with Cut's settings (the key
 # holder's requests and their arguments, no GitHub call and no key read by
-# the runner, the tart calls in order, the SwiftPM cache copied in and back,
+# the runner, the tart calls in order, the SwiftPM cache copied in and back
+# and the compile store saved,
 # Docker's forwarders and the cleanup), then the runs that stop early or go
 # without Docker, then the paths that remove a runner at organisation scope
 # (the drain, the idle limit and the exit, each through the key holder),
@@ -81,7 +82,7 @@ cat >"$CI_REPOSITORIES" <<'EOF'
   "profiles": { "ios": { "image": "cut-ci" }, "macos": { "image": "ci-macos" } },
   "repositories": {
     "cut": {
-      "allowPublicRepositories": false, "caches": [ "swiftpm" ],
+      "allowPublicRepositories": false, "caches": [ "swiftpm", "compilation" ],
       "group": "cut-mac", "label": "cut-mac", "maxSlots": 1, "owner": "cut-watch",
       "priority": 10, "profile": "ios", "public": false, "repo": "cut", "scope": "organization",
       "services": { "composeFile": "backend/docker-compose.yaml", "ports": [ 2375, 5432, 6379, 9000 ] }
@@ -93,7 +94,7 @@ cat >"$CI_REPOSITORIES" <<'EOF'
       "services": null, "maxJobSeconds": 3600
     },
     "pubapp": {
-      "allowPublicRepositories": true, "caches": [ "swiftpm" ],
+      "allowPublicRepositories": true, "caches": [ "swiftpm", "compilation" ],
       "group": "macos-ci", "label": "pubapp-mac", "maxSlots": 1, "owner": "ky1ejs-ci",
       "priority": 5, "profile": "macos", "public": true, "repo": "pub-app", "scope": "organization",
       "services": null
@@ -241,6 +242,31 @@ case "$1" in
           i=$((i + 1)); [ "$i" -lt 2000 ] || exit 0
         done
         kill -TERM "$(($$ + 1))" && echo "$(($$ + 1))" >>"$T/killed" ;;
+      # The compile store: unpacked, unless $T/store-unpack holds an exit
+      # status; and saved, as the VM writes it through the share, unless
+      # $T/store-save says otherwise: "fail" leaves half a file and fails,
+      # "killed" ends as one stopped at the 10-minute limit does,
+      # "link" leaves a link, "empty" is a job that compiled nothing.
+      *"/usr/bin/tar -C "*" -xf "*) exit "$(cat "$T/store-unpack" 2>/dev/null || echo 0)" ;;
+      *"test -d "*"/compilation"*) [ ! -e "$T/no-compile-share" ] || exit 1 ;;
+      # What the job left in the shared folder, as $T/store-plant names it.
+      *"ls -A "*"ci-compilation"*)
+        share="$(sed -n "s/^run .*--dir compilation:\([^ ]*\) .*/\1/p" "$T/tart.log")"
+        case "$(cat "$T/store-plant" 2>/dev/null)" in
+          dir-new) mkdir -p "$share/store.tar.new/sub" ;;
+          dir-store) rm -f "$share/store.tar"; mkdir -p "$share/store.tar/sub" ;;
+          link-store) rm -f "$share/store.tar"; ln -s "$T/outside" "$share/store.tar" ;;
+          stray) echo big >"$share/other" ;;
+        esac
+        [ "$(cat "$T/store-save" 2>/dev/null)" != empty ] || exit 1 ;;
+      *"/usr/bin/tar -C "*" -cf "*)
+        new="$(sed -n "s/^run .*--dir compilation:\([^ ]*\) .*/\1/p" "$T/tart.log")/store.tar.new"
+        case "$(cat "$T/store-save" 2>/dev/null)" in
+          fail) echo half >"$new"; exit 1 ;;
+          killed) echo half >"$new"; exit 143 ;;
+          link) ln -s /etc/hosts "$new" ;;
+          *) echo new >"$new" ;;
+        esac ;;
       # The four forwarders on the Mac, so $T/socat.log is whole when the
       # full run checks it.
       *"/_ping")
@@ -442,7 +468,9 @@ exec "$REAL_SLEEP" 0.05
 
 # macOS's df -g, with $T/free-gb GB available.
 stub df 'printf "Filesystem 1G-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1800 900 %s 50%% /System/Volumes/Data\n" "$(cat "$T/free-gb")"'
-stub du 'for last; do :; done; printf "1.2G\t%s\n" "$last"'
+# Every folder is 1.2G; du -m, the compile store's size, is $T/store-mb.
+stub du 'for last; do :; done
+if [ "$1" = -m ]; then printf "%s\t%s\n" "$(cat "$T/store-mb" 2>/dev/null || echo 900)" "$last"; else printf "1.2G\t%s\n" "$last"; fi'
 stub route 'printf "   route to: %s\n  interface: bridge100\n" "$3"'
 stub ifconfig '[ "$1" = bridge100 ] && printf "bridge100: flags=8863<UP>\n\tinet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255\n"'
 # No Softnet found, so the sampler logs "softnet not running" and never
@@ -567,7 +595,7 @@ pass "the key holder: a one-job runner for cut-watch/cut labelled cut-mac, then 
 # Tart. The two runs are logged when their background starts get there, so
 # they are checked apart from the rest's order.
 grep -qxF "run --no-graphics --net-softnet cut-services-1" "$T/tart.log" || fail "the Linux VM's boot: $(grep '^run' "$T/tart.log")"
-grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-cut-1 cut-ci-1" "$T/tart.log" ||
+grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-cut-1 --dir compilation:$state/compilation-cut-1 cut-ci-1" "$T/tart.log" ||
   fail "the CI VM's boot, with Cut's cache on this slot shared: $(grep '^run' "$T/tart.log")"
 cat >"$tmp/full-tart" <<'EOF'
 clone cut-services cut-services-1
@@ -575,6 +603,8 @@ set cut-services-1 --cpu 2 --memory 2048
 clone cut-ci cut-ci-1
 set cut-ci-1 --cpu 6 --memory 8192
 exec cut-ci-1 /usr/bin/true
+exec cut-ci-1 /bin/sh -c test -d '/Volumes/My Shared Files/compilation'
+exec cut-ci-1 /bin/sh -c mkdir -p "$HOME/Library/Caches/ci-compilation"
 exec cut-ci-1 /bin/sh -c test -d '/Volumes/My Shared Files/swiftpm'
 exec cut-ci-1 /bin/sh -c mkdir -p "$HOME/Library/Caches" && { [ ! -d '/Volumes/My Shared Files/swiftpm/cache' ] || /usr/bin/rsync -a --delete '/Volumes/My Shared Files/swiftpm/cache/' "$HOME/Library/Caches/org.swift.swiftpm/"; }
 ip --wait 60 cut-ci-1
@@ -585,6 +615,8 @@ exec -i cut-ci-1 (the job)
 exec cut-ci-1 /bin/sh -c test -d "$HOME/Library/Caches/org.swift.swiftpm"
 exec cut-ci-1 /bin/sh -c test -d '/Volumes/My Shared Files/swiftpm'
 exec cut-ci-1 /bin/sh -c mkdir -p '/Volumes/My Shared Files/swiftpm/cache' && /usr/bin/rsync -a --delete "$HOME/Library/Caches/org.swift.swiftpm/" '/Volumes/My Shared Files/swiftpm/cache/'
+exec cut-ci-1 /bin/sh -c test -n "$(ls -A "$HOME/Library/Caches/ci-compilation")"
+exec cut-ci-1 /bin/sh -c /usr/bin/tar -C "$HOME/Library/Caches/ci-compilation" -cf '/Volumes/My Shared Files/compilation/store.tar.new' .
 stop cut-ci-1
 delete cut-ci-1
 stop --timeout 2 cut-services-1
@@ -666,7 +698,7 @@ echo old >"$state/swiftpm-1/repositories/pkg"
 run_runner
 [ "$rc" -eq 0 ] || fail "the seeded run exited $rc: $(cat "$T/out")"
 grep -qF "seeded $state/swiftpm-cut-1 from $state/swiftpm-1" "$T/out" || fail "no seed line: $(cat "$T/out")"
-grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-cut-1 cut-ci-1" "$T/tart.log" ||
+grep -qxF "run --no-graphics --net-softnet --dir swiftpm:$state/swiftpm-cut-1 --dir compilation:$state/compilation-cut-1 cut-ci-1" "$T/tart.log" ||
   fail "the seeded run shared another folder: $(grep '^run ' "$T/tart.log")"
 [ "$(cat "$state/swiftpm-cut-1/repositories/pkg" 2>/dev/null)" = old ] || fail "swiftpm-cut-1 does not hold the old cache"
 [ "$(cat "$state/swiftpm-1/repositories/pkg" 2>/dev/null)" = old ] || fail "swiftpm-1 changed or went"
@@ -756,7 +788,7 @@ grep -q 'warning: no cut-services image (build-services-image in worker-shell): 
 grep -q 'cut-services' "$T/tart.log" && fail "tart was asked about the Linux VM: $(grep cut-services "$T/tart.log")"
 [ ! -e "$T/socat.log" ] || fail "forwarders started: $(cat "$T/socat.log")"
 { [ -e "$T/curl.calls" ] || grep -q '_ping' "$T/tart.log"; } && fail "Docker was pinged"
-[ "$(grep '^exec -i ' "$T/tart.log")" = 'exec -i cut-ci-1 /bin/zsh -l -c read -r c; cd ~/actions-runner && exec ./run.sh --jitconfig "$c"' ] ||
+[ "$(grep '^exec -i ' "$T/tart.log")" = 'exec -i cut-ci-1 /bin/zsh -l -c read -r c; echo CI_COMPILATION_CACHE="$HOME/Library/Caches/ci-compilation" >>~/actions-runner/.env; cd ~/actions-runner && exec ./run.sh --jitconfig "$c"' ] ||
   fail "the job without Docker: $(grep '^exec -i ' "$T/tart.log")"
 grep -q '^ok [0-9]* finished$' "$state/runner-1.status" || fail "status: $(cat "$state/runner-1.status")"
 [ "$(vms)" = "cut-ci " ] || fail "VMs left: $(vms)"
@@ -1548,12 +1580,138 @@ case "$macapp_dir/" in "$cut_dir/"*) fail "$cut_dir is a parent of $macapp_dir" 
 [ -d "$macapp_dir" ] && [ -d "$cut_dir" ] || fail "a cache folder is missing: $(ls "$state")"
 pass "two entries on one slot share different folders, neither the other's parent"
 
-# A public repository's job may be anyone's, so it gets no SwiftPM cache:
+# The compile store: saved whole after a job, unpacked for the next one on
+# the slot, and named to the job in CI_COMPILATION_CACHE only when it is
+# ready. Nothing that goes wrong with it fails the run.
+store="$state/compilation-cut-1/store.tar"
+env_line='echo CI_COMPILATION_CACHE="$HOME/Library/Caches/ci-compilation" >>~/actions-runner/.env; '
+# after_store_run <what>: the run ended well and left no half-saved store.
+after_store_run() {
+  [ "$rc" -eq 0 ] || fail "$1 exited $rc: $(cat "$T/out")"
+  [ ! -e "$store.new" ] && [ ! -L "$store.new" ] || fail "$1 left $store.new"
+}
+job_line() { grep '^exec -i ' "$T/tart.log"; }
+reset
+run_runner
+after_store_run "the first run with a compile store"
+[ "$(cat "$store")" = new ] || fail "the first run saved no store: $(cat "$T/out")"
+grep -q 'compile store saved (1.2G)' "$T/out" || fail "no saved line: $(cat "$T/out")"
+grep -qF -- ' -xf ' "$T/tart.log" && fail "a slot with no store unpacked one"
+case "$(job_line)" in *"$env_line"*) ;; *) fail "the job does not hear of the store: $(job_line)" ;; esac
+rm -f "$T/tart.log"
+echo left >"$store.new"
+echo old >"$store"
+run_runner
+after_store_run "the second run"
+grep -qxF "exec cut-ci-1 /bin/sh -c mkdir -p \"\$HOME/Library/Caches/ci-compilation\" && /usr/bin/tar -C \"\$HOME/Library/Caches/ci-compilation\" -xf '/Volumes/My Shared Files/compilation/store.tar'" "$T/tart.log" ||
+  fail "the second run did not unpack the store: $(cat "$T/tart.log")"
+grep -q 'compile store copied in (1.2G)' "$T/out" || fail "no copied in line: $(cat "$T/out")"
+[ "$(cat "$store")" = new ] || fail "the second run kept the old store"
+pass "a job's compile store is saved as one file, and the slot's next job gets it, named in CI_COMPILATION_CACHE"
+
+for how in fail killed link empty; do
+  reset
+  mkdir -p "${store%/*}"
+  echo old >"$store"
+  echo "$how" >"$T/store-save"
+  run_runner
+  after_store_run "a run whose save is $how"
+  [ "$(cat "$store")" = old ] && [ ! -L "$store" ] || fail "a run whose save is $how changed the store"
+done
+reset
+mkdir -p "${store%/*}"
+echo old >"$store"
+echo 100000 >"$T/store-mb"
+run_runner
+after_store_run "a run with a store over the limit"
+[ ! -e "$store" ] || fail "a store over the limit was kept"
+grep -q 'the compile store is over [0-9]* MB: deleted' "$T/out" || fail "no over the limit line: $(cat "$T/out")"
+pass "a save that fails, saves no file or has nothing to save keeps the store before it, and one over the limit is deleted"
+
+# A job can write anything to the shared folder. None of it stops the slot,
+# reaches the Mac outside the folder or outlives the next run.
+for plant in dir-new dir-store link-store stray; do
+  reset
+  mkdir -p "${store%/*}" "$T/outside"
+  echo old >"$store"
+  case "$plant" in
+    dir-new) mkdir -p "$store.new/sub" ;;
+    dir-store) rm -f "$store"; mkdir -p "$store/sub" ;;
+    link-store) rm -f "$store"; ln -s "$T/outside" "$store" ;;
+    stray) echo big >"${store%/*}/other" ;;
+  esac
+  for when in "as the run starts" "during the job"; do
+    rm -f "$T/tart.log"
+    run_runner
+    after_store_run "a run with $plant planted $when"
+    [ -f "$store" ] && [ ! -L "$store" ] && [ "$(cat "$store")" = new ] ||
+      fail "a run with $plant planted $when saved no store: $(cat "$T/out")"
+    [ "$(ls "${store%/*}")" = store.tar ] || fail "a run with $plant planted $when left $(ls "${store%/*}")"
+    [ -z "$(ls "$T/outside")" ] || fail "a run with $plant planted $when wrote outside its folder"
+    echo "$plant" >"$T/store-plant"
+  done
+done
+# A run that saves nothing still clears it, as it starts.
+reset
+mkdir -p "${store%/*}/other"
+echo empty >"$T/store-save"
+run_runner
+after_store_run "a run with a stray folder and nothing to save"
+[ ! -e "${store%/*}/other" ] || fail "a run that saved nothing left a stray folder: $(ls "${store%/*}")"
+pass "whatever a job leaves in the compile store's folder is cleared: a folder or a link in a file's place, and stray files"
+
+# A share that never appears costs the job its store, and the slot keeps it.
+reset
+mkdir -p "${store%/*}"
+echo old >"$store"
+touch "$T/no-compile-share"
+run_runner
+after_store_run "a run whose compile share never appears"
+grep -q 'compilation did not appear in cut-ci-1: no compile store for this job' "$T/out" || fail "no missing share line: $(cat "$T/out")"
+case "$(job_line)" in *CI_COMPILATION_CACHE*) fail "the job hears of a store it was not given" ;; esac
+[ "$(cat "$store")" = old ] || fail "a run without its share changed the store"
+pass "a compile share that never appears: the job runs without a store, and the store stays"
+
+# A store that does not unpack is deleted, and the job fills an empty one.
+# One whose copy was killed at its limit may still be unpacking, so the job
+# gets no folder and nothing is saved.
+for status in 1 143; do
+  reset
+  mkdir -p "${store%/*}"
+  echo broken >"$store"
+  echo "$status" >"$T/store-unpack"
+  run_runner
+  after_store_run "a run whose store fails to unpack with $status"
+  if [ "$status" = 1 ]; then
+    [ "$(cat "$store")" = new ] || fail "a run whose store did not unpack saved no new one: $(cat "$T/out")"
+    grep -qxF 'exec cut-ci-1 /bin/sh -c rm -rf "$HOME/Library/Caches/ci-compilation"' "$T/tart.log" ||
+      fail "the half-unpacked store was left in the VM: $(cat "$T/tart.log")"
+    case "$(job_line)" in *"$env_line"*) ;; *) fail "the job does not hear of the emptied store" ;; esac
+  else
+    [ ! -e "$store" ] || fail "a store that took over 10 minutes to unpack was kept"
+    case "$(job_line)" in *CI_COMPILATION_CACHE*) fail "the job got a store that may still be unpacking" ;; esac
+    grep -qF -- ' -cf ' "$T/tart.log" && fail "a store that may still be unpacking was saved"
+  fi
+done
+pass "a compile store that does not unpack is deleted, and the job runs without it"
+
+# An entry whose caches don't name it gets no store, share or variable.
+reset
+macapp_home
+run_entry=macapp
+run_runner
+run_entry="cut"
+[ "$rc" -eq 0 ] || fail "the run with no compile store exited $rc: $(cat "$T/out")"
+grep -qiF compilation "$T/tart.log" && fail "an entry without a compile store got one: $(grep -i compilation "$T/tart.log")"
+[ -z "$(find "$state" -name 'compilation-*')" ] || fail "an entry without a compile store got a folder"
+pass "an entry whose caches don't name compilation gets no compile store"
+
+# A public repository's job may be anyone's, so it gets no cache:
 # the VM boots with no shared folder, so the job has nothing on the Mac to
 # write for the entry's next job to start from, and nothing is copied in or
-# back (DESIGN.md section 10). No swiftpm-pubapp-<slot> folder is made.
-# pubapp's entry lists a swiftpm cache, which repositories.nix refuses for
-# a public entry, so this checks the runner keys the cache off public alone.
+# back (DESIGN.md section 10). No folder is made for it on the Mac.
+# pubapp's entry lists both kinds of cache, which repositories.nix refuses
+# for a public entry, so this checks the runner keys them off public alone.
 reset
 macapp_home
 assignment_for pubapp pubapp-1 >"$T/assignment"
@@ -1569,10 +1727,11 @@ grep -qF 'My Shared Files' "$T/tart.log" && fail "the public run used the share:
 grep -qF /usr/bin/rsync "$T/tart.log" && fail "the public run copied a cache: $(grep rsync "$T/tart.log")"
 grep -q '^exec -i ci-macos-1 ' "$T/tart.log" || fail "the public run did not run its job: $(cat "$T/tart.log")"
 [ -e "$state/swiftpm-pubapp-1" ] && fail "the public run made swiftpm-pubapp-1: $(find "$state/swiftpm-pubapp-1")"
-[ -z "$(find "$state" -name 'swiftpm-pubapp*')" ] ||
-  fail "the public run made a cache folder: $(find "$state" -name 'swiftpm-pubapp*')"
+[ -z "$(find "$state" -name '*-pubapp*')" ] ||
+  fail "the public run made a cache folder: $(find "$state" -name '*-pubapp*')"
+grep -qF CI_COMPILATION_CACHE "$T/tart.log" && fail "the public run's job was given a compile store: $(cat "$T/tart.log")"
 no_assignment_files "the public run"
-pass "a public repository's job boots with no shared folder and no SwiftPM cache"
+pass "a public repository's job boots with no shared folder, no SwiftPM cache and no compile store"
 
 # Files a run left without its cleanup, as after a crash or a kill -9: the
 # next run deletes them before it waits, so a stale assignment is never
@@ -1645,10 +1804,11 @@ while [ "$i" -le 20 ]; do
   diff "$tmp/full-keyholder" "$T/keyholder.calls" >&2 || fail "kills after each fork, run $i: the requests to the key holder, above"
   grep -v '^run ' "$T/tart.log" | sed 's/^\(exec -i [^ ]*\) .*/\1 (the job)/' >"$T/got"
   diff "$tmp/full-tart" "$T/got" >&2 || fail "kills after each fork, run $i: the calls to tart, above"
-  # The two copies' timers, the sampler, both watchers, the job limit and
+  # The three copies' timers (SwiftPM's in and back, the compile store's
+  # back), the sampler, both watchers, the job limit and
   # the timer of the key holder's config request.
-  [ "$(cat "$T/marks")" -eq $((7 - $(wc -l <"$T/killed"))) ] ||
-    fail "kills after each fork, run $i: $(cat "$T/marks") subshells marked started, not $((7 - $(wc -l <"$T/killed")))"
+  [ "$(cat "$T/marks")" -eq $((8 - $(wc -l <"$T/killed"))) ] ||
+    fail "kills after each fork, run $i: $(cat "$T/marks") subshells marked started, not $((8 - $(wc -l <"$T/killed")))"
   kills=$((kills + $(wc -l <"$T/killed")))
   i=$((i + 1))
 done
