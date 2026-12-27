@@ -26,8 +26,16 @@ func TestStackSummary(t *testing.T) {
 		}
 	}
 	stacks := []Stack{{EnvPresent: true, EnvMode: "600"}, {}, {EnvPresent: true, EnvMode: "600", Containers: []Container{{State: "exited"}}}}
-	if n := stacksNeedingLook(stacks); n != 2 {
+	if n := stacksNeedingLook(stacks, nil); n != 2 {
 		t.Fatalf("stacks needing a look: %d, want 2", n)
+	}
+	// The containers not in this repo count as one more when one is down.
+	unmanaged := []Container{{State: "running"}, {State: "running", Health: "unhealthy"}}
+	if got := unmanagedSummary(unmanaged); got.State != "2 up" || got.Why != "1 unhealthy" {
+		t.Fatalf("not in this repo: %+v", got)
+	}
+	if n := stacksNeedingLook(stacks, unmanaged); n != 3 {
+		t.Fatalf("with the unhealthy container not in this repo: %d, want 3", n)
 	}
 }
 
@@ -45,6 +53,13 @@ func TestCILookWhy(t *testing.T) {
 			{Name: "pillar", Queued: 2, OldestWaitMinutes: ptr(31)}}}}},
 		"many queued": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
 			{Name: "pillar", Queued: 8}}}}},
+		// The heartbeat adds the entries up: 4 and 4 is the alert's 8.
+		"many queued in all": {Configured: true, Feed: &cifeed.CIFeed{Queue: cifeed.Queue{Entries: []cifeed.QueueEntry{
+			{Name: "cut", Queued: 4}, {Name: "pillar", Queued: 4}}}}},
+		"no queue figures": {Configured: true, Feed: feed, QueueNote: "no queue figures"},
+		"a runner down":    {Configured: true, Feed: feed, Slots: []ciSlotRow{{Slot: "2", RunnerDown: true}}},
+		"week stale":       {Configured: true, Feed: feed, WeekStale: true},
+		"graphs stale":     {Configured: true, Feed: feed, History: &ciHistoryView{Stale: true}},
 	} {
 		if !ciNeedsLook(v) {
 			t.Errorf("%s: should need a look", name)

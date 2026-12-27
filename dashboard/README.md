@@ -145,14 +145,18 @@ shared:
 - **stacks** (`#stacks`): every stack's card and the containers not in this
   repo. `#stack-<name>` opens one stack's card, `#unmanaged` the last card.
 
-The navigation bar stays at the top and flags a view that needs a look: CI
-when its figures are missing or stale or a queue passes the queue alert's
-limits (30 minutes or 8 jobs), and stacks with the number of stacks that
-have a container down or unhealthy, or a missing or loose `.env`. Notices,
+The navigation bar stays at the top and flags a view that needs a look. CI
+is flagged when its figures, queue figures, last week's figures or graphs
+are missing or stale, a slot's runner is down, or the queue passes the
+queue alert's limits (an entry's oldest job over 30 minutes, or 8 jobs in
+all, `mac/ci/heartbeat`'s). Stacks shows how many stacks have a container
+down or unhealthy, or a missing or loose `.env`, counting the containers
+not in this repo as one more when one of them is down or unhealthy. Notices,
 such as a checkout that is behind, sit above every view. It is CSS
 (`:target` and `:has()`) with a few lines of script that open a view at the
-top of the page; a browser without `:has()` shows every view in turn, as
-before.
+top of the page, except on the page's own reload, which keeps the reader's
+place. A browser without `:has()` shows every view in turn, as before, and
+the links jump between them.
 
 ## CI figures
 

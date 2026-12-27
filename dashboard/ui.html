@@ -161,7 +161,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
 <nav class="tabs" aria-label="Views">
   <a href="#overview">overview</a>
   {{with .CI}}{{if or .Configured .ConfigErr}}<a href="#ci">CI{{if ciNeedsLook .}} <span class="flag warn" title="{{ciLookWhy .}}">check</span>{{end}}</a>{{end}}{{end}}
-  <a href="#stacks">stacks <span class="count">{{len .State.Stacks}}</span>{{with stacksNeedingLook .State.Stacks}} <span class="flag warn">{{.}} to check</span>{{end}}</a>
+  <a href="#stacks">stacks <span class="count">{{len .State.Stacks}}</span>{{with stacksNeedingLook .State.Stacks .State.Unmanaged}} <span class="flag warn">{{.}} to check</span>{{end}}</a>
 </nav>
 
 {{if and .IdentityErr (not .ReadOnly)}}
@@ -272,8 +272,8 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
       <td class="why {{if $s.Why}}warn{{else}}muted{{end}}">{{if $s.Why}}{{$s.Why}}{{else if .Update}}{{updateLabel .Update}}{{end}}</td>
     </tr>
     {{end}}
-    {{with .State.Unmanaged}}
-    <tr><td><a href="#unmanaged">not in this repo</a></td><td class="muted">{{len .}} container{{if ne (len .) 1}}s{{end}}</td><td></td></tr>
+    {{with .State.Unmanaged}}{{$u := unmanagedSummary .}}
+    <tr><td><a href="#unmanaged">not in this repo</a></td><td class="{{$u.Class}}">{{$u.State}}</td><td class="why {{if $u.Why}}warn{{else}}muted{{end}}">{{$u.Why}}</td></tr>
     {{end}}
   </table>
 </section>
@@ -514,12 +514,18 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
 
   // A view's link opens it at the top of the page, so the notices above
   // the views stay in sight; a link to one stack's card still scrolls to it.
+  // Only where the views work (:has()), and not on the page's own
+  // reload, which keeps the reader's place.
+  var views = window.CSS && CSS.supports && CSS.supports('selector(:has(*))');
   function viewTop() {
     var h = location.hash;
     if (['#overview', '#ci', '#stacks'].indexOf(h) >= 0 || !document.getElementById(h.slice(1))) window.scrollTo(0, 0);
   }
-  window.addEventListener('hashchange', function () { setTimeout(viewTop, 0); });
-  window.addEventListener('load', function () { setTimeout(viewTop, 0); });
+  if (views) {
+    window.addEventListener('hashchange', function () { setTimeout(viewTop, 0); });
+    var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+    if (!nav || nav.type !== 'reload') window.addEventListener('load', function () { setTimeout(viewTop, 0); });
+  }
 
   // The CI graphs: a tap, or the pointer, on a day shows that day's
   // figures under the graph. A touch screen has no hover, so the <title>

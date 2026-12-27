@@ -116,8 +116,9 @@ max_want_age_seconds=$((10 * 60))
 # The scheduler check's queue lines. A Pillar or Cut job takes 2 to 20 minutes on a
 # slot, so a job that has waited 30 has sat behind at least one full turn
 # of both slots; 8 jobs queued is about an hour's work for two slots.
-# docs/mac-studio.md's "The queue lines" and monitoring/README.md's mac
-# studio table give both: a change is a change there.
+# docs/mac-studio.md's "The queue lines", monitoring/README.md's mac
+# studio table and dashboard/overview.go's navigation flag give both: a
+# change is a change there.
 max_queue_wait_seconds=$((30 * 60))
 max_queued_jobs=8
 # Where the queue's part, once down, clears.

@@ -8,9 +8,11 @@ import (
 	"strings"
 )
 
-// ciQueueAlertMinutes and ciQueueAlertJobs are the queue alert's
-// thresholds (mac/ci/heartbeat, docs/mac-studio.md): an entry over either
-// gets the navigation's flag.
+// ciQueueAlertMinutes and ciQueueAlertJobs copy the queue alert's
+// thresholds, mac/ci/heartbeat's max_queue_wait_seconds and
+// max_queued_jobs: an entry's oldest job waiting over the first, or the
+// entries' queued jobs adding up to the second, flags CI in the
+// navigation. A change there is a change here (AGENTS.md lists the copies).
 const (
 	ciQueueAlertMinutes = 30
 	ciQueueAlertJobs    = 8
@@ -27,11 +29,28 @@ func ciLookWhy(v *ciView) string {
 		return "no CI figures"
 	case v.Stale:
 		return "the CI figures are stale"
+	case v.QueueNote != "":
+		return v.QueueNote
 	}
-	for _, e := range v.Feed.Queue.Entries {
-		if e.Queued >= ciQueueAlertJobs || (e.Queued > 0 && intOr(e.OldestWaitMinutes, 0) > ciQueueAlertMinutes) {
-			return e.Name + "'s queue is long"
+	for _, s := range v.Slots {
+		if s.RunnerDown {
+			return "slot " + s.Slot + "'s runner is down"
 		}
+	}
+	total := 0
+	for _, e := range v.Feed.Queue.Entries {
+		total += e.Queued
+		if e.Queued > 0 && intOr(e.OldestWaitMinutes, 0) > ciQueueAlertMinutes {
+			return fmt.Sprintf("%s's oldest queued job has waited over %d minutes", e.Name, ciQueueAlertMinutes)
+		}
+	}
+	switch {
+	case total >= ciQueueAlertJobs:
+		return fmt.Sprintf("%d jobs queued", total)
+	case v.WeekStale:
+		return "last week's figures are stale"
+	case v.History != nil && v.History.Stale:
+		return "the graphs' days are stale"
 	}
 	return ""
 }
@@ -68,31 +87,7 @@ type stackLine struct {
 }
 
 func stackSummary(s Stack) stackLine {
-	running, unhealthy := 0, 0
-	for _, c := range s.Containers {
-		if c.State == "running" {
-			running++
-		}
-		if c.Health == "unhealthy" {
-			unhealthy++
-		}
-	}
-	l := stackLine{State: fmt.Sprintf("%d up", running), Class: "ok"}
-	if running < len(s.Containers) {
-		l.State = fmt.Sprintf("%d of %d up", running, len(s.Containers))
-	}
-	var why []string
-	if n := len(s.Containers) - running; n > 0 {
-		l.Class = "bad"
-		why = append(why, fmt.Sprintf("%d not running", n))
-	}
-	if unhealthy > 0 {
-		l.Class = "bad"
-		why = append(why, fmt.Sprintf("%d unhealthy", unhealthy))
-	}
-	if len(s.Containers) == 0 {
-		l.State, l.Class = "no containers", "muted"
-	}
+	l, why := containersLine(s.Containers)
 	// The same two checks as the stack's card badges.
 	if !s.EnvPresent {
 		why = append(why, "no .env")
@@ -103,13 +98,54 @@ func stackSummary(s Stack) stackLine {
 	return l
 }
 
-// stacksNeedingLook counts the stacks whose line has a Why.
-func stacksNeedingLook(stacks []Stack) int {
+// unmanagedSummary is the line for the containers not in this repo: what
+// runs, and what needs a look, as for a stack.
+func unmanagedSummary(cs []Container) stackLine {
+	l, why := containersLine(cs)
+	l.Why = strings.Join(why, ", ")
+	return l
+}
+
+func containersLine(cs []Container) (stackLine, []string) {
+	running, unhealthy := 0, 0
+	for _, c := range cs {
+		if c.State == "running" {
+			running++
+		}
+		if c.Health == "unhealthy" {
+			unhealthy++
+		}
+	}
+	l := stackLine{State: fmt.Sprintf("%d up", running), Class: "ok"}
+	if running < len(cs) {
+		l.State = fmt.Sprintf("%d of %d up", running, len(cs))
+	}
+	var why []string
+	if n := len(cs) - running; n > 0 {
+		l.Class = "bad"
+		why = append(why, fmt.Sprintf("%d not running", n))
+	}
+	if unhealthy > 0 {
+		l.Class = "bad"
+		why = append(why, fmt.Sprintf("%d unhealthy", unhealthy))
+	}
+	if len(cs) == 0 {
+		l.State, l.Class = "no containers", "muted"
+	}
+	return l, why
+}
+
+// stacksNeedingLook counts the stacks whose line has a Why, and the
+// containers not in this repo as one more when theirs has.
+func stacksNeedingLook(stacks []Stack, unmanaged []Container) int {
 	n := 0
 	for _, s := range stacks {
 		if stackSummary(s).Why != "" {
 			n++
 		}
+	}
+	if unmanagedSummary(unmanaged).Why != "" {
+		n++
 	}
 	return n
 }

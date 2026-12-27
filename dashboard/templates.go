@@ -26,6 +26,7 @@ func templateFuncs() template.FuncMap {
 		// The overview and the navigation (overview.go).
 		"stackSummary":      stackSummary,
 		"stacksNeedingLook": stacksNeedingLook,
+		"unmanagedSummary":  unmanagedSummary,
 		"ciNeedsLook":       ciNeedsLook,
 		"ciLookWhy":         ciLookWhy,
 		"ciQueueText":       ciQueueText,
