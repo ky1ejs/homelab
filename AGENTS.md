@@ -218,7 +218,8 @@ header comments carry the rationale, not just the mechanics:
   private range, which would let a pull request's code reach the LAN or the
   tailnet. Its scripts go in `check-mac.yml`'s two lists, like `mac/claude`'s.
   Each run that took a job appends one line to `~/Library/Caches/ci/usage.jsonl`
-  (repository, slot, two timestamps, two durations, nothing else), which
+  (repository, slot, two timestamps, two durations, and the job's result as
+  one of four fixed words, nothing else), which
   `mac/usage`'s `parse_ci_records` reads for `hl ci usage`: a change to its
   fields is a change to the parser, `test-runner` and `docs/mac-studio.md`'s
   "Usage and cost".
@@ -450,7 +451,9 @@ header comments carry the rationale, not just the mechanics:
   the figures into a PR here. The one history the collector keeps of its
   own is `ci-history.jsonl` beside the snapshot, root's alone, a line of
   numbers and entry names a fast run, trimmed to 8 days; `get_ci`'s day
-  and week figures come from it. The scan's categories and ROUTINE.md's table
+  and week figures come from it, and `ci-daily.json`, the same summed up
+  by the Studio's own days and kept for 400, which the CI feed's history
+  and the dashboard's graphs read. The scan's categories and ROUTINE.md's table
   are one list, and its tests fail when a category has no row. It names only
   folders whose names are not session or branch names, so a new category
   that lists children needs that check. Its `WORKTREE_REPOS` copies

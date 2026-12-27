@@ -14,8 +14,8 @@ info:
   version: 1.0.0
   description: >-
     Read-only figures about the Mac Studio's CI: its slots, each scheduler
-    entry's queue, the queue and slots over the last day and week, and the
-    last week's jobs. The server answers only callers whose TLS client key
+    entry's queue, the queue and slots over the last day and week, the
+    last week's jobs, and the same figures day by day for graphs. The server answers only callers whose TLS client key
     it holds.
 paths:
   /v1/ci:
@@ -56,6 +56,8 @@ components:
           $ref: "#/components/schemas/Trend"
         last_week:
           $ref: "#/components/schemas/LastWeek"
+        history:
+          $ref: "#/components/schemas/History"
 
     Slots:
       type: object
@@ -236,6 +238,12 @@ components:
             days than cut_by_runner, which comes from GitHub.
           type: string
           format: date-time
+        results_started_at:
+          description: >-
+            The first run in that record with a result. Jobs before it have
+            none, so a repository's failed counts only its with_result jobs.
+          type: string
+          format: date-time
         cut_by_runner:
           type: array
           maxItems: 3
@@ -302,6 +310,178 @@ components:
           type: number
           format: double
           minimum: 0
+        with_result:
+          description: The jobs whose runner recorded a result.
+          type: integer
+          minimum: 0
+        failed:
+          description: Of those, the ones that failed. A cancelled job is not counted.
+          type: integer
+          minimum: 0
+
+    History:
+      description: >-
+        The figures day by day, oldest first, for graphs. A day is the Mac
+        Studio's own calendar day, in its time zone, and today is the last,
+        so far. Each source says which days it covers: a day it does not
+        cover has no figures, which is not the same as none happening.
+      type: object
+      additionalProperties: false
+      required: [queue]
+      properties:
+        queue:
+          $ref: "#/components/schemas/QueueHistory"
+        jobs:
+          $ref: "#/components/schemas/JobsHistory"
+    QueueHistory:
+      description: >-
+        The collector's queue samples summed up by day, kept on the Studio
+        for about a year. Only days with samples are listed.
+      type: object
+      additionalProperties: false
+      required: [collected_at, state, days]
+      properties:
+        collected_at:
+          type: string
+          format: date-time
+        state:
+          description: >-
+            ok, or unreadable when the collector could not work the days out;
+            then days is empty, which means no figures.
+          type: string
+          enum: [ok, unreadable]
+        days:
+          type: array
+          maxItems: 31
+          items:
+            $ref: "#/components/schemas/QueueDay"
+    QueueDay:
+      description: A TrendWindow over one day.
+      type: object
+      additionalProperties: false
+      required: [date, samples, entries]
+      properties:
+        date:
+          $ref: "#/components/schemas/Day"
+        samples:
+          type: integer
+          minimum: 0
+        slots_busy_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        all_slots_busy_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        entries:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/TrendEntry"
+    JobsHistory:
+      description: >-
+        mac-usage's jobs by day, read about once an hour: each repository's
+        Studio jobs from the runners' own record, and Cut's jobs from GitHub
+        by where they ran. Every day of the window is listed. Missing
+        before mac-usage's first report with days.
+      type: object
+      additionalProperties: false
+      required: [collected_at, days]
+      properties:
+        collected_at:
+          type: string
+          format: date-time
+        days:
+          type: array
+          maxItems: 31
+          items:
+            $ref: "#/components/schemas/JobsDay"
+    JobsDay:
+      type: object
+      additionalProperties: false
+      required: [date, runner_record, results, github, by_repository, cut_by_runner]
+      properties:
+        date:
+          $ref: "#/components/schemas/Day"
+        runner_record:
+          description: Whether the runners' record had begun by this day, so by_repository covers it.
+          type: boolean
+        results:
+          description: Whether the record held results by this day, so a repository's failed counts.
+          type: boolean
+        github:
+          description: >-
+            Whether Cut's jobs from GitHub cover this day: false before the
+            first and after the last fetch.
+          type: boolean
+        by_repository:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/RepositoryDay"
+        cut_by_runner:
+          type: array
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/RunnerDay"
+    RepositoryDay:
+      type: object
+      additionalProperties: false
+      required: [repository, jobs]
+      properties:
+        repository:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$"
+        jobs:
+          type: integer
+          minimum: 0
+        job_minutes_mean:
+          type: number
+          format: double
+          minimum: 0
+        job_minutes_p90:
+          type: number
+          format: double
+          minimum: 0
+        with_result:
+          type: integer
+          minimum: 0
+        failed:
+          description: Of the with_result jobs, the ones that failed. A cancelled job is not counted.
+          type: integer
+          minimum: 0
+    RunnerDay:
+      type: object
+      additionalProperties: false
+      required: [runner, jobs]
+      properties:
+        runner:
+          type: string
+          enum: [mac-studio, github-macos, github-linux]
+        jobs:
+          description: The jobs that reached a runner, by the day GitHub created them.
+          type: integer
+          minimum: 0
+        failed:
+          description: >-
+            Of those, the ones that failed or timed out. Unlike RunnerWeek's
+            failed, a cancelled job is not counted.
+          type: integer
+          minimum: 0
+        wait_p90_s:
+          type: number
+          format: double
+          minimum: 0
+        wait_max_s:
+          type: number
+          format: double
+          minimum: 0
+
+    Day:
+      description: A day as YYYY-MM-DD.
+      type: string
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 
     EntryName:
       description: A scheduler entry's name, such as cut or app.

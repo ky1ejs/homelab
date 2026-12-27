@@ -287,6 +287,8 @@ type ciView struct {
 	RecordNote string
 	WeekStale  bool
 	WeekAge    string
+	// History is the graphs, nil from a Studio whose feed has no days.
+	History *ciHistoryView
 }
 
 // ciWeekRow is a row of last week's tables, its figures already text:
@@ -435,6 +437,7 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 		v.WeekAge = roughAge(now.Sub(w.CollectedAt))
 		v.WeekStale = now.Sub(w.CollectedAt) > ciWeekStaleAfter || (w.CutDataStale != nil && *w.CutDataStale)
 	}
+	v.History = buildCIHistory(feed.History, now)
 	return v
 }
 

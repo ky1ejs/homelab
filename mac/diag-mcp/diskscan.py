@@ -20,7 +20,8 @@
 #   the sizes ./mac-diag kept from it).
 # - Memory and disk headroom: a subset of `mac-usage report --json` for the
 #   last REPORT_DAYS days: its verdicts and reasons, swap writes, the worst
-#   day's minutes at memory pressure and what held memory then.
+#   day's minutes at memory pressure and what held memory then; and CI's
+#   figures for the week and, day by day, for the last CI_HISTORY_DAYS.
 # - Never: file names below the levels above, command lines, transcripts,
 #   process arguments or anything from a session's files.
 #
@@ -38,6 +39,9 @@ import subprocess
 
 # The memory and disk trend quoted from mac-usage.
 REPORT_DAYS = 7
+# CI's figures day by day, for the dashboard's graphs (api/ci-feed.yaml's
+# history), from the same report.
+CI_HISTORY_DAYS = 30
 # Children listed per named category, largest first, and the smallest one
 # worth a line.
 TOP_CHILDREN = 8
@@ -424,7 +428,7 @@ def leaves(cats):
 
 def usage_summary(now):
     since = (now - dt.timedelta(days=REPORT_DAYS)).strftime("%Y-%m-%d")
-    out = run([MAC_USAGE, "report", "--json", "--since", since], timeout=300)
+    out = run([MAC_USAGE, "report", "--json", "--since", since, "--ci-days", str(CI_HISTORY_DAYS)], timeout=300)
     try:
         return pick_usage(json.loads(out))
     except ValueError:
@@ -435,19 +439,59 @@ def usage_summary(now):
 CI_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$")
 CI_RUNNER_KINDS = ("mac-studio", "github-macos", "github-linux")
 CI_KIND_KEYS = ("jobs", "minutes", "failed", "never_ran", "wait_median_s", "wait_p90_s", "wait_max_s")
-CI_REPO_KEYS = ("jobs", "minutes", "job_seconds", "provision_seconds")
+CI_REPO_KEYS = ("jobs", "minutes", "job_seconds", "provision_seconds", "with_result", "failed")
+CI_DAY_REPO_KEYS = ("jobs", "job_minutes_mean", "job_minutes_p90", "with_result", "failed")
+CI_DAY_KIND_KEYS = ("jobs", "failed", "wait_p90_s", "wait_max_s")
+DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 
 def number(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+def ci_repo_name(name):
+    return isinstance(name, str) and CI_REPO_RE.match(name) and ".." not in name
+
+
+def pick_ci_daily(days):
+    """mac-usage's day-by-day CI figures: for each day, its date, which
+    sources cover it, each repository's numbers and Cut's by runner. Dates,
+    booleans, numbers and repository names only."""
+    out = []
+    for d in days if isinstance(days, list) else []:
+        if not (isinstance(d, dict) and isinstance(d.get("date"), str) and DATE_RE.match(d["date"])):
+            continue
+        row = {"date": d["date"]}
+        for key in ("runner_record", "results", "github"):
+            row[key] = d.get(key) is True
+        repos = d.get("repositories") if isinstance(d.get("repositories"), dict) else {}
+        row["repositories"] = {name: {k: number(r.get(k)) for k in CI_DAY_REPO_KEYS}
+                               for name, r in sorted(repos.items())
+                               if ci_repo_name(name) and isinstance(r, dict)}
+        kinds = d.get("cut_by_runner") if isinstance(d.get("cut_by_runner"), dict) else {}
+        row["cut_by_runner"] = {k: {key: number(kinds[k].get(key)) for key in CI_DAY_KIND_KEYS}
+                                for k in CI_RUNNER_KINDS if isinstance(kinds.get(k), dict)}
+        out.append(row)
+    return out
+
+
+def utc_time(v):
+    """A time, rewritten here as UTC, or None: get_ci serves it to agents."""
+    try:
+        t = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+        t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+        return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def pick_ci(s):
     """The CI part of mac-usage's summary: Cut's jobs from GitHub by where
     they ran (the Studio, or GitHub's macOS runners as its fallback), with
-    failures and queue waits, and each Studio entry's jobs and minutes from
-    the runner's own record. Numbers and repository names only: never a
-    job's name, which is the speed table's key, or a day's figures."""
+    failures and queue waits, and each Studio entry's jobs, minutes and
+    failures from the runner's own record. Numbers and repository names
+    only: never a job's name, which is the speed table's key. The days are
+    pick_ci_daily's, beside this as ci_daily, which get_ci leaves out."""
     ci = s.get("ci") or {}
     kinds = {}
     for k in CI_RUNNER_KINDS:
@@ -456,7 +500,7 @@ def pick_ci(s):
             kinds[k] = {key: number(o.get(key)) for key in CI_KIND_KEYS}
     repos = {}
     for name, o in ((s.get("ci_repos") or {}).get("repos") or {}).items():
-        if isinstance(name, str) and CI_REPO_RE.match(name) and ".." not in name and isinstance(o, dict):
+        if ci_repo_name(name) and isinstance(o, dict):
             r = {key: number(o.get(key)) for key in CI_REPO_KEYS}
             if r["jobs"]:
                 r["job_minutes_mean"] = round((r["job_seconds"] or 0) / r["jobs"] / 60, 1)
@@ -467,16 +511,10 @@ def pick_ci(s):
     # would read as a quiet week.
     # When the runners' own record begins: until it is a week old, the
     # repository table covers fewer days than Cut's figures from GitHub.
-    first = (s.get("ci_repos") or {}).get("first_record")
-    # A time, rewritten here, or nothing: get_ci serves this to agents.
-    try:
-        t = dt.datetime.fromisoformat(first.replace("Z", "+00:00"))
-        t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
-        first = t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except (AttributeError, TypeError, ValueError):
-        first = None
+    first = utc_time((s.get("ci_repos") or {}).get("first_record"))
     return {"cut_by_runner": kinds, "by_repository": repos,
             "record_started_at": first,
+            "results_started_at": utc_time((s.get("ci_repos") or {}).get("first_result")),
             "cut_data_age_hours": number(s.get("ci_age_hours")),
             "cut_data_stale": s.get("ci_stale") if isinstance(s.get("ci_stale"), bool) else None}
 
@@ -505,6 +543,7 @@ def pick_usage(s):
         "cpu_busy_p95": host.get("cpu_busy_p95"),
         "mem_used_max_gb": host.get("mem_used_max_gb"),
         "ci": pick_ci(s),
+        "ci_daily": pick_ci_daily(s.get("ci_daily")),
     }
 
 

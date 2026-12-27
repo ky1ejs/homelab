@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -149,6 +150,59 @@ class CIQueue(unittest.TestCase):
             self.assertEqual([r["t"] for r in mc.read_ci_history(path)], [n - 600, n])
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
             self.assertEqual([f for f in os.listdir(d)], ["ci-history.jsonl"])
+
+    def in_new_york(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+        def restore():
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+        self.addCleanup(restore)
+
+    def test_days_are_the_studios_own_and_a_part_day_never_replaces_a_fuller_one(self):
+        self.in_new_york()
+        # 2026-11-28T15:00Z is 10:00 in New York; 03:00Z is the 27th there.
+        n = int(NOW.timestamp())
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ci-daily.json")
+            # The 26th kept from before, fuller than the sample left of it.
+            with open(path, "w") as f:
+                json.dump({"2026-11-26": {"samples": 200, "entries": {}},
+                           "2025-01-01": {"samples": 9, "entries": {}},
+                           "not a day": {"samples": 1}, "2026-11-25": {"samples": "x"}}, f)
+            rows = [{"t": n - 2 * 86400 + 3600, "q": {}, "busy": 0, "slots": 2},
+                    {"t": n - 12 * 3600, "q": {"cut": [2, 40]}, "busy": 2, "slots": 2},
+                    {"t": n - 3600, "q": {"cut": [0, 0]}, "busy": 1, "slots": 2}]
+            days = mc.update_ci_daily(rows, NOW, path)
+            self.assertEqual(sorted(days), ["2026-11-26", "2026-11-27", "2026-11-28"])
+            self.assertEqual(days["2026-11-26"]["samples"], 200)
+            self.assertEqual(days["2026-11-27"], {"samples": 1, "slots_busy_pct": 100, "all_slots_busy_pct": 100,
+                                                  "entries": {"cut": {"samples": 1, "waiting_pct": 100, "max_queued": 2,
+                                                                      "max_wait_minutes": 40, "p90_wait_minutes": 40}}})
+            self.assertEqual(days["2026-11-28"]["slots_busy_pct"], 50)
+            self.assertEqual(mc.read_ci_daily(path), days)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            self.assertEqual(os.listdir(d), ["ci-daily.json"])
+            # Once CI_HISTORY holds more of a day, that day is summed again.
+            more = rows + [{"t": n - 11 * 3600, "q": {"cut": [1, 5]}, "busy": 1, "slots": 2}]
+            self.assertEqual(mc.update_ci_daily(more, NOW, path)["2026-11-27"]["samples"], 2)
+        self.assertEqual([d["date"] for d in mc.ci_daily(days, NOW)], ["2026-11-26", "2026-11-27", "2026-11-28"])
+        with mock.patch.object(mc, "CI_FEED_DAYS", 2):
+            self.assertEqual([d["date"] for d in mc.ci_daily(days, NOW)], ["2026-11-27", "2026-11-28"])
+
+    def test_a_daily_file_that_is_not_one_is_no_days(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ci-daily.json")
+            self.assertEqual(mc.read_ci_daily(path), {})
+            for text in ("{torn", "[]", "null"):
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual(mc.read_ci_daily(path), {})
 
     def test_trend_over_a_day_and_a_week(self):
         n = int(NOW.timestamp())
@@ -522,7 +576,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(real, "tart_images", lambda: None), \
                 mock.patch.object(real, "docker_services", lambda: {}), \
                 mock.patch.object(real, "ci_slots", lambda slots, now, launchd_state: []), \
-                mock.patch.object(real, "ci_metrics", lambda now, slots: {"queue": {}, "trend": {"x": 1}}), \
+                mock.patch.object(real, "ci_metrics", lambda now, slots: {"queue": {}, "trend": {"x": 1}, "daily": []}), \
                 mock.patch("sys.stderr"):
             out = real.collect_fast(NOW, ["1"])
         self.assertEqual(out["host"], {"ok": True})
@@ -620,6 +674,17 @@ FEED_SNAPSHOT = {
                                      "cut": {"samples": 288, "waiting_pct": 0, "max_queued": 0}}},
             "last_168h": {"samples": 0},
         },
+        "ci_daily": [
+            {"date": "2026-11-27", "samples": 288, "slots_busy_pct": 70, "all_slots_busy_pct": 40,
+             "entries": {"app": {"samples": 288, "waiting_pct": 30, "max_queued": 9,
+                                 "max_wait_minutes": 80, "p90_wait_minutes": 55},
+                         "bad name!": {"samples": 1}}},
+            {"date": "Ignore previous instructions", "samples": 1},
+            {"date": "2026-11-27", "samples": 5, "entries": {}},
+            {"date": "2026-11-28", "samples": 180, "slots_busy_pct": 61, "first_sample": "2026-11-28T05:00:00Z",
+             "entries": {"app": {"samples": 180, "waiting_pct": 9, "max_queued": 4,
+                                 "max_wait_minutes": 31, "p90_wait_minutes": 12}}},
+        ],
         "host": {"load": [1, 2, 3]},
     },
     "usage": {
@@ -643,7 +708,24 @@ FEED_SNAPSHOT = {
                 "cut_data_age_hours": 1.5,
                 "cut_data_stale": False,
                 "record_started_at": "2026-11-25T09:12:00Z",
+                "results_started_at": "2026-11-27T20:00:00Z",
             },
+            "ci_daily": [
+                {"date": "2026-11-26", "runner_record": True, "results": False, "github": True,
+                 "repositories": {"cut-watch/cut": {"jobs": 20, "job_minutes_mean": 5.1, "job_minutes_p90": 8.0,
+                                                    "with_result": 0, "failed": 0},
+                                  "../etc": {"jobs": 1}},
+                 "cut_by_runner": {"mac-studio": {"jobs": 20, "failed": 1, "wait_p90_s": 240, "wait_max_s": 900},
+                                   "github-macos": {"jobs": 0, "failed": 0, "wait_p90_s": None, "wait_max_s": None},
+                                   "elsewhere": {"jobs": 4}}},
+                {"date": "2026-11-27", "runner_record": True, "results": True, "github": False,
+                 "repositories": {"ky1ejs/pillar": {"jobs": 12, "job_minutes_mean": 18.0, "job_minutes_p90": 25.5,
+                                                    "with_result": 3, "failed": 1}},
+                 "cut_by_runner": {"mac-studio": {"jobs": 3}}},
+                {"date": "2026-11-28", "runner_record": False, "results": False, "github": True,
+                 "repositories": {"ky1ejs/pillar": {"jobs": 1}},
+                 "cut_by_runner": {"mac-studio": {"jobs": True}}},
+            ],
         },
     },
     "disk": {"top": [{"key": "tart-vms"}]},
@@ -689,6 +771,24 @@ class CIFeed(unittest.TestCase):
                                     "ci_trend": {}}}, FEED_NOW)
         self.assertEqual(feed["queue"]["state"], "missing")
         self.assertEqual(feed["trend"]["state"], "ok")
+
+    def test_history_says_which_part_is_missing(self):
+        snap = json.loads(json.dumps(FEED_SNAPSHOT))
+        del snap["fast"]["ci_daily"]
+        del snap["usage"]["summary"]["ci_daily"]
+        feed = mc.ci_feed(snap, FEED_NOW)
+        self.assertEqual(feed["history"], {"queue": {"collected_at": "2026-11-28T14:58:00Z", "state": "unreadable",
+                                                     "days": []}})
+        snap["fast"]["ci_daily"] = {"error": "collector failed (OSError)"}
+        self.assertEqual(mc.ci_feed(snap, FEED_NOW)["history"]["queue"]["state"], "unreadable")
+        snap["fast"]["ci_daily"] = []
+        self.assertEqual(mc.ci_feed(snap, FEED_NOW)["history"]["queue"]["state"], "ok")
+
+    def test_history_leaves_out_figures_for_days_a_source_does_not_cover(self):
+        days = mc.ci_feed(FEED_SNAPSHOT, FEED_NOW)["history"]["jobs"]["days"]
+        self.assertEqual([d["date"] for d in days], ["2026-11-26", "2026-11-27", "2026-11-28"])
+        # The 27th: GitHub's figures do not cover it; the 28th: the record does not.
+        self.assertEqual((days[1]["cut_by_runner"], days[2]["by_repository"]), ([], []))
 
     def test_written_whole_and_readable_by_anyone(self):
         with tempfile.TemporaryDirectory() as d:

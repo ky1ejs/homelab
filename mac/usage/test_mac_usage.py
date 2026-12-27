@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import tempfile
+import time
 import unittest
 
 _path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mac-usage")
@@ -273,13 +274,29 @@ def ci_line(**kw):
 class CIRepos(unittest.TestCase):
     def test_a_record_holds_repository_slot_times_and_durations_only(self):
         # Fields a runner never writes, and one that a hand-edited line might
-        # carry: none may get through. The parser's output is exactly six keys.
+        # carry: none may get through. The parser's output is exactly six keys, seven with a result.
         line = ci_line(job_name="build", branch="secret-feature", command="xcodebuild -scheme Cut")
         recs = mu.parse_ci_records(line + "\n")
         self.assertEqual(len(recs), 1)
         self.assertEqual(sorted(recs[0]), ["end", "job_s", "provision_s", "repo", "slot", "start"])
         self.assertNotIn("secret-feature", json.dumps(recs))
         self.assertNotIn("xcodebuild", json.dumps(recs))
+
+    def test_a_result_is_kept_only_as_one_of_the_runners_words(self):
+        recs = mu.parse_ci_records("\n".join([ci_line(result="failed"), ci_line(result="Failed"),
+                                               ci_line(result="failed; and more"), ci_line(result=1)]))
+        self.assertEqual([r.get("result") for r in recs], ["failed", None, None, None])
+        self.assertEqual(sorted(recs[0]), ["end", "job_s", "provision_s", "repo", "result", "slot", "start"])
+
+    def test_failures_count_only_jobs_with_a_result(self):
+        runs = self.runs(ci_line(), ci_line(result="failed", start="2026-11-14T03:00:00Z", end="2026-11-14T03:10:00Z"),
+                         ci_line(result="succeeded", start="2026-11-14T04:00:00Z", end="2026-11-14T04:10:00Z"),
+                         ci_line(result="cancelled", start="2026-11-14T05:00:00Z", end="2026-11-14T05:10:00Z"))
+        s = mu.summarize_ci_repos(runs, t(SINCE), t(NOW))
+        cut = s["repos"]["cut-watch/cut"]
+        self.assertEqual((cut["jobs"], cut["with_result"], cut["failed"]), (4, 3, 1))
+        self.assertEqual(s["first_result"], "2026-11-14T03:00:00Z")
+        self.assertIsNone(mu.summarize_ci_repos(self.runs(ci_line()), t(SINCE), t(NOW))["first_result"])
 
     def test_lines_that_are_not_records_are_skipped(self):
         bad = [ci_line(repo="../etc"), ci_line(repo="nobar"), ci_line(slot="1"), ci_line(slot=True),
@@ -1235,3 +1252,70 @@ class Headroom(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CIDaily(unittest.TestCase):
+    """The day-by-day figures, in the Mac Studio's own days: New York here,
+    so a job at 02:00 UTC on the 14th falls on the 13th."""
+
+    def setUp(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+        def restore():
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+        self.addCleanup(restore)
+
+    def runs(self, *lines):
+        return {str(i): r for i, r in enumerate(mu.parse_ci_records("\n".join(lines)))}
+
+    def test_days_are_local_and_end_today(self):
+        self.assertEqual(mu.ci_days(3, t("2026-11-15T03:00:00Z")), ["2026-11-12", "2026-11-13", "2026-11-14"])
+
+    def test_each_repository_by_day_from_the_runners_record(self):
+        runs = self.runs(ci_line(job_s=600), ci_line(job_s=1200, result="failed",
+                                                     start="2026-11-14T03:00:00Z", end="2026-11-14T03:30:00Z"),
+                         ci_line(repo="ky1ejs/pillar", job_s=60, start="2026-11-14T15:00:00Z", end="2026-11-14T15:01:00Z"))
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW))
+        self.assertEqual([d["date"] for d in days], ["2026-11-12", "2026-11-13", "2026-11-14"])
+        self.assertFalse(days[0]["runner_record"])
+        self.assertEqual(days[0]["repositories"], {})
+        self.assertTrue(days[1]["runner_record"] and days[1]["results"])
+        self.assertEqual(days[1]["repositories"]["cut-watch/cut"],
+                         {"jobs": 2, "job_minutes_mean": 15.0, "job_minutes_p90": 19.0, "with_result": 1, "failed": 1})
+        self.assertEqual(list(days[2]["repositories"]), ["ky1ejs/pillar"])
+        # GitHub's jobs: none fetched, so no day is covered.
+        self.assertFalse(any(d["github"] for d in days))
+        self.assertEqual(days[2]["cut_by_runner"], {})
+
+    def test_results_start_on_the_day_of_the_first_record_with_one(self):
+        runs = self.runs(ci_line(start="2026-11-12T15:00:00Z", end="2026-11-12T15:10:00Z"),
+                         ci_line(result="succeeded", start="2026-11-14T15:00:00Z", end="2026-11-14T15:10:00Z"))
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW))
+        self.assertEqual([(d["runner_record"], d["results"]) for d in days],
+                         [(True, False), (True, False), (True, True)])
+
+    def test_cut_from_github_by_day_until_the_last_fetch(self):
+        jobs = {"1": job(), "2": job(conclusion="failure", created_at="2026-11-13T15:00:00Z",
+                                       started_at="2026-11-13T15:10:00Z", completed_at="2026-11-13T15:20:00Z"),
+                "3": job(**QUEUED_CANCEL),
+                "4": hosted(created_at="2026-11-14T16:00:00Z", started_at="2026-11-14T16:00:30Z",
+                            completed_at="2026-11-14T16:10:00Z")}
+        days = mu.summarize_ci_daily(jobs, {}, 3, t("2026-11-14T12:00:00Z"), t(NOW))
+        self.assertEqual([d["github"] for d in days], [False, True, True])
+        studio = days[1]["cut_by_runner"]["mac-studio"]
+        # The 13th: the 02:38 UTC job of the 14th and the failure, not the
+        # job cancelled in the queue, which never ran.
+        self.assertEqual((studio["jobs"], studio["failed"], studio["wait_max_s"]), (2, 1, 600))
+        # After the last fetch at noon: not counted, though the day is.
+        self.assertEqual(days[2]["cut_by_runner"]["github-macos"]["jobs"], 0)
+        self.assertIsNone(days[2]["cut_by_runner"]["mac-studio"]["wait_p90_s"])
+
+    def test_the_report_has_days_only_when_asked(self):
+        self.assertIsNone(mu.build_summary({}, [], t(SINCE), t(NOW))["ci_daily"])
+        self.assertEqual(len(mu.build_summary({}, [], t(SINCE), t(NOW), 30)["ci_daily"]), 30)

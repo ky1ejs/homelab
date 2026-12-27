@@ -35,21 +35,60 @@ func (e QueueState) Valid() bool {
 	}
 }
 
+// Defines values for QueueHistoryState.
+const (
+	QueueHistoryStateOk         QueueHistoryState = "ok"
+	QueueHistoryStateUnreadable QueueHistoryState = "unreadable"
+)
+
+// Valid indicates whether the value is a known member of the QueueHistoryState enum.
+func (e QueueHistoryState) Valid() bool {
+	switch e {
+	case QueueHistoryStateOk:
+		return true
+	case QueueHistoryStateUnreadable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RunnerDayRunner.
+const (
+	RunnerDayRunnerGithubLinux RunnerDayRunner = "github-linux"
+	RunnerDayRunnerGithubMacos RunnerDayRunner = "github-macos"
+	RunnerDayRunnerMacStudio   RunnerDayRunner = "mac-studio"
+)
+
+// Valid indicates whether the value is a known member of the RunnerDayRunner enum.
+func (e RunnerDayRunner) Valid() bool {
+	switch e {
+	case RunnerDayRunnerGithubLinux:
+		return true
+	case RunnerDayRunnerGithubMacos:
+		return true
+	case RunnerDayRunnerMacStudio:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RunnerWeekRunner.
 const (
-	GithubLinux RunnerWeekRunner = "github-linux"
-	GithubMacos RunnerWeekRunner = "github-macos"
-	MacStudio   RunnerWeekRunner = "mac-studio"
+	RunnerWeekRunnerGithubLinux RunnerWeekRunner = "github-linux"
+	RunnerWeekRunnerGithubMacos RunnerWeekRunner = "github-macos"
+	RunnerWeekRunnerMacStudio   RunnerWeekRunner = "mac-studio"
 )
 
 // Valid indicates whether the value is a known member of the RunnerWeekRunner enum.
 func (e RunnerWeekRunner) Valid() bool {
 	switch e {
-	case GithubLinux:
+	case RunnerWeekRunnerGithubLinux:
 		return true
-	case GithubMacos:
+	case RunnerWeekRunnerGithubMacos:
 		return true
-	case MacStudio:
+	case RunnerWeekRunnerMacStudio:
 		return true
 	default:
 		return false
@@ -97,6 +136,9 @@ type CIFeed struct {
 	// GeneratedAt When the collector wrote these figures.
 	GeneratedAt time.Time `json:"generated_at"`
 
+	// History The figures day by day, oldest first, for graphs. A day is the Mac Studio's own calendar day, in its time zone, and today is the last, so far. Each source says which days it covers: a day it does not cover has no figures, which is not the same as none happening.
+	History *History `json:"history,omitempty"`
+
 	// LastWeek mac-usage's weekly report, read about once an hour. Cut's jobs come from GitHub by where they ran; every repository's Studio jobs come from the runners' own record.
 	LastWeek *LastWeek `json:"last_week,omitempty"`
 	Queue    Queue     `json:"queue"`
@@ -104,8 +146,44 @@ type CIFeed struct {
 	Trend    Trend     `json:"trend"`
 }
 
+// Day A day as YYYY-MM-DD.
+type Day = string
+
 // EntryName A scheduler entry's name, such as cut or app.
 type EntryName = string
+
+// History The figures day by day, oldest first, for graphs. A day is the Mac Studio's own calendar day, in its time zone, and today is the last, so far. Each source says which days it covers: a day it does not cover has no figures, which is not the same as none happening.
+type History struct {
+	// Jobs mac-usage's jobs by day, read about once an hour: each repository's Studio jobs from the runners' own record, and Cut's jobs from GitHub by where they ran. Every day of the window is listed. Missing before mac-usage's first report with days.
+	Jobs *JobsHistory `json:"jobs,omitempty"`
+
+	// Queue The collector's queue samples summed up by day, kept on the Studio for about a year. Only days with samples are listed.
+	Queue QueueHistory `json:"queue"`
+}
+
+// JobsDay defines model for JobsDay.
+type JobsDay struct {
+	ByRepository []RepositoryDay `json:"by_repository"`
+	CutByRunner  []RunnerDay     `json:"cut_by_runner"`
+
+	// Date A day as YYYY-MM-DD.
+	Date Day `json:"date"`
+
+	// Github Whether Cut's jobs from GitHub cover this day: false before the first and after the last fetch.
+	Github bool `json:"github"`
+
+	// Results Whether the record held results by this day, so a repository's failed counts.
+	Results bool `json:"results"`
+
+	// RunnerRecord Whether the runners' record had begun by this day, so by_repository covers it.
+	RunnerRecord bool `json:"runner_record"`
+}
+
+// JobsHistory mac-usage's jobs by day, read about once an hour: each repository's Studio jobs from the runners' own record, and Cut's jobs from GitHub by where they ran. Every day of the window is listed. Missing before mac-usage's first report with days.
+type JobsHistory struct {
+	CollectedAt time.Time `json:"collected_at"`
+	Days        []JobsDay `json:"days"`
+}
 
 // LastWeek mac-usage's weekly report, read about once an hour. Cut's jobs come from GitHub by where they ran; every repository's Studio jobs come from the runners' own record.
 type LastWeek struct {
@@ -117,6 +195,9 @@ type LastWeek struct {
 
 	// RecordStartedAt The first run in the runners' own record, which by_repository counts. While it is inside the week, by_repository covers fewer days than cut_by_runner, which comes from GitHub.
 	RecordStartedAt *time.Time `json:"record_started_at,omitempty"`
+
+	// ResultsStartedAt The first run in that record with a result. Jobs before it have none, so a repository's failed counts only its with_result jobs.
+	ResultsStartedAt *time.Time `json:"results_started_at,omitempty"`
 }
 
 // Queue defines model for Queue.
@@ -131,6 +212,17 @@ type Queue struct {
 // QueueState ok when the scheduler's queue file was read. missing when there is none, as before the scheduler's first poll; unreadable when the collector could not read it. Either way entries is empty, which then means no figures, not an empty queue.
 type QueueState string
 
+// QueueDay A TrendWindow over one day.
+type QueueDay struct {
+	AllSlotsBusyPct *int `json:"all_slots_busy_pct,omitempty"`
+
+	// Date A day as YYYY-MM-DD.
+	Date         Day          `json:"date"`
+	Entries      []TrendEntry `json:"entries"`
+	Samples      int          `json:"samples"`
+	SlotsBusyPct *int         `json:"slots_busy_pct,omitempty"`
+}
+
 // QueueEntry defines model for QueueEntry.
 type QueueEntry struct {
 	// Name A scheduler entry's name, such as cut or app.
@@ -142,14 +234,57 @@ type QueueEntry struct {
 	Queued           int `json:"queued"`
 }
 
+// QueueHistory The collector's queue samples summed up by day, kept on the Studio for about a year. Only days with samples are listed.
+type QueueHistory struct {
+	CollectedAt time.Time  `json:"collected_at"`
+	Days        []QueueDay `json:"days"`
+
+	// State ok, or unreadable when the collector could not work the days out; then days is empty, which means no figures.
+	State QueueHistoryState `json:"state"`
+}
+
+// QueueHistoryState ok, or unreadable when the collector could not work the days out; then days is empty, which means no figures.
+type QueueHistoryState string
+
+// RepositoryDay defines model for RepositoryDay.
+type RepositoryDay struct {
+	// Failed Of the with_result jobs, the ones that failed. A cancelled job is not counted.
+	Failed         *int     `json:"failed,omitempty"`
+	JobMinutesMean *float64 `json:"job_minutes_mean,omitempty"`
+	JobMinutesP90  *float64 `json:"job_minutes_p90,omitempty"`
+	Jobs           int      `json:"jobs"`
+	Repository     string   `json:"repository"`
+	WithResult     *int     `json:"with_result,omitempty"`
+}
+
 // RepositoryWeek defines model for RepositoryWeek.
 type RepositoryWeek struct {
+	// Failed Of those, the ones that failed. A cancelled job is not counted.
+	Failed               *int     `json:"failed,omitempty"`
 	JobMinutesMean       *float64 `json:"job_minutes_mean,omitempty"`
 	Jobs                 *int     `json:"jobs,omitempty"`
 	Minutes              *float64 `json:"minutes,omitempty"`
 	ProvisionMinutesMean *float64 `json:"provision_minutes_mean,omitempty"`
 	Repository           string   `json:"repository"`
+
+	// WithResult The jobs whose runner recorded a result.
+	WithResult *int `json:"with_result,omitempty"`
 }
+
+// RunnerDay defines model for RunnerDay.
+type RunnerDay struct {
+	// Failed Of those, the ones that failed or timed out. Unlike RunnerWeek's failed, a cancelled job is not counted.
+	Failed *int `json:"failed,omitempty"`
+
+	// Jobs The jobs that reached a runner, by the day GitHub created them.
+	Jobs     int             `json:"jobs"`
+	Runner   RunnerDayRunner `json:"runner"`
+	WaitMaxS *float64        `json:"wait_max_s,omitempty"`
+	WaitP90S *float64        `json:"wait_p90_s,omitempty"`
+}
+
+// RunnerDayRunner defines model for RunnerDay.Runner.
+type RunnerDayRunner string
 
 // RunnerWeek defines model for RunnerWeek.
 type RunnerWeek struct {

@@ -8,8 +8,10 @@
 #                             from GitHub, agent sessions from Claude Code's
 #                             transcripts, and Xcode's build and test logs,
 #                             then writes the summary
-#   mac-usage report [--since YYYY-MM-DD] [--json]
-#                             anyone: prints the summary
+#   mac-usage report [--since YYYY-MM-DD] [--json] [--ci-days N]
+#                             anyone: prints the summary; with --ci-days, also
+#                             CI's figures day by day for the last N of the
+#                             Studio's own days (summarize_ci_daily)
 #   mac-usage ci [--since YYYY-MM-DD] [--json]
 #                             anyone: prints the CI section alone, minutes and
 #                             savings by repository (`hl ci usage`)
@@ -25,7 +27,8 @@
 # - CI by repository: each slot's run appends one line to worker's
 #   ~/Library/Caches/ci/usage.jsonl (mac/ci/runner, "Usage record"), which
 #   collect copies into state.json. A line is the repository, the slot, two
-#   timestamps and two durations: parse_ci_records keeps those and drops
+#   timestamps, two durations and, from the CI graphs' change on, the job's
+#   result as one of CI_RESULTS: parse_ci_records keeps those and drops
 #   every other field, so a job's name, a branch or a command never reaches
 #   the state even from a line that has them. Minutes are the job's seconds
 #   rounded up to a whole minute, at least one, as GitHub bills them, and are
@@ -1156,11 +1159,17 @@ REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$")
 MAX_RECORD_SECONDS = 86400
 
 
+# mac/ci/runner's words for a job's result in its usage record.
+CI_RESULTS = ("succeeded", "failed", "cancelled", "skipped")
+
+
 def parse_ci_records(text):
     """The valid lines of mac/ci/runner's usage record: repository, slot,
-    start, end, provision_s and job_s, and nothing else. Any other field is
-    dropped, and a line that is not one of these, whatever it holds, is
-    skipped, so no job name, branch or command can get into the state."""
+    start, end, provision_s and job_s, and result when it is one of
+    CI_RESULTS, and nothing else. Any other field, or a result that is not
+    one of those words, is dropped, and a line that is not one of these,
+    whatever it holds, is skipped, so no job name, branch or command can
+    get into the state."""
     out = []
     for line in text.splitlines():
         try:
@@ -1179,8 +1188,11 @@ def parse_ci_records(text):
             continue
         if any(type(d) is not int or not 0 <= d <= MAX_RECORD_SECONDS for d in durations):
             continue
-        out.append({"repo": repo, "slot": slot, "start": iso(start), "end": iso(end),
-                    "provision_s": durations[0], "job_s": durations[1]})
+        r = {"repo": repo, "slot": slot, "start": iso(start), "end": iso(end),
+             "provision_s": durations[0], "job_s": durations[1]}
+        if rec.get("result") in CI_RESULTS:
+            r["result"] = rec["result"]
+        out.append(r)
     return out
 
 
@@ -1351,26 +1363,107 @@ def summarize_ci_repos(runs, since, now):
     and booting the VM) is shown but not priced: GitHub's runner is ready
     when the job starts."""
     repos = {}
-    first = None
+    first = first_result = None
+    keys = ("jobs", "minutes", "job_seconds", "provision_seconds", "with_result", "failed")
     for r in runs.values():
         start = parse_time(r.get("start"))
         if start and (first is None or start < first):
             first = start
+        if start and r.get("result") and (first_result is None or start < first_result):
+            first_result = start
         if not start or start < since or start > now:
             continue
-        o = repos.setdefault(r["repo"], {"jobs": 0, "minutes": 0, "job_seconds": 0, "provision_seconds": 0})
+        o = repos.setdefault(r["repo"], dict.fromkeys(keys, 0))
         o["jobs"] += 1
         o["minutes"] += max(1, math.ceil(r["job_s"] / 60))
         o["job_seconds"] += r["job_s"]
         o["provision_seconds"] += r["provision_s"]
+        if r.get("result"):
+            o["with_result"] += 1
+            o["failed"] += r["result"] == "failed"
     for o in repos.values():
         o["savings_usd"] = round(o["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
-    total = {k: sum(o[k] for o in repos.values()) for k in ("jobs", "minutes", "job_seconds", "provision_seconds")}
+    total = {k: sum(o[k] for o in repos.values()) for k in keys}
     total["savings_usd"] = round(total["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
     # The record began with HOMELAB-11, so a window that starts before its
     # first run holds fewer jobs than GitHub's figures for the same days.
+    # Results began later still: with_result says how many of the jobs
+    # have one, and failed counts only those.
     return {"usd_per_min": HOSTED_MACOS_USD_PER_MIN, "repos": dict(sorted(repos.items())), "total": total,
-            "first_record": iso(first) if first else None}
+            "first_record": iso(first) if first else None,
+            "first_result": iso(first_result) if first_result else None}
+
+
+def local_day(t):
+    """The Mac Studio's own calendar day for an aware time, as YYYY-MM-DD:
+    the days a reader in its time zone counts."""
+    return t.astimezone().date().isoformat()
+
+
+def ci_days(days, now):
+    """The last `days` local days, oldest first, today last."""
+    today = now.astimezone().date()
+    return [(today - dt.timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
+
+
+def summarize_ci_daily(jobs, runs, days, data_end, now):
+    """Day by day over the last `days` of the Studio's own days, for graphs:
+    each repository's jobs on the Studio from the runner's record (how many,
+    their mean and 90th-percentile length, how many have a result and how
+    many of those failed), and Cut's jobs from GitHub by where they ran
+    (how many, how many failed or timed out, and their 90th-percentile and
+    longest wait). Numbers and repository names only, never a job's name.
+    A day before a source began, or after its last fetch, is not covered,
+    which is not the same as a day with no jobs."""
+    names = ci_days(days, now)
+    first_run = min((parse_time(r.get("start")) for r in runs.values() if parse_time(r.get("start"))), default=None)
+    first_result = min((parse_time(r.get("start")) for r in runs.values()
+                        if r.get("result") and parse_time(r.get("start"))), default=None)
+    first_job = min((parse_time(j.get("created_at")) for j in jobs.values() if parse_time(j.get("created_at"))),
+                    default=None)
+    runs_by_day = {}
+    for r in runs.values():
+        start = parse_time(r.get("start"))
+        if start and start <= now:
+            runs_by_day.setdefault(local_day(start), []).append(r)
+    jobs_by_day = {}
+    for j in jobs.values():
+        created = parse_time(j.get("created_at"))
+        if created and created <= data_end:
+            jobs_by_day.setdefault(local_day(created), []).append(j)
+    out = []
+    end_day = local_day(data_end)
+    for day in names:
+        row = {"date": day,
+               "runner_record": bool(first_run) and day >= local_day(first_run),
+               "results": bool(first_result) and day >= local_day(first_result),
+               "github": bool(first_job) and local_day(first_job) <= day <= end_day,
+               "repositories": {}, "cut_by_runner": {}}
+        for r in runs_by_day.get(day, []):
+            o = row["repositories"].setdefault(r["repo"], {"lengths": [], "with_result": 0, "failed": 0})
+            o["lengths"].append(r["job_s"])
+            if r.get("result"):
+                o["with_result"] += 1
+                o["failed"] += r["result"] == "failed"
+        for o in row["repositories"].values():
+            lengths = o.pop("lengths")
+            o["jobs"] = len(lengths)
+            o["job_minutes_mean"] = round(sum(lengths) / len(lengths) / 60, 1)
+            o["job_minutes_p90"] = round(percentile(lengths, 0.9) / 60, 1)
+        row["repositories"] = dict(sorted(row["repositories"].items()))
+        if row["github"]:
+            for kind in ("mac-studio", "github-macos", "github-linux"):
+                ran = [j for j in jobs_by_day.get(day, []) if runner_kind(j) == kind and billed_minutes(j) is not None]
+                waits = [max(0, (parse_time(j.get("started_at")) - parse_time(j.get("created_at"))).total_seconds())
+                         for j in ran]
+                row["cut_by_runner"][kind] = {
+                    "jobs": len(ran),
+                    "failed": sum(1 for j in ran if j.get("conclusion") in FAILED_CONCLUSIONS),
+                    "wait_p90_s": percentile(waits, 0.9),
+                    "wait_max_s": max(waits) if waits else None,
+                }
+        out.append(row)
+    return out
 
 
 def merge_spans(spans):
@@ -1968,7 +2061,7 @@ def money_model(ci, agents, host, start, data_end):
     }
 
 
-def build_summary(state, samples, since, now):
+def build_summary(state, samples, since, now, ci_history_days=0):
     last_collect = parse_time(state.get("last_collect"))
     data_end = min(now, last_collect) if last_collect else now
     ci = summarize_ci(state.get("jobs", {}), since, data_end)
@@ -1992,6 +2085,8 @@ def build_summary(state, samples, since, now):
         "host": host,
         "headroom": summarize_headroom(samples),
         "money": money_model(ci, agents, host, start, data_end),
+        "ci_daily": summarize_ci_daily(state.get("jobs", {}), state.get("ci_runs", {}), ci_history_days,
+                                       data_end, now) if ci_history_days else None,
     }
 
 
@@ -2296,7 +2391,7 @@ def render_markdown(s):
 def cmd_report(args):
     since = parse_time((args.since or HISTORY_FROM) + "T00:00:00Z")
     state = read_json(os.path.join(data_dir(), "state.json"), {})
-    summary = build_summary(state, load_host_samples(since), since, utcnow())
+    summary = build_summary(state, load_host_samples(since), since, utcnow(), args.ci_days)
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))
     else:
@@ -2321,6 +2416,8 @@ def main(argv=None):
     r = sub.add_parser("report")
     r.add_argument("--since", help="YYYY-MM-DD, UTC; default the Mac Studio's first CI job")
     r.add_argument("--json", action="store_true")
+    r.add_argument("--ci-days", type=int, default=0, choices=range(0, 401), metavar="N",
+                   help="with --json, the CI figures day by day for the last N of the Mac Studio's days")
     c = sub.add_parser("ci")
     c.add_argument("--since", help="YYYY-MM-DD, UTC; default %s" % HISTORY_FROM)
     c.add_argument("--json", action="store_true")

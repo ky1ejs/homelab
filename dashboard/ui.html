@@ -10,11 +10,19 @@
   color-scheme: light dark;
   --bg: #fbfbfa; --fg: #17170f; --muted: #6b6b60; --line: #e3e3dc;
   --card: #ffffff; --ok: #2f7d32; --warn: #9a6400; --bad: #b3261e; --accent: #3a5ccc;
+  /* The graphs' series, in order, checked for colour blindness against
+     --card (dataviz's palette). The third on light has under 3:1
+     contrast, so every line is also named at its end or in the legend,
+     and every value is in the chart's table. */
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #16161a; --fg: #e8e8e3; --muted: #9a9a92; --line: #2c2c33;
     --card: #1d1d22; --ok: #6cc36f; --warn: #e0ac4a; --bad: #f0736a; --accent: #8fa6ff;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
   }
 }
 * { box-sizing: border-box; }
@@ -56,6 +64,38 @@ th { color: var(--muted); font-weight: 500; font-size: .74rem; text-transform: u
 tr:last-child td { border-bottom: 0; }
 .dot { display: inline-block; width: .5rem; height: .5rem; border-radius: 50%;
   background: currentColor; margin-right: .4rem; }
+
+/* The CI card's graphs: two a row, one on a phone. */
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: .4rem 1.6rem;
+  margin-top: .4rem; }
+.meta.words { word-break: normal; }
+.chart { margin: .6rem 0 0; min-width: 0; }
+.chart figcaption { font-size: .8rem; }
+.chart figcaption .muted { display: block; font-size: .74rem; }
+.chart svg { display: block; width: 100%; height: auto; margin-top: .3rem; overflow: visible; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis, .chart .endlabel { fill: var(--muted); font-size: 8.5px; }
+.chart .endlabel { fill: var(--fg); }
+.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.chart .mark { stroke: var(--card); stroke-width: 1.5; pointer-events: none; }
+.chart .hit { fill: transparent; }
+.chart .hit:hover { fill: var(--line); }
+.chart .s1 { stroke: var(--s1); } .chart .s2 { stroke: var(--s2); } .chart .s3 { stroke: var(--s3); }
+.chart .s4 { stroke: var(--s4); } .chart .s5 { stroke: var(--s5); } .chart .s6 { stroke: var(--s6); }
+.chart .s7 { stroke: var(--s7); } .chart .s8 { stroke: var(--s8); }
+.chart .mark.s1 { fill: var(--s1); } .chart .mark.s2 { fill: var(--s2); } .chart .mark.s3 { fill: var(--s3); }
+.chart .mark.s4 { fill: var(--s4); } .chart .mark.s5 { fill: var(--s5); } .chart .mark.s6 { fill: var(--s6); }
+.chart .mark.s7 { fill: var(--s7); } .chart .mark.s8 { fill: var(--s8); }
+.legend { list-style: none; margin: .25rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .2rem .8rem;
+  font-size: .74rem; color: var(--muted); }
+.legend .key { display: inline-block; width: .9rem; height: 0; border-top: 2px solid; vertical-align: middle;
+  margin-right: .3rem; }
+.legend .s1 { border-color: var(--s1); } .legend .s2 { border-color: var(--s2); } .legend .s3 { border-color: var(--s3); }
+.legend .s4 { border-color: var(--s4); } .legend .s5 { border-color: var(--s5); } .legend .s6 { border-color: var(--s6); }
+.legend .s7 { border-color: var(--s7); } .legend .s8 { border-color: var(--s8); }
+.chart details { font-size: .74rem; color: var(--muted); margin-top: .2rem; }
+.chart details table { margin-top: .2rem; }
+.chart details td, .chart details th { font-size: .74rem; padding: .15rem .3rem; }
 
 .buttons { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .8rem; }
 .row-actions { white-space: nowrap; text-align: right; }
@@ -250,6 +290,36 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     </table>
     {{end}}
     {{if .Week}}<div class="meta">Last week's figures read {{.WeekAge}}{{if .WeekStale}}: <span class="warn">stale</span>, as Cut's GitHub figures or the weekly report are old{{end}}</div>{{end}}
+    {{with .History}}
+    <div class="meta words">Day by day{{with .Days}}, {{.}}{{end}}, in the Studio's own days; hover a day for its figures{{if .Stale}}: <span class="warn">the jobs' days are stale</span>{{end}}</div>
+    {{with .Note}}<div class="meta">{{.}}</div>{{end}}
+    <div class="charts">
+      {{range .Charts}}
+      <figure class="chart">
+        <figcaption><strong>{{.Title}}</strong><span class="muted">{{.Note}}</span></figcaption>
+        {{if .Empty}}<div class="meta">no figures for these days yet</div>{{else}}
+        {{if gt (len .Series) 1}}<ul class="legend">{{range .Series}}<li><span class="key {{.Class}}"></span>{{.Name}}</li>{{end}}</ul>{{end}}
+        <svg viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Title}}, day by day: the table below has every figure">
+          {{range .Columns}}<rect class="hit" x="{{printf "%.1f" .X}}" y="10" width="{{printf "%.1f" .W}}" height="118"><title>{{.Title}}</title></rect>{{end}}
+          {{range .Grid}}<line class="grid" x1="34" x2="250" y1="{{printf "%.1f" .Y}}" y2="{{printf "%.1f" .Y}}"/><text class="axis" x="30" y="{{printf "%.1f" .Y}}" dy="3" text-anchor="end">{{.Label}}</text>{{end}}
+          {{range .XLabels}}<text class="axis" x="{{printf "%.1f" .X}}" y="142" text-anchor="{{.Anchor}}">{{.Label}}</text>{{end}}
+          {{range .Series}}{{$c := .Class}}
+          {{range .Lines}}<polyline class="line {{$c}}" points="{{.}}"/>{{end}}
+          {{range .Dots}}<circle class="mark {{$c}}" cx="{{printf "%.1f" .X}}" cy="{{printf "%.1f" .Y}}" r="3.5"/>{{end}}
+          {{if .HasEnd}}<circle class="mark {{$c}}" cx="{{printf "%.1f" .End.X}}" cy="{{printf "%.1f" .End.Y}}" r="3.5"/>{{if .EndLabel}}<text class="endlabel" x="{{printf "%.1f" .Label.X}}" y="{{printf "%.1f" .Label.Y}}">{{.EndLabel}}</text>{{end}}{{end}}
+          {{end}}
+        </svg>
+        <details><summary>table</summary>
+          <table>
+            <tr><th>day</th>{{range .Head}}<th>{{.}}</th>{{end}}</tr>
+            {{range .Rows}}<tr><td>{{.Date}}</td>{{range .Values}}<td>{{.}}</td>{{end}}</tr>{{end}}
+          </table>
+        </details>
+        {{end}}
+      </figure>
+      {{end}}
+    </div>
+    {{end}}
     {{end}}
   {{end}}
 </section>
