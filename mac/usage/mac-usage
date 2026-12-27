@@ -27,7 +27,7 @@
 # - CI by repository: each slot's run appends one line to worker's
 #   ~/Library/Caches/ci/usage.jsonl (mac/ci/runner, "Usage record"), which
 #   collect copies into state.json. A line is the repository, the slot, two
-#   timestamps, two durations and, from the CI graphs' change on, the job's
+#   timestamps, two durations and, from homelab PR 247 on, the job's
 #   result as one of CI_RESULTS: parse_ci_records keeps those and drops
 #   every other field, so a job's name, a branch or a command never reaches
 #   the state even from a line that has them. Minutes are the job's seconds
@@ -1196,18 +1196,23 @@ def parse_ci_records(text):
     return out
 
 
-def collect_ci_runs(state):
+def collect_ci_runs(state, now=None):
     """Copies the usage record into state["ci_runs"], keyed by slot and start
     so a line read twice counts once, and the record can be cleared by hand
-    without losing history. No file yet is no jobs, not a problem."""
+    without losing history. No file yet is no jobs, not a problem. Either
+    way state["ci_runs_collected"] says when, so a day after the last copy
+    is not counted as a day with no jobs."""
+    now = now or utcnow()
     try:
         with open(ci_usage_file()) as f:
             text = f.read()
     except FileNotFoundError:
+        state["ci_runs_collected"] = iso(now)
         return
     runs = state.setdefault("ci_runs", {})
     for r in parse_ci_records(text):
         runs["%s|%s" % (r["slot"], r["start"])] = r
+    state["ci_runs_collected"] = iso(now)
 
 
 def cmd_collect(_args):
@@ -1224,7 +1229,7 @@ def cmd_collect(_args):
     except Exception as e:  # noqa: BLE001
         problems.append("CI jobs not collected at %s: %s: %s" % (iso(now), type(e).__name__, e))
     try:
-        collect_ci_runs(state)
+        collect_ci_runs(state, now)
     except Exception as e:  # noqa: BLE001
         problems.append("CI usage record not collected at %s: %s: %s" % (iso(now), type(e).__name__, e))
     try:
@@ -1406,16 +1411,18 @@ def ci_days(days, now):
     return [(today - dt.timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
 
 
-def summarize_ci_daily(jobs, runs, days, data_end, now):
+def summarize_ci_daily(jobs, runs, days, data_end, now, runs_end=None):
     """Day by day over the last `days` of the Studio's own days, for graphs:
     each repository's jobs on the Studio from the runner's record (how many,
     their mean and 90th-percentile length, how many have a result and how
     many of those failed), and Cut's jobs from GitHub by where they ran
     (how many, how many failed or timed out, and their 90th-percentile and
     longest wait). Numbers and repository names only, never a job's name.
-    A day before a source began, or after its last fetch, is not covered,
-    which is not the same as a day with no jobs."""
+    A day before a source began, or after its last fetch (data_end for
+    GitHub's, runs_end for the runners' record), is not covered, which is
+    not the same as a day with no jobs."""
     names = ci_days(days, now)
+    runs_end = min(runs_end or now, now)
     first_run = min((parse_time(r.get("start")) for r in runs.values() if parse_time(r.get("start"))), default=None)
     first_result = min((parse_time(r.get("start")) for r in runs.values()
                         if r.get("result") and parse_time(r.get("start"))), default=None)
@@ -1424,7 +1431,7 @@ def summarize_ci_daily(jobs, runs, days, data_end, now):
     runs_by_day = {}
     for r in runs.values():
         start = parse_time(r.get("start"))
-        if start and start <= now:
+        if start and start <= runs_end:
             runs_by_day.setdefault(local_day(start), []).append(r)
     jobs_by_day = {}
     for j in jobs.values():
@@ -1432,11 +1439,11 @@ def summarize_ci_daily(jobs, runs, days, data_end, now):
         if created and created <= data_end:
             jobs_by_day.setdefault(local_day(created), []).append(j)
     out = []
-    end_day = local_day(data_end)
+    end_day, runs_end_day = local_day(data_end), local_day(runs_end)
     for day in names:
         row = {"date": day,
-               "runner_record": bool(first_run) and day >= local_day(first_run),
-               "results": bool(first_result) and day >= local_day(first_result),
+               "runner_record": bool(first_run) and local_day(first_run) <= day <= runs_end_day,
+               "results": bool(first_result) and local_day(first_result) <= day <= runs_end_day,
                "github": bool(first_job) and local_day(first_job) <= day <= end_day,
                "repositories": {}, "cut_by_runner": {}}
         for r in runs_by_day.get(day, []):
@@ -2086,7 +2093,8 @@ def build_summary(state, samples, since, now, ci_history_days=0):
         "headroom": summarize_headroom(samples),
         "money": money_model(ci, agents, host, start, data_end),
         "ci_daily": summarize_ci_daily(state.get("jobs", {}), state.get("ci_runs", {}), ci_history_days,
-                                       data_end, now) if ci_history_days else None,
+                                       data_end, now, parse_time(state.get("ci_runs_collected")))
+        if ci_history_days else None,
     }
 
 

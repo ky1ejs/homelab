@@ -405,10 +405,14 @@ components:
         date:
           $ref: "#/components/schemas/Day"
         runner_record:
-          description: Whether the runners' record had begun by this day, so by_repository covers it.
+          description: >-
+            Whether the runners' record covers this day, so by_repository
+            does: false before it began and after mac-usage last copied it.
           type: boolean
         results:
-          description: Whether the record held results by this day, so a repository's failed counts.
+          description: >-
+            Whether the record held results by this day and covers it, so
+            a repository's failed counts.
           type: boolean
         github:
           description: >-
@@ -445,10 +449,14 @@ components:
           format: double
           minimum: 0
         with_result:
+          description: Only on a day results covers, as failed.
           type: integer
           minimum: 0
         failed:
-          description: Of the with_result jobs, the ones that failed. A cancelled job is not counted.
+          description: >-
+            Of the with_result jobs, the ones that failed. A cancelled job
+            is not counted. Only on a day results covers: before, there are
+            no failure figures, not none failed.
           type: integer
           minimum: 0
     RunnerDay:

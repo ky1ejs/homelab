@@ -91,18 +91,18 @@ func TestCIHistoryGapsAreNotZeros(t *testing.T) {
 	if got := rowFor(jobs, "Nov 25"); got != nil {
 		t.Fatalf("the record had not begun on the 25th, but it has a row: %v", got)
 	}
-	if got := rowFor(jobs, "Nov 28"); strings.Join(got, ",") != "0,0" {
+	if got := rowFor(jobs, "Nov 28, so far"); strings.Join(got, ",") != "0,0" {
 		t.Fatalf("the 28th, covered with no jobs: %v", got)
 	}
 	length := chartNamed(t, v, "mean job length")
-	if got := rowFor(length, "Nov 28"); got != nil {
+	if got := rowFor(length, "Nov 28, so far"); got != nil {
 		t.Fatalf("no jobs on the 28th, so no length: %v", got)
 	}
 	failed := chartNamed(t, v, "failed jobs")
 	if got := rowFor(failed, "Nov 26"); strings.Join(got, ",") != "\u2014,\u2014,1" {
 		t.Fatalf("the 26th had no results, only GitHub's count: %v", got)
 	}
-	if got := rowFor(failed, "Nov 28"); strings.Join(got, ",") != "0,0,\u2014" {
+	if got := rowFor(failed, "Nov 28, so far"); strings.Join(got, ",") != "0,0,\u2014" {
 		t.Fatalf("the 28th: results, no GitHub fetch: %v", got)
 	}
 }
@@ -194,5 +194,53 @@ func TestPageRendersCIHistory(t *testing.T) {
 	}
 	if strings.Contains(page, "<b>") {
 		t.Error("an entry name reached the page unescaped")
+	}
+}
+
+// Today, the last day, is drawn dashed and called "so far": its counts
+// are not a whole day's.
+func TestCIHistoryTodayIsSoFar(t *testing.T) {
+	jobs := chartNamed(t, buildCIHistory(testHistory(), testNow), "jobs a day")
+	if last := jobs.XLabels[len(jobs.XLabels)-1].Label; last != "Nov 28, so far" {
+		t.Fatalf("last day's label %q", last)
+	}
+	for _, s := range jobs.Series {
+		if s.Partial == "" {
+			t.Errorf("%s: no dashed line into today", s.Name)
+		}
+	}
+	if c := jobs.Columns[len(jobs.Columns)-1]; !strings.HasPrefix(c.Title, "Nov 28, so far: ") {
+		t.Fatalf("today's hover %q", c.Title)
+	}
+}
+
+// Two repositories with one name under different owners stay two lines,
+// each named in full.
+func TestCIHistoryRepositoriesWithOneName(t *testing.T) {
+	h := testHistory()
+	h.Jobs.Days[3].ByRepository = []cifeed.RepositoryDay{
+		{Repository: "a/app", Jobs: 1, JobMinutesMean: ptr(2.0)}, {Repository: "b/app", Jobs: 5, JobMinutesMean: ptr(9.0)}}
+	jobs := chartNamed(t, buildCIHistory(h, testNow), "jobs a day")
+	classes := map[string]string{}
+	for _, s := range jobs.Series {
+		classes[s.Name] = s.Class
+	}
+	if classes["a/app"] == "" || classes["b/app"] == "" || classes["a/app"] == classes["b/app"] {
+		t.Fatalf("two repositories named app: %v", classes)
+	}
+	if got := rowFor(jobs, "Nov 28, so far"); strings.Join(got, ",") != "1,5,0,0" {
+		t.Fatalf("their jobs on the 28th: %v", got)
+	}
+}
+
+func TestCIHistoryLegendWhenALineIsNotNamed(t *testing.T) {
+	h := testHistory()
+	h.Jobs = nil
+	h.Queue.Days = h.Queue.Days[:1]
+	h.Queue.Days[0].Entries = h.Queue.Days[0].Entries[:1]
+	h.Queue.Days = append(h.Queue.Days, cifeed.QueueDay{Date: "2026-11-28", Samples: 1, Entries: []cifeed.TrendEntry{}})
+	wait := chartNamed(t, buildCIHistory(h, testNow), "p90 wait in the queue")
+	if len(wait.Series) != 1 || wait.Series[0].EndLabel != "" || !wait.Legend {
+		t.Fatalf("one line that stops before today needs the legend: %+v", wait)
 	}
 }

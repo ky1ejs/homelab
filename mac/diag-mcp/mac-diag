@@ -974,7 +974,9 @@ def feed_jobs_history(usage):
             rr = {"repository": name, "jobs": jobs}
             for key in ("job_minutes_mean", "job_minutes_p90"):
                 set_if(rr, key, feed_number(r.get(key)))
-            for key in ("with_result", "failed"):
+            # Failures only on a day results cover: before, a 0 would read
+            # as a day with none.
+            for key in ("with_result", "failed") if row["results"] else ():
                 set_if(rr, key, feed_count(r.get(key)))
             row["by_repository"].append(rr)
         kinds = d.get("cut_by_runner") if isinstance(d.get("cut_by_runner"), dict) and row["github"] else {}

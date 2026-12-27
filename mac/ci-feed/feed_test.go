@@ -76,6 +76,7 @@ func TestParseFeedRefuses(t *testing.T) {
 		"jobs on a day with no record":         strings.Replace(good, `"runner_record": true`, `"runner_record": false`, 1),
 		"Cut's jobs on a day not fetched":      strings.Replace(good, `"github": true`, `"github": false`, 1),
 		"a negative job length":                strings.Replace(good, `"job_minutes_p90": 8.0`, `"job_minutes_p90": -8.0`, 1),
+		"failures on a day with no results":    strings.Replace(good, `"job_minutes_p90": 8.0,`, `"job_minutes_p90": 8.0, "failed": 0,`, 1),
 		"a history repository path":            after(good, `"history"`, `"cut-watch/cut"`, `"../../etc"`),
 	}
 	for name, text := range cases {

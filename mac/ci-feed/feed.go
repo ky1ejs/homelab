@@ -324,6 +324,9 @@ func validate(f *CIFeed) error {
 				number(rat+".job_minutes_p90", r.JobMinutesP90)
 				nonnegPtr(rat+".with_result", r.WithResult)
 				nonnegPtr(rat+".failed", r.Failed)
+				if !d.Results && (r.WithResult != nil || r.Failed != nil) {
+					bad("%s has failures on a day results do not cover", rat)
+				}
 			}
 			if len(d.CutByRunner) > 3 {
 				bad("%s.cut_by_runner has %d rows", at, len(d.CutByRunner))

@@ -340,7 +340,6 @@ log "took assignment $assignment_id: entry $entry"
 run_start="$(date +%s)"
 provisioned_at=""
 job_ended=""
-runner_returned=""
 
 # The entry this run serves: owner, repo, scope, group, label, image,
 # svc_image (empty for no services), svc_ports, max_job and public.
@@ -882,19 +881,10 @@ drop_cache=""
 # Written from the top of cleanup so a job that ends in a limit or a failure counts too.
 # Never fails the cleanup.
 record_usage() {
-  local job_start end prov result="" i=0
+  local job_start end prov result=""
   [ -s "$job_start_file" ] || return 0
   job_start="$(cat "$job_start_file")"
   case "$job_start" in '' | *[!0-9]*) return 0 ;; esac
-  # The runner prints its result line just before it exits, and the watcher
-  # reads it in a process nobody waits for: give it 2 seconds once the
-  # runner has returned 0, the only case with a line to wait for.
-  if [ -n "$runner_returned" ]; then
-    while [ ! -s "$job_result_file" ] && [ "$i" -lt 20 ]; do
-      sleep 0.1
-      i=$((i + 1))
-    done
-  fi
   [ ! -s "$job_result_file" ] || result="$(cat "$job_result_file" 2>/dev/null)"
   case "$result" in succeeded | failed | cancelled | skipped) ;; *) result="" ;; esac
   end="${job_ended:-$(date +%s)}"
@@ -906,6 +896,20 @@ record_usage() {
     --arg r "$result" \
     '{repo: $repo, slot: ($slot | tonumber), start: ($s | todate), end: ($e | todate),
       provision_s: $p, job_s: $j} + (if $r == "" then {} else {result: $r} end)' >>"$usage_file" 2>/dev/null || true
+}
+
+# The runner prints its result line just before it exits, and watch_for_job
+# reads it in a process nobody waits for: once the runner has returned 0,
+# the only case with a line to wait for, this gives it 2 seconds, so
+# record_usage finds it. Here, before cleanup, rather than in
+# record_usage, so it is no wait of the exit path's (remove_runner's tally).
+wait_for_result() {
+  local i=0
+  while [ ! -s "$job_result_file" ] && [ "$i" -lt 10 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  return 0
 }
 
 # Only the runner's own shell may clean up. Any subshell it forks (a
@@ -1111,7 +1115,7 @@ printf '%s\n' "$config" |
 # must not count either.
 job_ended="$(date +%s)"
 if [ "$job_status" -eq 0 ]; then
-  runner_returned=1
+  wait_for_result
   stop_bg "$idle_watch_pid"
   idle_watch_pid=""
   log "runner $name finished"

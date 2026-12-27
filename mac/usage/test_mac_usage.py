@@ -313,7 +313,7 @@ class CIRepos(unittest.TestCase):
             try:
                 state = {}
                 mu.collect_ci_runs(state)
-                self.assertEqual(state, {})
+                self.assertEqual(list(state), ["ci_runs_collected"])
                 with open(path, "w") as f:
                     f.write(ci_line() + "\n")
                 mu.collect_ci_runs(state)
@@ -1299,6 +1299,28 @@ class CIDaily(unittest.TestCase):
         days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW))
         self.assertEqual([(d["runner_record"], d["results"]) for d in days],
                          [(True, False), (True, False), (True, True)])
+
+    def test_the_runners_days_end_at_the_last_copy_of_their_record(self):
+        # The record was last copied on the 13th: the 14th is not a day of
+        # no jobs, but a day nobody counted, even with a line from it.
+        runs = self.runs(ci_line(start="2026-11-12T15:00:00Z", end="2026-11-12T15:10:00Z", result="failed"),
+                         ci_line(start="2026-11-14T15:00:00Z", end="2026-11-14T15:10:00Z"))
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-13T20:00:00Z"))
+        self.assertEqual([(d["runner_record"], d["results"]) for d in days],
+                         [(True, True), (True, True), (False, False)])
+        self.assertEqual(days[2]["repositories"], {})
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("MAC_USAGE_CI_FILE")
+            os.environ["MAC_USAGE_CI_FILE"] = os.path.join(d, "usage.jsonl")
+            try:
+                state = {}
+                mu.collect_ci_runs(state, t(NOW))
+                self.assertEqual(state["ci_runs_collected"], NOW)
+            finally:
+                if old is None:
+                    del os.environ["MAC_USAGE_CI_FILE"]
+                else:
+                    os.environ["MAC_USAGE_CI_FILE"] = old
 
     def test_cut_from_github_by_day_until_the_last_fetch(self):
         jobs = {"1": job(), "2": job(conclusion="failure", created_at="2026-11-13T15:00:00Z",

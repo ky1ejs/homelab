@@ -7,12 +7,10 @@
         {
           "by_repository": [
             {
-              "failed": 0,
               "job_minutes_mean": 5.1,
               "job_minutes_p90": 8.0,
               "jobs": 20,
-              "repository": "cut-watch/cut",
-              "with_result": 0
+              "repository": "cut-watch/cut"
             }
           ],
           "cut_by_runner": [

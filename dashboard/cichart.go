@@ -36,8 +36,11 @@ const (
 type ciChart struct {
 	Title string
 	// Note says what the chart counts, or why it has no figures.
-	Note    string
-	Empty   bool
+	Note  string
+	Empty bool
+	// Legend is shown for two series or more, or for one whose line is
+	// not named at its end.
+	Legend  bool
 	Series  []ciSeries
 	Grid    []ciGridLine
 	XLabels []ciXLabel
@@ -54,6 +57,9 @@ type ciSeries struct {
 	Class string
 	// Lines are the runs of days with figures; a gap ends one.
 	Lines []string
+	// Partial is the line into the last day, dashed: that day is today,
+	// so far, and its counts are not a day's yet.
+	Partial string
 	// Dots mark a day with figures on neither side, which no line shows.
 	Dots     []ciPoint
 	End      ciPoint
@@ -92,8 +98,10 @@ type ciTableRow struct {
 // chartSeries is a series before drawing: a value for each day, nil where
 // there is none.
 type chartSeries struct {
-	key, name, short string
-	values           map[string]float64
+	// key tells series apart in a chart, colour picks their colour across
+	// charts, short names one at its line's end.
+	key, colour, name, short string
+	values                   map[string]float64
 }
 
 // ciHistoryView is the graphs, or the note that says why there are none.
@@ -126,6 +134,16 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 		return v
 	}
 	v.Days = shortDay(days[0]) + " to " + shortDay(days[len(days)-1])
+	// The last day is today on the Studio, so far, when it is the jobs'
+	// last: mac-usage lists every day to today. With no jobs' days, the
+	// queue's last sampled day is taken as today.
+	today := ""
+	if len(jobs) > 0 {
+		today = jobs[len(jobs)-1]
+	} else if len(queue) > 0 {
+		today = queue[len(queue)-1]
+	}
+	partial := today == days[len(days)-1]
 
 	// The wait: each entry's 90th-percentile oldest wait on the days it
 	// was sampled, 0 on a sampled day when nothing waited.
@@ -151,24 +169,23 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 		for _, d := range h.Jobs.Days {
 			if d.RunnerRecord {
 				for _, r := range d.ByRepository {
-					key := repoKey(r.Repository)
-					seriesFor(jobsN, key, r.Repository).values[d.Date] = float64(r.Jobs)
+					seriesFor(jobsN, r.Repository, r.Repository).values[d.Date] = float64(r.Jobs)
 					if r.JobMinutesMean != nil && r.Jobs > 0 {
-						seriesFor(length, key, r.Repository).values[d.Date] = *r.JobMinutesMean
+						seriesFor(length, r.Repository, r.Repository).values[d.Date] = *r.JobMinutesMean
 					}
 				}
 			}
 			if d.Results {
 				results = true
 				for _, r := range d.ByRepository {
-					seriesFor(failed, repoKey(r.Repository), r.Repository).values[d.Date] = float64(intOr(r.Failed, 0))
+					seriesFor(failed, r.Repository, r.Repository).values[d.Date] = float64(intOr(r.Failed, 0))
 				}
 			}
 			if d.Github {
 				for _, k := range d.CutByRunner {
 					if k.Runner == cifeed.RunnerDayRunnerMacStudio {
 						if cutGitHub == nil {
-							cutGitHub = &chartSeries{key: "\x00github", name: "cut, as GitHub counts it",
+							cutGitHub = &chartSeries{key: "\x00github", colour: "\x00github", name: "cut, as GitHub counts it",
 								short: "cut, GitHub", values: map[string]float64{}}
 						}
 						cutGitHub.values[d.Date] = float64(intOr(k.Failed, 0))
@@ -202,11 +219,29 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 		}
 	}
 
+	// Two repositories with one name under different owners keep their
+	// whole names, for their colours and their labels both.
+	owners := map[string]map[string]bool{}
+	for _, m := range []map[string]*chartSeries{jobsN, length, failed} {
+		for _, s := range m {
+			if owners[s.short] == nil {
+				owners[s.short] = map[string]bool{}
+			}
+			owners[s.short][s.name] = true
+		}
+	}
+	for _, m := range []map[string]*chartSeries{jobsN, length, failed} {
+		for _, s := range m {
+			if len(owners[s.short]) > 1 {
+				s.colour, s.short = s.name, s.name
+			}
+		}
+	}
 	// Colours by name across every chart, then GitHub's line after them.
 	keys := map[string]bool{}
 	for _, m := range []map[string]*chartSeries{wait, jobsN, length, failed} {
-		for k := range m {
-			keys[k] = true
+		for _, s := range m {
+			keys[s.colour] = true
 		}
 	}
 	order := make([]string, 0, len(keys))
@@ -219,13 +254,13 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 		slot[k] = i
 	}
 	if cutGitHub != nil {
-		slot[cutGitHub.key] = len(order)
+		slot[cutGitHub.colour] = len(order)
 	}
 
 	minutes := func(v float64) string { return durationText(time.Duration(v * float64(time.Minute))) }
 	count := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
-	v.Charts = append(v.Charts, drawChart(waitChart, days, sorted(wait), slot, minutes))
+	v.Charts = append(v.Charts, drawChart(waitChart, days, sorted(wait), slot, partial, minutes))
 	jobsNote := "Studio jobs a day, from its runners' own record"
 	lengthNote := "the mean Studio job's length"
 	failNote := "failed Studio jobs a day, not counting cancelled ones"
@@ -240,20 +275,21 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 	} else if cutGitHub != nil {
 		failNote += "; Cut's as GitHub counts them too"
 	}
-	v.Charts = append(v.Charts, drawChart(ciChart{Title: "jobs a day", Note: jobsNote}, days, sorted(jobsN), slot, count))
-	v.Charts = append(v.Charts, drawChart(ciChart{Title: "mean job length", Note: lengthNote}, days, sorted(length), slot, minutes))
+	v.Charts = append(v.Charts, drawChart(ciChart{Title: "jobs a day", Note: jobsNote}, days, sorted(jobsN), slot, partial, count))
+	v.Charts = append(v.Charts, drawChart(ciChart{Title: "mean job length", Note: lengthNote}, days, sorted(length), slot, partial, minutes))
 	fs := sorted(failed)
 	if cutGitHub != nil {
 		fs = append(fs, cutGitHub)
 	}
-	v.Charts = append(v.Charts, drawChart(ciChart{Title: "failed jobs", Note: failNote}, days, fs, slot, count))
+	v.Charts = append(v.Charts, drawChart(ciChart{Title: "failed jobs", Note: failNote}, days, fs, slot, partial, count))
 	return v
 }
 
 func seriesFor(m map[string]*chartSeries, key, name string) *chartSeries {
 	s, ok := m[key]
 	if !ok {
-		s = &chartSeries{key: key, name: name, short: key, values: map[string]float64{}}
+		short := repoKey(name)
+		s = &chartSeries{key: key, colour: short, name: name, short: short, values: map[string]float64{}}
 		m[key] = s
 	}
 	return s
@@ -338,7 +374,8 @@ func niceMax(v float64) float64 {
 	return 10 * p
 }
 
-func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]int, format func(float64) string) ciChart {
+func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]int, partial bool,
+	format func(float64) string) ciChart {
 	c.W, c.H = chartW, chartH
 	top := 0.0
 	any := false
@@ -359,11 +396,16 @@ func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]
 	for _, f := range []float64{0, 0.5, 1} {
 		c.Grid = append(c.Grid, ciGridLine{Y: y(top * f), Label: format(top * f)})
 	}
+	last := len(days) - 1
+	lastLabel := shortDay(days[last])
+	if partial {
+		lastLabel += ", so far"
+	}
 	c.XLabels = []ciXLabel{{X: x(0), Label: shortDay(days[0]), Anchor: "start"},
-		{X: x(len(days) - 1), Label: shortDay(days[len(days)-1]), Anchor: "end"}}
+		{X: x(last), Label: lastLabel, Anchor: "end"}}
 
 	for _, s := range series {
-		cs := ciSeries{Name: s.name, Class: fmt.Sprintf("s%d", slot[s.key]%chartSlots+1)}
+		cs := ciSeries{Name: s.name, Class: fmt.Sprintf("s%d", slot[s.colour]%chartSlots+1)}
 		var run []string
 		flush := func() {
 			if len(run) > 1 {
@@ -378,7 +420,13 @@ func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]
 				continue
 			}
 			px, py := x(i), y(v)
-			run = append(run, fmt.Sprintf("%.1f,%.1f", px, py))
+			pt := fmt.Sprintf("%.1f,%.1f", px, py)
+			if partial && i == last && len(run) > 0 {
+				cs.Partial = run[len(run)-1] + " " + pt
+				flush()
+			} else {
+				run = append(run, pt)
+			}
 			_, before := s.values[dayAt(days, i-1)]
 			_, after := s.values[dayAt(days, i+1)]
 			if !before && !after {
@@ -389,8 +437,8 @@ func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]
 		}
 		flush()
 		// A line that stops before the last day is named in the legend,
-		// not beside its last point inside the plot.
-		if _, ok := s.values[days[len(days)-1]]; !ok {
+		// which then shows, not beside its last point inside the plot.
+		if _, ok := s.values[days[last]]; !ok {
 			cs.EndLabel = ""
 		}
 		c.Series = append(c.Series, cs)
@@ -406,6 +454,12 @@ func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]
 		}
 	}
 
+	c.Legend = len(c.Series) > 1
+	for _, s := range c.Series {
+		if s.EndLabel == "" {
+			c.Legend = true
+		}
+	}
 	for _, s := range series {
 		c.Head = append(c.Head, s.name)
 	}
@@ -422,10 +476,15 @@ func drawChart(c ciChart, days []string, series []*chartSeries, slot map[string]
 				row.Values = append(row.Values, "\u2014")
 			}
 		}
-		title := shortDay(d) + ": no figures"
+		day := shortDay(d)
+		if partial && i == last {
+			day += ", so far"
+		}
+		row.Date = day
+		title := day + ": no figures"
 		if have {
 			c.Rows = append(c.Rows, row)
-			title = shortDay(d) + ": " + strings.Join(parts, ", ")
+			title = day + ": " + strings.Join(parts, ", ")
 		}
 		c.Columns = append(c.Columns, ciColumn{X: x(i) - step/2, W: step, Title: title})
 	}

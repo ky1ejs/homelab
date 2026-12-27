@@ -173,10 +173,10 @@ type JobsDay struct {
 	// Github Whether Cut's jobs from GitHub cover this day: false before the first and after the last fetch.
 	Github bool `json:"github"`
 
-	// Results Whether the record held results by this day, so a repository's failed counts.
+	// Results Whether the record held results by this day and covers it, so a repository's failed counts.
 	Results bool `json:"results"`
 
-	// RunnerRecord Whether the runners' record had begun by this day, so by_repository covers it.
+	// RunnerRecord Whether the runners' record covers this day, so by_repository does: false before it began and after mac-usage last copied it.
 	RunnerRecord bool `json:"runner_record"`
 }
 
@@ -249,13 +249,15 @@ type QueueHistoryState string
 
 // RepositoryDay defines model for RepositoryDay.
 type RepositoryDay struct {
-	// Failed Of the with_result jobs, the ones that failed. A cancelled job is not counted.
+	// Failed Of the with_result jobs, the ones that failed. A cancelled job is not counted. Only on a day results covers: before, there are no failure figures, not none failed.
 	Failed         *int     `json:"failed,omitempty"`
 	JobMinutesMean *float64 `json:"job_minutes_mean,omitempty"`
 	JobMinutesP90  *float64 `json:"job_minutes_p90,omitempty"`
 	Jobs           int      `json:"jobs"`
 	Repository     string   `json:"repository"`
-	WithResult     *int     `json:"with_result,omitempty"`
+
+	// WithResult Only on a day results covers, as failed.
+	WithResult *int `json:"with_result,omitempty"`
 }
 
 // RepositoryWeek defines model for RepositoryWeek.
