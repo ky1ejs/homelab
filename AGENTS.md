@@ -315,7 +315,8 @@ header comments carry the rationale, not just the mechanics:
   file in `CI_STATE` is the heartbeat's only state. The queue never moves
   *Mac CI*: a long queue must not send Cut to GitHub's runners.
   Its two log lines a run are what `hl status` reads.
-  An entry's cache is `swiftpm-<entry>-<slot>`, so an entry's name is a
+  An entry's caches are `swiftpm-<entry>-<slot>` and
+  `compilation-<entry>-<slot>`, so an entry's name is a
   plain name in `repositories.nix` and the runner both (`test-config` and
   `test-runner` have a case per bad name); a public entry's is never copied
   back by the runner (DESIGN.md section 10, D9).

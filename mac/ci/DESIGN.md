@@ -1447,7 +1447,7 @@ today's.
       public = false;
       allowPublicRepositories = false;  # only Kyle sets it (section 6)
       # maxJobSeconds = ...;   # optional, its own job limit
-      caches = [ "swiftpm" ];
+      caches = [ "swiftpm" "compilation" ];
       services = { ports = [ 2375 5432 6379 9000 ]; composeFile = "backend/docker-compose.yaml"; };
     };
   };
@@ -1516,7 +1516,7 @@ true (D1), registering through the key holder (section 1, HOMELAB-18);
 the two cannot disagree, the flag being a per-entry attribute, false by
 default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
 `slots`; `maxJobSeconds`, where set, a whole number over 0; `caches` only
-`swiftpm`, and empty for a public entry, whose jobs get no cache (section
+`swiftpm` and `compilation`, and empty for a public entry, whose jobs get no cache (section
 10); `services` set on the Cut entry alone,
 as `{ ports; composeFile; }` with at least one port and a non-empty
 Compose file, each port under 10000. Per profile: a set; no attribute the
@@ -1631,6 +1631,11 @@ Kyle's answer to Orca HOMELAB-D14, the record's D9):
   for its next job on that slot. Not when the copy in failed or was cut
   short (the folder is deleted), when the runner exited with an error, or
   when a limit stopped the VM.
+- An entry whose `caches` name `compilation` keeps a compile store too, one
+  tar per slot, `~/Library/Caches/ci/compilation-<entry>-<slot>/store.tar`
+  (D12). The rules above hold for it: it is the entry's own, a public
+  entry gets none, and it is not saved when the runner exited with an
+  error or a limit stopped the VM.
 - Deleting a folder by hand resets that entry's cache on that slot
   (`docs/mac-studio.md`, "To reset a slot's package cache"). No `hl`
   command does it.
@@ -1771,7 +1776,9 @@ For Kyle, after the tasks merge:
    slot with an assignment waits for the job.
 8. The `macos` profile image builds from its source, and both profiles with
    their `-prev`s leave more than 50 GB free.
-9. Cache folders appear per entry and slot, `swiftpm-<entry>-<slot>`; a
+9. Cache folders appear per entry and slot, `swiftpm-<entry>-<slot>` and,
+   where `caches` name it, `compilation-<entry>-<slot>` with `store.tar`
+   alone in it; a second job's build replays results from the store; a
    public entry's job (on a test public repository) boots with no shared
    folder, `/Volumes/My Shared Files` holds no `swiftpm` in its VM, and no
    folder appears for it.
@@ -2258,3 +2265,55 @@ The general rule is [decision record
 0001](../../docs/decisions/0001-extend-an-existing-health-check.md).
 Reopen if that missed email costs an outage, or if a second alert on the
 check makes its emails too vague to act on.
+
+**D12. A compile store for private entries, and none for Pillar.**
+Kyle, on 2026-12-27: "Let's add build and Swift PM cache for both Pillar
+and Cut on HomeLab CI for Mac Studio." What each lacked, from the job logs
+of 18 to 27 December:
+
+- **Cut** kept its SwiftPM cache but compiled everything in every job.
+  Its builds turn Xcode's compilation cache on, and every job on the
+  Studio logged 0 hits, since the store went with the VM. GitHub's
+  `actions/cache` can't keep it here: it restores `~` paths into the
+  runner's folder (`docs/mac-studio.md`).
+- **Pillar** already restores its packages and DerivedData from GitHub's
+  cache in every test job: 60 of 60 found one, in a median 22 seconds.
+
+Options.
+
+- A. A compile store per private entry and slot, kept by the runner as the
+  SwiftPM cache is. Pillar stays on GitHub's cache.
+- B. A store for Pillar on the Studio as well, saved only after a push to
+  its `main`. The runner can't see which job it took (above, "Not built"),
+  so this needs the scheduler to record one, and it opens the first path
+  from a public repository's job to the Mac's disk (D2, HOMELAB-D18).
+- C. Keep each job's whole DerivedData. Its reuse goes by modification
+  times, which a fresh checkout resets, so the app's own code compiles
+  again; and a stale product can end up in a later build.
+
+Decided: **A**. For Pillar, GitHub already gives what B would build: a
+pull request's job can read `main`'s cache, and `main` never reads one a
+pull request wrote
+([Caching dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)).
+
+How it is built, and why:
+
+- **One tar, replaced by a rename.** The store's files are sparse and
+  mapped into memory, so a file copied while it is written, or copied
+  whole, is broken or its full size. The job writes `store.tar.new`; the
+  runner checks it is a plain file within the limit and renames it. A job
+  cut short leaves the store before it.
+- **The Mac never unpacks it.** A job wrote it, so only a VM does.
+- **6 GB at most** (`compile_max_mb`), 12 GB over the two slots. A larger
+  store is deleted, not trimmed: Xcode trims its own with
+  `COMPILATION_CACHE_LIMIT_SIZE`, which the build sets lower.
+- **A build opts in,** by reading `CI_COMPILATION_CACHE`. A job is an
+  entry's, not a branch's, so a pull request's job writes what a later job
+  on `main` reads. That is harmless for a test and not for a release, so
+  Cut's TestFlight and App Store builds don't read the variable.
+- **Not for a build whose index is read.** The compiler writes no index
+  for a result it replays, so a dead code check on such a build sees only
+  part of the app.
+
+Revisit B if GitHub's cache stops serving Pillar, or if Pillar's builds
+grow past the minute they take now.

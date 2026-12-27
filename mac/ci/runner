@@ -26,8 +26,9 @@
 # - once registered, a matching release-<slot> works as a drain request
 #   does: an idle runner is removed and the VM stopped, a busy one left to
 #   its job;
-# - its SwiftPM cache is swiftpm-<entry>-<slot>; a public repository's job
-#   gets no cache and no shared folder at all;
+# - its SwiftPM cache is swiftpm-<entry>-<slot>, and its compile store,
+#   for an entry whose caches name it, compilation-<entry>-<slot>; a public
+#   repository's job gets neither, and no shared folder at all;
 # - at exit it deletes assigned-<slot>.json and release-<slot>. A run that
 #   fails keeps them through fail's 2-minute wait, so the scheduler sees
 #   phase `failed` with an assignment and backs the repository off.
@@ -44,14 +45,16 @@
 #    below). An entry with no services gets neither that VM nor Docker.
 # 3. Once the VM's guest agent answers, copies the entry's SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
-#    cloning every package again.
+#    cloning every package again. For an entry that keeps one, it unpacks
+#    the entry's compile store too (see compile_dir).
 # 4. Asks the key holder for a just-in-time runner config with the entry's
 #    label: for the entry's organisation, in its runner group, at
 #    organisation scope; for its repository at repository scope. That runner
 #    takes one job and is gone.
 # 5. Runs the runner in the VM until its job ends, copies the VM's SwiftPM
-#    cache back for the next job, then stops and deletes the VMs, and asks
-#    the key holder to remove the runner if it never took a job.
+#    cache and compile store back for the next job, then stops and deletes
+#    the VMs, and asks the key holder to remove the runner if it never took
+#    a job.
 #
 # Registering (DESIGN.md sections 1 and 2). One GitHub App, ci-der, serves
 # every entry (Orca HOMELAB-D9). It has repository Administration: write,
@@ -146,9 +149,9 @@
 #
 # It writes this slot's last result to ~/Library/Caches/ci/runner-<slot>.status
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
-# ~/Library/Caches/ci/swiftpm-<entry>-<slot>, for private entries only.
-# Deleting that folder resets
-# the cache. Cut's first job on a slot starts from a copy of the slot's
+# ~/Library/Caches/ci/swiftpm-<entry>-<slot> and its compile store in
+# ~/Library/Caches/ci/compilation-<entry>-<slot>, for private entries only.
+# Deleting either folder resets it. Cut's first job on a slot starts from a copy of the slot's
 # cache from before the scheduler, swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
 #
@@ -182,17 +185,6 @@ usage_file="$state/usage.jsonl"
 job_start_file="$state/jobstart-$slot"
 # A file for each background subshell this run has started (see stop_bg).
 bg_dir="$state/bg-$slot"
-# The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
-# known, and empty for a public entry, which gets none. Tart shares it with
-# the VM, which sees it at $guest_share. The VM
-# copies it to and from its own disk rather than using it in place, so git
-# never works over the share.
-# The copy goes in a folder inside the share: the VM may not set the share's
-# own times, and rsync fails when it can't.
-guest_share="/Volumes/My Shared Files/swiftpm"
-guest_store="$guest_share/cache"
-# shellcheck disable=SC2016 # $HOME expands in the VM's shell.
-guest_cache='$HOME/Library/Caches/org.swift.swiftpm'
 # The entry's store of compiled code on this slot (Xcode's compilation
 # cache), compile_dir, for a private entry whose caches name "compilation",
 # and empty for any other. The folder holds one file, store.tar, and the
@@ -209,6 +201,17 @@ guest_compile='$HOME/Library/Caches/ci-compilation'
 # without one. The builds are meant to keep theirs well under it with
 # COMPILATION_CACHE_LIMIT_SIZE; this bounds the disk if they don't.
 compile_max_mb=6144
+# The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
+# known, and empty for a public entry, which gets none. Tart shares it with
+# the VM, which sees it at $guest_share. The VM
+# copies it to and from its own disk rather than using it in place, so git
+# never works over the share.
+# The copy goes in a folder inside the share: the VM may not set the share's
+# own times, and rsync fails when it can't.
+guest_share="/Volumes/My Shared Files/swiftpm"
+guest_store="$guest_share/cache"
+# shellcheck disable=SC2016 # $HOME expands in the VM's shell.
+guest_cache='$HOME/Library/Caches/org.swift.swiftpm'
 
 # The scheduler's files for this slot (DESIGN.md section 7, and "The
 # scheduler's assignment" in the header).

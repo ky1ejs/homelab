@@ -224,6 +224,14 @@ case "$1" in
       exit "$(cat "$T/runner-exit" 2>/dev/null || echo 0)"
     fi
     case "$*" in
+      # The copy in: TERM to the timer the runner forks next, at once, as a
+      # TERM to the process group would come, without waiting for its mark.
+      *"/usr/bin/rsync -a --delete '"'"'/Volumes/"*)
+        i=0
+        until read -r _ _ _ pp _ 2>/dev/null <"/proc/$(($$ + 1))/stat" && [ "$pp" = "$PPID" ]; do
+          i=$((i + 1)); [ "$i" -lt 2000 ] || exit 0
+        done
+        kill -TERM "$(($$ + 1))" && echo "$(($$ + 1))" >>"$T/killed" ;;
       # The compile store: unpacked, unless $T/store-unpack holds an exit
       # status; and saved, as the VM writes it through the share, unless
       # $T/store-save says otherwise: "fail" leaves half a file and fails,
@@ -237,14 +245,6 @@ case "$1" in
           link) ln -s /etc/hosts "$new" ;;
           *) echo new >"$new" ;;
         esac ;;
-      # The copy in: TERM to the timer the runner forks next, at once, as a
-      # TERM to the process group would come, without waiting for its mark.
-      *"/usr/bin/rsync -a --delete '"'"'/Volumes/"*)
-        i=0
-        until read -r _ _ _ pp _ 2>/dev/null <"/proc/$(($$ + 1))/stat" && [ "$pp" = "$PPID" ]; do
-          i=$((i + 1)); [ "$i" -lt 2000 ] || exit 0
-        done
-        kill -TERM "$(($$ + 1))" && echo "$(($$ + 1))" >>"$T/killed" ;;
       # The four forwarders on the Mac, so $T/socat.log is whole when the
       # full run checks it.
       *"/_ping")
