@@ -257,12 +257,12 @@ accepted `allowRepositoryScope` (section 8).
 
 **The key holder's interface to worker** (Orca HOMELAB-D9, 2026-12-19).
 This replaces "two requests". Worker's whole surface on the key holder is
-the eight requests below, and the key holder refuses anything else. On
+the nine requests below, and the key holder refuses anything else. On
 main `jitconfig` and `delete` at repository scope (HOMELAB-18), the
 token cache, the allowlist of every entry and `runs` and `jobs`
 (HOMELAB-27), `fork-approval`, `permission`, `member` and `runners`
 (HOMELAB-28), and `jitconfig` and `delete` at organisation scope
-(HOMELAB-29) exist. HOMELAB-31 moved Cut's runner onto `jitconfig` and
+(HOMELAB-29) exist, and `default-push` (D13, 2026-12-27). HOMELAB-31 moved Cut's runner onto `jitconfig` and
 `delete`, and since HOMELAB-30 the scheduler sends every read and
 deletion through them (`mac/ci/scheduler/keyholder.go`).
 
@@ -284,6 +284,7 @@ from the allowlist, never the request's spelling.
 | `permission` | login | `GET /repos/{owner}/{repo}/collaborators/{username}/permission` | the repository, Metadata: read | `permission`; any status but 200 is a failure |
 | `member` | login | an organisation owner: `GET /orgs/{org}/members/{username}`. A personal account: only the `GET /repos/{owner}/{repo}/installation` every request makes, whose account type says it is one; no membership call and no token | organisation Members: read | `member`: true for 204, false for 404 or 302; false, with no membership call, when the installation's account is a user |
 | `runners` | none | repository: `GET /repos/{owner}/{repo}/actions/runners?per_page=100&page=N`. Organisation: `GET /orgs/{org}/actions/runners?per_page=100&page=N`. Pages until a short one, at most 3; a fourth is a failure | repository: the repository, Administration: read. Organisation: Self-hosted runners: read | per runner whose name is this Studio's (`mac-studio-<slot>-<14 digits>`) only: `id`, `name`, `online` (GitHub's `status` is `online`), `busy` |
+| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=50`, `GET .../actions/runs/{run_id}/jobs` for at most 25 of those runs that are unfinished or ended in the last 30 minutes, and `GET .../compare/{default}...{head_sha}` | as `runs`; the compare needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
 
 The endpoints' permissions are from [Permissions required for GitHub
 Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
@@ -293,7 +294,8 @@ method on main: `runs` to `GitHub.ListRuns`, `jobs` to `ListJobs`,
 `fork-approval` to `ForkApprovalPolicy`, `permission` to
 `CollaboratorPermission`, `member` to `IsOrgMember`, `runners` to
 `ListRunners`, and `delete` to `Remover.DeleteRunner`, all in
-`mac/ci/scheduler/github.go`; `jitconfig` is the runner's alone. The
+`mac/ci/scheduler/github.go`; `jitconfig` and `default-push` are the
+runner's alone. The
 organisation runner list is the organisation's, not the group's: a runner
 of this Studio's in another group is still this Studio's to clean up, and
 it needs no group lookup. `DeleteRunner` counts `deleted` and `gone` as
@@ -365,7 +367,9 @@ adds those two and the read again. So a read ends within 40 seconds of
 network (`runners` 60). `jitconfig` and `delete` stay within 4 calls, 40
 seconds, at either scope: an organisation's registration is the lookup,
 the token, the group list and the registration; a delete the lookup, the
-token, the read and the delete. That keeps the runner's 90 seconds;
+token, the read and the delete. `default-push` makes as many calls as it
+needs to find the job, and starts none after 60 seconds, so it ends within
+70. That keeps the runner's 90 seconds;
 cleanup's 12 are short of it at both scopes, as section 1 already counts
 at repository scope. GitHub's answer to a read is read up to 4 MB, since
 100 runs each carry the repository twice (about 1.5 MB a page, estimated,
@@ -1103,7 +1107,7 @@ them.
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
 | Internet only, no LAN or tailnet | VM (Softnet's default) | The VM reaches the Mac's bridge address, as today ("Accepted risks") |
 | No secrets in jobs from forks | GitHub | Secrets of trusted jobs are in the VM while they run |
-| No cache for a public entry's job: its VM gets no shared folder, so the job starts with none and leaves nothing for the next | Runner (section 10) | A private entry's cache is copied back from every job it serves, so a served job's own dependencies can still poison that entry's cache |
+| A public entry's caches are read-only to its jobs: a job gets a copy, shared read-only, and the store is saved only from a job GitHub's record shows was a successful push to the default branch (D13) | Runner and key holder (section 10) | What is merged to the default branch, its dependencies included, fills the cache, and stays in it after a revert until the store is deleted. A private entry's cache is copied back from every job it serves, so a served job's own dependencies can poison that entry's cache |
 | No App key, token or credential in the VM | Runner | The JIT config is in the VM; it registers one runner once |
 
 **What the hold costs the consumer.** An untrusted queued job blocks its
@@ -1204,9 +1208,8 @@ public stops being served at the next poll. "A public repository" in this
 record means a run that reports `repository.private: false`, whatever the
 entry's `public` or flag says: the fork-approval check and the actor check
 apply to every such run. Only an entry with the flag can be given one, and
-its `public` must equal the flag (section 8), so section 10's rule, no
-cache and no shared folder for a public entry's job, covers every such run
-too. An entry with the flag still
+its `public` must equal the flag (section 8), so section 10's rule for a
+public entry's caches covers every such run too. An entry with the flag still
 stays on GitHub's runners when its repository cannot set "Require approval
 for all external contributors", or has a `pull_request_target` or
 comment-triggered workflow on the Studio's label, or on `self-hosted`,
@@ -1516,8 +1519,8 @@ true (D1), registering through the key holder (section 1, HOMELAB-18);
 the two cannot disagree, the flag being a per-entry attribute, false by
 default, that only Kyle sets; `priority` an integer; `maxSlots` from 1 to
 `slots`; `maxJobSeconds`, where set, a whole number over 0; `caches` only
-`swiftpm` and `compilation`, and empty for a public entry, whose jobs get no cache (section
-10); `services` set on the Cut entry alone,
+`swiftpm` and `compilation`, for a public entry too, whose jobs can't
+write to them (section 10); `services` set on the Cut entry alone,
 as `{ ports; composeFile; }` with at least one port and a non-empty
 Compose file, each port under 10000. Per profile: a set; no attribute the
 checks do not know; an `image` of its own, a Tart name ending in none of
@@ -1617,35 +1620,78 @@ Kyle's answer to Orca HOMELAB-D14, the record's D9):
   finds it as it was, older and never missing. `Package.resolved` pins
   what is built. The copy happens once: a slot that has Cut's folder keeps
   it, and no other entry is seeded.
-- A public entry's job starts with no SwiftPM cache, every time. Its job
-  may be anyone's, and a folder shared into the VM is one the job can
-  write, so the runner shares none: the VM boots without `--dir`, nothing
-  is copied in or back, and no `swiftpm-<entry>-<slot>` is made for it.
-  The job has no path to the Mac's disk, so it cannot change what the
-  entry's next job on that slot starts from (HOMELAB-35). A read-only share
-  of a folder nothing fills, or emptying the folder before each job, would
-  give the same empty start; not sharing at all also removes the job's
-  only write path to the Mac, and one less thing a later change could get
-  wrong. Pillar's is the one public entry (Orca HOMELAB-D18 option B).
+- A public entry's caches follow their own rules ("A public entry's
+  caches", below). The folders here are private entries' alone. Pillar's
+  is the one public entry (Orca HOMELAB-D18 option B).
 - Otherwise a finished job's cache is copied back to the entry's folder
   for its next job on that slot. Not when the copy in failed or was cut
   short (the folder is deleted), when the runner exited with an error, or
   when a limit stopped the VM.
 - An entry whose `caches` name `compilation` keeps a compile store too, one
   tar per slot, `~/Library/Caches/ci/compilation-<entry>-<slot>/store.tar`
-  (D12). The rules above hold for it: it is the entry's own, a public
-  entry gets none, and it is not saved when the runner exited with an
-  error or a limit stopped the VM.
+  (D12). The rules above hold for it: it is the entry's own, and it is not
+  saved when the runner exited with an error or a limit stopped the VM.
 - Deleting a folder by hand resets that entry's cache on that slot
   (`docs/mac-studio.md`, "To reset a slot's package cache"). No `hl`
   command does it.
 
 Cut is private and runs only Kyle's own branches, so copying its cache
 back is an accepted risk (`docs/mac-studio.md`, "Accepted risks"). A
-future private entry would join it. Revisit when a public repository needs its cache saved.
+future private entry would join it.
+
+**A public entry's caches** (D13, 2026-12-27, which reverses HOMELAB-35's
+and Orca HOMELAB-D14's "a public entry keeps no cache"). A pull request's
+code runs in these VMs, so the rule is that no job but a successful push to
+the default branch changes what a later job starts from.
+
+- **One store per entry**, `~/Library/Caches/ci/store-<entry>`, holding
+  `swiftpm.tar` and `compilation.tar` for the kinds its `caches` name. Both
+  slots use it: pushes to the default branch are few, and a store per slot
+  would be stale on whichever slot had none lately.
+- **A job reads a copy.** The runner clones the tars to `given-<slot>`
+  (APFS, no room and no time), shares that folder read-only (`tart run
+  --dir caches:<folder>:ro`), and unpacks them on the VM's own disk before
+  it registers the runner. It is the VM's only share. So a job has nothing
+  on the Mac to write; were the read-only share ever to fail, it would
+  write to a copy that goes with the run.
+- **Nothing comes back until GitHub has answered.** Once the job has ended,
+  the runner asks the key holder `default-push <owner>/<repo> <runner
+  name>`. The key holder answers `yes` only when GitHub's records show all
+  of:
+  1. a run of event `push` whose `head_branch` is the repository's default
+     branch and whose head repository is the repository itself;
+  2. exactly one job of it given to a runner of that name. The runner made
+     the name for this one job, and GitHub gives a just-in-time runner "at
+     most one job"
+     ([Secure use reference, Using just-in-time runners](https://docs.github.com/en/actions/reference/security/secure-use#using-just-in-time-runners),
+     read 2026-12-27 in `github/docs`);
+  3. that job `completed` with conclusion `success`;
+  4. the run's commit already on the default branch: compared with it,
+     nothing ahead. A run's `head_branch` is a pushed tag's name too, so
+     without this a tag named `main` on an unmerged commit would pass.
+
+  The job's workflow, its environment and its VM have no part in the
+  answer, and the runner reads no file of the VM's before it. A pull
+  request's run is event `pull_request` whatever its workflow file says.
+  `no`, a refusal, a rate limit, a time limit or any other answer saves
+  nothing. `running`, which GitHub can show for a moment after a job ends,
+  is asked again, up to 6 times 5 seconds apart.
+- **Then each kind comes over `tart exec`**, as one tar the VM packs first,
+  so its size is known: over the limit (4 GB for `swiftpm`, 6 GB for
+  `compilation`) the store's is deleted, and a stream of any other length
+  is dropped. It is renamed over the old one whole. The Mac never unpacks
+  it. A kind the job wrote nothing to is left alone, so a job that only
+  read an older copy doesn't put it back over a newer one.
+
+What it doesn't stop: code merged to the default branch, a dependency's
+included, writes the store, and reverting it leaves the store as it was.
+Deleting `store-<entry>` resets it (`docs/mac-studio.md`). And every later
+job of the entry can read what a push's job left in those two folders, so
+no job may put a secret there.
 
 **Not built: the plan this section first held** (Kyle dropped it, D9, below;
-kept for its reasoning, as AGENTS.md's "Reversals" asks). It named the
+kept for its reasoning, as AGENTS.md's "Reversals" asks. D13 later built
+its trust test another way, for public entries). It named the
 caches
 
 ```
@@ -1664,9 +1710,8 @@ folder is attached before the VM can report its Xcode. Nothing writes
 `job-<slot>.json`, and no task builds it; requiring it would stop Cut's
 cache from being saved at all. The SwiftPM cache holds mostly package
 source checkouts, which do not depend on the Xcode version, and the trust
-gate guards a cache a fork could poison, which only a public repository's
-job could reach, and a public entry's job gets no cache and no shared
-folder (above). If an
+gate guards a cache a pull request could poison, which for a public entry
+D13 now does (above). If an
 Xcode bump breaks a cache, deleting its folder is the fix.
 
 ## 11. No switch: the cutover and the rollback
@@ -1778,10 +1823,8 @@ For Kyle, after the tasks merge:
    their `-prev`s leave more than 50 GB free.
 9. Cache folders appear per entry and slot, `swiftpm-<entry>-<slot>` and,
    where `caches` name it, `compilation-<entry>-<slot>` with `store.tar`
-   alone in it; a second job's build replays results from the store; a
-   public entry's job (on a test public repository) boots with no shared
-   folder, `/Volumes/My Shared Files` holds no `swiftpm` in its VM, and no
-   folder appears for it.
+   alone in it; a second job's build replays results from the store. A
+   public entry's are item 20.
 10. Softnet's checks from docs/mac-studio.md, step 7, pass in a `macos`
     profile VM too.
 11. Stopping the scheduler (`launchctl bootout` of
@@ -1853,6 +1896,19 @@ the task named:
     that sudo runs the key holder from the scheduler's launchd agent,
     with no terminal and `PATH` its only variable; and that a TERM at the
     scheduler's limit reaches the key holder through sudo (HOMELAB-30).
+
+Added for a public entry's caches (D13):
+
+20. Pillar's: a pull request's job boots with `--dir caches:...:ro` alone,
+    a write to `/Volumes/My Shared Files/caches` in it fails, and its log
+    ends `nothing saved from it`; a push to `main` logs `swiftpm cache
+    saved` and `compilation cache saved`, and `store-pillar` appears; the
+    next job logs both copied in. That a token narrowed to Actions: read
+    and Metadata: read may compare commits of a public repository, which
+    GitHub's documentation says of any token
+    (`ci-key-holder default-push ky1ejs/pillar <runner name>` answers
+    within 30 minutes of the job). How long a 2 GB tar takes over
+    `tart exec`: it holds the slot after each push's job.
 
 ## Open decisions for Kyle
 
@@ -2182,7 +2238,8 @@ serves now.
 Decided 2026-12-19: **A** (Orca HOMELAB-D14). Kyle gave no words of his
 own. Section 10 states what main does; the Xcode key and `job-<slot>.json`
 are marked there as not built. Revisit when a public repository needs its
-cache saved.
+cache saved: that came on 2026-12-27, and D13 replaces this answer for
+public entries.
 
 **D10. Which repositories read a Healthchecks.io check.**
 Orca HOMELAB-D19 asked whether the Studio's checks should stop being
@@ -2326,4 +2383,54 @@ app and its tests took 60 to 68 seconds without the store and 20 with it.
 A store of 2 GB packs in 5 seconds and unpacks in 2, on the VM's own disk.
 
 Revisit B if GitHub's cache stops serving Pillar, or if Pillar's builds
-grow past the minute they take now.
+grow past the minute they take now. Kyle chose B the same day: D13. This
+record stands for private entries.
+
+**D13. Caches on the Studio for public entries, filled only by their default
+branch.**
+D12 left Pillar on GitHub's cache. Kyle, on 2026-12-27, once told that it
+already reused its builds and packages there and that more caching could
+save a minute at most: "lets just assume that we should have the caching
+locally for SPM and build for Pillar and other options". So every kind of
+cache is a setting of any entry, public ones included. This reverses the
+rule that a public entry keeps none (Orca HOMELAB-D14, D9; HOMELAB-35),
+whose reason stands: a pull request's code runs in these VMs and must not
+change what a later job, `main`'s included, starts from. What was missing
+was a way to know which job ran.
+
+Options.
+
+- A. Share a folder with every job, as for private entries. Any pull
+  request could then poison `main`'s next build. Refused by D2 and
+  HOMELAB-35.
+- B. Ask GitHub, once the job has ended, which job the runner took, and
+  save only from a successful push to the default branch.
+- C. Have the scheduler record each job it sees running, `job-<slot>.json`
+  (D9's B). Its poll can miss a short job, and a file the runner trusts is
+  one more thing to guard, for what B asks GitHub directly.
+- D. Let the job say what it is, by its environment or a file. A pull
+  request writes both.
+
+Decided 2026-12-27: **B**, by the agent that did the work, for Kyle's
+choice above; he accepts how it is done by merging. Section 10 says how it
+works and what it doesn't stop.
+
+Why these parts:
+
+- **The key holder answers, not the runner.** It holds the only GitHub
+  token, and its answer is one word, so no filter on GitHub's fields is
+  the runner's to get wrong.
+- **No writable share at all, not one emptied for untrusted jobs.** The
+  runner can't know which job it will get when the VM boots.
+- **Only `push`.** A `schedule` or `workflow_dispatch` run on the default
+  branch runs its code too, but a dispatch takes inputs from whoever sends
+  it, and pushes are often enough to keep the store fresh.
+- **Not the whole DerivedData** (D12's C): the two kinds are looked up by
+  content or by commit, so a store from an older `main` is slower, never
+  wrong.
+
+It costs at most 10 GB of disk an entry, and the time to pack and copy a
+store after each push's job, not measured on the Studio yet.
+
+Revisit if a push's save holds its slot long enough to matter, or if
+GitHub changes what a run's event or a job's `runner_name` records.

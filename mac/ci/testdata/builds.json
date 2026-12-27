@@ -47,7 +47,10 @@
     },
     "pillar": {
       "allowPublicRepositories": true,
-      "caches": [],
+      "caches": [
+        "swiftpm",
+        "compilation"
+      ],
       "group": null,
       "label": "pillar-mac",
       "maxJobSeconds": 3600,

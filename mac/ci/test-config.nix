@@ -34,7 +34,7 @@ let
   # The worked example in docs/mac-studio.md's "Onboarding a repository",
   # as its step 4 writes it: a made-up public repository on a personal
   # account, of ky1ejs/pillar's shape, at repository scope, on Cut's
-  # profile, with no cache and no Docker. Its label is the one
+  # profile, with both caches and no Docker. Its label is the one
   # ./workflow-template.yml names. The runbook and these must match.
   example = {
     owner = "ky1ejs";
@@ -47,7 +47,7 @@ let
     public = true;
     allowPublicRepositories = true;
     maxJobSeconds = 60 * 60;
-    caches = [ ];
+    caches = [ "swiftpm" "compilation" ];
     services = null;
   };
   onboarded = s: withEntry "example" example (allowRepositoryScope s);
@@ -150,9 +150,19 @@ let
       change = s: withEntry "example" (example // { allowPublicRepositories = false; }) (allowRepositoryScope s);
       expect = "public must equal allowPublicRepositories";
     };
-    "the runbook's example entry, public with a cache" = {
+    "the runbook's example entry, with a cache of another kind" = {
+      change = s: withEntry "example" (example // { caches = [ "swiftpm" "derived-data" ]; }) (allowRepositoryScope s);
+      expect = ''caches may hold only "swiftpm" and "compilation" (example)'';
+    };
+    # A public entry's caches are its own setting, as a private one's are:
+    # the runner is what keeps its jobs from changing them (./runner).
+    "the runbook's example entry, with one cache" = {
       change = s: withEntry "example" (example // { caches = [ "swiftpm" ]; }) (allowRepositoryScope s);
-      expect = "a public entry keeps no cache";
+      expect = null;
+    };
+    "the runbook's example entry, with no caches" = {
+      change = s: withEntry "example" (example // { caches = [ ]; }) (allowRepositoryScope s);
+      expect = null;
     };
     "the runbook's example entry, with Docker" = {
       change = s: withEntry "example" (example // { services = cut.services; }) (allowRepositoryScope s);
@@ -222,14 +232,6 @@ let
     "allowPublicRepositories on a private repository" = {
       change = withCut (e: e // { allowPublicRepositories = true; });
       expect = "public must equal allowPublicRepositories";
-    };
-    "a public entry with a cache" = {
-      change = withCut (e: e // { public = true; allowPublicRepositories = true; caches = [ "swiftpm" ]; });
-      expect = "a public entry keeps no cache";
-    };
-    "a public entry with a compile store" = {
-      change = withCut (e: e // { public = true; allowPublicRepositories = true; caches = [ "compilation" ]; });
-      expect = "a public entry keeps no cache";
     };
     "an empty label" = { change = withCut (e: e // { label = ""; }); expect = "none empty (cut)"; };
     "a misspelt services key" = {
@@ -402,7 +404,7 @@ let
         && f.repositories.prbar.group == null && !(f.repositories.prbar ? app);
     };
     # What the runbook's step 5 then reads back: a repository-scope,
-    # public entry with no cache and no Docker, and Cut as it was.
+    # public entry with its caches and no Docker, and Cut as it was.
     "the slots' file holds the runbook's example entry as written, and Cut unchanged" = {
       change = onboarded;
       want = f: (f.allowRepositoryScope or null) == true

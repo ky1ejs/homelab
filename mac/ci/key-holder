@@ -31,7 +31,12 @@
 #   key-holder runners <owner>/<repo>
 #     this Studio's runners at the entry's target: the repository's at
 #     repository scope, the organisation's (every group) at organisation
-#     scope, up to 3 pages of 100.
+#     scope, up to 3 pages of 100;
+#   key-holder default-push <owner>/<repo> <runner name>
+#     whether the job that runner took was a push to the repository's
+#     default branch, by GitHub's own record of it (DESIGN.md D13): what
+#     mac/ci/runner asks before it keeps anything a public entry's job
+#     built (DESIGN.md section 10).
 #
 # All but jitconfig and delete are reads, at either scope, and answer one
 # line of JSON built by jq from named fields alone, so a field GitHub adds
@@ -50,13 +55,17 @@
 #     online when GitHub's status is "online"; another runner is dropped
 #     unread, and one of this Studio's without those fields fails the
 #     answer;
+#   {"answer":"ok","default_push":"yes"|"no"|"running","etag":"...",
+#     "rate":{...}}, "yes" as default_push() below proves it, "running"
+#     while GitHub still shows that job running, and "no" for anything
+#     else, a job it can't find included;
 #   {"answer":"not_modified","etag":"...","rate":{...}} for a 304 to the
 #     ETag given;
 #   {"answer":"rate_limited","until":<epoch seconds>} for a 403 or 429
 #     GitHub marked as a rate limit, to any of the request's calls;
 #   {"answer":"not_installed"} when the App has no installation on the
 #     repository.
-# Those are the fields mac/ci/scheduler/github.go's Run, Job and Runner
+# But for default-push, which only mac/ci/runner reads, those are the fields mac/ci/scheduler/github.go's Run, Job and Runner
 # hold and its ForkApprovalPolicy, CollaboratorPermission and IsOrgMember
 # return, its Page's ETag and NotModified, its Rate and RateLimitError's
 # Until. etag is the last call's ETag header when it matches the pattern
@@ -146,7 +155,8 @@
 # repository, as mac/ci/runner's own sign-in does. A read's token is
 # narrowed to the one repository and Actions: read and Metadata: read for
 # runs and jobs, Administration: read for fork-approval and a repository's
-# runners, Metadata: read for permission. member, and an organisation's
+# runners, Metadata: read for permission; default-push takes the token
+# of runs and jobs. member, and an organisation's
 # runners, take a token that names no repository, with Members: read or
 # Self-hosted runners: read alone, minted only when the installation's
 # account is an organisation. Each read's token has the read permission
@@ -162,7 +172,10 @@
 # per_page=100 for jobs, with the ETag as If-None-Match; GET .../actions/
 # permissions/fork-pr-contributor-approval; GET .../collaborators/<login>/
 # permission; GET /orgs/<owner>/members/<login>; GET .../actions/runners
-# ?per_page=100&page=<n>. curl and the tools that see the key or a token
+# ?per_page=100&page=<n>; and for default-push, GET /repos/<owner>/<repo>,
+# .../actions/runs?event=push&branch=<default branch>&per_page=50, .../jobs
+# of the runs it could be, and .../compare/<default branch>...<commit>.
+# curl and the tools that see the key or a token
 # are fixed paths, curl runs with an empty environment and -q (no
 # ~/.curlrc), https only, follows no redirect, reads at most MAX_BYTES of an
 # answer (READ_MAX_BYTES of a read's) and of its headers, and each call has
@@ -192,14 +205,17 @@
 # token, the read, the delete); a read 1 with its token cached, 3 when it
 # mints one, and 4 when GitHub answers 401 to a cached one (the read, the
 # lookup, the token, the read again); runners 2 more, for its pages; a
-# member read of a personal account's entry 1, the lookup. So at most 4 *
+# member read of a personal account's entry 1, the lookup. default-push makes
+# up to 3 calls and one per run it reads, and starts none once
+# DEFAULT_PUSH_SECONDS are gone, so it ends within that and one call more.
+# So any other takes at most 4 *
 # MAX_TIME = 40 seconds of network, the group lookup included, runners 60,
 # well inside the runner's 90 (key_holder_seconds) but not its 12 in
 # cleanup at exit (key_holder_exit_seconds), where the runner gives up
 # first and counts the runner not removed: the runner's own limits, not
 # this one's, keep its cleanup inside the slot agents' ExitTimeOut, so
-# those numbers stand. The runner asks for neither the reads nor runners,
-# which are the scheduler's (HOMELAB-30). It is one process at a time with
+# those numbers stand. Of the reads the runner asks for default-push alone;
+# the others are the scheduler's (HOMELAB-30). It is one process at a time with
 # one child: each call runs in the background and is waited for, so a TERM
 # (sudo passes it on) kills the call and exits at once, 143, leaving no
 # child and no half-written token. The runner can't signal _cikeys's
@@ -248,6 +264,13 @@ ALLOWLIST="@allowlist@"
 MAX_TIME=10
 MAX_BYTES=65536
 READ_MAX_BYTES=4194304
+# default-push: when it stops starting calls, inside the runner's 90 seconds
+# (key_holder_seconds) with one call more; the most runs whose jobs it
+# reads; and how long ago a finished run may have ended and still be the one
+# the runner is asking about, which it does as soon as its job ends.
+DEFAULT_PUSH_SECONDS=60
+DEFAULT_PUSH_RUNS=25
+DEFAULT_PUSH_AGE=1800
 # A repository-level registration takes a runner group too, though a
 # personal account has none. The Default group's ID is believed to be 1
 # (DESIGN.md section 1); unverified until the Studio's first registration
@@ -352,7 +375,7 @@ studio_runner() {
 
 # --- the request ----------------------------------------------------------------
 
-requests="jitconfig, delete, runs, jobs, fork-approval, permission, member and runners"
+requests="jitconfig, delete, runs, jobs, fork-approval, permission, member, runners and default-push"
 [ $# -ge 1 ] || refuse "no request: $requests"
 request="$1"
 case "$request" in
@@ -362,6 +385,7 @@ case "$request" in
   jobs) [ $# -eq 3 ] || [ $# -eq 4 ] || refuse "jobs takes <owner>/<repo> <run ID> [<ETag>]" ;;
   fork-approval | runners) [ $# -eq 2 ] || refuse "$request takes <owner>/<repo> and nothing more" ;;
   permission | member) [ $# -eq 3 ] || refuse "$request takes <owner>/<repo> <login>" ;;
+  default-push) [ $# -eq 3 ] || refuse "default-push takes <owner>/<repo> <runner name>" ;;
   *) refuse "unknown request '$(shown "$request")': only $requests" ;;
 esac
 case "$request" in jitconfig | delete) kind="write" ;; *) kind="read" ;; esac
@@ -409,6 +433,10 @@ case "$request" in
     name="$3"
     studio_runner "$name" || refuse "not one of this Studio's runner names: '$(shown "$name")'"
     [ "$4" = "$label" ] || refuse "label '$(shown "$4")' is not $owner/$repo's"
+    ;;
+  default-push)
+    name="$3"
+    studio_runner "$name" || refuse "not one of this Studio's runner names: '$(shown "$name")'"
     ;;
   delete)
     runner_id="$3"
@@ -863,12 +891,15 @@ fi
 # A read. Its token's permission set, named for the cache, and its first
 # call (DESIGN.md section 1, "Installation tokens"): each set is the read
 # permissions its endpoint needs, never a write: Actions: read and
-# Metadata: read for runs and jobs, one read permission for every other.
+# Metadata: read for runs, jobs and default-push, one read permission for
+# every other. default-push's compare needs Contents: read, which the App
+# hasn't got, except on a public repository, whose public reads need none
+# (DESIGN.md section 10): on a private one GitHub refuses it, and it fails.
 # to=organization for an organisation's own endpoints, whose token names no
 # repository and is cached per owner.
 to=repository
 case "$request" in
-  runs | jobs) token_set='actions-read'; permissions='{"actions":"read","metadata":"read"}' ;;
+  runs | jobs | default-push) token_set='actions-read'; permissions='{"actions":"read","metadata":"read"}' ;;
   fork-approval) token_set='administration-read'; permissions='{"administration":"read"}' ;;
   permission) token_set='metadata-read'; permissions='{"metadata":"read"}' ;;
   member) to=organization; token_set='members-read'; permissions='{"members":"read"}' ;;
@@ -890,6 +921,7 @@ case "$request" in
     if [ "$to" = organization ]; then runners="/orgs/$owner/actions/runners"; else runners="/repos/$owner/$repo/actions/runners"; fi
     path="$runners?per_page=100&page=1"
     ;;
+  default-push) path="/repos/$owner/$repo" ;;
 esac
 if [ "$to" = organization ]; then cache="$TOKENS/$owner+$token_set"; else cache="$TOKENS/$owner+$repo+$token_set"; fi
 
@@ -944,7 +976,81 @@ ok() {
   exit 0
 }
 
+# default_push: sets verdict to yes only when GitHub's own records prove that
+# the one job runner $name took was a push to the default branch, and
+# finished well; to running when that job is not finished yet; otherwise to
+# no. Nothing the job's VM said is asked or read. The proof, each part from
+# GitHub:
+# - the repository's default branch;
+# - a run GitHub lists for event push on that branch, whose own fields say
+#   the same and that its commit is in this repository, not a fork. A run's
+#   event and branch are GitHub's record of what started it: a pull
+#   request's run has event pull_request, whatever its workflow says;
+# - a job of that run which GitHub gave to runner $name. The name is the
+#   one the runner registered, made for one job, so one job alone has it;
+#   two is no;
+# - that job completed, with conclusion success;
+# - the run's commit is on the default branch: compared with it, nothing
+#   ahead. A run's head_branch is also the name of a pushed tag, so without
+#   this a tag named as the branch, on a commit nobody merged, would pass.
+default_push() {
+  local branch started since candidates run sha found count status conclusion ahead
+  verdict=no
+  started="$(date +%s)"
+  since=$((started - DEFAULT_PUSH_AGE))
+  read_call "$path"
+  [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read $owner/$repo"; }
+  branch="$("$JQ" -r '.default_branch | if type == "string" then . else "" end' "$work/answer" 2>/dev/null)" || branch=""
+  plain_name "$branch" || die "GitHub gave no default branch for $owner/$repo that this can ask about"
+  path="/repos/$owner/$repo/actions/runs?event=push&branch=$branch&per_page=50"
+  read_call "$path"
+  [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the pushes to $branch of $owner/$repo"; }
+  candidates="$("$JQ" -r --arg branch "$branch" --arg full "$asked" --argjson since "$since" \
+    --argjson most "$DEFAULT_PUSH_RUNS" '
+    [.workflow_runs[] | select(
+      .event == "push" and .head_branch == $branch
+      and ((.head_repository.full_name // "") | ascii_downcase) == $full
+      and ((.repository.full_name // "") | ascii_downcase) == $full
+      and (.status != "completed" or (.updated_at | fromdateiso8601) >= $since)
+      and (.id | type == "number" and . >= 1 and floor == .)
+      and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))) |
+      "\(.id) \(.head_sha)"] | .[:$most][]' "$work/answer" 2>/dev/null)" ||
+    die "GitHub's answer for the pushes to $branch of $owner/$repo is not a list of them"
+  while read -r run sha; do
+    [ -n "$run" ] || continue
+    an_id "$run" || die "GitHub gave a run of $owner/$repo no ID"
+    [ "$(($(date +%s) - started))" -le "$DEFAULT_PUSH_SECONDS" ] ||
+      die "ran out of time finding the job of runner $name in $owner/$repo"
+    path="/repos/$owner/$repo/actions/runs/$run/jobs?filter=latest&per_page=100"
+    read_call "$path"
+    [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the jobs of $owner/$repo"; }
+    found="$("$JQ" -r --arg name "$name" '
+      [.jobs[] | select(.runner_name == $name)] |
+      "\(length) \(.[0].status // "none") \(.[0].conclusion // "none")"' "$work/answer" 2>/dev/null)" ||
+      die "GitHub's answer for the jobs of $owner/$repo is not a list of them"
+    read -r count status conclusion <<<"$found"
+    [ "$count" != 0 ] || continue
+    [ "$count" = 1 ] || return 0
+    if [ "$status" != completed ]; then
+      verdict=running
+      return 0
+    fi
+    [ "$conclusion" = success ] || return 0
+    path="/repos/$owner/$repo/compare/$branch...$sha?per_page=1"
+    read_call "$path"
+    [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not compare a commit of $owner/$repo with $branch"; }
+    ahead="$("$JQ" -r '"\(.status) \(.ahead_by)"' "$work/answer" 2>/dev/null)" || ahead=""
+    case "$ahead" in "identical 0" | "behind 0") verdict=yes ;; esac
+    return 0
+  done <<<"$candidates"
+}
+
 case "$request" in
+  default-push)
+    default_push
+    printf '{"default_push":"%s"}\n' "$verdict" 2>/dev/null >"$work/fields" || die "could not write the request's files"
+    ok "$work/fields"
+    ;;
   fork-approval | permission)
     read_call "$path"
     [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the $request of $owner/$repo"; }

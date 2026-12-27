@@ -90,18 +90,21 @@
   #   maxSlots           the most slots it takes while another entry has
   #                      demand; default slots - 1 (DESIGN.md section 7)
   #   public             whether the repository is public; default false. A
-  #                      public entry's jobs get no cache and no folder
-  #                      shared with the VM (DESIGN.md section 10)
+  #                      public entry's caches are read-only to its jobs and
+  #                      saved only from a push to its default branch
+  #                      (DESIGN.md section 10)
   #   allowPublicRepositories
   #                      Kyle's per-entry permission for a public repository
   #                      (D2); default false, and must equal `public`
   #   maxJobSeconds      optional: how long one of its jobs may run before the
   #                      slot stops its VM; default the slots' maxJobSeconds
-  #   caches             kinds of cache kept between its jobs, one of each
-  #                      per slot: "swiftpm", the package clones, and
-  #                      "compilation", Xcode's compilation cache, for
-  #                      builds that read CI_COMPILATION_CACHE (./runner);
-  #                      must be [ ] for a public entry
+  #   caches             kinds of cache kept between its jobs: "swiftpm",
+  #                      the package clones, and "compilation", Xcode's
+  #                      compilation cache, for builds that read
+  #                      CI_COMPILATION_CACHE (./runner). A private entry
+  #                      has one of each per slot, which every job saves; a
+  #                      public one's are shared by both slots, and see
+  #                      `public`. default [ ], none
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker
   #                      (./runner, for a named entry). Its image is
@@ -165,8 +168,8 @@
       # and this hour is its limit here. testflight.yml's upload (60
       # minutes) signs a build and stays on GitHub's runners.
       maxJobSeconds = 60 * 60;
-      # A public entry keeps none (DESIGN.md section 10).
-      caches = [ ];
+      # Filled only by pushes to Pillar's main (DESIGN.md D13).
+      caches = [ "swiftpm" "compilation" ];
       services = null;
     };
   };
