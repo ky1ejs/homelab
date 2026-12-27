@@ -1313,10 +1313,19 @@ class CIDaily(unittest.TestCase):
         self.assertEqual([(d["runner_record"], d["results"]) for d in days],
                          [(True, True), (False, False), (False, False)])
         self.assertEqual(days[2]["repositories"], {})
-        # Copied today: today counts, so far.
-        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-14T22:00:00Z"))
+        # Copied an hour ago: every day to today counts, so far.
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-14T23:00:00Z"))
         self.assertEqual([d["runner_record"] for d in days], [True, True, True])
-        # And the day of GitHub's last fetch, if not today, does not count.
+        # Copied just before midnight, read just after: still current, so
+        # yesterday and today both count.
+        just_after = t("2026-11-15T05:05:00Z")
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), just_after, t("2026-11-15T04:58:00Z"))
+        self.assertEqual([(d["date"], d["runner_record"]) for d in days],
+                         [("2026-11-13", True), ("2026-11-14", True), ("2026-11-15", True)])
+        # Copied early today and stopped since: today is not counted.
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-14T05:30:00Z"))
+        self.assertEqual([d["runner_record"] for d in days], [True, True, False])
+        # And the day of GitHub's last fetch, long ago, does not count.
         days = mu.summarize_ci_daily({"1": job()}, {}, 3, t("2026-11-13T20:00:00Z"), t(NOW))
         self.assertEqual([d["github"] for d in days], [False, False, False])
         with tempfile.TemporaryDirectory() as d:
@@ -1336,15 +1345,15 @@ class CIDaily(unittest.TestCase):
         jobs = {"1": job(), "2": job(conclusion="failure", created_at="2026-11-13T15:00:00Z",
                                        started_at="2026-11-13T15:10:00Z", completed_at="2026-11-13T15:20:00Z"),
                 "3": job(**QUEUED_CANCEL),
-                "4": hosted(created_at="2026-11-14T16:00:00Z", started_at="2026-11-14T16:00:30Z",
-                            completed_at="2026-11-14T16:10:00Z")}
-        days = mu.summarize_ci_daily(jobs, {}, 3, t("2026-11-14T12:00:00Z"), t(NOW))
+                "4": hosted(created_at="2026-11-14T23:30:00Z", started_at="2026-11-14T23:30:30Z",
+                            completed_at="2026-11-14T23:40:00Z")}
+        days = mu.summarize_ci_daily(jobs, {}, 3, t("2026-11-14T23:00:00Z"), t(NOW))
         self.assertEqual([d["github"] for d in days], [False, True, True])
         studio = days[1]["cut_by_runner"]["mac-studio"]
         # The 13th: the 02:38 UTC job of the 14th and the failure, not the
         # job cancelled in the queue, which never ran.
         self.assertEqual((studio["jobs"], studio["failed"], studio["wait_max_s"]), (2, 1, 600))
-        # After the last fetch at noon: not counted, though the day is.
+        # After the last fetch, an hour ago: not counted, though the day is.
         self.assertEqual(days[2]["cut_by_runner"]["github-macos"]["jobs"], 0)
         self.assertIsNone(days[2]["cut_by_runner"]["mac-studio"]["wait_p90_s"])
 
