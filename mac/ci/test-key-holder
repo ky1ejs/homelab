@@ -1421,14 +1421,16 @@ main_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 old_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 # A push to main whose second run's one Mac job went to $ran, and finished
 # well, on a commit main has since gone past: a merge moved main there 3
-# seconds before GitHub created the run. $1, a jq filter, changes the
+# seconds before GitHub created the run. As Pillar's do, each run called a
+# workflow of its own repository by path. $1, a jq filter, changes the
 # runs' answer, and $2 the second run's jobs'.
 pushed() {
   reset
   printf '200\n{"id": 1, "full_name": "ky1ejs/pr-bar", "default_branch": "main", "description": "SECRETSTEP"}\n' >"$(at "$repo_at")"
   { echo 200; jq -cn --arg main "$main_sha" --arg old "$old_sha" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     def run($id; $sha; $status): {id: $id, name: "SECRETSTEP", event: "push", status: $status, updated_at: $now,
-      created_at: "2026-12-19T09:00:03Z",
+      created_at: "2026-12-19T09:00:03Z", run_attempt: 1,
+      referenced_workflows: [{path: "ky1ejs/pr-bar/.github/workflows/mac-runner.yml@\($sha)", sha: $sha, ref: "refs/heads/main"}],
       head_branch: "main", head_sha: $sha, head_repository: {full_name: "ky1ejs/pr-bar"},
       repository: {full_name: "ky1ejs/pr-bar"}};
     {total_count: 2, workflow_runs: [run(31; $main; "in_progress"), run(32; $old; "completed")]}' | jq -c "${1:-.}"; } >"$(at "$repo_at/actions/runs")"
@@ -1458,7 +1460,7 @@ calls_were "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/ac
   "GET /repos/ky1ejs/pr-bar/activity?ref=refs/heads/main&per_page=100"
 token_asked 9 "$read_token"
 pass "default-push: its calls, with a read token for the one repository"
-pushed '.workflow_runs[1].head_sha = "'"$main_sha"'"'
+pushed '.workflow_runs[1] |= (.head_sha = "'"$main_sha"'" | .referenced_workflows[0].path |= sub("@.*"; "@'"$main_sha"'"))'
 push_answer "the same on main's newest commit" yes
 
 # Everything else is no. A runner that took a pull request's job, or a
@@ -1485,10 +1487,46 @@ pushed '.workflow_runs[1].updated_at = "2026-01-01T00:00:00Z"'
 push_answer "a run that ended long before the question" no
 pushed '.workflow_runs[1].head_sha = "main"'
 push_answer "a run whose commit is not a SHA" no
-# A tag named main is a push whose head_branch is main. Its run must not
-# pass on a commit main never moved to, one of a merged pull request's own
-# included (PR 251's review), nor on one main once moved to, which can hold
-# what main has since reverted.
+# A re-run runs a commit main may have reverted since.
+pushed '.workflow_runs[1].run_attempt = 2'
+push_answer "a re-run of a push to main" no
+pushed 'del(.workflow_runs[1].run_attempt)'
+push_answer "a run with no attempt number" no
+# A tag named main is a push whose head_branch is main, on main's newest
+# commit too, seconds after the merge (PR 251's second review). What tells
+# them apart is the ref of a workflow the run called by path. One called at
+# a written ref says main whatever the run came from, and so does another
+# repository's.
+called=".workflow_runs[1].referenced_workflows"
+pushed "${called}[0].ref = \"refs/tags/main\""
+push_answer "a tag named main, on main's newest commit" no
+pushed "$called += [${called}[0] | .ref = \"refs/tags/main\"]"
+push_answer "a run whose called workflows disagree on its ref" no
+pushed "${called}[0] |= del(.ref)"
+push_answer "a called workflow with no ref" no
+# unproven <check>: no, and a line that says what the workflow lacks.
+unproven() {
+  run default-push KY1EJS/PR-Bar "$ran"
+  [ "$rc" -eq 0 ] || fail "$1: exited $rc: $(cat "$T/err")"
+  [ "$(cat "$T/out")" = "{\"answer\":\"ok\",\"default_push\":\"no\",$rate}" ] || fail "$1: printed $(cat "$T/out")"
+  [ "$(cat "$T/err")" = 'key-holder: run 32 of ky1ejs/pr-bar called no workflow of its own repository by path, so GitHub does not record the ref it came from' ] ||
+    fail "$1: logged $(cat "$T/err")"
+  pass "default-push: $1: no, and it says why"
+}
+for from in "ky1ejs/pr-bar/.github/workflows/mac-runner.yml@main" "ky1ejs/pr-bar/.github/workflows/mac-runner.yml@$main_sha" \
+  "ky1ejs/other/.github/workflows/mac-runner.yml@$old_sha" "ky1ejs/pr-bar-2/.github/workflows/mac-runner.yml@$old_sha"; do
+  pushed "${called}[0].path = \"$from\""
+  unproven "a run that called only $from"
+done
+for none in "$called = []" "$called = null" "del($called)"; do
+  pushed "$none"
+  unproven "a run that called no workflow, $none"
+done
+pushed "$called += [{path: \"actions/shared/.github/workflows/x.yml@v1\", sha: \"$main_sha\", ref: \"refs/tags/v1\"}]"
+push_answer "a push that also called another repository's workflow" yes
+# Were that ref ever main's for a tag, main's history still stops a tag on
+# a commit main never moved to, one of a merged pull request's own included
+# (PR 251's first review), and on one main moved to long before.
 pushed
 moves "$main_sha" 2026-12-19T09:00:00Z
 push_answer "a tag named main, on a commit main never moved to" no

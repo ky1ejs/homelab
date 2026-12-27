@@ -191,7 +191,8 @@ precedent in Softnet's rule.
   redirect, 10 seconds and 64 KB a call, 4 MB for a read's answer. The
   token goes to curl in a file and is never printed. A config takes 3
   calls, a delete 4 and a read at most 4, so the key holder ends by
-  itself within 40 seconds of network, and a TERM kills its call and
+  itself within 40 seconds of network (`runners` 60 and `default-push` 70,
+  "Time" below), and a TERM kills its call and
   exits at once, leaving no child.
 - **The runner group** sent with a repository-level registration is 1,
   the Default group's ID as believed above; still **unverified**.
@@ -222,7 +223,8 @@ The bound the runner can't give: the real key holder's processes are
 (unverified on macOS, section 12); if it does not, or sudo is KILLed
 first, the key holder runs on by itself and can still register or delete
 after the runner gave up. Its own limits bound that: at most 4 calls of 10
-seconds, so 40 seconds from the request's start. That is under the 90 a
+seconds, so 40 seconds from the request's start; `default-push`, which
+changes nothing, ends within 70. That is under the 90 a
 config gets, so no config arrives after its run gave up, but over
 cleanup's 12, so cleanup's delete can still go through after cleanup
 logged the runner as not removed, which leaves it removed.
@@ -284,7 +286,7 @@ from the allowlist, never the request's spelling.
 | `permission` | login | `GET /repos/{owner}/{repo}/collaborators/{username}/permission` | the repository, Metadata: read | `permission`; any status but 200 is a failure |
 | `member` | login | an organisation owner: `GET /orgs/{org}/members/{username}`. A personal account: only the `GET /repos/{owner}/{repo}/installation` every request makes, whose account type says it is one; no membership call and no token | organisation Members: read | `member`: true for 204, false for 404 or 302; false, with no membership call, when the installation's account is a user |
 | `runners` | none | repository: `GET /repos/{owner}/{repo}/actions/runners?per_page=100&page=N`. Organisation: `GET /orgs/{org}/actions/runners?per_page=100&page=N`. Pages until a short one, at most 3; a fourth is a failure | repository: the repository, Administration: read. Organisation: Self-hosted runners: read | per runner whose name is this Studio's (`mac-studio-<slot>-<14 digits>`) only: `id`, `name`, `online` (GitHub's `status` is `online`), `busy` |
-| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=100`, `GET .../actions/runs/{run_id}/jobs` for at most 50 of those runs that are unfinished or ended in the last 30 minutes, and `GET .../activity?ref=refs/heads/{default}&per_page=100`, the branch's history | as `runs`; the history needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
+| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=100`, `GET .../actions/runs/{run_id}/jobs` for at most 50 of those runs that are unfinished or ended in the last 30 minutes, and `GET .../activity?ref=refs/heads/{default}&per_page=100`, the branch's history. A run's attempt, commit and called workflows come from the first list | as `runs`; the history needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
 
 The endpoints' permissions are from [Permissions required for GitHub
 Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
@@ -1659,23 +1661,38 @@ the default branch changes what a later job starts from.
   name>`. The key holder answers `yes` only when GitHub's records show all
   of:
   1. a run of event `push` whose `head_branch` is the repository's default
-     branch and whose head repository is the repository itself;
+     branch and whose head repository is the repository itself, on its first
+     attempt: a re-run runs its old commit again, whatever the branch has
+     reverted since;
   2. exactly one job of it given to a runner of that name. The runner made
      the name for this one job, and GitHub gives a just-in-time runner "at
      most one job"
      ([Secure use reference, Using just-in-time runners](https://docs.github.com/en/actions/reference/security/secure-use#using-just-in-time-runners),
      read 2026-12-27 in `github/docs`);
   3. that job `completed` with conclusion `success`;
-  4. in the default branch's own history (`GET .../activity`), a push or
+  4. that the run came from `refs/heads/<default>`. A run's `head_branch`
+     is only a name, and a pushed tag's too: a tag named `main` would run
+     `main`'s code, but with what an earlier commit under that tag left in
+     GitHub's own cache. The one place a run's record holds the ref is
+     `referenced_workflows`, for a workflow of its own repository that it
+     called by path (`uses: ./.github/workflows/...`), whose recorded path
+     ends in the run's commit. So **a workflow that is to fill a public
+     entry's store must call one**, as Pillar's do to choose their runner;
+     without it the answer is `no`, and the slot's log says why. Read
+     2026-12-27 on Pillar's runs: `refs/heads/main` for each push to `main`
+     and `refs/pull/<number>/merge` for a pull request. That a tag's says
+     `refs/tags/<name>` follows from that and has not been seen;
+  5. in the default branch's own history (`GET .../activity`), a push or
      merge that moved the branch to the run's commit, no more than 10
-     minutes before GitHub created the run. A run's `head_branch` is a
-     pushed tag's name too, so without this a tag named `main` would pass.
-     That the commit is on the branch would not be enough: so is each
-     commit of a merged pull request, one it later undid included (found
-     in review of ky1ejs/homelab#251). Nor that the branch once ended
-     there: a tag could run what the branch has since reverted. GitHub
-     created all 500 runs of Pillar's last 100 pushes within 5 seconds of
-     them (read 2026-12-27).
+     minutes before GitHub created the run. This backs the fourth: were a
+     tag's ref ever recorded another way, the tag would still have to be on
+     the branch's newest commit, minutes old. That the commit is on the
+     branch would not be enough: so is each commit of a merged pull
+     request, one it later undid included. GitHub created all 500 runs of
+     Pillar's last 100 pushes within 5 seconds of them (read 2026-12-27).
+
+  The fourth and the first's attempt came from reviews of
+  ky1ejs/homelab#251, as did the fifth's timing.
 
   The job's workflow, its environment and its VM have no part in the
   answer, and the runner reads no file of the VM's before it. A pull
@@ -2432,6 +2449,11 @@ Why these parts:
   the runner's to get wrong.
 - **No writable share at all, not one emptied for untrusted jobs.** The
   runner can't know which job it will get when the VM boots.
+- **The run's ref, from the workflow it called.** A tag ruleset that stops
+  anyone making a tag named as the branch would close the same gap, and was
+  weighed: it is a setting on each repository that nothing here would see
+  removed, where this is read for each job. It costs a public entry one
+  thing, that its workflow calls another of its own by path.
 - **The branch's history, not `git`'s.** Ancestry can't tell a commit the
   branch moved to from one a merged pull request carried in.
 - **Only `push`.** A `schedule` or `workflow_dispatch` run on the default
@@ -2450,4 +2472,5 @@ full compile store as well 10 seconds for the same code and 15 with one
 file edited. That store was 671 MB.
 
 Revisit if a push's save holds its slot long enough to matter, or if
-GitHub changes what a run's event or a job's `runner_name` records.
+GitHub changes what a run's event, its `referenced_workflows` or a job's
+`runner_name` records.

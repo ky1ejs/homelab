@@ -2893,8 +2893,10 @@ App, `ci-der`, serves every entry, and it has repository Administration:
 write, which is owner-level control of every repository it is installed
 on, so its key is never worker's. The run reads no key, mints no token and
 calls no GitHub API. It asks the key holder, a command run as another user
-that `CI_KEY_HOLDER` names, for two things only, as decision HOMELAB-D8
-settled them. A runner config, naming the repository, the runner's name
+that `CI_KEY_HOLDER` names, for two things, as decision HOMELAB-D8
+settled them, and for a public entry's job a third: whether that job was a
+push to the default branch that succeeded ([its answers](#the-key-holder)).
+A runner config, naming the repository, the runner's name
 and its label, answered with the runner's numeric ID and the encoded
 config and nothing else; the run refuses an answer with anything more.
 The key holder picks the scope from its allowlist: Cut's runner goes in
@@ -2902,9 +2904,8 @@ cut-watch's `cut-mac` group, whose ID the key holder looks up, a
 repository-scope entry's on the repository. And a delete, naming the
 repository and that ID, which means "delete unless busy": the key holder
 reads the runner's status itself and answers `deleted`, `busy` or `gone`.
-Worker gets no read. A drain, a release and the idle limit send that
-delete: `deleted` or `gone` is removed, `busy` leaves the runner to its
-job, and a failure or any other answer counts as not removed. Cleanup's
+A drain, a release and the idle limit send that delete: `deleted` or
+`gone` is removed, `busy` leaves the runner to its job, and a failure or any other answer counts as not removed. Cleanup's
 delete at exit can be answered `busy` too, as when a limit stopped the VM
 mid-job: the run logs it and ends as it would have, never retrying. That
 runner stays registered, offline, for the scheduler's cleanup (DESIGN.md
@@ -2924,7 +2925,8 @@ registration, which fails the run, and not removed anywhere else. A
 config request killed that way may still have registered a runner whose
 ID the run never learns; it is left registered the same way. The key
 holder can outlive the runner's limit if sudo doesn't pass the TERM on,
-for at most its own 40 seconds (four 10-second calls): under a config's
+for at most its own 40 seconds (four 10-second calls; 70 for the third
+question, which changes nothing): under a config's
 90, so no config comes late, but over cleanup's 12, so cleanup's delete
 may still go through after the run logged it as not removed.
 `mac/ci/repositories.nix` refuses a repository-scope entry unless
@@ -3003,8 +3005,10 @@ change what a later job starts from. Its caches are two tars in
 the same two folders a private entry's job has, with the same
 `CI_COMPILATION_CACHE`. When the job ends, the runner asks [the key
 holder](#the-key-holder) whether GitHub shows that its runner took a job of
-a push to the default branch, that it succeeded, and that this push moved
-the branch to its commit. Only then does it pack what the job added and replace the
+a push to the default branch, not to a tag of that name, on its first
+attempt, and that it succeeded. GitHub tells a branch from a tag only for a
+run that calls another workflow of its own repository, so the entry's
+workflow must. Only then does it pack what the job added and replace the
 store. Any other job, and any failure to find out, saves nothing, and
 `ci-runner-<slot>.log` says `nothing saved from it`. Pillar's is the one
 public entry. DESIGN.md section 10 has the checks, and D13 why.
@@ -3460,7 +3464,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
   its default branch fills it again. Do it after reverting anything
   harmful, such as a bad dependency: the revert doesn't take back what its
   jobs left in the store. First let the Studio's jobs of pushes from before
-  the revert end, or cancel them: one that ends later fills it again.
+  the revert end, or cancel them: one that ends later fills it again. A
+  re-run of one doesn't: only a run's first attempt fills the store.
 
   ```sh
   sudo rm -rf ~worker/Library/Caches/ci/store-pillar
@@ -3828,7 +3833,11 @@ installs `ci-der` and writes `allowRepositoryScope` and
    secret delete HEALTHCHECKS_READ_KEY --repo <owner>/<repo>`. Give
    each macOS job `needs: runner` and `runs-on: ${{
    fromJSON(needs.runner.outputs.runs-on) }}`, as the template's `build` job does. Its jobs on Ubuntu stay as
-   they are. It worked when actionlint passes on it, and the pull request's
+   they are. For a public entry with `caches`, put the *choose a runner* job
+   in a workflow of its own (`on: workflow_call`) and call it by path
+   (`uses: ./.github/workflows/mac-runner.yml`), as `ky1ejs/pillar` does:
+   without such a call GitHub doesn't show that a run came from the default
+   branch, and nothing ever fills its caches. It worked when actionlint passes on it, and the pull request's
    *choose a runner* job logs `the Mac Studio, example-mac: a trusted
    run, and MAC_CI_RUNNER is unset`. Its log says which rule chose
    otherwise.
@@ -4081,7 +4090,8 @@ fails Cut, this is not enough: [roll back](#rolling-back) by reverting it.
    with them, delete from `~worker/Library/Caches/ci` the scheduler's files
    (`scheduler.json`, `scheduler.health`, `scheduler.queue`, `assign-*`, `assigned-*`,
    `release-*`, `hold-*`, `rejected-*`) and the `swiftpm-<entry>-<slot>`
-   and `compilation-<entry>-<slot>` caches, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
+   and `compilation-<entry>-<slot>` caches, the public entries'
+   `store-<entry>` and `given-<slot>`, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
    read.
 
 Rolling back only the move to the key holder is reverting HOMELAB-30's
@@ -4142,6 +4152,8 @@ scheduler sends every other read and `delete`:
 - `ci-key-holder default-push <owner>/<repo> <runner name>` says whether the
   job that runner took was a push to the repository's default branch that
   succeeded: `yes`, `no`, or `running` while GitHub still shows it so. It
+  says `no` for a re-run, and for a run that called no workflow of its own
+  repository by path, with a line that says so. It
   finds a job that ended in the last 30 minutes, and says `no` for one it
   can't find.
 

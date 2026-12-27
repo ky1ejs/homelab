@@ -231,7 +231,7 @@ guest_given="/Volumes/My Shared Files/caches"
 # shellcheck disable=SC2016 # $HOME expands in the VM's shell.
 guest_stamp='$HOME/Library/Caches/ci-given'
 # shellcheck disable=SC2016 # $HOME expands in the VM's shell.
-guest_save='$HOME/Library/Caches/ci-save.tar'
+guest_save='$HOME/Library/Caches/ci-save'
 swiftpm_max_mb=4096
 # The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
 # known, and empty for a public entry, whose is in store_dir. Tart shares it with
@@ -724,7 +724,7 @@ key_holder_default_push() {
 # doesn't, or sudo is KILLed first, the key holder runs on by itself and
 # can still register or delete a runner after the runner gave up. Its own
 # limit bounds that: at most 4 calls of 10 seconds, so 40 seconds from the
-# start of the request (./key-holder). That is under key_holder_seconds, so
+# start of the request (./key-holder); default-push, which only reads, 70. That is under key_holder_seconds, so
 # a config can't come after the run gave up on it, but over
 # key_holder_exit_seconds: cleanup's delete can still go through after
 # cleanup has logged the runner as not removed, which leaves it removed.
@@ -1190,7 +1190,7 @@ fi
 # that a TERM runs cleanup at once and not when the step ends: launchd
 # allows ExitTimeOut from there. Never fails the run.
 save_public() {
-  local answer="" tries=0 kind folder new size most free started
+  local answer="" tries=0 kind folder packed new size most free started
   [ -n "$given_ready" ] || return 0
   while :; do
     key_holder_default_push >"$bg_dir/default-push" &
@@ -1213,7 +1213,10 @@ save_public() {
       continue
     fi
     new="${store_dir:?}/${kind:?}.tar.new-${slot:?}"
-    copy_in_vm "/usr/bin/tar -C \"$folder\" -cf \"$guest_save\" . && /usr/bin/wc -c <\"$guest_save\"" >"$bg_dir/size" || : >"$bg_dir/size"
+    # A name of its own: a pack that ran out of time may still be writing
+    # its tar in the VM while the next kind is packed.
+    packed="$guest_save-$kind.tar"
+    copy_in_vm "/usr/bin/tar -C \"$folder\" -cf \"$packed\" . && /usr/bin/wc -c <\"$packed\"" >"$bg_dir/size" || : >"$bg_dir/size"
     size="$(head -c 64 "$bg_dir/size" | tr -d '[:space:]')"
     case "$size" in
       '' | 0* | *[!0-9]* | ????????????????*) log "warning: packing the $kind cache in $vm failed: the one before is kept"; continue ;;
@@ -1231,7 +1234,7 @@ save_public() {
     fi
     # shellcheck disable=SC2016 # The inner bash expands them.
     if with_timeout 600 /bin/bash -c 'ulimit -f "$1" && shift && exec "$@"' save "$((most / 1024))" \
-      tart exec "$vm" /bin/sh -c "cat \"$guest_save\"" >"$new" &&
+      tart exec "$vm" /bin/sh -c "cat \"$packed\"" >"$new" &&
       [ "$(wc -c <"$new" | tr -d '[:space:]')" = "$size" ] && mv -f "$new" "$store_dir/$kind.tar"; then
       log "$kind cache saved ($(du -sh "$store_dir/$kind.tar" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
     else

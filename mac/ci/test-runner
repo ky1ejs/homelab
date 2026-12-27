@@ -243,16 +243,17 @@ case "$1" in
         [ -e "$T/stamped" ] || exit 1
         kind=swiftpm; case "$*" in *ci-compilation*) kind=compilation ;; esac
         [ "$(cat "$T/given-save" 2>/dev/null)" != "$kind same" ] || exit 1 ;;
-      *"/usr/bin/tar -C "*"ci-save.tar"*)
+      *"/usr/bin/tar -C "*"ci-save-"*".tar"*)
         kind=swiftpm; case "$*" in *ci-compilation*) kind=compilation ;; esac
         echo "$kind" >"$T/packed"
         case "$(cat "$T/given-save" 2>/dev/null)" in
           "$kind fail") exit 1 ;;
+          "$kind stuck") echo "$$" >"$T/hanging"; exec "$REAL_SLEEP" 30 ;;
           "$kind huge") echo "   99999999999" ;;
           "$kind words") echo "lots" ;;
           *) printf "%8d\n" "$(printf "saved %s\n" "$kind" | wc -c)" ;;
         esac ;;
-      *"cat "*"ci-save.tar"*)
+      *"cat "*"ci-save-"*".tar"*)
         kind="$(cat "$T/packed")"
         case "$(cat "$T/given-save" 2>/dev/null)" in
           "$kind short") printf "saved" ;;
@@ -437,7 +438,8 @@ while [ "$i" -lt 1200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
 # drain watcher's 10-second wait makes a drain request, once. A 90- or
 # 12-second wait, the key holder's time limits, is a long one, but lasts
 # 0.3 seconds while $T/keyholder-hangs exists, so a key holder that hangs
-# is killed.
+# is killed. While $T/pack-sticks exists, the 10-minute limit of a step in
+# the VM ends once a step hangs there.
 # The scheduler's side, for a slot waiting for an assignment: while
 # $T/assign-after holds a count, each 5-second wait records the phase and
 # whether tart has run in $T/waiting, and the last one renames
@@ -452,6 +454,11 @@ printf "%s\n" "$1" >>"$T/sleeps"
 ci="$HOME/Library/Caches/ci"
 if { [ "$1" = 90 ] || [ "$1" = 12 ]; } && [ -e "$T/keyholder-hangs" ]; then
   exec "$REAL_SLEEP" 0.3
+fi
+if [ "$1" = 600 ] && [ -e "$T/pack-sticks" ]; then
+  until [ -s "$T/hanging" ]; do "$REAL_SLEEP" 0.05; done
+  rm -f "$T/pack-sticks"
+  exit 0
 fi
 if [ -e "$T/drain-while-waiting" ] && [ "$1" = 10 ]; then
   rm -f "$T/drain-while-waiting"
@@ -1769,7 +1776,7 @@ for answer in no running fail 'raw {"answer":"rate_limited","until":1}' 'raw {"a
   [ "$(cat "$T/given-seen/swiftpm.tar") $(cat "$T/given-seen/compilation.tar")" = "old old" ] ||
     fail "a run answered '$answer' was not given the store: $(ls "$T/given-seen")"
   holds old old "a run answered '$answer'"
-  grep -qF ci-save.tar "$T/tart.log" && fail "a run answered '$answer' packed or read the VM's files: $(cat "$T/tart.log")"
+  grep -qF ci-save- "$T/tart.log" && fail "a run answered '$answer' packed or read the VM's files: $(cat "$T/tart.log")"
   grep -q ': nothing saved from it$' "$T/out" || fail "a run answered '$answer' logged nothing of it: $(cat "$T/out")"
 done
 [ "$(grep -c '^exec ' "$T/tart.log")" -gt 0 ] || fail "the last run used no VM"
@@ -1782,7 +1789,7 @@ echo yes >"$T/default-push"
 pub_run "a later push"
 [ "$(sort -u "$T/store-when-asked")" = old ] || fail "the store changed before the answer: $(cat "$T/store-when-asked")"
 job_at="$(grep -n '^exec -i ' "$T/tart.log" | cut -d: -f1)"
-[ "$(grep -n ci-save.tar "$T/tart.log" | head -n 1 | cut -d: -f1)" -gt "$job_at" ] || fail "a save before the job: $(cat "$T/tart.log")"
+[ "$(grep -n ci-save- "$T/tart.log" | head -n 1 | cut -d: -f1)" -gt "$job_at" ] || fail "a save before the job: $(cat "$T/tart.log")"
 holds "saved swiftpm" "saved compilation" "a later push"
 # The job's files are unpacked before the runner is registered, so before
 # any job's code could be in the VM.
@@ -1844,6 +1851,21 @@ pub_run "a push whose SwiftPM save never ends"
 runner_copy=""
 holds old "saved compilation" "a push whose SwiftPM save never ends"
 pass "a save that fails, comes short or long, never ends or adds nothing keeps that kind as it was; one over its limit is deleted; none is made at the disk's floor"
+
+# A pack that runs out of time can still be writing its tar in the VM, so the
+# next kind's has another name.
+with_store
+echo yes >"$T/default-push"
+echo "swiftpm stuck" >"$T/given-save"
+touch "$T/pack-sticks"
+started="$(date +%s)"
+pub_run "a push whose SwiftPM cache never finishes packing"
+[ $(($(date +%s) - started)) -lt 25 ] || fail "a pack that hangs has no time limit"
+holds old "saved compilation" "a push whose SwiftPM cache never finishes packing"
+grep -q "warning: packing the swiftpm cache in ci-macos-1 failed" "$T/out" || fail "a pack that ran out of time is not logged: $(cat "$T/out")"
+[ "$(grep -o 'ci-save-[a-z]*\.tar' "$T/tart.log" | sort -u | tr '\n' ' ')" = "ci-save-compilation.tar ci-save-swiftpm.tar " ] ||
+  fail "the kinds are packed to $(grep -o 'ci-save[^"]*' "$T/tart.log" | sort -u)"
+pass "a pack that never ends is given up on after 10 minutes, and the next kind's tar has its own name"
 
 # Files that aren't a store's are never given to a job, and half-saved ones
 # go: a link, a folder, and what a killed run of this slot left. The other

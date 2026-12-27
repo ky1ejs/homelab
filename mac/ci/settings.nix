@@ -91,7 +91,8 @@
   #                      demand; default slots - 1 (DESIGN.md section 7)
   #   public             whether the repository is public; default false. A
   #                      public entry's caches are read-only to its jobs and
-  #                      saved only from a push to its default branch
+  #                      saved only from a push to its default branch, whose
+  #                      workflow calls another of its own by path
   #                      (DESIGN.md section 10)
   #   allowPublicRepositories
   #                      Kyle's per-entry permission for a public repository

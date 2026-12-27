@@ -210,7 +210,8 @@
 # DEFAULT_PUSH_SECONDS have passed since the request began, so it ends
 # within that and one call more.
 # So any other takes at most 4 *
-# MAX_TIME = 40 seconds of network, the group lookup included, runners 60,
+# MAX_TIME = 40 seconds of network, the group lookup included, runners 60
+# and default-push 70,
 # well inside the runner's 90 (key_holder_seconds) but not its 12 in
 # cleanup at exit (key_holder_exit_seconds), where the runner gives up
 # first and counts the runner not removed: the runner's own limits, not
@@ -222,7 +223,7 @@
 # child and no half-written token. The runner can't signal _cikeys's
 # processes, so it doesn't wait on them past its own limit: a request it
 # gives up on still ends by itself within those 40 seconds (60 for
-# runners). What it prints is at most MAX_BYTES, the most mac/ci/runner
+# runners, 70 for default-push). What it prints is at most MAX_BYTES, the most mac/ci/runner
 # reads; a longer answer is a failure.
 #
 # Installed by mac/ci/key-holder.nix, which fills in the @...@
@@ -989,21 +990,28 @@ ok() {
 # - a run GitHub lists for event push on that branch, whose own fields say
 #   the same and that its commit is in this repository, not a fork. A run's
 #   event and branch are GitHub's record of what started it: a pull
-#   request's run has event pull_request, whatever its workflow says;
+#   request's run has event pull_request, whatever its workflow says. Its
+#   first attempt alone: a re-run runs its old commit again, whatever the
+#   branch has since reverted;
+# - the ref that run came from, refs/heads/<branch>. The run itself has only
+#   a name, head_branch, which is a pushed tag's name too. GitHub records the
+#   ref with each workflow of the repository's own that the run called by
+#   path, whose own path then ends in the run's commit. One called at a
+#   written ref has that ref there, and never ends so. A run that called
+#   none can't prove it: no, with a line that says so;
 # - a job of that run which GitHub gave to runner $name. The name is the
 #   one the runner registered, made for one job, so one job alone has it;
 #   two is no;
 # - that job completed, with conclusion success;
 # - the branch's own history: GitHub lists a push or merge that moved the
 #   branch to the run's commit, and the run was created within
-#   DEFAULT_PUSH_LAG seconds of it. A run's head_branch is also the name of
-#   a pushed tag, so without this a tag named as the branch would pass. That
-#   the commit is reachable from the branch is not enough: so is every
-#   commit of a merged pull request, one it later undid included. Nor is
-#   that it was once the branch's tip: a tag could run what the branch has
-#   since reverted.
+#   DEFAULT_PUSH_LAG seconds of it. It backs the ref above, a field whose
+#   meaning GitHub shows but doesn't spell out: a tag named as the branch
+#   would still have to be on its newest commit, minutes old. That the
+#   commit is reachable from the branch is not enough: so is every commit of
+#   a merged pull request, one it later undid included.
 default_push() {
-  local branch candidates listed run sha made found count status conclusion moved
+  local branch candidates listed run sha made from found count status conclusion moved
   verdict=no
   timed_read "$path"
   [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read $owner/$repo"; }
@@ -1020,10 +1028,14 @@ default_push() {
       and (.status != "completed" or (.updated_at | fromdateiso8601) >= $since)
       and (.id | type == "number" and . >= 1 and floor == .)
       and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))) |
-      "\(.id) \(.head_sha) \(.created_at | fromdateiso8601)"' "$work/answer" 2>/dev/null)" ||
+      (.head_sha as $sha | [.referenced_workflows[]? | select(
+        (.path // "" | ascii_downcase | startswith($full + "/.github/workflows/") and endswith("@" + $sha)))]) as $called |
+      "\(.id) \(.head_sha) \(.created_at | fromdateiso8601) \(
+        if .run_attempt != 1 then "rerun" elif $called == [] then "unknown"
+        elif all($called[]; .ref == "refs/heads/" + $branch) then "branch" else "other" end)"' "$work/answer" 2>/dev/null)" ||
     die "GitHub's answer for the pushes to $branch of $owner/$repo is not a list of them"
   listed=0
-  while read -r run sha made; do
+  while read -r run sha made from; do
     [ -n "$run" ] || continue
     if ! an_id "$run" || ! digits "$made" 12; then die "GitHub gave a run of $owner/$repo no ID or time"; fi
     listed=$((listed + 1))
@@ -1044,6 +1056,9 @@ default_push() {
       return 0
     fi
     [ "$conclusion" = success ] || return 0
+    [ "$from" != unknown ] ||
+      printf 'key-holder: run %s of %s/%s called no workflow of its own repository by path, so GitHub does not record the ref it came from\n' "$run" "$owner" "$repo" >&2
+    [ "$from" = branch ] || return 0
     path="/repos/$owner/$repo/activity?ref=refs/heads/$branch&per_page=100"
     timed_read "$path"
     [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the history of $branch of $owner/$repo"; }
