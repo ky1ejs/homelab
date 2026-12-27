@@ -1676,7 +1676,10 @@ the default branch changes what a later job starts from.
      GitHub's own cache. The one place a run's record holds the ref is
      `referenced_workflows`, for a workflow of its own repository that it
      called by path (`uses: ./.github/workflows/...`), whose recorded path
-     ends in the run's commit. So **a workflow that is to fill a public
+     ends in the run's commit. [Get a workflow
+     run](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run)
+     shows the field in its example and says nothing of its meaning (read
+     2026-12-27). So **a workflow that is to fill a public
      entry's store must call one**, as Pillar's do to choose their runner;
      without it the answer is `no`, and the slot's log says why. Read
      2026-12-27 on Pillar's runs: `refs/heads/main` for each push to `main`
@@ -1690,6 +1693,11 @@ the default branch changes what a later job starts from.
      branch would not be enough: so is each commit of a merged pull
      request, one it later undid included. GitHub created all 500 runs of
      Pillar's last 100 pushes within 5 seconds of them (read 2026-12-27).
+     [List repository
+     activities](https://docs.github.com/en/rest/repos/repos#list-repository-activities)
+     takes Contents: read, or no permission for a public repository
+     (`allowsPublicRead` in `src/rest/data/fpt-2022-11-28/repos.json` in
+     `github/docs`, read 2026-12-27).
 
   The fourth and the first's attempt came from reviews of
   ky1ejs/homelab#251, as did the fifth's timing.
@@ -1926,15 +1934,15 @@ Added for a public entry's caches (D13):
 
 20. Pillar's: a pull request's job boots with `--dir caches:...:ro` alone,
     a write to `/Volumes/My Shared Files/caches` in it fails, and its log
-    ends `nothing saved from it`; a push to `main` logs `swiftpm cache
-    saved`, and `store-pillar` appears; the next job logs it copied in.
-    `compilation` follows once Pillar's builds read
-    `CI_COMPILATION_CACHE`, which is a change to Pillar; until then its
-    jobs log that they added nothing to it. That a token narrowed to
-    Actions: read and Metadata: read may read a public repository's
-    activity, which GitHub's documentation says of any token
-    (`ci-key-holder default-push ky1ejs/pillar <runner name>` answers
-    within 30 minutes of the job). How long a 2 GB tar takes over
+    ends `nothing saved from it`. Once Pillar's workflows skip GitHub's
+    cache and its builds read `CI_COMPILATION_CACHE` (ky1ejs/pillar#227), a
+    push to `main` logs `swiftpm cache saved` and `compilation cache saved`,
+    and `store-pillar` appears; the next job logs both copied in. Until
+    then its packages come from GitHub's cache, so SwiftPM most likely
+    fetches none and its jobs log that they added nothing to either. That a
+    token narrowed to Actions: read and Metadata: read may read a public
+    repository's activity (section 10; `ci-key-holder default-push ky1ejs/pillar <runner
+    name>` answers within 30 minutes of the job). How long a 2 GB tar takes over
     `tart exec`: it holds the slot after each push's job.
 
 ## Open decisions for Kyle
