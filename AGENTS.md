@@ -311,8 +311,9 @@ header comments carry the rationale, not just the mechanics:
   The scheduler check also fails on the queue (DESIGN.md, D11): an
   entry's oldest queued job in `scheduler.queue` waiting over 30 minutes,
   or 8 or more queued, its part clearing only at 20 minutes and 5 or
-  fewer, lines `docs/mac-studio.md`'s "The queue lines" and
-  `monitoring/README.md`'s mac studio table repeat. Its `queue-alert`
+  fewer, lines `docs/mac-studio.md`'s "The queue lines",
+  `monitoring/README.md`'s mac studio table and `dashboard/overview.go`'s
+  navigation flag repeat. Its `queue-alert`
   file in `CI_STATE` is the heartbeat's only state. The queue never moves
   *Mac CI*: a long queue must not send Cut to GitHub's runners.
   Its two log lines a run are what `hl status` reads.

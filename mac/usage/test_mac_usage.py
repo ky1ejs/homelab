@@ -1322,6 +1322,11 @@ class CIDaily(unittest.TestCase):
         days = mu.summarize_ci_daily({}, runs, 3, t(NOW), just_after, t("2026-11-15T04:58:00Z"))
         self.assertEqual([(d["date"], d["runner_record"]) for d in days],
                          [("2026-11-13", True), ("2026-11-14", True), ("2026-11-15", True)])
+        # Copied at 22:30 yesterday, read at 00:20: fresh, but it missed the
+        # end of yesterday, so neither yesterday nor today counts.
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t("2026-11-15T05:20:00Z"), t("2026-11-15T03:30:00Z"))
+        self.assertEqual([(d["date"], d["runner_record"]) for d in days],
+                         [("2026-11-13", True), ("2026-11-14", False), ("2026-11-15", False)])
         # Copied early today and stopped since: today is not counted.
         days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-14T05:30:00Z"))
         self.assertEqual([d["runner_record"] for d in days], [True, True, False])

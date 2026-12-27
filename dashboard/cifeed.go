@@ -307,11 +307,13 @@ type ciSlotRow struct {
 }
 
 type ciQueueRow struct {
-	Name    string
-	Queued  int
-	Oldest  string
-	Stale   bool
-	PollAge string
+	Name   string
+	Queued int
+	Oldest string
+	// OldestMinutes is the oldest job's wait, 0 when nothing waits.
+	OldestMinutes int
+	Stale         bool
+	PollAge       string
 }
 
 type ciWindow struct {
@@ -380,7 +382,8 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 		polled := queueAge + time.Duration(e.PolledSecondsAgo)*time.Second
 		v.Queue = append(v.Queue, ciQueueRow{
 			Name: e.Name, Queued: e.Queued, Oldest: minutesText(e.OldestWaitMinutes),
-			Stale: polled > ciEntryStaleAfter, PollAge: roughAge(polled),
+			OldestMinutes: intOr(e.OldestWaitMinutes, 0),
+			Stale:         polled > ciEntryStaleAfter, PollAge: roughAge(polled),
 		})
 	}
 	// The longest queue first: the row that matters when the page is open

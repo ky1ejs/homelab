@@ -132,6 +132,36 @@ Adopting also makes the root README's *"they share nothing with the stacks
 above ... so the shared contract does not reach them"* claim into a question that
 needs an answer rather than an observation.
 
+## Navigation
+
+The page is three views of the one page, picked by the part of the address
+after `#`, so a view survives the page's own reload and its link can be
+shared:
+
+- **overview** (no `#`, `#overview`, or a `#` the page doesn't know): one
+  line for the CI card and one for each stack, with what needs a look, each
+  linking to its card.
+- **CI** (`#ci`): the mac studio CI card.
+- **stacks** (`#stacks`): every stack's card and the containers not in this
+  repo. `#stack-<name>` opens one stack's card, `#unmanaged` the last card.
+
+The navigation bar stays at the top and flags a view that needs a look. CI
+is flagged when its figures, queue figures, trend figures, last week's
+figures or graphs are missing or stale, an entry's queue count is over 10
+minutes old, a slot's runner is down, or the queue passes the queue
+alert's limits (an entry's oldest job over 30 minutes, or 8 jobs in all
+leaving out old counts, `mac/ci/heartbeat`'s). The overview's CI line
+gives the same reason, for a phone that can't show the flag's tooltip.
+The page doesn't reload itself while an action runs or its output is
+open, and the bar says so, since that output may sit in another view. Stacks shows how many stacks have a container
+down or unhealthy, or a missing or loose `.env`, counting the containers
+not in this repo as one more when one of them is down or unhealthy. Notices,
+such as a checkout that is behind, sit above every view. It is CSS
+(`:target` and `:has()`) with a few lines of script that open a view at the
+top of the page, except on the page's own reload, which keeps the reader's
+place. A browser without `:has()` shows every view in turn, as before, and
+the links jump between them.
+
 ## CI figures
 
 The **mac studio CI** card shows the Mac Studio's CI as the Studio last
@@ -143,8 +173,9 @@ and every repository's on the Studio. Under them, four graphs show the same
 day by day, over up to 30 of the Studio's own days: the queue's p90 wait for
 each entry, jobs a day and the mean job's length for each repository, and
 failed jobs (failed or stopped, not cancelled; a day with a job of no result
-is a gap). Hovering a day shows that day's figures, and each graph's table
-holds every one. The last day is today, so far: its line is dashed, as its
+is a gap). Pointing at a day shows that day's figures, and each graph's table
+holds every one. On a phone, tapping a day shows its figures under the
+graph. The last day is today, so far: its line is dashed, as its
 counts are not a whole day's yet. A series keeps its colour in every graph, by name. A day a
 source did not cover is a gap, not a zero: the queue's days begin with the
 Studio's samples on 2026-12-23, the jobs' with the runners' record on

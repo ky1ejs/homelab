@@ -1169,6 +1169,9 @@ CI_FAILED_RESULTS = ("failed", "stopped")
 # and still cover today in the daily figures: collect runs every 15
 # minutes, and this allows for a few that fail.
 CI_COVER_FRESH_S = 2 * 3600
+# A copy or fetch from yesterday covers yesterday whole only when it was
+# this close to midnight: about two of collect's runs.
+CI_COVER_EDGE_S = 30 * 60
 
 
 def parse_ci_records(text):
@@ -1428,7 +1431,7 @@ def summarize_ci_daily(jobs, runs, days, data_end, now, runs_end=None):
     out, and their 90th-percentile and longest wait). Numbers and repository
     names only, never a job's name. A day before a source began, or from
     the day of its last fetch (data_end for GitHub's, runs_end for the
-    runners' record) once that fetch is over CI_COVER_FRESH_S old, is not
+    runners' record) unless that fetch is current (through()), is not
     covered, which is not the same as a day with no jobs."""
     names = ci_days(days, now)
     runs_end = min(runs_end or now, now)
@@ -1449,17 +1452,23 @@ def summarize_ci_daily(jobs, runs, days, data_end, now, runs_end=None):
             jobs_by_day.setdefault(local_day(created), []).append(j)
     out = []
     # A source covers every day to today while its last copy or fetch is
-    # under CI_COVER_FRESH old: collect runs every 15 minutes, so that one
-    # is current, even from just before midnight. An older one stopped
-    # partway through its day, which counts no more, so jobs after it never
-    # read as none, and today goes uncovered too, which marks the graphs
-    # stale.
+    # under CI_COVER_FRESH_S old and from today, or from the last
+    # CI_COVER_EDGE_S of yesterday: collect runs every 15 minutes, so that
+    # one is current. Any other one stopped partway through its day, which
+    # counts no more, so jobs after it never read as none, and today goes
+    # uncovered too, which marks the graphs stale.
     today = names[-1] if names else None
 
     def through(end):
+        day = local_day(end)
         if (now - end).total_seconds() <= CI_COVER_FRESH_S:
-            return today
-        return (dt.date.fromisoformat(local_day(end)) - dt.timedelta(days=1)).isoformat()
+            if day == today:
+                return today
+            midnight = dt.datetime.combine(dt.date.fromisoformat(day) + dt.timedelta(days=1), dt.time(),
+                                           tzinfo=end.astimezone().tzinfo)
+            if (midnight - end).total_seconds() <= CI_COVER_EDGE_S:
+                return today
+        return (dt.date.fromisoformat(day) - dt.timedelta(days=1)).isoformat()
     end_day, runs_end_day = through(data_end), through(runs_end)
     for day in names:
         row = {"date": day,

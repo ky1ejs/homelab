@@ -410,7 +410,10 @@ components:
         runner_record:
           description: >-
             Whether the runners' record covers this day, so by_repository
-            does: false before it began and after mac-usage last copied it.
+            does: false before it began, and from the day mac-usage last
+            copied it unless that copy is current (within 2 hours, and from
+            today or the last half hour of yesterday). A day the copy ended
+            partway through is not covered.
           type: boolean
         results:
           description: >-
@@ -420,7 +423,8 @@ components:
         github:
           description: >-
             Whether Cut's jobs from GitHub cover this day: false before the
-            first and after the last fetch.
+            first, and from the day of the last fetch unless that fetch is
+            current, by the same rule as runner_record.
           type: boolean
         by_repository:
           type: array
