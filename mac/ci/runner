@@ -43,10 +43,10 @@
 #    beside it a Linux VM cloned from the entry's services image, also on
 #    Softnet, which serves Docker for the job (see "Docker for the job"
 #    below). An entry with no services gets neither that VM nor Docker.
-# 3. Once the VM's guest agent answers, copies the entry's SwiftPM cache into
+# 3. Once the VM's guest agent answers, unpacks the entry's compile store in
+#    it, if it keeps one (see compile_dir), and copies its SwiftPM cache into
 #    it, so the job's package resolve fetches only what changed instead of
-#    cloning every package again. For an entry that keeps one, it unpacks
-#    the entry's compile store too (see compile_dir).
+#    cloning every package again.
 # 4. Asks the key holder for a just-in-time runner config with the entry's
 #    label: for the entry's organisation, in its runner group, at
 #    organisation scope; for its repository at repository scope. That runner
@@ -442,14 +442,19 @@ fi
 
 # The compile store's folder, on the same terms as the SwiftPM cache: the
 # entry's own, and none for a public repository's job, whatever its entry's
-# caches say.
+# caches say. A job can write to the folder while its VM runs, so what it
+# may have left there is cleared before each use: anything but a plain
+# store.tar, such as a half-written save, a folder or a link. Failing to
+# clear it never fails the run.
 compile_dir=""
+clear_compile_dir() {
+  find "$compile_dir" -mindepth 1 -maxdepth 1 ! \( -name store.tar -type f \) -exec rm -rf {} + || true
+}
 if [ "$public" != true ] &&
   jq -e --arg e "$entry" '.repositories[$e].caches // [] | index("compilation") != null' "$CI_REPOSITORIES" >/dev/null 2>&1; then
   compile_dir="$state/compilation-$entry-$slot"
   mkdir -p "$compile_dir"
-  # Left by a save that was cut short.
-  rm -f "$compile_dir/store.tar.new"
+  clear_compile_dir
 fi
 
 # Background subshells this run kills. A forked subshell keeps the runner's
@@ -1180,11 +1185,12 @@ if [ "$job_status" -eq 0 ]; then
   if [ -n "$compile_ready" ] && in_vm "test -n \"\$(ls -A \"$guest_compile\")\""; then
     started="$(date +%s)"
     store="$compile_dir/store.tar"
+    clear_compile_dir
     if ! copy_in_vm "/usr/bin/tar -C \"$guest_compile\" -cf '$guest_compile_share/store.tar.new' ."; then
-      rm -f "$store.new"
+      clear_compile_dir
       log "warning: saving the compile store failed: the next job gets the one before"
     elif [ ! -f "$store.new" ] || [ -L "$store.new" ]; then
-      rm -rf "$store.new"
+      clear_compile_dir
       log "warning: the saved compile store is not a file: the next job gets the one before"
     elif [ "$(du -m "$store.new" | awk '{ print $1 }')" -gt "$compile_max_mb" ]; then
       rm -f "$store" "$store.new"

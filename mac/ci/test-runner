@@ -235,13 +235,25 @@ case "$1" in
       # The compile store: unpacked, unless $T/store-unpack holds an exit
       # status; and saved, as the VM writes it through the share, unless
       # $T/store-save says otherwise: "fail" leaves half a file and fails,
+      # "killed" ends as one stopped at the 10-minute limit does,
       # "link" leaves a link, "empty" is a job that compiled nothing.
       *"/usr/bin/tar -C "*" -xf "*) exit "$(cat "$T/store-unpack" 2>/dev/null || echo 0)" ;;
-      *"ls -A "*"ci-compilation"*) [ "$(cat "$T/store-save" 2>/dev/null)" != empty ] || exit 1 ;;
+      *"test -d "*"/compilation"*) [ ! -e "$T/no-compile-share" ] || exit 1 ;;
+      # What the job left in the shared folder, as $T/store-plant names it.
+      *"ls -A "*"ci-compilation"*)
+        share="$(sed -n "s/^run .*--dir compilation:\([^ ]*\) .*/\1/p" "$T/tart.log")"
+        case "$(cat "$T/store-plant" 2>/dev/null)" in
+          dir-new) mkdir -p "$share/store.tar.new/sub" ;;
+          dir-store) rm -f "$share/store.tar"; mkdir -p "$share/store.tar/sub" ;;
+          link-store) rm -f "$share/store.tar"; ln -s "$T/outside" "$share/store.tar" ;;
+          stray) echo big >"$share/other" ;;
+        esac
+        [ "$(cat "$T/store-save" 2>/dev/null)" != empty ] || exit 1 ;;
       *"/usr/bin/tar -C "*" -cf "*)
         new="$(sed -n "s/^run .*--dir compilation:\([^ ]*\) .*/\1/p" "$T/tart.log")/store.tar.new"
         case "$(cat "$T/store-save" 2>/dev/null)" in
           fail) echo half >"$new"; exit 1 ;;
+          killed) echo half >"$new"; exit 143 ;;
           link) ln -s /etc/hosts "$new" ;;
           *) echo new >"$new" ;;
         esac ;;
@@ -1547,7 +1559,7 @@ grep -q 'compile store copied in (1.2G)' "$T/out" || fail "no copied in line: $(
 [ "$(cat "$store")" = new ] || fail "the second run kept the old store"
 pass "a job's compile store is saved as one file, and the slot's next job gets it, named in CI_COMPILATION_CACHE"
 
-for how in fail link empty; do
+for how in fail killed link empty; do
   reset
   mkdir -p "${store%/*}"
   echo old >"$store"
@@ -1565,6 +1577,43 @@ after_store_run "a run with a store over the limit"
 [ ! -e "$store" ] || fail "a store over the limit was kept"
 grep -q 'the compile store is over [0-9]* MB: deleted' "$T/out" || fail "no over the limit line: $(cat "$T/out")"
 pass "a save that fails, saves no file or has nothing to save keeps the store before it, and one over the limit is deleted"
+
+# A job can write anything to the shared folder. None of it stops the slot,
+# reaches the Mac outside the folder or outlives the next run.
+for plant in dir-new dir-store link-store stray; do
+  reset
+  mkdir -p "${store%/*}" "$T/outside"
+  echo old >"$store"
+  case "$plant" in
+    dir-new) mkdir -p "$store.new/sub" ;;
+    dir-store) rm -f "$store"; mkdir -p "$store/sub" ;;
+    link-store) rm -f "$store"; ln -s "$T/outside" "$store" ;;
+    stray) echo big >"${store%/*}/other" ;;
+  esac
+  for when in "as the run starts" "during the job"; do
+    rm -f "$T/tart.log"
+    run_runner
+    after_store_run "a run with $plant planted $when"
+    [ -f "$store" ] && [ ! -L "$store" ] && [ "$(cat "$store")" = new ] ||
+      fail "a run with $plant planted $when saved no store: $(cat "$T/out")"
+    [ "$(ls "${store%/*}")" = store.tar ] || fail "a run with $plant planted $when left $(ls "${store%/*}")"
+    [ -z "$(ls "$T/outside")" ] || fail "a run with $plant planted $when wrote outside its folder"
+    echo "$plant" >"$T/store-plant"
+  done
+done
+pass "whatever a job leaves in the compile store's folder is cleared: a folder or a link in a file's place, and stray files"
+
+# A share that never appears costs the job its store, and the slot keeps it.
+reset
+mkdir -p "${store%/*}"
+echo old >"$store"
+touch "$T/no-compile-share"
+run_runner
+after_store_run "a run whose compile share never appears"
+grep -q 'compilation did not appear in cut-ci-1: no compile store for this job' "$T/out" || fail "no missing share line: $(cat "$T/out")"
+case "$(job_line)" in *CI_COMPILATION_CACHE*) fail "the job hears of a store it was not given" ;; esac
+[ "$(cat "$store")" = old ] || fail "a run without its share changed the store"
+pass "a compile share that never appears: the job runs without a store, and the store stays"
 
 # A store that does not unpack is deleted, and the job fills an empty one.
 # One whose copy was killed at its limit may still be unpacking, so the job
