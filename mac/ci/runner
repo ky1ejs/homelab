@@ -192,9 +192,8 @@ bg_dir="$state/bg-$slot"
 # Mac never unpacks it. The job's builds use the store at $guest_compile,
 # which the runner names in the job's environment as CI_COMPILATION_CACHE:
 # a build that doesn't read that variable neither uses the store nor adds
-# to it. One tar, not a copied folder: the store's files are sparse, and
-# renaming one file means the next job finds a whole store or the one
-# before it, never half of one.
+# to it. One tar, not a copied folder: renaming one file means the next job
+# finds a whole store or the one before it, never half of one.
 guest_compile_share="/Volumes/My Shared Files/compilation"
 # shellcheck disable=SC2016 # $HOME expands in the VM's shell.
 guest_compile='$HOME/Library/Caches/ci-compilation'

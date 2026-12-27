@@ -2268,8 +2268,8 @@ check makes its emails too vague to act on.
 
 **D12. A compile store for private entries, and none for Pillar.**
 Kyle, on 2026-12-27: "Let's add build and Swift PM cache for both Pillar
-and Cut on HomeLab CI for Mac Studio." He asked for both. What each lacked, from the job logs of 18 to 27
-December:
+and Cut on HomeLab CI for Mac Studio." What each lacked, from the job logs
+of 18 to 27 December:
 
 - **Cut** kept its SwiftPM cache but compiled everything in every job.
   Its builds turn Xcode's compilation cache on, and every job on the
@@ -2301,11 +2301,10 @@ read 2026-12-27 in GitHub's `github/docs` source).
 
 How it is built, and why:
 
-- **One tar, replaced by a rename.** The store's files are sparse and
-  mapped into memory, so a file copied while it is written, or copied
-  whole, is broken or its full size. The job writes `store.tar.new`; the
-  runner checks it is a plain file within the limit and renames it. A job
-  cut short leaves the store before it.
+- **One tar, replaced by a rename.** The store is thousands of files that
+  name each other, so a copy cut short is a broken store. The job writes
+  `store.tar.new`; the runner checks it is a plain file within the limit
+  and renames it. A job cut short leaves the store before it.
 - **The Mac never unpacks it.** A job wrote it, so only a VM does. The
   folder is shared with the VM, so the runner also clears anything in it
   but a plain `store.tar`, as a run starts and before it saves.
