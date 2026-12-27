@@ -59,15 +59,20 @@ func TestCILookWhy(t *testing.T) {
 		"week stale":         {Configured: true, Feed: feed, WeekStale: true},
 		"graphs stale":       {Configured: true, Feed: feed, History: &ciHistoryView{Stale: true}},
 		"no trend figures":   {Configured: true, Feed: feed, TrendNote: "no trend figures"},
-		"a count gone old":   {Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "cut", Stale: true, PollAge: "15 minutes"}}},
+		"a count gone old":   {Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "cut", Stale: true, PollAge: "15m ago"}}},
 	} {
 		if !ciNeedsLook(v) {
 			t.Errorf("%s: should need a look", name)
 		}
 	}
 	// Left out of the total, as the heartbeat leaves it: its own note says so.
-	old := &ciView{Configured: true, Feed: feed, Queue: []ciQueueRow{{Name: "cut", Queued: 6, Stale: true, PollAge: "15 minutes"}, {Name: "pillar", Queued: 2}}}
-	if why := ciLookWhy(old); why != "cut's queue count is 15 minutes old" {
+	// Built from a feed, so the age reads as the page writes it.
+	old := buildCIView(&cifeed.CIFeed{
+		Slots: cifeed.Slots{CollectedAt: testNow},
+		Queue: cifeed.Queue{State: cifeed.QueueStateOk, CollectedAt: testNow, Entries: []cifeed.QueueEntry{
+			{Name: "cut", Queued: 6, PolledSecondsAgo: 15 * 60}, {Name: "pillar", Queued: 2}}}}, "", testNow)
+	old.Stale, old.TrendNote = false, ""
+	if why := ciLookWhy(old); why != "cut's queue was last counted 15m ago" {
 		t.Fatalf("an old count: %q", why)
 	}
 	// Built from a feed: the rows carry the oldest wait.
@@ -107,6 +112,8 @@ func TestPageHasItsViews(t *testing.T) {
 		Trend: cifeed.Trend{CollectedAt: testNow, State: cifeed.TrendStateOk}}, "", testNow),
 		State: State{Stacks: []Stack{{Name: "mailer", EnvPresent: true, EnvMode: "600", Containers: []Container{{State: "exited"}}}},
 			Unmanaged: []Container{{Name: "esphome", State: "running"}}}}
+	// A flagged CI line gives its reason on the first screen.
+	data.CI.Slots = append(data.CI.Slots, ciSlotRow{Slot: "2", RunnerDown: true})
 	var sb strings.Builder
 	if err := tmpl.Execute(&sb, data); err != nil {
 		t.Fatal(err)
@@ -117,6 +124,7 @@ func TestPageHasItsViews(t *testing.T) {
 		`class="view" id="overview"`, `class="view" id="ci"`, `class="view" id="stacks"`,
 		`id="stack-mailer"`, `href="#stack-mailer"`, `id="unmanaged"`, `href="#unmanaged"`,
 		`1 to check`, `1 not running`,
+		`<td class="why warn">slot 2&#39;s runner is down</td>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page has no %s", want)

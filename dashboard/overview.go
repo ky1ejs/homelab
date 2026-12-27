@@ -44,7 +44,7 @@ func ciLookWhy(v *ciView) string {
 	total := 0
 	for _, q := range v.Queue {
 		if q.Stale {
-			return q.Name + "'s queue count is " + q.PollAge + " old"
+			return q.Name + "'s queue was last counted " + q.PollAge
 		}
 		total += q.Queued
 		if q.Queued > 0 && q.OldestMinutes > ciQueueAlertMinutes {
