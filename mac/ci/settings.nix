@@ -97,7 +97,10 @@
   #                      (D2); default false, and must equal `public`
   #   maxJobSeconds      optional: how long one of its jobs may run before the
   #                      slot stops its VM; default the slots' maxJobSeconds
-  #   caches             kinds of cache kept between its jobs: "swiftpm";
+  #   caches             kinds of cache kept between its jobs, one of each
+  #                      per slot: "swiftpm", the package clones, and
+  #                      "compilation", Xcode's compilation cache, for
+  #                      builds that read CI_COMPILATION_CACHE (./runner);
   #                      must be [ ] for a public entry
   #   services           { ports; composeFile; } for a Linux VM with Docker
   #                      beside each job, or null for no VM and no Docker
@@ -120,7 +123,7 @@
       maxSlots = 1;
       public = false;
       allowPublicRepositories = false;
-      caches = [ "swiftpm" ];
+      caches = [ "swiftpm" "compilation" ];
       services = {
         # Docker's API, then the ports backend/docker-compose.yaml in Cut
         # publishes: Postgres, Redis, the S3 API. The job sees each on its

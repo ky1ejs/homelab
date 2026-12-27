@@ -72,7 +72,7 @@ let
   optional = [ "maxJobSeconds" ];
 
   scopes = [ "organization" "repository" ];
-  cacheKinds = [ "swiftpm" ];
+  cacheKinds = [ "swiftpm" "compilation" ];
 
   # A profile's shape (DESIGN.md section 9). image and xcode are required.
   profileDefaults = {
@@ -226,7 +226,8 @@ in
     # allows none of them as a name. ./runner refuses the same (plain_name).
     (each (e: lib.any (k: !plainName e.${k}) [ "owner" "repo" ])
       "owner and repo must be names of letters, digits, '.', '_' and '-', not '.' or '..' and not starting with '-'")
-    # An entry's name is in the slot's cache folder, swiftpm-<entry>-<slot>,
+    # An entry's name is in the slot's cache folders, swiftpm-<entry>-<slot>
+    # and compilation-<entry>-<slot>,
     # in the services image's name and in every file of its runs, so "/",
     # "..", an empty name or a leading "-" must never get that far.
     # ./runner refuses the same (plain_name), whichever reads a name first.
@@ -281,7 +282,7 @@ in
     (each (e: e ? maxJobSeconds && !(isInt e.maxJobSeconds && e.maxJobSeconds > 0))
       "maxJobSeconds must be a whole number of seconds over 0")
     (each (e: !(builtins.isList e.caches) || lib.subtractLists cacheKinds e.caches != [ ])
-      ''caches may hold only "swiftpm"'')
+      ''caches may hold only "swiftpm" and "compilation"'')
     (each (e: e.services != null && fullName e != servicesRepository)
       "only Cut's entry may set services: Docker for a second entry, its own <entry>-services image, is a decision for DESIGN.md section 8")
     # ./runner fails on services with no ports, build-services-image on

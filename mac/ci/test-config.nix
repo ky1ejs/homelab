@@ -227,6 +227,10 @@ let
       change = withCut (e: e // { public = true; allowPublicRepositories = true; caches = [ "swiftpm" ]; });
       expect = "a public entry keeps no cache";
     };
+    "a public entry with a compile store" = {
+      change = withCut (e: e // { public = true; allowPublicRepositories = true; caches = [ "compilation" ]; });
+      expect = "a public entry keeps no cache";
+    };
     "an empty label" = { change = withCut (e: e // { label = ""; }); expect = "none empty (cut)"; };
     "a misspelt services key" = {
       change = withCut (e: e // { services = { port = [ 2375 ]; inherit (e.services) composeFile; }; });
@@ -234,7 +238,7 @@ let
     };
     "no services ports" = { change = withCut (e: e // { services = e.services // { ports = [ ]; }; }); expect = "at least one port"; };
     "no Compose file" = { change = withCut (e: e // { services = removeAttrs e.services [ "composeFile" ]; }); expect = "and a Compose file"; };
-    # An entry's name is in its cache folder, swiftpm-<entry>-<slot>.
+    # An entry's name is in its cache folders, <kind>-<entry>-<slot>.
     "an entry named .." = { change = withEntry ".." other; expect = "starting with '-' (..)"; };
     "an entry named with a slash" = { change = withEntry "a/b" other; expect = "starting with '-' (a/b)"; };
     "an entry named starting with -" = { change = withEntry "-x" other; expect = "starting with '-' (-x)"; };
@@ -273,7 +277,7 @@ let
     };
     "an unknown cache" = {
       change = withCut (e: e // { caches = [ "swiftpm" "npm" ]; });
-      expect = ''caches may hold only "swiftpm"'';
+      expect = ''caches may hold only "swiftpm" and "compilation"'';
     };
     "services on another entry" = {
       change = withEntry "pr-bar" (other // { services = cut.services; });
