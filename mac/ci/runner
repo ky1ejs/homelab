@@ -151,8 +151,9 @@
 # for ./heartbeat, and keeps each entry's SwiftPM cache in
 # ~/Library/Caches/ci/swiftpm-<entry>-<slot> and its compile store in
 # ~/Library/Caches/ci/compilation-<entry>-<slot>, for private entries only.
-# Deleting either folder resets it. Cut's first job on a slot starts from a copy of the slot's
-# cache from before the scheduler, swiftpm-<slot>, which it never changes.
+# Deleting either folder resets it. Cut's first job on a slot starts from a
+# copy of the slot's SwiftPM cache from before the scheduler,
+# swiftpm-<slot>, which it never changes.
 # macOS's /bin/bash is 3.2, so no bash 4 features.
 #
 # Logs, in ~/Library/Logs:
