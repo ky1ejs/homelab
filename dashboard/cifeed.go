@@ -405,7 +405,10 @@ func buildCIView(feed *cifeed.CIFeed, err string, now time.Time) *ciView {
 			row.Phase = *s.Phase
 		}
 		row.RunnerDown = s.RunnerRunning != nil && !*s.RunnerRunning
-		if s.Busy {
+		// Linked only while the scheduler's poll of it, counted from now,
+		// is under ciEntryStaleAfter: a feed kept through failed fetches
+		// never names a job that has ended as running.
+		if s.Busy && s.Job != nil && now.Sub(feed.Slots.CollectedAt)+time.Duration(s.Job.PolledSecondsAgo)*time.Second <= ciEntryStaleAfter {
 			row.Job = slotJob(s.Job)
 		}
 		v.Slots = append(v.Slots, row)

@@ -502,6 +502,15 @@ func TestPageLinksTheRunningJob(t *testing.T) {
 	if v.Slots[0].Job == nil || v.Slots[1].Job != nil {
 		t.Fatalf("slots %+v", v.Slots)
 	}
+	// The feed was collected at 14:58 and the poll was 40 seconds before:
+	// at 15:08 that is 10m40s, so a feed kept through failed fetches links
+	// no job.
+	if old := buildCIView(v.Feed, "could not reach the Studio", time.Date(2026, 11, 28, 15, 8, 0, 0, time.UTC)); old.Slots[0].Job != nil {
+		t.Fatalf("an old feed's job: %+v", old.Slots[0].Job)
+	}
+	if fresh := buildCIView(v.Feed, "", time.Date(2026, 11, 28, 15, 7, 0, 0, time.UTC)); fresh.Slots[0].Job == nil {
+		t.Fatal("a job 9m40s old is not linked")
+	}
 	var sb strings.Builder
 	if err := tmpl.Execute(&sb, pageData{Now: testNow, CI: v}); err != nil {
 		t.Fatal(err)

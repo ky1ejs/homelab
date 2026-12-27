@@ -265,8 +265,9 @@ chmod 644 "$allowlist"
 # holder prints: a run's repository object, name and commit message, and
 # its pull requests' branches; a job's steps, runner group and URLs. None
 # of them may reach its answer, and SECRETSTEP is in none of the fields it
-# prints. Of the first run's pull requests, only 41 and 52 are into this
-# repository and whole numbers, so 52 is its pull_request; the second's
+# prints. Of the first run's pull requests, only 41 and 52 are from and
+# into this repository and whole numbers (120 is a fork's, 99 into
+# another repository), so 52 is its pull_request; the second's
 # head_sha is not a commit, so it prints "".
 mkdir -p "$tmp/fixtures"
 cat >"$tmp/fixtures/runs.json" <<'EOF'
@@ -282,10 +283,16 @@ cat >"$tmp/fixtures/runs.json" <<'EOF'
       "repository": { "full_name": "ky1ejs/pr-bar", "private": true, "description": "SECRETSTEP" },
       "head_commit": { "message": "SECRETSTEP" },
       "pull_requests": [
-        { "number": 41, "head": { "ref": "SECRETSTEP" }, "base": { "ref": "main", "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } },
-        { "number": 52, "base": { "repo": { "url": "https://api.github.com/repos/KY1EJS/PR-Bar" } } },
-        { "number": 99, "base": { "repo": { "url": "https://api.github.com/repos/someone/pr-bar" } } },
-        { "number": 7.5, "base": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } }
+        { "number": 41, "head": { "ref": "SECRETSTEP", "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } },
+          "base": { "ref": "main", "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } },
+        { "number": 52, "head": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } },
+          "base": { "repo": { "url": "https://api.github.com/repos/KY1EJS/PR-Bar" } } },
+        { "number": 99, "head": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } },
+          "base": { "repo": { "url": "https://api.github.com/repos/someone/pr-bar" } } },
+        { "number": 120, "head": { "repo": { "url": "https://api.github.com/repos/someone/pr-bar" } },
+          "base": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } },
+        { "number": 7.5, "head": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } },
+          "base": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } }
       ]
     },
     {

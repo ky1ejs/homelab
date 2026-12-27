@@ -327,7 +327,7 @@ type SlotJob struct {
 	Commit           *string `json:"commit,omitempty"`
 	PolledSecondsAgo int     `json:"polled_seconds_ago"`
 
-	// PullRequest The highest number of the run's pull requests into the repository, when it has one.
+	// PullRequest The highest number of the run's pull requests from and into the repository, when it has one. A pull request from a fork is left out.
 	PullRequest *int `json:"pull_request,omitempty"`
 
 	// Repository The run's repository, owner/name.

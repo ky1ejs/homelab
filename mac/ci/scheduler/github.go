@@ -44,7 +44,7 @@ func (r Repo) Is(fullName string) bool {
 // 6): the event, the head repository's full name, both actors' logins, and
 // whether the repository reports itself private. HeadSHA and PullRequest
 // are for running.go alone: the run's commit, 40 lower-case hex digits or
-// "", and the highest number of its pull requests into the repository, or
+// "", and the highest number of its pull requests from and into the repository, or
 // 0.
 type Run struct {
 	ID              int64

@@ -166,8 +166,9 @@ the links jump between them.
 
 The **mac studio CI** card shows the Mac Studio's CI as the Studio last
 wrote it: each slot's phase and how long it has held it, and the job it is
-running, linked to its run, its pull request (when the run has one into
-its repository) and its commit on GitHub, each scheduler
+running, linked to its run, its pull request (when the run has one from
+and into its repository: a pull request from a fork gets no link) and its
+commit on GitHub, each scheduler
 entry's queue and its oldest job's wait, the share of the last day and week
 that every slot was busy and that each entry had a job waiting, its 90th
 percentile and longest waits, and last week's jobs, Cut's by where they ran
@@ -218,7 +219,8 @@ figures are.
 Reading the card needs no identity, like the rest of the page: it is
 numbers and names, the same for every tailnet visitor. A running job is
 shown only while its slot is busy and the scheduler's poll of it is under
-10 minutes old, and its links are built here from the repository's
+10 minutes old, counted from now, so figures kept through failed fetches
+name no job that may have ended; its links are built here from the repository's
 owner/name, the run ID, the 40-digit commit and the pull request number,
 each checked against its pattern: the feed carries no URL, job name,
 branch or commit message. Cut is private, so its links open only for an

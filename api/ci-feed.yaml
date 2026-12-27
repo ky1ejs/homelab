@@ -127,7 +127,7 @@ components:
           type: string
           pattern: "^[0-9a-f]{40}$"
         pull_request:
-          description: The highest number of the run's pull requests into the repository, when it has one.
+          description: The highest number of the run's pull requests from and into the repository, when it has one. A pull request from a fork is left out.
           type: integer
           minimum: 1
           maximum: 999999999

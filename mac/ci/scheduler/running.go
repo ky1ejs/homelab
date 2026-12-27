@@ -24,7 +24,7 @@ type Running struct {
 	Polled time.Time
 	RunID  int64
 	// HeadSHA is the run's commit, or "" when GitHub gave none that is
-	// one. PullRequest is 0 when the run has none into the repository.
+	// one. PullRequest is 0 when the run has none from and into the repository.
 	HeadSHA     string
 	PullRequest int64
 }

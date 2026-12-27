@@ -45,8 +45,8 @@
 #     "triggering_actor","private","head_sha","pull_request"}],"etag":"...",
 #     "rate":{"remaining":N,"limit":N}}, head_sha the run's commit when it
 #     is 40 lower-case hex digits and "" otherwise, pull_request the
-#     highest number of the run's pull requests into this repository (a
-#     whole number) and 0 when it has none: the NAS dashboard's links to the
+#     highest number of the run's pull requests from and into this
+#     repository (a whole number) and 0 when it has none: the NAS dashboard's links to the
 #     job a slot runs (mac/ci/scheduler/running.go);
 #   {"answer":"ok","jobs":[{"id","run_id","status","labels","created_at",
 #     "runner_name"}],"etag":"...","rate":{...}}
@@ -1175,11 +1175,14 @@ esac
     triggering_actor: (.triggering_actor | login),
     private: (.repository.private == true),
     # Two fields of fixed shape, for a link: anything else is "" or 0. A
-    # run lists pull requests of other repositories that share its branch,
-    # so only those whose base is this repository count.
+    # run lists open pull requests whose head matches it, which can be
+    # into another repository, or from a fork into this one, so only those
+    # whose base and head are both this repository count: a pull request
+    # from a fork gets no link.
     head_sha: (.head_sha | if type == "string" and test("^[0-9a-f]{40}$") then . else "" end),
     pull_request: ([.pull_requests[]?
-      | select(((.base.repo.url // "") | if type == "string" then ascii_downcase else "" end) == $base)
+      | select(((.base.repo.url // "") | if type == "string" then ascii_downcase else "" end) == $base
+          and ((.head.repo.url // "") | if type == "string" then ascii_downcase else "" end) == $base)
       | .number | select(type == "number" and . >= 1 and floor == . and . < 1000000000)] | max // 0)
   };
   def job: {
