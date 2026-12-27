@@ -1678,8 +1678,10 @@ the default branch changes what a later job starts from.
      called by path (`uses: ./.github/workflows/...`), whose recorded path
      ends in the run's commit. [Get a workflow
      run](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run)
-     shows the field in its example and says nothing of its meaning (read
-     2026-12-27). So **a workflow that is to fill a public
+     calls an entry "a workflow referenced/reused by the initial caller
+     workflow" and doesn't say what its `ref` is for one called by path;
+     its example has `refs/tags/v2` for one called at `@v2` (read
+     2026-12-27 in `github/docs`). So **a workflow that is to fill a public
      entry's store must call one**, as Pillar's do to choose their runner;
      without it the answer is `no`, and the slot's log says why. Read
      2026-12-27 on Pillar's runs: `refs/heads/main` for each push to `main`
