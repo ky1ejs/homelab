@@ -1594,7 +1594,7 @@ reset
 macapp_home
 run_entry=macapp
 run_runner
-run_entry=cut
+run_entry="cut"
 [ "$rc" -eq 0 ] || fail "the run with no compile store exited $rc: $(cat "$T/out")"
 grep -qiF compilation "$T/tart.log" && fail "an entry without a compile store got one: $(grep -i compilation "$T/tart.log")"
 [ -z "$(find "$state" -name 'compilation-*')" ] || fail "an entry without a compile store got a folder"
