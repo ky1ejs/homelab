@@ -1015,6 +1015,11 @@ mkdir "$bg_dir"
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 
+# What a killed run of this slot left of a public entry's caches: its job's
+# copy, and a store half saved, whichever entry's it was.
+rm -rf "$state/given-${slot:?}"
+find "$state" -mindepth 2 -maxdepth 2 -path "$state/store-*/*.tar.new-$slot" -exec rm -f {} + || true
+
 # 2. Fresh VMs.
 for v in "$vm" "$svc_vm"; do
   if [ -n "$v" ] && vm_exists "$v"; then
@@ -1034,14 +1039,11 @@ tart set "$vm" --cpu "$CI_CPU" --memory "$CI_MEMORY_MB"
 # (cp -c) takes no room and no time on the Mac's APFS. The VM can only read
 # the folder, and the folder is only a copy: should a job ever write to it,
 # the store is untouched, and the folder goes with the run. It also stays
-# whole when the other slot saves a newer store. The store's folder is
-# cleared of anything this slot left there half saved.
+# whole when the other slot saves a newer store.
 if [ -n "$store_dir" ]; then
   mkdir -p "$store_dir"
-  rm -rf "${given_dir:?}"
   mkdir "$given_dir"
   for kind in $store_kinds; do
-    rm -rf "${store_dir:?}/${kind:?}.tar.new-${slot:?}"
     if [ -f "$store_dir/$kind.tar" ] && [ ! -L "$store_dir/$kind.tar" ]; then
       cp -c "$store_dir/$kind.tar" "$given_dir/$kind.tar" 2>/dev/null ||
         cp "$store_dir/$kind.tar" "$given_dir/$kind.tar" ||
@@ -1179,31 +1181,40 @@ fi
 # over tart exec, not through a shared folder: there is none the VM can
 # write to. The tar is made in the VM first, so its size is known: when one
 # is cut short the store keeps the one before, and when a kind has grown
-# over its limit the store starts it again from nothing.
-# Never fails the run.
+# over its limit the store starts it again from nothing. ulimit -f stops a
+# tar longer than its limit from filling the Mac's disk (bash's unit is
+# 1024 bytes).
+#
+# Every step that can take long has a limit, and is a program or a
+# background job the runner waits for, never one in $(...) or a pipe, so
+# that a TERM runs cleanup at once and not when the step ends: launchd
+# allows ExitTimeOut from there. Never fails the run.
 save_public() {
   local answer="" tries=0 kind folder new size most free started
   [ -n "$given_ready" ] || return 0
   while :; do
-    answer="$(key_holder_default_push)" || answer=""
+    key_holder_default_push >"$bg_dir/default-push" &
+    wait "$!" || true
+    answer="$(cat "$bg_dir/default-push")"
     tries=$((tries + 1))
     [ "$answer" = running ] && [ "$tries" -lt 6 ] || break
     sleep 5
   done
   case "$answer" in
     yes) ;;
-    no) log "not a push to $owner/$repo's default branch that succeeded: nothing saved from it"; return 0 ;;
+    no) log "GitHub doesn't show this job as a push to $owner/$repo's default branch that succeeded: nothing saved from it"; return 0 ;;
     *) log "warning: could not tell which job runner $name took: nothing saved from it"; return 0 ;;
   esac
   for kind in $given_ready; do
     folder="$(guest_folder "$kind")"
     started="$(date +%s)"
-    if ! in_vm "test -n \"\$(find \"$folder\" -type f -newer \"$guest_stamp\" | head -n 1)\""; then
+    if ! copy_in_vm "test -n \"\$(find \"$folder\" -type f -newer \"$guest_stamp\" | head -n 1)\""; then
       log "the job added nothing to the $kind cache: kept as it was"
       continue
     fi
     new="${store_dir:?}/${kind:?}.tar.new-${slot:?}"
-    size="$(copy_in_vm "/usr/bin/tar -C \"$folder\" -cf \"$guest_save\" . && /usr/bin/wc -c <\"$guest_save\"" | tr -d '[:space:]')" || size=""
+    copy_in_vm "/usr/bin/tar -C \"$folder\" -cf \"$guest_save\" . && /usr/bin/wc -c <\"$guest_save\"" >"$bg_dir/size" || : >"$bg_dir/size"
+    size="$(head -c 64 "$bg_dir/size" | tr -d '[:space:]')"
     case "$size" in
       '' | 0* | *[!0-9]* | ????????????????*) log "warning: packing the $kind cache in $vm failed: the one before is kept"; continue ;;
     esac
@@ -1218,7 +1229,9 @@ save_public() {
       log "warning: only $free GB free: the $kind cache is not saved"
       continue
     fi
-    if copy_in_vm "cat \"$guest_save\"" | head -c "$size" >"$new" &&
+    # shellcheck disable=SC2016 # The inner bash expands them.
+    if with_timeout 600 /bin/bash -c 'ulimit -f "$1" && shift && exec "$@"' save "$((most / 1024))" \
+      tart exec "$vm" /bin/sh -c "cat \"$guest_save\"" >"$new" &&
       [ "$(wc -c <"$new" | tr -d '[:space:]')" = "$size" ] && mv -f "$new" "$store_dir/$kind.tar"; then
       log "$kind cache saved ($(du -sh "$store_dir/$kind.tar" | awk '{ print $1 }')) in $(($(date +%s) - started)) seconds"
     else

@@ -234,9 +234,13 @@ case "$1" in
       # A public entry caches: packed into a tar whose size it prints, then
       # read out, both only after its job. $T/given-save makes one kind go
       # wrong: "<kind> fail", "<kind> short", "<kind> cut" (the read ends
-      # early with an error), "<kind> huge", "<kind> words" or "<kind>
-      # same" (the job wrote nothing to it).
+      # early with an error), "<kind> long", "<kind> flood" (it never
+      # ends), "<kind> hang", "<kind> huge", "<kind> words" or "<kind>
+      # same" (the job wrote nothing to it). find sees new files only once
+      # the stamp it compares them with is there.
+      *"touch "*"ci-given"*) [ -e "$T/jit.seen" ] || touch "$T/stamped" ;;
       *"test -n "*"find "*"ci-given"*)
+        [ -e "$T/stamped" ] || exit 1
         kind=swiftpm; case "$*" in *ci-compilation*) kind=compilation ;; esac
         [ "$(cat "$T/given-save" 2>/dev/null)" != "$kind same" ] || exit 1 ;;
       *"/usr/bin/tar -C "*"ci-save.tar"*)
@@ -253,6 +257,9 @@ case "$1" in
         case "$(cat "$T/given-save" 2>/dev/null)" in
           "$kind short") printf "saved" ;;
           "$kind cut") printf "saved"; exit 1 ;;
+          "$kind long") printf "saved %s\n and more" "$kind" ;;
+          "$kind flood") exec yes flood ;;
+          "$kind hang") echo "$$" >"$T/hanging"; exec "$REAL_SLEEP" 30 ;;
           *) printf "saved %s\n" "$kind" ;;
         esac ;;
       *"test -d "*"/caches"*) [ ! -e "$T/no-caches-share" ] || exit 1 ;;
@@ -571,7 +578,7 @@ run_runner() {
     assignment_for "$run_entry" "$run_entry-1" >"$state/assign-1.json"
   fi
   env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" \
-    timeout 60 "$here/runner" 1 >"$T/out" 2>&1 || rc=$?
+    timeout 60 "${runner_copy:-$here/runner}" 1 >"$T/out" 2>&1 || rc=$?
   touch "$T/exited"
   [ ! -e "$T/gave-up" ] || fail "the runner did not do what a stand-in waited for: $(cat "$T/gave-up")"
   [ "$rc" -ne 124 ] || fail "the runner was still running after a minute: $(tail -n 5 "$T/out")"
@@ -1807,7 +1814,7 @@ pass "a key holder that never answers: nothing saved, and the run ends well"
 
 # Each kind is saved whole or not at all, and one that fails leaves the
 # other to be saved.
-for how in fail short cut words same; do
+for how in fail short cut long words same; do
   with_store
   echo yes >"$T/default-push"
   echo "swiftpm $how" >"$T/given-save"
@@ -1826,7 +1833,17 @@ echo 50 >"$T/free-gb"
 pub_run "a push with the disk at its floor"
 holds old old "a push with the disk at its floor"
 grep -q 'warning: only 50 GB free: the swiftpm cache is not saved' "$T/out" || fail "no floor line: $(cat "$T/out")"
-pass "a save that fails, comes short or adds nothing keeps that kind as it was; one over its limit is deleted; none is made at the disk's floor"
+# A tar without end stops at its kind's limit, here 1 MB, not at the disk's.
+sed 's/^swiftpm_max_mb=.*/swiftpm_max_mb=1/' "$here/runner" >"$tmp/runner-1mb"
+chmod +x "$tmp/runner-1mb"
+with_store
+echo yes >"$T/default-push"
+echo "swiftpm flood" >"$T/given-save"
+runner_copy="$tmp/runner-1mb"
+pub_run "a push whose SwiftPM save never ends"
+runner_copy=""
+holds old "saved compilation" "a push whose SwiftPM save never ends"
+pass "a save that fails, comes short or long, never ends or adds nothing keeps that kind as it was; one over its limit is deleted; none is made at the disk's floor"
 
 # Files that aren't a store's are never given to a job, and half-saved ones
 # go: a link, a folder, and what a killed run of this slot left. The other
@@ -1844,6 +1861,49 @@ pub_run "a run with a link and a folder in its store"
 [ -z "$(ls "$T/given-seen")" ] || fail "a run was given $(ls "$T/given-seen")"
 [ "$(cat "$pub_store/swiftpm.tar.new-2")" = theirs ] || fail "a run touched the other slot's file"
 pass "a link or a folder in the store is not given to a job, and this slot's half-saved files go"
+
+# What a killed run left goes at the slot's next run, a private entry's too.
+with_store
+mkdir -p "$state/given-1" "$state/given-2"
+echo left >"$state/given-1/swiftpm.tar"
+echo half >"$pub_store/compilation.tar.new-1"
+echo theirs >"$pub_store/compilation.tar.new-2"
+run_runner
+[ "$rc" -eq 0 ] || fail "a private run after a killed public one exited $rc: $(cat "$T/out")"
+[ ! -e "$state/given-1" ] && [ ! -e "$pub_store/compilation.tar.new-1" ] || fail "a killed run's files outlived the slot's next run"
+[ -e "$state/given-2" ] && [ -e "$pub_store/compilation.tar.new-2" ] || fail "a run cleared the other slot's files"
+holds old old "a private run after a killed public one"
+pass "a killed public run's copy and half-saved file go at the slot's next run, whichever entry's"
+
+# launchd's stop while a save hangs: cleanup runs at once, not when the
+# save's own limit ends it, and the store stays.
+with_store
+echo yes >"$T/default-push"
+echo "swiftpm hang" >"$T/given-save"
+mkdir -p "$state"
+assignment_for pubapp pubapp-1 >"$state/assign-1.json"
+env TEST_RUNNER_RUN="$tmp" HOME="$home" TART_HOME="$T/tart" PATH="$fake:$PATH" "$here/runner" 1 >"$T/out" 2>&1 &
+stopped=$!
+i=0
+until [ -s "$T/hanging" ]; do
+  i=$((i + 1)); [ "$i" -lt 600 ] || fail "the save never hung: $(cat "$T/out")"
+  "$real_sleep" 0.05
+done
+started="$(date +%s)"
+kill -TERM "$stopped"
+rc=0; wait "$stopped" || rc=$?
+[ "$rc" -eq 143 ] || fail "a run stopped mid-save exited $rc: $(cat "$T/out")"
+[ $(($(date +%s) - started)) -lt 10 ] || fail "a run stopped mid-save took $(($(date +%s) - started)) seconds to end"
+holds old old "a run stopped mid-save"
+[ ! -e "$state/given-1" ] || fail "a run stopped mid-save left its copy"
+case "$(vms)" in *-1*) fail "a run stopped mid-save left its VM: $(vms)" ;; esac
+# As launchd does with an agent's process group once it exits: the timer of
+# the save that was stopped, and the stand-in's hung VM command.
+for p in /proc/[0-9]*; do
+  ! tr '\0' '\n' 2>/dev/null <"$p/environ" | grep -qxF "TEST_RUNNER_RUN=$tmp" || kill "${p#/proc/}" 2>/dev/null || true
+done
+no_leftovers
+pass "a slot stopped while a save hangs cleans up at once, and the store is untouched"
 
 # The copy goes when the run fails too, and a share that never appears
 # costs the job its caches, with nothing asked or saved.

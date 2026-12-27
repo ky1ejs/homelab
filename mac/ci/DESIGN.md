@@ -284,7 +284,7 @@ from the allowlist, never the request's spelling.
 | `permission` | login | `GET /repos/{owner}/{repo}/collaborators/{username}/permission` | the repository, Metadata: read | `permission`; any status but 200 is a failure |
 | `member` | login | an organisation owner: `GET /orgs/{org}/members/{username}`. A personal account: only the `GET /repos/{owner}/{repo}/installation` every request makes, whose account type says it is one; no membership call and no token | organisation Members: read | `member`: true for 204, false for 404 or 302; false, with no membership call, when the installation's account is a user |
 | `runners` | none | repository: `GET /repos/{owner}/{repo}/actions/runners?per_page=100&page=N`. Organisation: `GET /orgs/{org}/actions/runners?per_page=100&page=N`. Pages until a short one, at most 3; a fourth is a failure | repository: the repository, Administration: read. Organisation: Self-hosted runners: read | per runner whose name is this Studio's (`mac-studio-<slot>-<14 digits>`) only: `id`, `name`, `online` (GitHub's `status` is `online`), `busy` |
-| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=50`, `GET .../actions/runs/{run_id}/jobs` for at most 25 of those runs that are unfinished or ended in the last 30 minutes, and `GET .../compare/{default}...{head_sha}` | as `runs`; the compare needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
+| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=100`, `GET .../actions/runs/{run_id}/jobs` for at most 50 of those runs that are unfinished or ended in the last 30 minutes, and `GET .../activity?ref=refs/heads/{default}&per_page=100`, the branch's history | as `runs`; the history needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
 
 The endpoints' permissions are from [Permissions required for GitHub
 Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
@@ -368,8 +368,8 @@ network (`runners` 60). `jitconfig` and `delete` stay within 4 calls, 40
 seconds, at either scope: an organisation's registration is the lookup,
 the token, the group list and the registration; a delete the lookup, the
 token, the read and the delete. `default-push` makes as many calls as it
-needs to find the job, and starts none after 60 seconds, so it ends within
-70. That keeps the runner's 90 seconds;
+needs to find the job, and starts none 60 seconds after the request began,
+so it ends within 70. That keeps the runner's 90 seconds;
 cleanup's 12 are short of it at both scopes, as section 1 already counts
 at repository scope. GitHub's answer to a read is read up to 4 MB, since
 100 runs each carry the repository twice (about 1.5 MB a page, estimated,
@@ -1666,9 +1666,15 @@ the default branch changes what a later job starts from.
      ([Secure use reference, Using just-in-time runners](https://docs.github.com/en/actions/reference/security/secure-use#using-just-in-time-runners),
      read 2026-12-27 in `github/docs`);
   3. that job `completed` with conclusion `success`;
-  4. the run's commit already on the default branch: compared with it,
-     nothing ahead. A run's `head_branch` is a pushed tag's name too, so
-     without this a tag named `main` on an unmerged commit would pass.
+  4. in the default branch's own history (`GET .../activity`), a push or
+     merge that moved the branch to the run's commit, no more than 10
+     minutes before GitHub created the run. A run's `head_branch` is a
+     pushed tag's name too, so without this a tag named `main` would pass.
+     That the commit is on the branch would not be enough: so is each
+     commit of a merged pull request, one it later undid included (found
+     in review of ky1ejs/homelab#251). Nor that the branch once ended
+     there: a tag could run what the branch has since reverted. GitHub
+     created the runs of Pillar's pushes 3 seconds after them.
 
   The job's workflow, its environment and its VM have no part in the
   answer, and the runner reads no file of the VM's before it. A pull
@@ -1685,7 +1691,8 @@ the default branch changes what a later job starts from.
 
 What it doesn't stop: code merged to the default branch, a dependency's
 included, writes the store, and reverting it leaves the store as it was.
-Deleting `store-<entry>` resets it (`docs/mac-studio.md`). And every later
+Deleting `store-<entry>` resets it (`docs/mac-studio.md`), once no job of
+a push from before the revert is left to fill it again. And every later
 job of the entry can read what a push's job left in those two folders, so
 no job may put a secret there.
 
@@ -1902,10 +1909,12 @@ Added for a public entry's caches (D13):
 20. Pillar's: a pull request's job boots with `--dir caches:...:ro` alone,
     a write to `/Volumes/My Shared Files/caches` in it fails, and its log
     ends `nothing saved from it`; a push to `main` logs `swiftpm cache
-    saved` and `compilation cache saved`, and `store-pillar` appears; the
-    next job logs both copied in. That a token narrowed to Actions: read
-    and Metadata: read may compare commits of a public repository, which
-    GitHub's documentation says of any token
+    saved`, and `store-pillar` appears; the next job logs it copied in.
+    `compilation` follows once Pillar's builds read
+    `CI_COMPILATION_CACHE`, which is a change to Pillar; until then its
+    jobs log that they added nothing to it. That a token narrowed to
+    Actions: read and Metadata: read may read a public repository's
+    activity, which GitHub's documentation says of any token
     (`ci-key-holder default-push ky1ejs/pillar <runner name>` answers
     within 30 minutes of the job). How long a 2 GB tar takes over
     `tart exec`: it holds the slot after each push's job.
@@ -2422,6 +2431,8 @@ Why these parts:
   the runner's to get wrong.
 - **No writable share at all, not one emptied for untrusted jobs.** The
   runner can't know which job it will get when the VM boots.
+- **The branch's history, not `git`'s.** Ancestry can't tell a commit the
+  branch moved to from one a merged pull request carried in.
 - **Only `push`.** A `schedule` or `workflow_dispatch` run on the default
   branch runs its code too, but a dispatch takes inputs from whoever sends
   it, and pushes are often enough to keep the store fresh.
@@ -2429,8 +2440,13 @@ Why these parts:
   content or by commit, so a store from an older `main` is slower, never
   wrong.
 
-It costs at most 10 GB of disk an entry, and the time to pack and copy a
-store after each push's job, not measured on the Studio yet.
+It costs at most 10 GB of disk an entry, and as much again on a slot while
+a job runs on a copy that the store has since replaced. It also costs the
+time to pack and copy a store after each push's job, not measured on the
+Studio yet. In a CI VM there on 2026-12-27, Pillar's build for testing took
+39 to 47 seconds from the DerivedData GitHub's cache restores, and with a
+full compile store as well 10 seconds for the same code and 15 with one
+file edited. That store was 671 MB.
 
 Revisit if a push's save holds its slot long enough to matter, or if
 GitHub changes what a run's event or a job's `runner_name` records.

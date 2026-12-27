@@ -1420,21 +1420,27 @@ at() { printf '%s/at%s' "$T" "${1//\//_}"; }
 main_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 old_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 # A push to main whose second run's one Mac job went to $ran, and finished
-# well, on a commit main has since gone past. $1, a jq filter, changes the
+# well, on a commit main has since gone past: a merge moved main there 3
+# seconds before GitHub created the run. $1, a jq filter, changes the
 # runs' answer, and $2 the second run's jobs'.
 pushed() {
   reset
   printf '200\n{"id": 1, "full_name": "ky1ejs/pr-bar", "default_branch": "main", "description": "SECRETSTEP"}\n' >"$(at "$repo_at")"
   { echo 200; jq -cn --arg main "$main_sha" --arg old "$old_sha" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     def run($id; $sha; $status): {id: $id, name: "SECRETSTEP", event: "push", status: $status, updated_at: $now,
+      created_at: "2026-12-19T09:00:03Z",
       head_branch: "main", head_sha: $sha, head_repository: {full_name: "ky1ejs/pr-bar"},
       repository: {full_name: "ky1ejs/pr-bar"}};
     {total_count: 2, workflow_runs: [run(31; $main; "in_progress"), run(32; $old; "completed")]}' | jq -c "${1:-.}"; } >"$(at "$repo_at/actions/runs")"
   printf '200\n{"jobs": [{"id": 1, "run_id": 31, "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 7"}, {"id": 2, "run_id": 31, "status": "queued", "conclusion": null, "runner_name": null}]}\n' >"$(at "$repo_at/actions/runs/31/jobs")"
   { echo 200; jq -cn --arg ran "$ran" '{jobs: [{id: 3, run_id: 32, status: "completed", conclusion: "success", runner_name: "mac-studio-1-20261219100001"},
     {id: 4, run_id: 32, name: "SECRETSTEP", status: "completed", conclusion: "success", runner_name: $ran}]}' | jq -c "${2:-.}"; } >"$(at "$repo_at/actions/runs/32/jobs")"
-  printf '200\n{"status": "behind", "ahead_by": 0, "behind_by": 25, "files": []}\n' >"$(at "$repo_at/compare/main...$old_sha")"
-  printf '200\n{"status": "identical", "ahead_by": 0, "behind_by": 0}\n' >"$(at "$repo_at/compare/main...$main_sha")"
+  moves "$main_sha" 2026-12-19T09:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+}
+# main's history, as GitHub lists it: a merge to each commit at each time.
+moves() {
+  { echo 200; jq -cn '$ARGS.positional as $a | [range(0; $a | length; 2) | {activity_type: "pr_merge", ref: "refs/heads/main",
+    before: "SECRETSTEP", after: $a[.], timestamp: $a[. + 1]}]' --args "$@"; } >"$(at "$repo_at/activity")"
 }
 # push_answer <check> <word>: that word, and nothing of GitHub's but it.
 push_answer() {
@@ -1443,13 +1449,13 @@ push_answer() {
   pass "default-push: $1: $2"
 }
 pushed
-push_answer "a finished job of a push to main, on a commit main holds" yes
+push_answer "a finished job of a push to main, since moved on" yes
 calls_were "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" \
   "GET /repos/ky1ejs/pr-bar" \
-  "GET /repos/ky1ejs/pr-bar/actions/runs?event=push&branch=main&per_page=50" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?event=push&branch=main&per_page=100" \
   "GET /repos/ky1ejs/pr-bar/actions/runs/31/jobs?filter=latest&per_page=100" \
   "GET /repos/ky1ejs/pr-bar/actions/runs/32/jobs?filter=latest&per_page=100" \
-  "GET /repos/ky1ejs/pr-bar/compare/main...$old_sha?per_page=1"
+  "GET /repos/ky1ejs/pr-bar/activity?ref=refs/heads/main&per_page=100"
 token_asked 9 "$read_token"
 pass "default-push: its calls, with a read token for the one repository"
 pushed '.workflow_runs[1].head_sha = "'"$main_sha"'"'
@@ -1460,7 +1466,7 @@ push_answer "the same on main's newest commit" yes
 # so a run GitHub listed anyway doesn't pass.
 pushed . '.jobs[1].runner_name = "mac-studio-1-20261219100003"'
 push_answer "a runner no push's job names, as a pull request's is" no
-[ "$(grep -c '/compare/' "$T/curl.calls")" = 0 ] || fail "default-push compared a commit for a job it never found"
+[ "$(grep -c '/activity' "$T/curl.calls")" = 0 ] || fail "default-push read main's history for a job it never found"
 pushed '.workflow_runs = []'
 push_answer "no push at all" no
 for event in pull_request pull_request_target workflow_dispatch schedule workflow_run; do
@@ -1479,11 +1485,25 @@ pushed '.workflow_runs[1].updated_at = "2026-01-01T00:00:00Z"'
 push_answer "a run that ended long before the question" no
 pushed '.workflow_runs[1].head_sha = "main"'
 push_answer "a run whose commit is not a SHA" no
-for status in ahead diverged; do
-  pushed
-  printf '200\n{"status": "%s", "ahead_by": 1, "behind_by": 3}\n' "$status" >"$(at "$repo_at/compare/main...$old_sha")"
-  push_answer "a tag named main, on a commit main does not hold ($status)" no
-done
+# A tag named main is a push whose head_branch is main. Its run must not
+# pass on a commit main never moved to, one of a merged pull request's own
+# included (PR 251's review), nor on one main once moved to, which can hold
+# what main has since reverted.
+pushed
+moves "$main_sha" 2026-12-19T09:00:00Z
+push_answer "a tag named main, on a commit main never moved to" no
+pushed
+moves "$old_sha" 2026-12-19T08:00:00Z
+push_answer "a tag named main, on a commit main moved to an hour before" no
+pushed
+moves "$old_sha" 2026-12-19T09:30:00Z
+push_answer "a run from before main moved to its commit" no
+pushed
+moves "$old_sha" 2026-12-19T08:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+push_answer "a commit main moved to twice, the second time by this push" yes
+pushed
+sed -i 's|refs/heads/main|refs/tags/main|g' "$(at "$repo_at/activity")"
+push_answer "a move of another ref to the commit" no
 pushed . '.jobs[1].conclusion = "failure"'
 push_answer "a job that failed" no
 pushed . '.jobs[1].conclusion = "cancelled"'
@@ -1502,8 +1522,11 @@ fails_read default-push ky1ejs/pr-bar "$ran"
 check="default-push with a branch name that would change the request"
 pushed; printf '200\n{"default_branch": "main&event=pull_request"}\n' >"$(at "$repo_at")"
 fails_read default-push ky1ejs/pr-bar "$ran"
-check="default-push when GitHub refuses the comparison" message="could not compare a commit of ky1ejs/pr-bar with main"
-pushed; printf '403\n{"message": "Resource not accessible by integration"}\n' >"$(at "$repo_at/compare/main...$old_sha")"
+check="default-push when GitHub refuses main's history" message="could not read the history of main of ky1ejs/pr-bar"
+pushed; printf '403\n{"message": "Resource not accessible by integration"}\n' >"$(at "$repo_at/activity")"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when main's history is not a list" message="GitHub's answer for the history of main of ky1ejs/pr-bar is not a list of it"
+pushed; printf '200\n[{"ref": "refs/heads/main", "after": "%s", "timestamp": "then"}]\n' "$old_sha" >"$(at "$repo_at/activity")"
 fails_read default-push ky1ejs/pr-bar "$ran"
 check="default-push when a run's jobs can't be read" message="could not read the jobs of ky1ejs/pr-bar"
 pushed; printf '500\n{}\n' >"$(at "$repo_at/actions/runs/31/jobs")"
@@ -1514,11 +1537,24 @@ fails_read default-push ky1ejs/pr-bar "$ran"
 
 # It reads the jobs of at most DEFAULT_PUSH_RUNS runs, however many match.
 most="$(sed -n 's/^DEFAULT_PUSH_RUNS=//p' "$here/key-holder")"
-pushed '.workflow_runs = [range(1; 51) as $n | .workflow_runs[0] | .id = 100 + $n]'
+pushed ".workflow_runs = [range(0; $((most + 1))) as \$n | .workflow_runs[0] | .id = 100 + \$n]"
 printf '200\n{"jobs": []}\n' >"$T/answer-GET-jobs"
-push_answer "50 runs, none with the job" no
+check="default-push with $((most + 1)) runs it could be" message="ky1ejs/pr-bar has over $most pushes to main it could be"
+fails_read default-push ky1ejs/pr-bar "$ran"
 [ "$(grep -c '/jobs?' "$T/curl.calls")" = "$most" ] || fail "default-push read the jobs of $(grep -c '/jobs?' "$T/curl.calls") runs, not $most"
-# Its time, with one call more, is inside the runner's limit.
+# It starts no call past its time, the token's calls counted, so its time
+# with one call more is inside the runner's limit.
+pushed
+cp "$script" "$tmp/key-holder.whole"
+sed -i 's/^DEFAULT_PUSH_SECONDS=.*/DEFAULT_PUSH_SECONDS=-1/' "$script"
+check="default-push out of time" message="ran out of time finding the job of runner $ran in ky1ejs/pr-bar"
+fails_read default-push ky1ejs/pr-bar "$ran"
+cp "$tmp/key-holder.whole" "$script"
+[ "$(sed 1,2d "$T/curl.calls")" = "" ] || fail "default-push called GitHub past its time: $(cat "$T/curl.calls")"
+in_default_push="$(sed -n '/^default_push() {$/,/^}$/p' "$here/key-holder")"
+if [ "$(grep -c 'timed_read "' <<<"$in_default_push")" != 4 ] || grep -q 'read_call' <<<"$in_default_push"; then
+  fail "a call of default_push's is not timed"
+fi
 seconds="$(sed -n 's/^DEFAULT_PUSH_SECONDS=//p' "$here/key-holder")"
 call_seconds="$(sed -n 's/^MAX_TIME=//p' "$here/key-holder")"
 runner_seconds="$(sed -n 's/^key_holder_seconds=//p' "$here/runner")"

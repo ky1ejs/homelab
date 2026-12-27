@@ -3003,8 +3003,8 @@ change what a later job starts from. Its caches are two tars in
 the same two folders a private entry's job has, with the same
 `CI_COMPILATION_CACHE`. When the job ends, the runner asks [the key
 holder](#the-key-holder) whether GitHub shows that its runner took a job of
-a push to the default branch, that it succeeded, and that its commit is on
-that branch. Only then does it pack what the job added and replace the
+a push to the default branch, that it succeeded, and that this push moved
+the branch to its commit. Only then does it pack what the job added and replace the
 store. Any other job, and any failure to find out, saves nothing, and
 `ci-runner-<slot>.log` says `nothing saved from it`. Pillar's is the one
 public entry. DESIGN.md section 10 has the checks, and D13 why.
@@ -3459,7 +3459,8 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
 - **To reset a public entry's caches**, delete its store. The next push to
   its default branch fills it again. Do it after reverting anything
   harmful, such as a bad dependency: the revert doesn't take back what its
-  jobs left in the store.
+  jobs left in the store. First let the Studio's jobs of pushes from before
+  the revert end, or cancel them: one that ends later fills it again.
 
   ```sh
   sudo rm -rf ~worker/Library/Caches/ci/store-pillar
