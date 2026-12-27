@@ -292,7 +292,7 @@ footer { color: var(--muted); font-size: .78rem; margin-top: 2rem;
     {{end}}
     {{if .Week}}<div class="meta">Last week's figures read {{.WeekAge}}{{if .WeekStale}}: <span class="warn">stale</span>, as Cut's GitHub figures or the weekly report are old{{end}}</div>{{end}}
     {{with .History}}
-    <div class="meta words">Day by day{{with .Days}}, {{.}}{{end}}, in the Studio's own days; hover a day for its figures{{if .Stale}}: <span class="warn">the jobs' days are stale</span>{{end}}</div>
+    <div class="meta words">Day by day{{with .Days}}, {{.}}{{end}}, in the Studio's own days; hover a day for its figures{{if .Stale}}: <span class="warn">the jobs' days are stale: the hourly report, the runners' record or GitHub's figures stopped before today</span>{{end}}</div>
     {{with .Note}}<div class="meta">{{.}}</div>{{end}}
     <div class="charts">
       {{range .Charts}}

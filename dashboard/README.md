@@ -142,7 +142,8 @@ percentile and longest waits, and last week's jobs, Cut's by where they ran
 and every repository's on the Studio. Under them, four graphs show the same
 day by day, over up to 30 of the Studio's own days: the queue's p90 wait for
 each entry, jobs a day and the mean job's length for each repository, and
-failed jobs. Hovering a day shows that day's figures, and each graph's table
+failed jobs (failed or stopped, not cancelled; a day with a job of no result
+is a gap). Hovering a day shows that day's figures, and each graph's table
 holds every one. The last day is today, so far: its line is dashed, as its
 counts are not a whole day's yet. A series keeps its colour in every graph, by name. A day a
 source did not cover is a gap, not a zero: the queue's days begin with the

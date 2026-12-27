@@ -315,7 +315,10 @@ components:
           type: integer
           minimum: 0
         failed:
-          description: Of those, the ones that failed. A cancelled job is not counted.
+          description: >-
+            Of those, the ones that failed or were stopped before they
+            finished (the job limit, or a VM or runner that failed). A
+            cancelled job is not counted.
           type: integer
           minimum: 0
 
@@ -454,9 +457,11 @@ components:
           minimum: 0
         failed:
           description: >-
-            Of the with_result jobs, the ones that failed. A cancelled job
-            is not counted. Only on a day results covers: before, there are
-            no failure figures, not none failed.
+            Of the with_result jobs, the ones that failed or were stopped
+            before they finished. A cancelled job is not counted. Only on a
+            day results covers: before, there are no failure figures, not
+            none failed. With with_result under jobs, some jobs' results are
+            not known, so neither is the day's count.
           type: integer
           minimum: 0
     RunnerDay:

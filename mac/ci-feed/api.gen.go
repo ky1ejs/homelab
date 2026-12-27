@@ -249,7 +249,7 @@ type QueueHistoryState string
 
 // RepositoryDay defines model for RepositoryDay.
 type RepositoryDay struct {
-	// Failed Of the with_result jobs, the ones that failed. A cancelled job is not counted. Only on a day results covers: before, there are no failure figures, not none failed.
+	// Failed Of the with_result jobs, the ones that failed or were stopped before they finished. A cancelled job is not counted. Only on a day results covers: before, there are no failure figures, not none failed. With with_result under jobs, some jobs' results are not known, so neither is the day's count.
 	Failed         *int     `json:"failed,omitempty"`
 	JobMinutesMean *float64 `json:"job_minutes_mean,omitempty"`
 	JobMinutesP90  *float64 `json:"job_minutes_p90,omitempty"`
@@ -262,7 +262,7 @@ type RepositoryDay struct {
 
 // RepositoryWeek defines model for RepositoryWeek.
 type RepositoryWeek struct {
-	// Failed Of those, the ones that failed. A cancelled job is not counted.
+	// Failed Of those, the ones that failed or were stopped before they finished (the job limit, or a VM or runner that failed). A cancelled job is not counted.
 	Failed               *int     `json:"failed,omitempty"`
 	JobMinutesMean       *float64 `json:"job_minutes_mean,omitempty"`
 	Jobs                 *int     `json:"jobs,omitempty"`

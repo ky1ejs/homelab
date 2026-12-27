@@ -1160,7 +1160,11 @@ MAX_RECORD_SECONDS = 86400
 
 
 # mac/ci/runner's words for a job's result in its usage record.
-CI_RESULTS = ("succeeded", "failed", "cancelled", "skipped")
+CI_RESULTS = ("succeeded", "failed", "cancelled", "skipped", "stopped")
+# The ones counted as failed: the job failed, or was stopped before it
+# finished (the job limit, a VM or runner that failed), as GitHub counts a
+# timed out job. A cancelled one is not.
+CI_FAILED_RESULTS = ("failed", "stopped")
 
 
 def parse_ci_records(text):
@@ -1385,7 +1389,7 @@ def summarize_ci_repos(runs, since, now):
         o["provision_seconds"] += r["provision_s"]
         if r.get("result"):
             o["with_result"] += 1
-            o["failed"] += r["result"] == "failed"
+            o["failed"] += r["result"] in CI_FAILED_RESULTS
     for o in repos.values():
         o["savings_usd"] = round(o["minutes"] * HOSTED_MACOS_USD_PER_MIN, 2)
     total = {k: sum(o[k] for o in repos.values()) for k in keys}
@@ -1415,11 +1419,12 @@ def summarize_ci_daily(jobs, runs, days, data_end, now, runs_end=None):
     """Day by day over the last `days` of the Studio's own days, for graphs:
     each repository's jobs on the Studio from the runner's record (how many,
     their mean and 90th-percentile length, how many have a result and how
-    many of those failed), and Cut's jobs from GitHub by where they ran
-    (how many, how many failed or timed out, and their 90th-percentile and
-    longest wait). Numbers and repository names only, never a job's name.
-    A day before a source began, or after its last fetch (data_end for
-    GitHub's, runs_end for the runners' record), is not covered, which is
+    many of those failed or were stopped, CI_FAILED_RESULTS), and Cut's
+    jobs from GitHub by where they ran (how many, how many failed or timed
+    out, and their 90th-percentile and longest wait). Numbers and repository
+    names only, never a job's name. A day before a source began, or from
+    the day of its last fetch (data_end for GitHub's, runs_end for the
+    runners' record) unless that day is today, is not covered, which is
     not the same as a day with no jobs."""
     names = ci_days(days, now)
     runs_end = min(runs_end or now, now)
@@ -1439,7 +1444,15 @@ def summarize_ci_daily(jobs, runs, days, data_end, now, runs_end=None):
         if created and created <= data_end:
             jobs_by_day.setdefault(local_day(created), []).append(j)
     out = []
-    end_day, runs_end_day = local_day(data_end), local_day(runs_end)
+    # A source's last day counts only when it is today, so far: an earlier
+    # one ended partway, and its jobs after the last copy or fetch would
+    # read as none.
+    today = names[-1] if names else None
+
+    def through(end):
+        d = local_day(end)
+        return d if d == today else (dt.date.fromisoformat(d) - dt.timedelta(days=1)).isoformat()
+    end_day, runs_end_day = through(data_end), through(runs_end)
     for day in names:
         row = {"date": day,
                "runner_record": bool(first_run) and local_day(first_run) <= day <= runs_end_day,
@@ -1451,7 +1464,7 @@ def summarize_ci_daily(jobs, runs, days, data_end, now, runs_end=None):
             o["lengths"].append(r["job_s"])
             if r.get("result"):
                 o["with_result"] += 1
-                o["failed"] += r["result"] == "failed"
+                o["failed"] += r["result"] in CI_FAILED_RESULTS
         for o in row["repositories"].values():
             lengths = o.pop("lengths")
             o["jobs"] = len(lengths)

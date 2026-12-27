@@ -141,7 +141,8 @@
 # one of succeeded, failed, cancelled or skipped, when the runner printed
 # its "Job ... completed with result: <word>" line: the word after the
 # line's last "result: ", kept only if it is one of the runner's own, so a
-# job's name can't add anything. It holds the repository, the slot, the
+# job's name can't add anything. A job whose runner never returned 0 and
+# printed no such line is "stopped" (record_usage). It holds the repository, the slot, the
 # result, timestamps and durations only: never a job's name, branch or
 # command, which the runner doesn't read. The repository is the entry's, not
 # the job's: per entry, and per repository only while the entry's group
@@ -887,6 +888,13 @@ record_usage() {
   case "$job_start" in '' | *[!0-9]*) return 0 ;; esac
   [ ! -s "$job_result_file" ] || result="$(cat "$job_result_file" 2>/dev/null)"
   case "$result" in succeeded | failed | cancelled | skipped) ;; *) result="" ;; esac
+  # A job that started and whose runner never returned 0 and printed no
+  # result was stopped: by the job limit, a VM or runner that failed, or a
+  # stop of the slot. Its runner returned 0 with no result line only if
+  # that line changed, which stays unknown.
+  if [ -z "$result" ] && { [ -z "$job_ended" ] || [ "${job_status:-0}" -ne 0 ]; }; then
+    result=stopped
+  fi
   end="${job_ended:-$(date +%s)}"
   prov="$(( ${provisioned_at:-$job_start} - run_start ))"
   [ "$prov" -ge 0 ] || prov=0

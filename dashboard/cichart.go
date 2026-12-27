@@ -127,6 +127,17 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 			jobs = append(jobs, d.Date)
 		}
 		v.Stale = now.Sub(h.Jobs.CollectedAt) > ciWeekStaleAfter
+		// A source that covered earlier days but not today stopped: the
+		// runners' record was last copied, or GitHub's figures last
+		// fetched, before today.
+		if n := len(h.Jobs.Days); n > 0 {
+			last := h.Jobs.Days[n-1]
+			for _, d := range h.Jobs.Days[:n-1] {
+				if (d.RunnerRecord && !last.RunnerRecord) || (d.Github && !last.Github) {
+					v.Stale = true
+				}
+			}
+		}
 	}
 	days := chartDays(append(append([]string{}, queue...), jobs...))
 	if len(days) == 0 {
@@ -165,6 +176,7 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 	failed := map[string]*chartSeries{}
 	var cutGitHub *chartSeries
 	results := false
+	unknown := map[string]bool{}
 	if h.Jobs != nil {
 		for _, d := range h.Jobs.Days {
 			if d.RunnerRecord {
@@ -178,7 +190,14 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 			if d.Results {
 				results = true
 				for _, r := range d.ByRepository {
-					seriesFor(failed, r.Repository, r.Repository).values[d.Date] = float64(intOr(r.Failed, 0))
+					fs := seriesFor(failed, r.Repository, r.Repository)
+					// A day with a job of no result is a gap: that job may
+					// have failed, so the day's count is not known.
+					if r.WithResult == nil || *r.WithResult < r.Jobs {
+						unknown[r.Repository+"\x00"+d.Date] = true
+						continue
+					}
+					fs.values[d.Date] = float64(intOr(r.Failed, 0))
 				}
 			}
 			if d.Github {
@@ -211,7 +230,7 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 					continue
 				}
 				for _, s := range set.m {
-					if _, ok := s.values[d.Date]; !ok {
+					if _, ok := s.values[d.Date]; !ok && !unknown[s.key+"\x00"+d.Date] {
 						s.values[d.Date] = 0
 					}
 				}
@@ -263,7 +282,7 @@ func buildCIHistory(h *cifeed.History, now time.Time) *ciHistoryView {
 	v.Charts = append(v.Charts, drawChart(waitChart, days, sorted(wait), slot, partial, minutes))
 	jobsNote := "Studio jobs a day, from its runners' own record"
 	lengthNote := "the mean Studio job's length"
-	failNote := "failed Studio jobs a day, not counting cancelled ones"
+	failNote := "failed or stopped Studio jobs a day, not counting cancelled ones; a day with a job of no result is a gap"
 	if h.Jobs == nil {
 		jobsNote = "no figures yet: the Studio's hourly report has no days in it"
 		lengthNote, failNote = jobsNote, jobsNote

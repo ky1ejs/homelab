@@ -244,3 +244,36 @@ func TestCIHistoryLegendWhenALineIsNotNamed(t *testing.T) {
 		t.Fatalf("one line that stops before today needs the legend: %+v", wait)
 	}
 }
+
+// A repository's day with a job of no result is a gap in the failures,
+// not a count of the ones that had one.
+func TestCIHistoryFailuresWithAJobOfNoResult(t *testing.T) {
+	failed := chartNamed(t, buildCIHistory(testHistory(), testNow), "failed jobs")
+	// Pillar on the 27th: 12 jobs, 5 with a result.
+	if got := rowFor(failed, "Nov 27"); strings.Join(got, ",") != "0,\u2014,0" {
+		t.Fatalf("the 27th: %v", got)
+	}
+	h := testHistory()
+	h.Jobs.Days[2].ByRepository[0].WithResult = ptr(12)
+	failed = chartNamed(t, buildCIHistory(h, testNow), "failed jobs")
+	if got := rowFor(failed, "Nov 27"); strings.Join(got, ",") != "0,2,0" {
+		t.Fatalf("the 27th, every job with a result: %v", got)
+	}
+}
+
+// A source that covered earlier days but not today has stopped, and the
+// graphs say so.
+func TestCIHistoryStaleWhenASourceStops(t *testing.T) {
+	h := testHistory()
+	h.Jobs.Days[3].Github = true
+	if buildCIHistory(h, testNow).Stale {
+		t.Fatal("every source covers today: not stale")
+	}
+	h.Jobs.Days[3].RunnerRecord, h.Jobs.Days[3].Results = false, false
+	if !buildCIHistory(h, testNow).Stale {
+		t.Fatal("the runners' record stopped before today: stale")
+	}
+	if !buildCIHistory(testHistory(), testNow).Stale {
+		t.Fatal("GitHub's figures stopped before today: stale")
+	}
+}

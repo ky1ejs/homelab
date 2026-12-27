@@ -295,6 +295,9 @@ class CIRepos(unittest.TestCase):
         s = mu.summarize_ci_repos(runs, t(SINCE), t(NOW))
         cut = s["repos"]["cut-watch/cut"]
         self.assertEqual((cut["jobs"], cut["with_result"], cut["failed"]), (4, 3, 1))
+        runs["x"] = mu.parse_ci_records(ci_line(result="stopped", start="2026-11-14T06:00:00Z",
+                                                end="2026-11-14T06:10:00Z"))[0]
+        self.assertEqual(mu.summarize_ci_repos(runs, t(SINCE), t(NOW))["repos"]["cut-watch/cut"]["failed"], 2)
         self.assertEqual(s["first_result"], "2026-11-14T03:00:00Z")
         self.assertIsNone(mu.summarize_ci_repos(self.runs(ci_line()), t(SINCE), t(NOW))["first_result"])
 
@@ -1301,14 +1304,21 @@ class CIDaily(unittest.TestCase):
                          [(True, False), (True, False), (True, True)])
 
     def test_the_runners_days_end_at_the_last_copy_of_their_record(self):
-        # The record was last copied on the 13th: the 14th is not a day of
-        # no jobs, but a day nobody counted, even with a line from it.
+        # The record was last copied partway through the 13th: neither the
+        # 13th nor the 14th is a day of no jobs, but days nobody counted
+        # whole, even with a line from one.
         runs = self.runs(ci_line(start="2026-11-12T15:00:00Z", end="2026-11-12T15:10:00Z", result="failed"),
                          ci_line(start="2026-11-14T15:00:00Z", end="2026-11-14T15:10:00Z"))
         days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-13T20:00:00Z"))
         self.assertEqual([(d["runner_record"], d["results"]) for d in days],
-                         [(True, True), (True, True), (False, False)])
+                         [(True, True), (False, False), (False, False)])
         self.assertEqual(days[2]["repositories"], {})
+        # Copied today: today counts, so far.
+        days = mu.summarize_ci_daily({}, runs, 3, t(NOW), t(NOW), t("2026-11-14T22:00:00Z"))
+        self.assertEqual([d["runner_record"] for d in days], [True, True, True])
+        # And the day of GitHub's last fetch, if not today, does not count.
+        days = mu.summarize_ci_daily({"1": job()}, {}, 3, t("2026-11-13T20:00:00Z"), t(NOW))
+        self.assertEqual([d["github"] for d in days], [False, False, False])
         with tempfile.TemporaryDirectory() as d:
             old = os.environ.get("MAC_USAGE_CI_FILE")
             os.environ["MAC_USAGE_CI_FILE"] = os.path.join(d, "usage.jsonl")
