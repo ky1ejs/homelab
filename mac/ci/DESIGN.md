@@ -2268,8 +2268,8 @@ check makes its emails too vague to act on.
 
 **D12. A compile store for private entries, and none for Pillar.**
 Kyle, on 2026-12-27: "Let's add build and Swift PM cache for both Pillar
-and Cut on HomeLab CI for Mac Studio." What each lacked, from the job logs
-of 18 to 27 December:
+and Cut on HomeLab CI for Mac Studio." He asked for both. What each lacked, from the job logs of 18 to 27
+December:
 
 - **Cut** kept its SwiftPM cache but compiled everything in every job.
   Its builds turn Xcode's compilation cache on, and every job on the
@@ -2291,10 +2291,13 @@ Options.
   times, which a fresh checkout resets, so the app's own code compiles
   again; and a stale product can end up in a later build.
 
-Decided: **A**. For Pillar, GitHub already gives what B would build: a
-pull request's job can read `main`'s cache, and `main` never reads one a
-pull request wrote
-([Caching dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)).
+Decided 2026-12-27: **A**, by the agent that did the work; Kyle accepts it
+by merging. So of the two he named, only Cut gets a cache on the Studio.
+Pillar has both kinds already, from GitHub, which gives what B would
+build: a pull request's job can read `main`'s cache, and `main` never
+reads one a pull request wrote
+([Dependency caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache),
+read 2026-12-27 in GitHub's `github/docs` source).
 
 How it is built, and why:
 
@@ -2303,7 +2306,9 @@ How it is built, and why:
   whole, is broken or its full size. The job writes `store.tar.new`; the
   runner checks it is a plain file within the limit and renames it. A job
   cut short leaves the store before it.
-- **The Mac never unpacks it.** A job wrote it, so only a VM does.
+- **The Mac never unpacks it.** A job wrote it, so only a VM does. The
+  folder is shared with the VM, so the runner also clears anything in it
+  but a plain `store.tar`, as a run starts and before it saves.
 - **6 GB at most** (`compile_max_mb`), 12 GB over the two slots. A larger
   store is deleted, not trimmed: Xcode trims its own with
   `COMPILATION_CACHE_LIMIT_SIZE`, which the build sets lower.
@@ -2312,8 +2317,14 @@ How it is built, and why:
   on `main` reads. That is harmless for a test and not for a release, so
   Cut's TestFlight and App Store builds don't read the variable.
 - **Not for a build whose index is read.** The compiler writes no index
-  for a result it replays, so a dead code check on such a build sees only
-  part of the app.
+  for a result it replays. Cut's iOS build wrote 4,171 index units with an
+  empty store and 59 with a full one, and Periphery then passed, having
+  seen almost nothing. So Cut's iOS build stays uncached, and its Apple TV
+  build and all its tests use the store.
+
+What it saves, timed in a CI VM on the Studio on 2026-12-27: building the
+app and its tests took 60 to 68 seconds without the store and 20 with it.
+A store of 2 GB packs in 5 seconds and unpacks in 2, on the VM's own disk.
 
 Revisit B if GitHub's cache stops serving Pillar, or if Pillar's builds
 grow past the minute they take now.
