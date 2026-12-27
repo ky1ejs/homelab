@@ -43,6 +43,11 @@
 #   CI_HISTORY, one line a fast run that only this file writes and keeps
 #   for CI_HISTORY_DAYS. Every value in it is a number or an entry's name
 #   that passes NAME_RE.
+# - ci_running: the job each slot's runner holds, from the scheduler's
+#   scheduler.running: its repository, run ID, commit and pull request
+#   number, for the NAS dashboard's links. Hex digits, numbers and names
+#   that pass NAME_RE alone: never a job's name, a branch or a commit
+#   message, which the scheduler never has.
 # - ci_daily: the same figures day by day, the Studio's own days, from
 #   CI_DAILY, which sums CI_HISTORY up by day and keeps each day for
 #   CI_DAILY_DAYS, so the dashboard's graphs outlast CI_HISTORY.
@@ -403,6 +408,40 @@ def ci_queue(state_dir=CI_STATE, now=None):
         if jobs and NUMBER_RE.match(p[4]):
             row["oldest_wait_minutes"] = max(0, int(now.timestamp()) - int(p[4])) // 60
         out[p[1]] = row
+    return out
+
+
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+PULL_RE = re.compile(r"^[1-9][0-9]{0,8}$")
+
+
+def ci_running(state_dir=CI_STATE, now=None):
+    """scheduler.running as mac/ci/scheduler/running.go writes it, "running
+    <slot> <entry> <poll epoch> <owner>/<repo> <run id> <commit, or ->
+    <pull request, or ->": by slot, the job its runner held at its entry's
+    last poll. A line that is not that is left out, and so is a field that
+    fails its pattern. None with no file."""
+    now = now or utcnow()
+    text = read_small(os.path.join(state_dir, "scheduler.running"), limit=16384)
+    if text is None:
+        return None
+    out = {}
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) != 8 or p[0] != "running" or len(out) >= MAX_NAMES:
+            continue
+        slot, entry, polled, repo, run, commit, pull = p[1:]
+        if not (re.match(r"^[1-9][0-9]{0,2}$", slot) and NAME_RE.match(entry) and NUMBER_RE.match(polled)
+                and REPO_RE.match(repo) and NUMBER_RE.match(run) and int(run) >= 1):
+            continue
+        row = {"entry": entry, "repository": repo, "run_id": int(run),
+               "polled_seconds_ago": max(0, int(now.timestamp()) - int(polled))}
+        if COMMIT_RE.match(commit):
+            row["commit"] = commit
+        if PULL_RE.match(pull):
+            row["pull_request"] = int(pull)
+        out[slot] = row
     return out
 
 
@@ -774,6 +813,7 @@ def collect_fast(now, slots):
         "ci_queue": metrics["queue"],
         "ci_trend": metrics["trend"],
         "ci_daily": metrics["daily"],
+        "ci_running": part(lambda: ci_running(now=now)),
         "tart_images": part(tart_images),
         "colima": part(colima_services),
         "docker": part(docker_services),
@@ -855,6 +895,25 @@ def feed_number(v):
 def feed_pct(v):
     v = feed_count(v)
     return v if v is not None and v <= 100 else None
+
+
+def feed_slot_job(j, busy):
+    """A slot's running job for the feed, or None: only while the slot is
+    busy and its entry's poll is fresh, so a link never names a job that
+    ended. Each value passes its pattern again here."""
+    if not (busy and isinstance(j, dict)):
+        return None
+    age = feed_count(j.get("polled_seconds_ago"))
+    repo, run = j.get("repository"), feed_count(j.get("run_id"))
+    if age is None or age > CI_QUEUE_FRESH_S or not (isinstance(repo, str) and REPO_RE.match(repo)) or not run:
+        return None
+    out = {"repository": repo, "run_id": run, "polled_seconds_ago": age}
+    if isinstance(j.get("commit"), str) and COMMIT_RE.match(j["commit"]):
+        out["commit"] = j["commit"]
+    pull = feed_count(j.get("pull_request"))
+    if pull and pull <= 999999999:
+        out["pull_request"] = pull
+    return out
 
 
 def set_if(out, key, v):
@@ -1004,6 +1063,8 @@ def ci_feed(snap, now):
     collected = parse_time(fast.get("collected"))
     if not collected or not isinstance(fast.get("ci"), list):
         return None
+    running = fast.get("ci_running")
+    running = running if isinstance(running, dict) and "error" not in running else {}
     items = []
     for row in fast["ci"][:CI_FEED_MAX_SLOTS]:
         if not (isinstance(row, dict) and isinstance(row.get("slot"), str) and SLOT_RE.match(row["slot"])):
@@ -1015,6 +1076,7 @@ def ci_feed(snap, now):
         set_if(item, "phase_minutes", feed_count(row.get("phase_minutes")))
         if isinstance(row.get("runner"), str):
             item["runner_running"] = row["runner"] == "running"
+        set_if(item, "job", feed_slot_job(running.get(row["slot"]), item["busy"]))
         items.append(item)
     raw_queue = fast.get("ci_queue")
     if raw_queue is None:

@@ -165,7 +165,9 @@ the links jump between them.
 ## CI figures
 
 The **mac studio CI** card shows the Mac Studio's CI as the Studio last
-wrote it: each slot's phase and how long it has held it, each scheduler
+wrote it: each slot's phase and how long it has held it, and the job it is
+running, linked to its run, its pull request (when the run has one into
+its repository) and its commit on GitHub, each scheduler
 entry's queue and its oldest job's wait, the share of the last day and week
 that every slot was busy and that each entry had a job waiting, its 90th
 percentile and longest waits, and last week's jobs, Cut's by where they ran
@@ -214,7 +216,13 @@ week's tables are marked stale over 3 hours old or when Cut's GitHub
 figures are.
 
 Reading the card needs no identity, like the rest of the page: it is
-numbers and names, the same for every tailnet visitor. **The key reads
+numbers and names, the same for every tailnet visitor. A running job is
+shown only while its slot is busy and the scheduler's poll of it is under
+10 minutes old, and its links are built here from the repository's
+owner/name, the run ID, the 40-digit commit and the pull request number,
+each checked against its pattern: the feed carries no URL, job name,
+branch or commit message. Cut is private, so its links open only for an
+account that can read it. **The key reads
 these figures and nothing else.** It is the web role's: `docker-compose.yml`
 blanks it in the agent's environment, and the agent refuses to start if it
 is there anyway. It is still a line in `dashboard/.env`, in the checkout

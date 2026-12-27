@@ -280,7 +280,7 @@ from the allowlist, never the request's spelling.
 |---|---|---|---|---|
 | `jitconfig` | runner name, label | repository: `POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig`. Organisation: `GET /orgs/{org}/actions/runner-groups`, for the ID of the group the entry names, then `POST /orgs/{org}/actions/runners/generate-jitconfig` | the repository and Administration: write; at organisation scope, organisation Self-hosted runners: write and no repository permission | `runner_id`, `encoded_jit_config` |
 | `delete` | runner ID | `GET` then `DELETE` `.../actions/runners/{runner_id}` at the entry's scope | as `jitconfig` | `deleted`, `busy` or `gone` |
-| `runs` | `queued` or `in_progress`, optional ETag | `GET /repos/{owner}/{repo}/actions/runs?status=...&per_page=100` | the repository, Actions: read and Metadata: read | per run `id`, `event`, `head_repository` (its full name), `actor` and `triggering_actor` (logins), `private` |
+| `runs` | `queued` or `in_progress`, optional ETag | `GET /repos/{owner}/{repo}/actions/runs?status=...&per_page=100` | the repository, Actions: read and Metadata: read | per run `id`, `event`, `head_repository` (its full name), `actor` and `triggering_actor` (logins), `private`, `head_sha` (40 lower-case hex digits, or empty) and `pull_request` (the highest number of the run's pull requests whose base is this repository, or 0), the last two for section 7's running file |
 | `jobs` | run ID, optional ETag | `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100` | as `runs` | per job `id`, `run_id`, `status`, `labels`, `created_at`, `runner_name` (empty while GitHub's is null) |
 | `fork-approval` | none | `GET /repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval` | the repository, Administration: read | `approval_policy` |
 | `permission` | login | `GET /repos/{owner}/{repo}/collaborators/{username}/permission` | the repository, Metadata: read | `permission`; any status but 200 is a failure |
@@ -1376,6 +1376,19 @@ GitHub fails them after 24 hours, unless Kyle sets that repository's
 `MAC_CI_RUNNER` to `github`. `hl ci
 status` and `hl ci queue` read the same file, and the slots' `assign-`,
 `assigned-` and `hold-` files.
+
+**The running file.** After each pass the scheduler also writes
+`scheduler.running`: a line `running <slot> <entry> <poll epoch>
+<owner>/<repo> <run id> <commit, or -> <pull request, or ->` per slot, counted
+from 1, whose runner held a job at its entry's last poll, matched by the
+runner's name to an in-progress job of the poll's jobs lists. The run's
+commit and pull request come with the `runs` read (section 1's table), so
+it costs no call. A slot whose entry's poll failed keeps its line from
+the poll before. The diagnostics collector carries it into the CI feed,
+and the NAS dashboard links each running job's run, commit and pull
+request. It is numbers, 40 hex digits and the config's names: a job's
+name, branch and commit message never reach it, since the key holder
+prints none of them.
 
 **The queue file.** After each pass, beside `scheduler.health`, the
 scheduler writes `scheduler.queue` for `hl ci queue` (HOMELAB-34): a line

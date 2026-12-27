@@ -377,9 +377,14 @@ header comments carry the rationale, not just the mechanics:
   pass, which `mac/ci/heartbeat` and `hl ci` read, and `scheduler.queue`
   (`queue.go`), each entry's queued job count and oldest job's creation
   time, which `hl ci queue`, `mac/ci/heartbeat`'s queue lines and
-  `mac/diag-mcp/mac-diag`'s `ci_queue` read. A change to either file's
-  lines is a change to their readers and to `test-homelab`'s,
-  `test-heartbeat`'s or `test_mac_diag.py`'s fixtures. Neither may carry text copied from GitHub. It has no drain: a restart must keep every
+  `mac/diag-mcp/mac-diag`'s `ci_queue` read, and `scheduler.running`
+  (`running.go`), each slot's running job's repository, run ID, commit and
+  pull request number, which `mac-diag`'s `ci_running` reads into the CI
+  feed for the dashboard's links. A change to any of these files' lines is
+  a change to their readers and to `test-homelab`'s, `test-heartbeat`'s or
+  `test_mac_diag.py`'s fixtures. None may carry text copied from GitHub:
+  a commit is 40 hex digits, and the rest are numbers and the config's
+  names. It has no drain: a restart must keep every
   taken assignment and kill no job (`TestRestartOverRealFilesKillsNoJob`).
   The slot files it writes are `mac/ci/runner`'s, so a change to their
   names or fields is a change to both and to `mac/ci/test-runner`'s

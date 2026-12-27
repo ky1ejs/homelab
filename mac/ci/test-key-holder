@@ -262,9 +262,12 @@ EOF
 chmod 644 "$allowlist"
 
 # GitHub's answers to the reads, with fields beyond the ones the key
-# holder prints: a run's repository object, name and commit; a job's
-# steps, runner group and URLs. None of them may reach its answer, and
-# SECRETSTEP is in none of the fields it prints.
+# holder prints: a run's repository object, name and commit message, and
+# its pull requests' branches; a job's steps, runner group and URLs. None
+# of them may reach its answer, and SECRETSTEP is in none of the fields it
+# prints. Of the first run's pull requests, only 41 and 52 are into this
+# repository and whole numbers, so 52 is its pull_request; the second's
+# head_sha is not a commit, so it prints "".
 mkdir -p "$tmp/fixtures"
 cat >"$tmp/fixtures/runs.json" <<'EOF'
 {
@@ -277,10 +280,17 @@ cat >"$tmp/fixtures/runs.json" <<'EOF'
       "triggering_actor": { "login": "ky1ejs", "id": 1 },
       "head_repository": { "full_name": "ky1ejs/pr-bar", "private": true, "owner": { "login": "ky1ejs" } },
       "repository": { "full_name": "ky1ejs/pr-bar", "private": true, "description": "SECRETSTEP" },
-      "head_commit": { "message": "SECRETSTEP" }
+      "head_commit": { "message": "SECRETSTEP" },
+      "pull_requests": [
+        { "number": 41, "head": { "ref": "SECRETSTEP" }, "base": { "ref": "main", "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } },
+        { "number": 52, "base": { "repo": { "url": "https://api.github.com/repos/KY1EJS/PR-Bar" } } },
+        { "number": 99, "base": { "repo": { "url": "https://api.github.com/repos/someone/pr-bar" } } },
+        { "number": 7.5, "base": { "repo": { "url": "https://api.github.com/repos/ky1ejs/pr-bar" } } }
+      ]
     },
     {
       "id": 30433643, "event": "pull_request", "status": "queued",
+      "head_sha": "SECRETSTEP", "pull_requests": [],
       "actor": { "login": "someone" },
       "triggering_actor": { "login": "dependabot[bot]" },
       "head_repository": null,
@@ -886,6 +896,9 @@ pass "an organisation-scope entry with no runner group: a failure, no call"
 recorded() { cat "$here/testdata/key-holder/$1"; }
 
 runs_ok="$(recorded runs.json)"
+# The same runs read from Cut: the pull requests are pr-bar's, so none is
+# Cut's.
+cut_runs_ok="$(jq -c '.runs[].pull_request = 0' <<<"$runs_ok")"
 jobs_ok="$(recorded jobs.json)"
 read_token='{"repositories":["pr-bar"],"permissions":{"actions":"read","metadata":"read"}}'
 cache="$keydir/tokens/ky1ejs+pr-bar+actions-read"
@@ -1668,13 +1681,13 @@ for length in 521 1100; do
   tok1="$(sed 's/@N@/1/' "$T/token-shape")"
   tok2="$(sed 's/@N@/2/' "$T/token-shape")"
   [ "${#tok1}" = "$length" ] || fail "the stateless token is ${#tok1} characters, not $length"
-  answered "runs of Cut with a stateless token of $length" "$runs_ok" runs cut-watch/cut queued
+  answered "runs of Cut with a stateless token of $length" "$cut_runs_ok" runs cut-watch/cut queued
   [ "$(sed -n 3p "$T/curl.auth")" = "GET /repos/cut-watch/cut/actions/runs?status=queued&per_page=100 Authorization: Bearer $tok1 600" ] ||
     fail "the read's header with a stateless token of $length: $(sed -n 3p "$T/curl.auth")"
   [ "$(sed -n 2p "$keydir/tokens/cut-watch+cut+actions-read")" = "$tok1" ] ||
     fail "the cache holds $(sed -n 2p "$keydir/tokens/cut-watch+cut+actions-read")"
   : >"$T/curl.calls"; : >"$T/curl.auth"
-  answered "runs of Cut from the cache with a stateless token of $length" "$runs_ok" runs cut-watch/cut in_progress
+  answered "runs of Cut from the cache with a stateless token of $length" "$cut_runs_ok" runs cut-watch/cut in_progress
   [ "$(cat "$T/curl.auth")" = "GET /repos/cut-watch/cut/actions/runs?status=in_progress&per_page=100 Authorization: Bearer $tok1 600" ] ||
     fail "the cached stateless token of $length's header: $(cat "$T/curl.auth")"
   run jitconfig ky1ejs/pr-bar "$name" pr-bar-mac

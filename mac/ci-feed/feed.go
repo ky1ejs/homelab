@@ -23,6 +23,7 @@ var (
 	slotRE       = regexp.MustCompile(`^[0-9]{1,3}$`)
 	phaseRE      = regexp.MustCompile(`^[a-z-]{1,24}$`)
 	repositoryRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$`)
+	commitRE     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // feedServer serves the file mac/diag-mcp's collector writes. It reads it
@@ -175,6 +176,27 @@ func validate(f *CIFeed) error {
 			bad("slots.items[%d].phase is not a phase word", i)
 		}
 		nonnegPtr(fmt.Sprintf("slots.items[%d].phase_minutes", i), it.PhaseMinutes)
+		if j := it.Job; j != nil {
+			// The dashboard builds links from these: each its pattern.
+			if !it.Busy {
+				bad("slots.items[%d].job is on a slot that is not busy", i)
+			}
+			if !repositoryRE.MatchString(j.Repository) {
+				bad("slots.items[%d].job.repository is not owner/name", i)
+			}
+			if j.RunId < 1 {
+				bad("slots.items[%d].job.run_id is not a run", i)
+			}
+			if j.Commit != nil && !commitRE.MatchString(*j.Commit) {
+				bad("slots.items[%d].job.commit is not a commit", i)
+			}
+			if j.PullRequest != nil && (*j.PullRequest < 1 || *j.PullRequest > 999999999) {
+				bad("slots.items[%d].job.pull_request is not a pull request number", i)
+			}
+			if j.PolledSecondsAgo < 0 || j.PolledSecondsAgo > 600 {
+				bad("slots.items[%d].job.polled_seconds_ago is not under 10 minutes", i)
+			}
+		}
 	}
 
 	q := f.Queue

@@ -66,6 +66,7 @@ func run(log *slog.Logger) error {
 		Log:     log,
 		Health:  scheduler.HealthFile{Path: filepath.Join(env["CI_STATE"], "scheduler.health")},
 		Queue:   scheduler.QueueFile{Path: filepath.Join(env["CI_STATE"], "scheduler.queue")},
+		Running: scheduler.RunningFile{Path: filepath.Join(env["CI_STATE"], "scheduler.running")},
 	}
 	log.Info("ci-scheduler starting", "entries", len(cfg.Entries), "slots", cfg.Slots)
 	return scheduler.Serve(ctx, cfg, deps, scheduler.TartVMs{Home: env["TART_HOME"]}, scheduler.Sleep)

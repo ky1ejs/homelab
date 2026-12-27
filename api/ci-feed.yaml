@@ -101,6 +101,39 @@ components:
         held:
           description: A drain hold that has not run out.
           type: boolean
+        job:
+          $ref: "#/components/schemas/SlotJob"
+
+    SlotJob:
+      description: >-
+        The job the slot's runner holds, as the scheduler's last poll of its
+        entry saw it, present only while the slot is busy and that poll is
+        under 10 minutes old: the dashboard's links to its run, commit and
+        pull request. Never a job's name, a branch or a commit message.
+      type: object
+      additionalProperties: false
+      required: [repository, run_id, polled_seconds_ago]
+      properties:
+        repository:
+          description: The run's repository, owner/name.
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,100}$"
+        run_id:
+          type: integer
+          format: int64
+          minimum: 1
+        commit:
+          description: The run's head commit, when GitHub gave one.
+          type: string
+          pattern: "^[0-9a-f]{40}$"
+        pull_request:
+          description: The highest number of the run's pull requests into the repository, when it has one.
+          type: integer
+          minimum: 1
+          maximum: 999999999
+        polled_seconds_ago:
+          type: integer
+          minimum: 0
 
     Queue:
       type: object

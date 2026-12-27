@@ -42,7 +42,12 @@
 # line of JSON built by jq from named fields alone, so a field GitHub adds
 # is never printed:
 #   {"answer":"ok","runs":[{"id","event","head_repository","actor",
-#     "triggering_actor","private"}],"etag":"...","rate":{"remaining":N,"limit":N}}
+#     "triggering_actor","private","head_sha","pull_request"}],"etag":"...",
+#     "rate":{"remaining":N,"limit":N}}, head_sha the run's commit when it
+#     is 40 lower-case hex digits and "" otherwise, pull_request the
+#     highest number of the run's pull requests into this repository (a
+#     whole number) and 0 when it has none: the NAS dashboard's links to the
+#     job a slot runs (mac/ci/scheduler/running.go);
 #   {"answer":"ok","jobs":[{"id","run_id","status","labels","created_at",
 #     "runner_name"}],"etag":"...","rate":{...}}
 #   {"answer":"ok","approval_policy":"<word>","etag":"...","rate":{...}}
@@ -1157,7 +1162,7 @@ esac
 
 # Only the named fields, each of the type the scheduler reads; anything
 # else in GitHub's answer is dropped, and an answer without them fails.
-"$JQ" -c --arg request "$request" --arg etag "$answer_etag" \
+"$JQ" -c --arg request "$request" --arg etag "$answer_etag" --arg base "$API/repos/$asked" \
   --argjson remaining "$remaining" --argjson limit "$limit" '
   def str: if type == "string" then . else error("not a string") end;
   def id: if type == "number" and . >= 1 and floor == . then . else error("not an ID") end;
@@ -1168,7 +1173,14 @@ esac
     head_repository: (if .head_repository == null then "" else .head_repository.full_name | str end),
     actor: (.actor | login),
     triggering_actor: (.triggering_actor | login),
-    private: (.repository.private == true)
+    private: (.repository.private == true),
+    # Two fields of fixed shape, for a link: anything else is "" or 0. A
+    # run lists pull requests of other repositories that share its branch,
+    # so only those whose base is this repository count.
+    head_sha: (.head_sha | if type == "string" and test("^[0-9a-f]{40}$") then . else "" end),
+    pull_request: ([.pull_requests[]?
+      | select(((.base.repo.url // "") | if type == "string" then ascii_downcase else "" end) == $base)
+      | .number | select(type == "number" and . >= 1 and floor == . and . < 1000000000)] | max // 0)
   };
   def job: {
     id: (.id | id),

@@ -68,6 +68,9 @@ type Deps struct {
 	// Queue, if set, is where Serve writes scheduler.queue after each
 	// pass (queue.go).
 	Queue QueueWriter
+	// Running, if set, is where Serve writes scheduler.running after each
+	// pass (running.go).
+	Running RunningWriter
 }
 
 // Scheduler is not safe for concurrent use: one loop calls Pass.
@@ -119,6 +122,10 @@ type Result struct {
 	// Queues are the polled entries' queued jobs: the count and the
 	// oldest's creation time of those the demand count counts (queue.go).
 	Queues map[string]Queue
+	// Running is each slot the pass saw, counted from 1: the job its
+	// runner holds, or nil when it holds none. A slot whose entry was not
+	// polled this pass is not in it (running.go).
+	Running map[int]*Running
 	// Errors are what failed this pass without ending it: polls, hold,
 	// withdraw, release and slot writes, and cleanup's reads and
 	// deletions, each naming its entry or slot. Pass says what follows
@@ -242,7 +249,9 @@ type entryPoll struct {
 	queued []Job           // queued jobs on the entry's label, trusted
 	hold   string          // why the entry is on hold, or ""
 	taken  map[string]bool // runner names that have a job
-	calls  int             // jobs lists and trust checks: the interval's R
+	// running is the run of each runner name that has a job (running.go).
+	running map[string]Run
+	calls   int // jobs lists and trust checks: the interval's R
 }
 
 // Pass polls every entry that is due, hands free slots out, then cleans up
@@ -309,6 +318,8 @@ func (s *Scheduler) Pass(ctx context.Context) (Result, error) {
 	}
 	// Saved with the next save, the intent's included.
 	s.keepRateLimits(now)
+
+	res.Running = running(views, polls, s.cfg.Entries, now)
 
 	// Each slot's assignment, by entry, and what has become of it.
 	occupied := map[string]int{}
@@ -546,7 +557,7 @@ func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*ent
 			}
 		}
 	}
-	p := &entryPoll{taken: map[string]bool{}}
+	p := &entryPoll{taken: map[string]bool{}, running: map[string]Run{}}
 	type candidate struct {
 		job Job
 		run Run
@@ -566,6 +577,9 @@ func (s *Scheduler) poll(ctx context.Context, e Entry, trust *trustChecks) (*ent
 			if j.RunnerName != "" {
 				// A runner has it, whatever the status says.
 				p.taken[j.RunnerName] = true
+				if j.Status == StatusInProgress {
+					p.running[j.RunnerName] = r
+				}
 				continue
 			}
 			// Tested: every job the entry's runner could be given. Counted:

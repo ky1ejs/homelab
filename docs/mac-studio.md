@@ -3517,7 +3517,10 @@ Beside it, `scheduler.queue` holds a `queue <entry> <poll time> <jobs>
 <oldest job's creation time, or ->` line per entry, from its last
 successful poll, which `hl ci queue` shows, the heartbeat's [queue
 lines](#the-queue-lines) judge, and the diagnostics connector keeps a
-week of.
+week of. And `scheduler.running` holds a `running <slot> <entry> <poll
+time> <owner>/<repo> <run id> <commit, or -> <pull request, or ->` line
+per slot whose runner holds a job, which the CI feed carries to the NAS
+dashboard's links (mac/ci/DESIGN.md section 7, "The running file").
 
 A slot drains as before: waiting `idle` it parks on a request, and
 `ci-drain` counts `idle` safe to restart, since it holds no VM and no
@@ -4088,7 +4091,7 @@ fails Cut, this is not enough: [roll back](#rolling-back) by reverting it.
    scheduler never touched. Then set `IOS_RUNNER` back.
 3. Nothing needs cleaning by hand, and what is left does nothing. When done
    with them, delete from `~worker/Library/Caches/ci` the scheduler's files
-   (`scheduler.json`, `scheduler.health`, `scheduler.queue`, `assign-*`, `assigned-*`,
+   (`scheduler.json`, `scheduler.health`, `scheduler.queue`, `scheduler.running`, `assign-*`, `assigned-*`,
    `release-*`, `hold-*`, `rejected-*`) and the `swiftpm-<entry>-<slot>`
    and `compilation-<entry>-<slot>` caches, the public entries'
    `store-<entry>` and `given-<slot>`, and `~/.config/ci/cut-mac-runners/`. The App can keep Actions:
@@ -5126,8 +5129,8 @@ PR 131) that would have mailed the same disk scan to the owner's inbox.
 The snapshot reuses the other collectors, not copies of them: the newest
 per-minute sample of [`mac/usage`](#usage-and-cost) (without its
 per-session part) and its week summary, the disk scan below, the CI
-slots' phase files as `hl status` reads them, and the scheduler's
-`scheduler.queue` as `hl ci queue` reads it. The host part is at most 5
+slots' phase files as `hl status` reads them, the scheduler's
+`scheduler.queue` as `hl ci queue` reads it, and its `scheduler.running`. The host part is at most 5
 minutes old, the week summary an hour, the disk scan 6 hours.
 
 The one history it keeps itself is the CI queue's, since nothing else

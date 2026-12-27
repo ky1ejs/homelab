@@ -149,10 +149,10 @@ func TestKeyHolderReadsEachAnswer(t *testing.T) {
 	answer := func(s string) *KeyHolder { return testKeyHolder(&scriptedCommand{stdout: s + "\n"}) }
 	rate := `"etag":"W/\"e1\"","rate":{"remaining":4999,"limit":5000}`
 
-	runs, err := answer(`{"answer":"ok","runs":[{"id":7,"event":"pull_request","head_repository":"fork/pr-bar","actor":"a","triggering_actor":"b","private":false}],`+rate+`}`).
+	runs, err := answer(`{"answer":"ok","runs":[{"id":7,"event":"pull_request","head_repository":"fork/pr-bar","actor":"a","triggering_actor":"b","private":false,"head_sha":"`+testSHA+`","pull_request":12}],`+rate+`}`).
 		ListRuns(ctx, anyIn, prBar, StatusInProgress, "")
 	want := Page[Run]{
-		Items: []Run{{ID: 7, Event: "pull_request", HeadRepository: "fork/pr-bar", Actor: "a", TriggeringActor: "b"}},
+		Items: []Run{{ID: 7, Event: "pull_request", HeadRepository: "fork/pr-bar", Actor: "a", TriggeringActor: "b", HeadSHA: testSHA, PullRequest: 12}},
 		ETag:  `W/"e1"`, Rate: Rate{Remaining: 4999, Limit: 5000},
 	}
 	if err != nil || !reflect.DeepEqual(runs, want) {
@@ -293,7 +293,7 @@ func TestKeyHolderRefusesOtherAnswers(t *testing.T) {
 	permRead := func(k *KeyHolder) error { _, err := k.CollaboratorPermission(ctx, anyIn, prBar, "x"); return err }
 	memberRead := func(k *KeyHolder) error { _, err := k.IsOrgMember(ctx, anyIn, cutRepo, "x"); return err }
 	runnersRead := func(k *KeyHolder) error { _, err := k.ListRunners(ctx, anyIn, cutEntry().target()); return err }
-	run := `{"id":1,"event":"push","head_repository":"ky1ejs/pr-bar","actor":"a","triggering_actor":"a","private":true}`
+	run := `{"id":1,"event":"push","head_repository":"ky1ejs/pr-bar","actor":"a","triggering_actor":"a","private":true,"head_sha":"","pull_request":0}`
 	job := `{"id":1,"run_id":1,"status":"queued","labels":[],"created_at":"2026-12-19T10:00:00Z","runner_name":""}`
 	runner := `{"id":1,"name":"mac-studio-1-20261219100002","online":false,"busy":false}`
 	for _, c := range []struct {
@@ -305,6 +305,12 @@ func TestKeyHolderRefusesOtherAnswers(t *testing.T) {
 		{"more after the object", `{"answer":"ok","runs":[],` + okRate + `} {}`, runsRead},
 		{"an unknown key", `{"answer":"ok","runs":[],"steps":[],` + okRate + `}`, runsRead},
 		{"an unknown key in a run", `{"answer":"ok","runs":[` + strings.TrimSuffix(run, "}") + `,"name":"x"}],` + okRate + `}`, runsRead},
+		{"a run without its commit", `{"answer":"ok","runs":[` + strings.Replace(run, `"head_sha":"",`, "", 1) + `],` + okRate + `}`, runsRead},
+		{"a run without its pull request", `{"answer":"ok","runs":[` + strings.Replace(run, `,"pull_request":0`, "", 1) + `],` + okRate + `}`, runsRead},
+		{"a commit outside its pattern", `{"answer":"ok","runs":[` + strings.Replace(run, `"head_sha":""`, `"head_sha":"main"`, 1) + `],` + okRate + `}`, runsRead},
+		{"an upper-case commit", `{"answer":"ok","runs":[` + strings.Replace(run, `"head_sha":""`, `"head_sha":"`+strings.ToUpper(testSHA)+`"`, 1) + `],` + okRate + `}`, runsRead},
+		{"a negative pull request", `{"answer":"ok","runs":[` + strings.Replace(run, `"pull_request":0`, `"pull_request":-1`, 1) + `],` + okRate + `}`, runsRead},
+		{"a pull request of a billion", `{"answer":"ok","runs":[` + strings.Replace(run, `"pull_request":0`, `"pull_request":1000000000`, 1) + `],` + okRate + `}`, runsRead},
 		{"another read's field", `{"answer":"ok","jobs":[],` + okRate + `}`, runsRead},
 		{"no etag", `{"answer":"ok","runs":[],"rate":{"remaining":0,"limit":0}}`, runsRead},
 		{"no rate", `{"answer":"ok","runs":[],"etag":""}`, runsRead},
@@ -555,7 +561,8 @@ func TestKeyHolderRecordedAnswers(t *testing.T) {
 		"runs.json": func(k *KeyHolder) (any, any, error) {
 			got, err := k.ListRuns(ctx, anyIn, prBar, StatusQueued, "")
 			return got, Page[Run]{Items: []Run{
-				{ID: 30433642, Event: "push", HeadRepository: "ky1ejs/pr-bar", Actor: "ky1ejs", TriggeringActor: "ky1ejs", Private: true},
+				{ID: 30433642, Event: "push", HeadRepository: "ky1ejs/pr-bar", Actor: "ky1ejs", TriggeringActor: "ky1ejs", Private: true,
+					HeadSHA: "acb5820ced9479c074f688cc328bf03f341a511d", PullRequest: 52},
 				{ID: 30433643, Event: "pull_request", Actor: "someone", TriggeringActor: "dependabot[bot]"},
 			}, ETag: etag, Rate: rate}, err
 		},

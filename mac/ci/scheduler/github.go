@@ -42,7 +42,10 @@ func (r Repo) Is(fullName string) bool {
 
 // Run is the part of a workflow run the trust test reads (DESIGN.md section
 // 6): the event, the head repository's full name, both actors' logins, and
-// whether the repository reports itself private.
+// whether the repository reports itself private. HeadSHA and PullRequest
+// are for running.go alone: the run's commit, 40 lower-case hex digits or
+// "", and the highest number of its pull requests into the repository, or
+// 0.
 type Run struct {
 	ID              int64
 	Event           string
@@ -50,6 +53,8 @@ type Run struct {
 	Actor           string
 	TriggeringActor string
 	Private         bool
+	HeadSHA         string
+	PullRequest     int64
 }
 
 // Job is one job of a run. Labels are its runs-on labels; RunnerName is
