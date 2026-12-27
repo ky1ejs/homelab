@@ -4837,7 +4837,7 @@ What it records:
 | | Where from | Kept in | Runs |
 |---|---|---|---|
 | CI jobs, minutes, queue wait, runner | GitHub's Actions API for every cut-watch repo, with worker's `cut-watch` token (Actions: read) | `/Users/Shared/mac-usage/state.json` | worker agent `dev.kylejs.mac-usage`, every 15 minutes while worker is logged in |
-| CI jobs by repository: repository, slot, start and end, provisioning seconds and job seconds, from each slot's run | `~worker/Library/Caches/ci/usage.jsonl`, one line a job, which [`mac/ci/runner`](../mac/ci/runner) appends as the run ends; collect copies it into the same file. Never a job's name, a branch or a command: the runner doesn't read them, and the parser drops any field but those six | `/Users/Shared/mac-usage/state.json` | the runner, then the same agent |
+| CI jobs by repository: repository, slot, start and end, provisioning seconds and job seconds, and the job's result, from each slot's run | `~worker/Library/Caches/ci/usage.jsonl`, one line a job, which [`mac/ci/runner`](../mac/ci/runner) appends as the run ends; collect copies it into the same file. The result is `succeeded`, `failed`, `cancelled` or `skipped`, mapped from the runner's own "completed with result:" line, or `stopped` for a job whose runner never returned 0 and printed no such line (the job limit, a VM or runner that failed, a stop of the slot). It is missing on jobs before the runner recorded it (homelab PR 247), and on one whose runner returned 0 with no such line. Failures count `failed` and `stopped`, as GitHub's count includes a timed out job. Never a job's name, a branch or a command: the runner reads only the word after "result:", kept only if it is one of the runner's own, and the parser drops any field but those seven | `/Users/Shared/mac-usage/state.json` | the runner, then the same agent |
 | Agent sessions: active and open hours, prompts, tool calls, and how many ran xcodebuild, Cut's build scripts or a simulator command | Worker's `~/.claude/projects/*/*.jsonl`: timestamps, the worktree, and the name of each tool call and whether a command runs Xcode or a simulator | the same file | the same agent |
 | Each session's Xcode builds and test runs: when, how long, failed or not | Xcode's `LogStoreManifest.plist` index in the session's DerivedData (Cut's `ios/.derivedData`), or Xcode's own DerivedData for its project | the same file | the same agent |
 | Load, CPU, memory, swap and swap writes, memory pressure and free memory percentage, free disk, booted simulators, and the CPU and memory footprint of the VMs, Claude, Xcode and the simulators | `top`, `vm_stat`, `sysctl`, `ps` | `/var/log/mac-usage/host-<day>.jsonl` | root daemon `mac-usage`, every minute |
@@ -5048,7 +5048,15 @@ entry's queued jobs and oldest wait in minutes from a poll in the last 10
 minutes, and how many slots hold a job (phase `starting`, `registered` or
 `saving`). A run asked for sooner than 4 minutes after the last line adds
 none, so a line stands for about 5 minutes. It keeps 8 days, about 2,300
-lines, and `get_ci`'s day and week figures are shares of those lines. Cut's
+lines, and `get_ci`'s day and week figures are shares of those lines.
+Each run also sums those lines up by the Studio's own calendar day into
+`/var/db/mac-diag/ci-daily.json`, root's alone, which keeps a day for 400
+days. A day the 8 days hold only part of never replaces a fuller one
+already kept. The CI feed carries its last 30 days as `history.queue`, for
+the dashboard's graphs, beside `history.jobs`: each repository's jobs, mean
+and 90th-percentile lengths and failures by day from mac-usage's record,
+and Cut's from GitHub, which `mac-usage report --ci-days 30` adds to the
+hourly week summary. Cut's
 Postgres databases are counted by kind, with the patterns
 `mac/claude/sweep-sessions` uses (homelab PR 133), never by name.
 

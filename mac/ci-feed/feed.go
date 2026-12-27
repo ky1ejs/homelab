@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"syscall"
+	"time"
 )
 
 // maxFeedBytes caps the file the collector writes. A whole feed is a few
@@ -116,6 +117,40 @@ func validate(f *CIFeed) error {
 			bad("%s is not a non-negative number", what)
 		}
 	}
+	trendEntries := func(name string, entries []TrendEntry) {
+		if len(entries) > 20 {
+			bad("%s.entries has %d entries", name, len(entries))
+		}
+		for i, e := range entries {
+			at := fmt.Sprintf("%s.entries[%d]", name, i)
+			if !entryRE.MatchString(e.Name) {
+				bad("%s.name is not an entry name", at)
+			}
+			nonneg(at+".samples", e.Samples)
+			pct(at+".waiting_pct", &e.WaitingPct)
+			nonneg(at+".max_queued", e.MaxQueued)
+			nonnegPtr(at+".max_wait_minutes", e.MaxWaitMinutes)
+			nonnegPtr(at+".p90_wait_minutes", e.P90WaitMinutes)
+		}
+	}
+	day := func(at string, d Day) time.Time {
+		t, err := time.Parse(time.DateOnly, d)
+		if err != nil {
+			bad("%s.date is not a day", at)
+		}
+		return t
+	}
+	// A list of days: at most 31, oldest first, none twice.
+	days := func(name string, dates []time.Time) {
+		if len(dates) > 31 {
+			bad("%s has %d days", name, len(dates))
+		}
+		for i := 1; i < len(dates); i++ {
+			if !dates[i].After(dates[i-1]) {
+				bad("%s[%d] is not after the day before it", name, i)
+			}
+		}
+	}
 
 	if f.GeneratedAt.IsZero() {
 		bad("generated_at is missing")
@@ -184,20 +219,7 @@ func validate(f *CIFeed) error {
 		if w.Entries == nil {
 			bad("%s.entries is missing", name)
 		}
-		if len(w.Entries) > 20 {
-			bad("%s.entries has %d entries", name, len(w.Entries))
-		}
-		for i, e := range w.Entries {
-			at := fmt.Sprintf("%s.entries[%d]", name, i)
-			if !entryRE.MatchString(e.Name) {
-				bad("%s.name is not an entry name", at)
-			}
-			nonneg(at+".samples", e.Samples)
-			pct(at+".waiting_pct", &e.WaitingPct)
-			nonneg(at+".max_queued", e.MaxQueued)
-			nonnegPtr(at+".max_wait_minutes", e.MaxWaitMinutes)
-			nonnegPtr(at+".p90_wait_minutes", e.P90WaitMinutes)
-		}
+		trendEntries(name, w.Entries)
 	}
 
 	if w := f.LastWeek; w != nil {
@@ -236,7 +258,94 @@ func validate(f *CIFeed) error {
 			number(at+".minutes", r.Minutes)
 			number(at+".job_minutes_mean", r.JobMinutesMean)
 			number(at+".provision_minutes_mean", r.ProvisionMinutesMean)
+			nonnegPtr(at+".with_result", r.WithResult)
+			nonnegPtr(at+".failed", r.Failed)
 		}
+	}
+
+	if h := f.History; h != nil {
+		q := h.Queue
+		if q.CollectedAt.IsZero() {
+			bad("history.queue.collected_at is missing")
+		}
+		if !q.State.Valid() {
+			bad("history.queue.state is not a state")
+		}
+		if q.Days == nil {
+			bad("history.queue.days is missing")
+		}
+		if q.State != QueueHistoryStateOk && len(q.Days) > 0 {
+			bad("history.queue.days is not empty while its state is %s", q.State)
+		}
+		dates := make([]time.Time, len(q.Days))
+		for i, d := range q.Days {
+			at := fmt.Sprintf("history.queue.days[%d]", i)
+			dates[i] = day(at, d.Date)
+			nonneg(at+".samples", d.Samples)
+			pct(at+".slots_busy_pct", d.SlotsBusyPct)
+			pct(at+".all_slots_busy_pct", d.AllSlotsBusyPct)
+			if d.Entries == nil {
+				bad("%s.entries is missing", at)
+			}
+			trendEntries(at, d.Entries)
+		}
+		days("history.queue.days", dates)
+
+		j := h.Jobs
+		if j == nil {
+			j = &JobsHistory{CollectedAt: f.GeneratedAt, Days: []JobsDay{}}
+		}
+		if j.CollectedAt.IsZero() {
+			bad("history.jobs.collected_at is missing")
+		}
+		if j.Days == nil {
+			bad("history.jobs.days is missing")
+		}
+		dates = make([]time.Time, len(j.Days))
+		for i, d := range j.Days {
+			at := fmt.Sprintf("history.jobs.days[%d]", i)
+			dates[i] = day(at, d.Date)
+			if d.ByRepository == nil || d.CutByRunner == nil {
+				bad("%s's lists are missing", at)
+			}
+			if len(d.ByRepository) > 20 {
+				bad("%s.by_repository has %d rows", at, len(d.ByRepository))
+			}
+			if !d.RunnerRecord && len(d.ByRepository) > 0 {
+				bad("%s.by_repository is not empty on a day the record does not cover", at)
+			}
+			for k, r := range d.ByRepository {
+				rat := fmt.Sprintf("%s.by_repository[%d]", at, k)
+				if !repositoryRE.MatchString(r.Repository) {
+					bad("%s.repository is not a repository name", rat)
+				}
+				nonneg(rat+".jobs", r.Jobs)
+				number(rat+".job_minutes_mean", r.JobMinutesMean)
+				number(rat+".job_minutes_p90", r.JobMinutesP90)
+				nonnegPtr(rat+".with_result", r.WithResult)
+				nonnegPtr(rat+".failed", r.Failed)
+				if !d.Results && (r.WithResult != nil || r.Failed != nil) {
+					bad("%s has failures on a day results do not cover", rat)
+				}
+			}
+			if len(d.CutByRunner) > 3 {
+				bad("%s.cut_by_runner has %d rows", at, len(d.CutByRunner))
+			}
+			if !d.Github && len(d.CutByRunner) > 0 {
+				bad("%s.cut_by_runner is not empty on a day GitHub's figures do not cover", at)
+			}
+			for k, r := range d.CutByRunner {
+				rat := fmt.Sprintf("%s.cut_by_runner[%d]", at, k)
+				if !r.Runner.Valid() {
+					bad("%s.runner is not a runner kind", rat)
+				}
+				nonneg(rat+".jobs", r.Jobs)
+				nonnegPtr(rat+".failed", r.Failed)
+				number(rat+".wait_p90_s", r.WaitP90S)
+				number(rat+".wait_max_s", r.WaitMaxS)
+			}
+		}
+		days("history.jobs.days", dates)
 	}
 	return errors.Join(errs...)
 }

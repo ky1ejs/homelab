@@ -137,8 +137,13 @@
 # "end":<UTC>,"provision_s":<n>,"job_s":<n>}. Start is the take of the
 # assignment; provision_s runs to the runner waiting for a job; job_s runs
 # from the runner's "Running job:" line to its exit, before the SwiftPM
-# copy back. A run that took no job writes none. It holds the repository,
-# the slot, timestamps and durations only: never a job's name, branch or
+# copy back. A run that took no job writes none. It also holds "result",
+# one of succeeded, failed, cancelled or skipped, when the runner printed
+# its "Job ... completed with result: <word>" line: the word after the
+# line's last "result: ", kept only if it is one of the runner's own, so a
+# job's name can't add anything. A job whose runner never returned 0 and
+# printed no such line is "stopped" (record_usage). It holds the repository, the slot, the
+# result, timestamps and durations only: never a job's name, branch or
 # command, which the runner doesn't read. The repository is the entry's, not
 # the job's: per entry, and per repository only while the entry's group
 # admits one. mac/usage's parser drops any other
@@ -180,6 +185,8 @@ drained_file="$state/drained-$slot"
 # runner printed "Running job:", written by watch_for_job.
 usage_file="$state/usage.jsonl"
 job_start_file="$state/jobstart-$slot"
+# The job's result word for the usage record, written by watch_for_job.
+job_result_file="$state/jobresult-$slot"
 # A file for each background subshell this run has started (see stop_bg).
 bg_dir="$state/bg-$slot"
 # The entry's SwiftPM cache on this slot, cache_dir, set once the entry is
@@ -298,7 +305,7 @@ drop_assignment() {
 # taken file that is not an assignment is moved to rejected-<slot>.json, so
 # it is never read again, and fails the run. Sets assignment_id and entry.
 # Left by a run that did not get to its cleanup: that run is over.
-rm -f "$assigned_file" "$release_file" "$job_start_file"
+rm -f "$assigned_file" "$release_file" "$job_start_file" "$job_result_file"
 phase_now=""
 while :; do
   if drain_requested; then
@@ -803,7 +810,7 @@ nap() {
 # job doesn't count; watch_idle covers that. The limit is this function's
 # child, so it goes when the runner's output ends.
 watch_for_job() {
-  local line limit_pid=""
+  local line result limit_pid=""
   while IFS= read -r line; do
     printf '%s\n' "$line"
     case "$line" in
@@ -820,6 +827,18 @@ watch_for_job() {
           tart stop "$vm"
         ) &
         limit_pid=$!
+        ;;
+      *"completed with result: "*)
+        # The runner's own words for a result (TaskResult), mapped to the
+        # usage record's. Anything else, a job's name included, is dropped.
+        result="${line##*completed with result: }"
+        case "${result%$'\r'}" in
+          Succeeded | SucceededWithIssues) printf 'succeeded\n' ;;
+          Failed) printf 'failed\n' ;;
+          Canceled | Abandoned) printf 'cancelled\n' ;;
+          Skipped) printf 'skipped\n' ;;
+          *) false ;;
+        esac >"$job_result_file" 2>/dev/null || rm -f "$job_result_file" 2>/dev/null || true
         ;;
     esac
   done
@@ -863,18 +882,42 @@ drop_cache=""
 # Written from the top of cleanup so a job that ends in a limit or a failure counts too.
 # Never fails the cleanup.
 record_usage() {
-  local job_start end prov
+  local job_start end prov result=""
   [ -s "$job_start_file" ] || return 0
   job_start="$(cat "$job_start_file")"
   case "$job_start" in '' | *[!0-9]*) return 0 ;; esac
+  [ ! -s "$job_result_file" ] || result="$(cat "$job_result_file" 2>/dev/null)"
+  case "$result" in succeeded | failed | cancelled | skipped) ;; *) result="" ;; esac
+  # A job that started and whose runner never returned 0 and printed no
+  # result was stopped: by the job limit, a VM or runner that failed, or a
+  # stop of the slot. Its runner returned 0 with no result line only if
+  # that line changed, which stays unknown.
+  if [ -z "$result" ] && { [ -z "$job_ended" ] || [ "${job_status:-0}" -ne 0 ]; }; then
+    result=stopped
+  fi
   end="${job_ended:-$(date +%s)}"
   prov="$(( ${provisioned_at:-$job_start} - run_start ))"
   [ "$prov" -ge 0 ] || prov=0
   [ "$end" -ge "$job_start" ] || end="$job_start"
   jq -nc --arg repo "$owner/$repo" --arg slot "$slot" --argjson s "$run_start" \
     --argjson e "$end" --argjson p "$prov" --argjson j "$((end - job_start))" \
+    --arg r "$result" \
     '{repo: $repo, slot: ($slot | tonumber), start: ($s | todate), end: ($e | todate),
-      provision_s: $p, job_s: $j}' >>"$usage_file" 2>/dev/null || true
+      provision_s: $p, job_s: $j} + (if $r == "" then {} else {result: $r} end)' >>"$usage_file" 2>/dev/null || true
+}
+
+# The runner prints its result line just before it exits, and watch_for_job
+# reads it in a process nobody waits for: once the runner has returned 0,
+# the only case with a line to wait for, this gives it 2 seconds, so
+# record_usage finds it. Here, before cleanup, rather than in
+# record_usage, so it is no wait of the exit path's (remove_runner's tally).
+wait_for_result() {
+  local i=0
+  while [ ! -s "$job_result_file" ] && [ "$i" -lt 10 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  return 0
 }
 
 # Only the runner's own shell may clean up. Any subshell it forks (a
@@ -910,7 +953,7 @@ cleanup() {
   # A runner that ran its job has already removed itself, and the key
   # holder answers gone.
   [ -z "$runner_id" ] || remove_runner
-  rm -f "$job_start_file"
+  rm -f "$job_start_file" "$job_result_file"
   rm -rf "$bg_dir"
   drop_assignment
 }
@@ -1080,6 +1123,7 @@ printf '%s\n' "$config" |
 # must not count either.
 job_ended="$(date +%s)"
 if [ "$job_status" -eq 0 ]; then
+  wait_for_result
   stop_bg "$idle_watch_pid"
   idle_watch_pid=""
   log "runner $name finished"

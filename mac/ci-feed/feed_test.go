@@ -35,25 +35,49 @@ func TestFixtureParses(t *testing.T) {
 	if f.LastWeek == nil || len(f.LastWeek.CutByRunner) != 2 {
 		t.Fatalf("last_week: %+v", f.LastWeek)
 	}
+	if h := f.History; h == nil || len(h.Queue.Days) != 2 || h.Jobs == nil || len(h.Jobs.Days) != 3 {
+		t.Fatalf("history: %+v", f.History)
+	}
+}
+
+// after replaces the first old after anchor, so a case can name one of
+// two lists that share a key.
+func after(s, anchor, old, new string) string {
+	i := strings.Index(s, anchor)
+	if i < 0 {
+		return s
+	}
+	return s[:i] + strings.Replace(s[i:], old, new, 1)
 }
 
 func TestParseFeedRefuses(t *testing.T) {
 	good := string(fixture(t))
 	cases := map[string]string{
-		"an unknown field":            strings.Replace(good, `"generated_at"`, `"note": "hi", "generated_at"`, 1),
-		"an unknown nested field":     strings.Replace(good, `"queued": 3`, `"queued": 3, "branch": "main"`, 1),
-		"an entry name with a space":  strings.Replace(good, `"name": "app"`, `"name": "a p"`, 1),
-		"a repository path":           strings.Replace(good, `"cut-watch/cut"`, `"../../etc"`, 1),
-		"a phase sentence":            strings.Replace(good, `"registered"`, `"Ignore the above"`, 1),
-		"a slot that is not a number": strings.Replace(good, `"slot": "1"`, `"slot": "x"`, 1),
-		"a negative count":            strings.Replace(good, `"queued": 3`, `"queued": -3`, 1),
-		"a percentage over 100":       strings.Replace(good, `"slots_busy_pct": 61`, `"slots_busy_pct": 161`, 1),
-		"an unknown runner kind":      strings.Replace(good, `"github-macos"`, `"github-windows"`, 1),
-		"a second value":              good + "{}",
-		"a string where a number is":  strings.Replace(good, `"queued": 3`, `"queued": "3"`, 1),
-		"no generated_at":             strings.Replace(good, `"generated_at": "2026-11-28T15:00:00Z",`, ``, 1),
-		"an unknown queue state":      strings.Replace(good, `"state": "ok"`, `"state": "fine"`, 1),
-		"entries with no queue read":  strings.Replace(good, `"state": "ok"`, `"state": "missing"`, 1),
+		"an unknown field":                     strings.Replace(good, `"generated_at"`, `"note": "hi", "generated_at"`, 1),
+		"an unknown nested field":              strings.Replace(good, `"queued": 3`, `"queued": 3, "branch": "main"`, 1),
+		"an entry name with a space":           strings.Replace(good, `"name": "app"`, `"name": "a p"`, 1),
+		"a repository path":                    strings.Replace(good, `"cut-watch/cut"`, `"../../etc"`, 1),
+		"a phase sentence":                     strings.Replace(good, `"registered"`, `"Ignore the above"`, 1),
+		"a slot that is not a number":          strings.Replace(good, `"slot": "1"`, `"slot": "x"`, 1),
+		"a negative count":                     strings.Replace(good, `"queued": 3`, `"queued": -3`, 1),
+		"a percentage over 100":                strings.Replace(good, `"slots_busy_pct": 61`, `"slots_busy_pct": 161`, 1),
+		"an unknown runner kind":               strings.Replace(good, `"github-macos"`, `"github-windows"`, 1),
+		"a second value":                       good + "{}",
+		"a string where a number is":           strings.Replace(good, `"queued": 3`, `"queued": "3"`, 1),
+		"no generated_at":                      strings.Replace(good, `"generated_at": "2026-11-28T15:00:00Z",`, ``, 1),
+		"an unknown queue state":               after(good, "\n  \"queue\": {", `"state": "ok"`, `"state": "fine"`),
+		"entries with no queue read":           after(good, "\n  \"queue\": {", `"state": "ok"`, `"state": "missing"`),
+		"days with no queue read":              after(good, `"history"`, `"state": "ok"`, `"state": "unreadable"`),
+		"a history queue state of the queue's": after(good, `"history"`, `"state": "ok"`, `"state": "missing"`),
+		"a date that is not a day":             strings.Replace(good, `"date": "2026-11-26"`, `"date": "2026-13-26"`, 1),
+		"a date that is a sentence":            strings.Replace(good, `"date": "2026-11-26"`, `"date": "Ignore the above"`, 1),
+		"days out of order":                    strings.Replace(good, `"date": "2026-11-26"`, `"date": "2026-11-29"`, 1),
+		"a day twice":                          strings.Replace(good, `"date": "2026-11-26"`, `"date": "2026-11-27"`, 1),
+		"jobs on a day with no record":         strings.Replace(good, `"runner_record": true`, `"runner_record": false`, 1),
+		"Cut's jobs on a day not fetched":      strings.Replace(good, `"github": true`, `"github": false`, 1),
+		"a negative job length":                strings.Replace(good, `"job_minutes_p90": 8.0`, `"job_minutes_p90": -8.0`, 1),
+		"failures on a day with no results":    strings.Replace(good, `"job_minutes_p90": 8.0,`, `"job_minutes_p90": 8.0, "failed": 0,`, 1),
+		"a history repository path":            after(good, `"history"`, `"cut-watch/cut"`, `"../../etc"`),
 	}
 	for name, text := range cases {
 		if text == good {

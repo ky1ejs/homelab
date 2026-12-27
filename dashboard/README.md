@@ -139,7 +139,18 @@ wrote it: each slot's phase and how long it has held it, each scheduler
 entry's queue and its oldest job's wait, the share of the last day and week
 that every slot was busy and that each entry had a job waiting, its 90th
 percentile and longest waits, and last week's jobs, Cut's by where they ran
-and every repository's on the Studio.
+and every repository's on the Studio. Under them, four graphs show the same
+day by day, over up to 30 of the Studio's own days: the queue's p90 wait for
+each entry, jobs a day and the mean job's length for each repository, and
+failed jobs (failed or stopped, not cancelled; a day with a job of no result
+is a gap). Hovering a day shows that day's figures, and each graph's table
+holds every one. The last day is today, so far: its line is dashed, as its
+counts are not a whole day's yet. A series keeps its colour in every graph, by name. A day a
+source did not cover is a gap, not a zero: the queue's days begin with the
+Studio's samples on 2026-12-23, the jobs' with the runners' record on
+2026-12-19, and failures with the runners' results, which began with
+homelab PR 247. Until then the failed graph shows Cut's Studio
+jobs as GitHub counts them, a separate line.
 
 The two weekly tables come from different records, so their Cut rows need
 not match. *Cut last week, from GitHub* is every Cut job GitHub ran, by

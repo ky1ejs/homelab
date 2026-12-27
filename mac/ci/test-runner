@@ -208,6 +208,16 @@ case "$1" in
       echo "Running job: build"
       # With $T/job-takes: the job runs this many real seconds.
       [ ! -e "$T/job-takes" ] || "$REAL_SLEEP" "$(cat "$T/job-takes")"
+      # The result line the runner prints, with the word in $T/job-result when a case
+      # names one, and none with $T/no-result.
+      line="2026-12-27 10:00:00Z: Job build completed with result: $(cat "$T/job-result" 2>/dev/null || echo Succeeded)"
+      # With $T/result-late: the line comes half a second after the runner
+      # exits, as the watcher may read it, so the run has to wait for it.
+      if [ -e "$T/result-late" ]; then
+        ( "$REAL_SLEEP" 0.5; echo "$line" ) &
+      elif [ ! -e "$T/no-result" ]; then
+        echo "$line"
+      fi
       # The runner watcher writes the start of the job from this line, and
       # runs in a process substitution nobody waits for: wait for it.
       end=$(($(date +%s) + 20))
@@ -630,16 +640,18 @@ grep -q '^[0-9TZ:-]* booted cut-services-1$' "$home/Library/Logs/ci-services-1.l
   fail "the services log: $(cat "$home/Library/Logs/ci-services-1.log")"
 pass "after a job: status finished, the cache kept, only the images left, Tart's output timestamped in the logs"
 
-# The usage record: one line, the repository, the slot, timestamps and
-# durations, and nothing else (HOMELAB-11). The runner never reads a job's
-# name, branch or commands, so there is none to leak; this fixes the keys.
+# The usage record: one line, the repository, the slot, the result,
+# timestamps and durations, and nothing else (HOMELAB-11). The runner never
+# reads a job's name, branch or commands, so there is none to leak; this
+# fixes the keys.
 [ "$(wc -l <"$state/usage.jsonl")" -eq 1 ] || fail "usage.jsonl: $(cat "$state/usage.jsonl")"
-jq -e '(keys == ["end", "job_s", "provision_s", "repo", "slot", "start"])
-  and .repo == "cut-watch/cut" and .slot == 1
+jq -e '(keys == ["end", "job_s", "provision_s", "repo", "result", "slot", "start"])
+  and .repo == "cut-watch/cut" and .slot == 1 and .result == "succeeded"
   and (.start | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")) and (.end | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))
   and (.provision_s | type == "number" and . >= 0) and (.job_s | type == "number" and . >= 0)
   and .start <= .end' "$state/usage.jsonl" >/dev/null || fail "the usage record: $(cat "$state/usage.jsonl")"
 [ ! -e "$state/jobstart-1" ] || fail "the job start file outlived the run"
+[ ! -e "$state/jobresult-1" ] || fail "the job result file outlived the run"
 # Written before cleanup stops and deletes anything, so a slow or killed
 # cleanup cannot lose it or lengthen the job.
 [ "$(cat "$T/usage-at-stop")" = yes ] || fail "the usage record was not written before the VM was stopped"
@@ -779,6 +791,9 @@ run_runner
 [ "$(wc -l <"$state/usage.jsonl")" -eq 1 ] || fail "the failed run's usage: $(cat "$state/usage.jsonl" 2>&1)"
 jq -e '.job_s >= 1 and .job_s <= 2' "$state/usage.jsonl" >/dev/null ||
   fail "a failed run's job_s counted fail's wait: $(cat "$state/usage.jsonl")"
+# Its runner printed a result, which stands though the runner then failed.
+jq -e '.result == "succeeded"' "$state/usage.jsonl" >/dev/null ||
+  fail "a failed runner's printed result was not kept: $(cat "$state/usage.jsonl")"
 pass "a job that ends in a failure is recorded too, ending when the runner does"
 
 # A job the limit stops: the VM goes and the runner exits non-zero after
@@ -790,7 +805,42 @@ touch "$T/fail-slow"
 run_runner
 jq -e '.job_s >= 1 and .job_s <= 2' "$state/usage.jsonl" >/dev/null ||
   fail "a stopped job's job_s counted the wait after it: $(cat "$state/usage.jsonl")"
+reset
+echo 143 >"$T/runner-exit"
+touch "$T/no-result"
+run_runner
+jq -e '.result == "stopped"' "$state/usage.jsonl" >/dev/null ||
+  fail "a job stopped with no result line is not recorded as stopped: $(cat "$state/usage.jsonl")"
 pass "a job the limit stops is recorded with its own length"
+
+# The result is one of four words, mapped from the runner's own, and only
+# a word the runner itself uses: anything else after "result: " is dropped,
+# and so is a run whose runner returned 0 with no result line. Fails if
+# watch_for_job keeps the text after "result: " as it is.
+check_result() { # <runner's word or "none"> <record's result or "none">
+  reset
+  if [ "$1" = none ]; then touch "$T/no-result"; else printf '%s\n' "$1" >"$T/job-result"; fi
+  run_runner
+  [ "$rc" -eq 0 ] || fail "the run with result $1 exited $rc: $(cat "$T/out")"
+  [ "$(wc -l <"$state/usage.jsonl")" -eq 1 ] || fail "the run with result $1: $(cat "$state/usage.jsonl" 2>&1)"
+  jq -e --arg want "$2" 'if $want == "none" then has("result") | not else .result == $want end' \
+    "$state/usage.jsonl" >/dev/null || fail "the runner's $1 recorded as: $(cat "$state/usage.jsonl")"
+}
+check_result Failed failed
+check_result SucceededWithIssues succeeded
+check_result Canceled cancelled
+check_result Abandoned cancelled
+check_result Skipped skipped
+check_result 'Failed; and more' none
+check_result 'deploy to prod' none
+check_result none none
+# The line can come after the runner has exited: the run waits for it.
+reset
+touch "$T/result-late"
+run_runner
+jq -e '.result == "succeeded"' "$state/usage.jsonl" >/dev/null ||
+  fail "a result line after the runner exited was not waited for: $(cat "$state/usage.jsonl")"
+pass "the job's result: the runner's word mapped to one of four, anything else dropped"
 
 # The record is a convenience: a start of the job that cannot be written
 # must not fail the run (HOMELAB-11 review). Fails without the 2>/dev/null || true

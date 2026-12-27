@@ -43,6 +43,9 @@
 #   CI_HISTORY, one line a fast run that only this file writes and keeps
 #   for CI_HISTORY_DAYS. Every value in it is a number or an entry's name
 #   that passes NAME_RE.
+# - ci_daily: the same figures day by day, the Studio's own days, from
+#   CI_DAILY, which sums CI_HISTORY up by day and keeps each day for
+#   CI_DAILY_DAYS, so the dashboard's graphs outlast CI_HISTORY.
 #
 # What it never writes: command lines, session ids or names, branch names,
 # file names below the levels ./diskscan.py lists, database names, or any
@@ -121,6 +124,8 @@ CI_STATE = WORKER_HOME + "/Library/Caches/ci"
 HOST_DIR = "/var/log/mac-usage"
 # The CI queue's history, root's alone (0600), in DIR beside the snapshot.
 CI_HISTORY = DIR + "/ci-history.jsonl"
+# CI_HISTORY by day, root's alone (0600) too.
+CI_DAILY = DIR + "/ci-daily.json"
 # The CI feed mac/ci-feed serves to the NAS dashboard, written beside each
 # snapshot (write_ci_feed). Its folder is root's and mac/ci-feed's
 # default.nix makes it; the file is readable by anyone, nobody included.
@@ -146,10 +151,14 @@ TOP_DISK = 10
 CI_HISTORY_GAP_S = 240
 CI_HISTORY_DAYS = 8
 CI_TREND_HOURS = (24, 168)
+# CI_DAILY's days, and the days of it the snapshot and the feed carry.
+CI_DAILY_DAYS = 400
+CI_FEED_DAYS = 30
 CI_QUEUE_FRESH_S = 600
 # mac/ci/runner's phases while a slot holds a VM for a job (set_phase).
 CI_BUSY_PHASES = ("starting", "registered", "saving")
 NUMBER_RE = re.compile(r"^[0-9]{1,12}$")
+DAY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 REQUESTS = ("fast", "disk")
 # mac/claude/sweep-sessions's cut_project and cut_db_regex (homelab PR 133),
@@ -471,42 +480,104 @@ def ci_trend(rows, now):
     out = {}
     for hours in CI_TREND_HOURS:
         since = int(now.timestamp()) - hours * 3600
-        win = [r for r in rows if r["t"] >= since]
-        w = {"samples": len(win)}
-        if win:
-            w["first_sample"] = iso(dt.datetime.fromtimestamp(win[0]["t"], dt.timezone.utc))
-            slotted = [r for r in win if isinstance(r.get("slots"), int) and r["slots"] > 0
-                       and isinstance(r.get("busy"), int)]
-            if slotted:
-                w["slots_busy_pct"] = round(100 * sum(r["busy"] / r["slots"] for r in slotted) / len(slotted))
-                w["all_slots_busy_pct"] = round(100 * sum(1 for r in slotted if r["busy"] >= r["slots"]) / len(slotted))
-            entries = {}
-            for r in win:
-                for name, v in r["q"].items():
-                    if not (NAME_RE.match(name) and isinstance(v, list) and len(v) == 2
-                            and all(isinstance(x, int) for x in v)):
-                        continue
-                    entries.setdefault(name, []).append(v)
-            per = {}
-            for name in sorted(entries)[:MAX_NAMES]:
-                vals = entries[name]
-                waits = [x[1] for x in vals if x[0] > 0]
-                e = {"samples": len(vals), "waiting_pct": round(100 * len(waits) / len(vals)),
-                     "max_queued": max(x[0] for x in vals)}
-                if waits:
-                    e["max_wait_minutes"] = max(waits)
-                    e["p90_wait_minutes"] = percentile(waits, 0.9)
-                per[name] = e
-            w["entries"] = per
-        out["last_%dh" % hours] = w
+        out["last_%dh" % hours] = ci_window([r for r in rows if r["t"] >= since])
     return out
 
 
+def ci_window(win):
+    """ci_trend's figures over one window's samples."""
+    w = {"samples": len(win)}
+    if win:
+        w["first_sample"] = iso(dt.datetime.fromtimestamp(win[0]["t"], dt.timezone.utc))
+        slotted = [r for r in win if isinstance(r.get("slots"), int) and r["slots"] > 0
+                   and isinstance(r.get("busy"), int)]
+        if slotted:
+            w["slots_busy_pct"] = round(100 * sum(r["busy"] / r["slots"] for r in slotted) / len(slotted))
+            w["all_slots_busy_pct"] = round(100 * sum(1 for r in slotted if r["busy"] >= r["slots"]) / len(slotted))
+        entries = {}
+        for r in win:
+            for name, v in r["q"].items():
+                if not (NAME_RE.match(name) and isinstance(v, list) and len(v) == 2
+                        and all(isinstance(x, int) for x in v)):
+                    continue
+                entries.setdefault(name, []).append(v)
+        per = {}
+        for name in sorted(entries)[:MAX_NAMES]:
+            vals = entries[name]
+            waits = [x[1] for x in vals if x[0] > 0]
+            e = {"samples": len(vals), "waiting_pct": round(100 * len(waits) / len(vals)),
+                 "max_queued": max(x[0] for x in vals)}
+            if waits:
+                e["max_wait_minutes"] = max(waits)
+                e["p90_wait_minutes"] = percentile(waits, 0.9)
+            per[name] = e
+        w["entries"] = per
+    return w
+
+
+def local_day(t):
+    """The Mac Studio's own calendar day for an epoch second, YYYY-MM-DD."""
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def read_ci_daily(path=CI_DAILY):
+    """CI_DAILY's days by date. Root alone writes it; a file that is not
+    one is no days."""
+    try:
+        with open(path) as f:
+            days = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(days, dict):
+        return {}
+    return {d: w for d, w in days.items() if isinstance(d, str) and DAY_RE.match(d) and isinstance(w, dict)
+            and isinstance(w.get("samples"), int)}
+
+
+def update_ci_daily(rows, now, path=CI_DAILY):
+    """CI_DAILY with each day CI_HISTORY holds summed up again, and days
+    older than CI_DAILY_DAYS dropped, written whole through a rename. A
+    day CI_HISTORY holds only part of, as its oldest does once lines are
+    dropped, never replaces a fuller one already kept. Returns the days."""
+    days = read_ci_daily(path)
+    by_day = {}
+    for r in rows:
+        by_day.setdefault(local_day(r["t"]), []).append(r)
+    for d, win in by_day.items():
+        w = ci_window(win)
+        if w["samples"] >= days.get(d, {}).get("samples", 0):
+            w.pop("first_sample", None)
+            days[d] = w
+    oldest = local_day(int(now.timestamp()) - CI_DAILY_DAYS * 86400)
+    days = {d: w for d, w in sorted(days.items()) if d >= oldest}
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".ci-daily.")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(days, f, sort_keys=True, separators=(",", ":"))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return days
+
+
+def ci_daily(days, now):
+    """The last CI_FEED_DAYS of the days, oldest first, each with its date."""
+    oldest = local_day(int(now.timestamp()) - (CI_FEED_DAYS - 1) * 86400)
+    return [dict(w, date=d) for d, w in sorted(days.items()) if d >= oldest]
+
+
 def ci_metrics(now, slots):
-    """ci_queue now, a line added to CI_HISTORY, and ci_trend over it."""
+    """ci_queue now, a line added to CI_HISTORY, ci_trend over it, and its
+    days added to CI_DAILY. A fault in the days leaves the rest standing."""
     queue = ci_queue(now=now)
     rows = add_ci_sample(ci_sample(now, queue, slots))
-    return {"queue": queue, "trend": ci_trend(rows, now)}
+    daily = part(lambda: ci_daily(update_ci_daily(rows, now), now))
+    return {"queue": queue, "trend": ci_trend(rows, now), "daily": daily}
 
 
 def runner_state(slot):
@@ -694,7 +765,7 @@ def collect_fast(now, slots):
     ci = part(lambda: ci_slots(slots, now=now, launchd_state=runner_state))
     metrics = part(ci_metrics, now, ci)
     if "error" in metrics:
-        metrics = {"queue": metrics, "trend": metrics}
+        metrics = {"queue": metrics, "trend": metrics, "daily": metrics}
     return {
         "collected": iso(now),
         "host": part(host_sample, now),
@@ -702,6 +773,7 @@ def collect_fast(now, slots):
         "ci": ci,
         "ci_queue": metrics["queue"],
         "ci_trend": metrics["trend"],
+        "ci_daily": metrics["daily"],
         "tart_images": part(tart_images),
         "colima": part(colima_services),
         "docker": part(docker_services),
@@ -824,9 +896,10 @@ def feed_last_week(usage):
     set_if(out, "cut_data_age_hours", feed_number(ci.get("cut_data_age_hours")))
     if isinstance(ci.get("cut_data_stale"), bool):
         out["cut_data_stale"] = ci["cut_data_stale"]
-    started = parse_time(ci.get("record_started_at")) if isinstance(ci.get("record_started_at"), str) else None
-    if started:
-        out["record_started_at"] = iso(started)
+    for key in ("record_started_at", "results_started_at"):
+        started = parse_time(ci.get(key)) if isinstance(ci.get(key), str) else None
+        if started:
+            out[key] = iso(started)
     kinds = ci.get("cut_by_runner") if isinstance(ci.get("cut_by_runner"), dict) else {}
     for kind in CI_FEED_RUNNERS:
         k = kinds.get(kind)
@@ -846,11 +919,79 @@ def feed_last_week(usage):
         if not (isinstance(name, str) and REPOSITORY_RE.match(name) and ".." not in name and isinstance(r, dict)):
             continue
         row = {"repository": name}
-        set_if(row, "jobs", feed_count(r.get("jobs")))
+        for key in ("jobs", "with_result", "failed"):
+            set_if(row, key, feed_count(r.get(key)))
         for key in ("minutes", "job_minutes_mean", "provision_minutes_mean"):
             set_if(row, key, feed_number(r.get(key)))
         out["by_repository"].append(row)
     return out
+
+
+def feed_queue_history(fast, collected):
+    """The fast section's ci_daily as api/ci-feed.yaml's QueueHistory."""
+    raw = fast.get("ci_daily")
+    ok = isinstance(raw, list)
+    days = []
+    for d in raw[-CI_FEED_DAYS:] if ok else []:
+        if not (isinstance(d, dict) and isinstance(d.get("date"), str) and DAY_RE.match(d["date"])):
+            continue
+        if days and d["date"] <= days[-1]["date"]:
+            continue
+        w = feed_window(d)
+        w.pop("first_sample", None)
+        days.append(dict(w, date=d["date"]))
+    return {"collected_at": iso(collected), "state": "ok" if ok else "unreadable", "days": days}
+
+
+def feed_jobs_history(usage):
+    """The usage section's ci_daily as api/ci-feed.yaml's JobsHistory, or
+    None before a report that has days."""
+    usage = usage if isinstance(usage, dict) else {}
+    collected = parse_time(usage.get("collected"))
+    summary = usage.get("summary") if isinstance(usage.get("summary"), dict) else {}
+    raw = summary.get("ci_daily")
+    if not collected or not isinstance(raw, list) or not raw:
+        return None
+    days = []
+    for d in raw[-CI_FEED_DAYS:]:
+        if not (isinstance(d, dict) and isinstance(d.get("date"), str) and DAY_RE.match(d["date"])):
+            continue
+        if days and d["date"] <= days[-1]["date"]:
+            continue
+        row = {"date": d["date"], "by_repository": [], "cut_by_runner": []}
+        for key in ("runner_record", "results", "github"):
+            row[key] = d.get(key) is True
+        repos = d.get("repositories") if isinstance(d.get("repositories"), dict) and row["runner_record"] else {}
+        for name in sorted(repos):
+            r = repos[name]
+            if len(row["by_repository"]) >= MAX_NAMES:
+                break
+            if not (isinstance(name, str) and REPOSITORY_RE.match(name) and ".." not in name and isinstance(r, dict)):
+                continue
+            jobs = feed_count(r.get("jobs"))
+            if jobs is None:
+                continue
+            rr = {"repository": name, "jobs": jobs}
+            for key in ("job_minutes_mean", "job_minutes_p90"):
+                set_if(rr, key, feed_number(r.get(key)))
+            # Failures only on a day results cover: before, a 0 would read
+            # as a day with none.
+            for key in ("with_result", "failed") if row["results"] else ():
+                set_if(rr, key, feed_count(r.get(key)))
+            row["by_repository"].append(rr)
+        kinds = d.get("cut_by_runner") if isinstance(d.get("cut_by_runner"), dict) and row["github"] else {}
+        for kind in CI_FEED_RUNNERS:
+            k = kinds.get(kind)
+            jobs = feed_count(k.get("jobs")) if isinstance(k, dict) else None
+            if jobs is None:
+                continue
+            rk = {"runner": kind, "jobs": jobs}
+            set_if(rk, "failed", feed_count(k.get("failed")))
+            for key in ("wait_p90_s", "wait_max_s"):
+                set_if(rk, key, feed_number(k.get(key)))
+            row["cut_by_runner"].append(rk)
+        days.append(row)
+    return {"collected_at": iso(collected), "days": days}
 
 
 def ci_feed(snap, now):
@@ -906,6 +1047,12 @@ def ci_feed(snap, now):
     week = feed_last_week(snap.get("usage"))
     if week is not None:
         out["last_week"] = week
+    # The days: the queue's from every fast run, the jobs' from the hourly
+    # report, which has none before its first run with them.
+    out["history"] = {"queue": feed_queue_history(fast, collected)}
+    jobs = feed_jobs_history(snap.get("usage"))
+    if jobs is not None:
+        out["history"]["jobs"] = jobs
     return out
 
 
