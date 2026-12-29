@@ -318,6 +318,14 @@ let
       change = withProfile "macos" (settings.profiles.macos // { tools = [ "fastlane" ]; });
       expect = "a profile's tools may hold only";
     };
+    "simslim without a simulator runtime" = {
+      change = withProfile "macos" (settings.profiles.macos // { tools = [ "simslim" ]; });
+      expect = ''a profile with the "simslim" tool needs "ios-simulator" (macos)'';
+    };
+    "simslim on a second profile passes" = {
+      change = withProfile "macos" (settings.profiles.macos // { tools = [ "simslim" "ios-simulator" ]; });
+      expect = null;
+    };
     "an empty source" = {
       change = withProfile "macos" (settings.profiles.macos // { source = ""; });
       expect = "a profile's source is an OCI image or null";

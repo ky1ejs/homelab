@@ -83,7 +83,7 @@ let
   };
   # The steps ./image-setup has beyond the common macOS tooling. A tool
   # added there is added here.
-  profileTools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" ];
+  profileTools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" "simslim" ];
   profiles = lib.mapAttrs (name: p: profileDefaults // p // { inherit name; })
     (lib.filterAttrs (_: builtins.isAttrs) ci.profiles);
   profileList = lib.attrValues profiles;
@@ -271,6 +271,9 @@ in
       "a profile's source is an OCI image or null")
     (eachProfile (p: !(builtins.isList p.tools) || lib.subtractLists profileTools p.tools != [ ])
       "a profile's tools may hold only ${lib.concatMapStringsSep ", " (t: "\"${t}\"") profileTools}")
+    # ./image-setup boots an iOS simulator to check that it comes up slim.
+    (eachProfile (p: builtins.isList p.tools && lib.elem "simslim" p.tools && !(lib.elem "ios-simulator" p.tools))
+      ''a profile with the "simslim" tool needs "ios-simulator"'')
     (each (e: e.public != e.allowPublicRepositories)
       "public must equal allowPublicRepositories, which only Kyle sets (DESIGN.md D2)")
     (each (e: !(isInt e.priority))

@@ -8,7 +8,8 @@
         "ios-simulator",
         "xcodegen",
         "apollo-ios-cli",
-        "periphery"
+        "periphery",
+        "simslim"
       ],
       "xcode": "@mac/xcode-version@"
     },

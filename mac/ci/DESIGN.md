@@ -1448,7 +1448,7 @@ today's.
       image = "cut-ci";
       xcode = "...";            # read from mac/xcode-version
       source = null;            # Cirrus Labs' image for the host's macOS and xcode
-      tools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" ];
+      tools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" "simslim" ];
     };
     macos = { image = "ci-macos"; xcode = "26.6"; source = "ghcr.io/cirruslabs/macos-tahoe-xcode:26.6"; tools = [ ]; };
   };
@@ -1574,12 +1574,35 @@ it carries an iOS simulator runtime, and which extra tools it bakes.
 
 | Profile | Xcode | Simulator runtime | Extra tools | Today |
 |---|---|---|---|---|
-| `ios` | `mac/xcode-version` (27 now) | iOS | Cut's (XcodeGen, Apollo CLI, Periphery), Docker CLI, socat | `cut-ci` |
+| `ios` | `mac/xcode-version` (27 now) | iOS, its simulators slim | Cut's (XcodeGen, Apollo CLI, Periphery), simslim, Docker CLI, socat | `cut-ci` |
 | `macos` | per profile, e.g. 26.6 for a macOS app | none | Docker CLI, socat | none |
 
 Consumers install their own tools in their workflows; the image bakes only
-what every job of the profile needs, and `ios` keeps Cut's because Cut is
-its only user.
+what every job of the profile needs, and `ios` keeps Cut's because Cut was
+its first user.
+
+**Slim simulators** (issue 253, 2026-12-29). A profile with the `simslim`
+tool has simslim's watch agent in its image, so every simulator a job makes
+has its widgets, wallpapers, Siri, push and the rest turned off before its
+first boot, as the sessions' simulators on the Mac have (`mac/simslim`).
+Before it, nothing in the image did this, and a stackshot of one Pillar
+job's VM held 287 processes of one simulator (Pillar's decision 0163),
+against about 75 for a slim one on the host.
+- *Per profile, not per repository.* Cut and Pillar share `ios`, no workflow
+  names it, and the next iOS repository gets it by choosing the profile.
+  The release and the categories left on are `mac/simslim`'s own files, so a
+  test meets the same services in a session and in CI.
+- *In the image, not in the runner.* The agent starts when the clone logs
+  in, before its runner registers. The slots' plists don't change, so
+  applying it restarts no slot, and `build-image --rollback ios` undoes it.
+- *Checked by the build.* `./image-setup` boots a new simulator under the
+  agent, and fails the build, which keeps the old image, unless simslim
+  finds it slim. The build logs its process count and memory.
+- *Not chosen:* a step in each repository's workflow (`simslim on` after
+  `simctl create`), which every repository would have to copy and which
+  misses Xcode's parallel-testing clones; and one simulator slimmed in the
+  image for jobs to find, since Cut's and Pillar's scripts each create their
+  own.
 
 **Naming.** Each profile names its image in the config. The `ios`
 profile's image is `cut-ci`, today's: the cutover neither renames nor
@@ -1959,6 +1982,15 @@ Added for a public entry's caches (D13):
     repository's activity (section 10; `ci-key-holder default-push ky1ejs/pillar <runner
     name>` answers within 30 minutes of the job). How long a 2 GB tar takes over
     `tart exec`: it holds the slot after each push's job.
+
+Added for slim simulators (section 9):
+
+21. `build-image` ends its simslim step with a verified simulator, and logs
+    its process count; the agent runs in a job's clone (`tart exec
+    cut-ci-<slot> launchctl list dev.kylejs.simslim-watch`), which shows
+    that it starts at login, the one part the build doesn't check; Cut's and
+    Pillar's jobs pass; and Pillar's `test-ios` phases before and after:
+    the boot, the wait before the first test, and the tests.
 
 ## Open decisions for Kyle
 

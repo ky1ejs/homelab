@@ -21,6 +21,21 @@ shasum -a 256 -c -
 stdin: 5ac86b08e6535ab8b6ef7f48b161949f9ce6cd3b3101f71fa233ec0d234e5445  @T@/guest-tmp/periphery.zip
 unzip -q -o @T@/guest-tmp/periphery.zip -d @T@/guest-tmp
 periphery version
+curl -fsSL https://github.com/MobAI-App/simslim/releases/download/v0.15.0/simslim-v0.15.0-macos-arm64.tar.gz -o @T@/guest-tmp/simslim.tar.gz
+shasum -a 256 -c -
+stdin: 8db2d7b9c41f7cbc925c883a2907a2941e8b8bf8d6fc8cc4ce7343a830d61a31  @T@/guest-tmp/simslim.tar.gz
+tar -xzf @T@/guest-tmp/simslim.tar.gz -C @T@/guest-tmp/simslim
+simslim --version
+launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
+launchctl bootstrap gui/@uid@ @T@/guest-home/Library/LaunchAgents/dev.kylejs.simslim-watch.plist
+xcrun simctl list runtimes available -j
+xcrun simctl create simslim check iPhone-Duo iOS-27-0
+xcrun simctl bootstatus NEW-UDID -b
+simslim verify NEW-UDID --except pim,photos
+simslim measure NEW-UDID
+xcrun simctl shutdown NEW-UDID
+xcrun simctl delete NEW-UDID
+launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
 brew install docker docker-compose socat
 brew --prefix
 docker --version

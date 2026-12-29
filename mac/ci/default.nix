@@ -116,6 +116,9 @@ let
   # Shared with the host's copy (mac/periphery), and copied from Cut's
   # ios-build.yaml.
   periphery = import ../periphery/release.nix;
+  # The host's simslim release and what its watch agent leaves on
+  # (mac/simslim), so CI's simulators are slimmed as the sessions' are.
+  simslim = import ../simslim/release.nix // import ../simslim/settings.nix;
 
   # Softnet's store path comes first so Tart runs that file, the one the
   # sudo rule below names. Found through /run/current-system/sw/bin it is a
@@ -255,6 +258,10 @@ let
     export APOLLO_CLI_VERSION=${lib.escapeShellArg apolloCliVersion}
     export PERIPHERY_VERSION=${lib.escapeShellArg periphery.version}
     export PERIPHERY_SHA256=${lib.escapeShellArg periphery.sha256}
+    export SIMSLIM_VERSION=${lib.escapeShellArg simslim.version}
+    export SIMSLIM_SHA256=${lib.escapeShellArg simslim.sha256}
+    export SIMSLIM_EXCEPT=${lib.escapeShellArg (lib.concatStringsSep "," simslim.except)}
+    export SIMSLIM_INTERVAL_SECONDS=${toString simslim.intervalSeconds}
     export CI_IMAGE_SETUP=${./image-setup}
     export CI_SLOTS=${toString ci.slots}
     export CI_DRAIN=${drain}/bin/ci-drain

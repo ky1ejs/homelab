@@ -5,6 +5,33 @@ guest-home/ 755
 guest-home/.docker/ 755
 guest-home/.docker/config.json 644
   | { "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"] }
+guest-home/Library/ 755
+guest-home/Library/LaunchAgents/ 755
+guest-home/Library/LaunchAgents/dev.kylejs.simslim-watch.plist 644
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  |   <key>Label</key><string>dev.kylejs.simslim-watch</string>
+  |   <key>ProgramArguments</key>
+  |   <array>
+  |     <string>@T@/guest-home/simslim/simslim</string>
+  |     <string>watch</string>
+  |     <string>--json</string>
+  |     <string>--except</string><string>pim,photos</string>
+  |     <string>--interval</string><string>3s</string>
+  |   </array>
+  |   <key>EnvironmentVariables</key>
+  |   <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  |   <key>StandardOutPath</key><string>@T@/guest-home/Library/Logs/simslim-watch.jsonl</string>
+  |   <key>StandardErrorPath</key><string>@T@/guest-home/Library/Logs/simslim-watch.log</string>
+  |   <key>RunAtLoad</key><true/>
+  |   <key>KeepAlive</key><true/>
+  |   <key>ThrottleInterval</key><integer>10</integer>
+  |   <key>LimitLoadToSessionType</key><string>Aqua</string>
+  | </dict>
+  | </plist>
+guest-home/Library/Logs/ 755
 guest-home/actions-runner/ 755
 guest-home/actions-runner/.env 644
   | LANG=en_US.UTF-8
@@ -26,3 +53,9 @@ guest-home/periphery/periphery 755
   | #!/bin/bash
   | printf "%s\n" "$(basename "$0") $*" >>@T@/guest.log
   | echo 3.9.12-agoodkind.1
+guest-home/simslim/ 755
+guest-home/simslim/simslim 755
+  | #!/bin/bash
+  | printf "%s\n" "$(basename "$0") $*" >>@T@/guest.log
+  | echo simslim\ 0.15.0
+  | [ "$1" != verify ] || [ ! -e "@T@/not-verified" ]
