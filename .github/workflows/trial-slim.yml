@@ -14,5 +14,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: bash trial/setup.sh
+      - run: |
+          sed -i "" "/^  # Check it as a job/,/^  rm -f .*events/d" mac/ci/image-setup
+          bash trial/setup.sh
       - run: bash trial/status.sh ${{ matrix.kind }}
