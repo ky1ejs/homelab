@@ -1,0 +1,33 @@
+name: trial-slim-pillar (temporary, deleted with its branch)
+on:
+  push:
+    branches: [claude/ci-slim-simulators-trial-pillar]
+permissions:
+  contents: read
+jobs:
+  pillar:
+    strategy:
+      fail-fast: false
+      matrix:
+        simulator: [stock, slim]
+        run: [1, 2]
+    runs-on: xcode-27
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ky1ejs/pillar
+          ref: 35c8781ffef79f2c49a16e7e8c79366eaf4c1b4b
+          path: pillar
+          persist-credentials: false
+      - run: sudo xcode-select -s "/Applications/Xcode_$(cat pillar/.xcode-version).app"
+      - if: matrix.simulator == 'slim'
+        run: |
+          bash trial/setup.sh
+          # As in a job's VM, where the agent starts at login.
+          launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/dev.kylejs.simslim-watch.plist
+      - working-directory: pillar
+        run: scripts/test-ios --no-ui
+      - if: always()
+        run: cat ~/Library/Logs/simslim-watch.jsonl || true
