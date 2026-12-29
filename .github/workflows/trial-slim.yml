@@ -9,10 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, xcode-27]
+        os: [xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: bash trial/setup.sh
-      - run: bash trial/measure.sh
+      - run: bash trial/race.sh

@@ -114,8 +114,8 @@ fi
 # 27 simulator runs about 290 processes, and for minutes after it boots its
 # widgets, wallpapers and the like take the cores and memory of a VM that has
 # 6 and 8 GB. simslim's `watch` turns those services off in each simulator as
-# it is created, before its first boot, and again as it boots, Xcode's
-# parallel-testing clones included. It runs from a launchd agent in the
+# it is created, before its first boot, or as it boots if the boot comes
+# first, Xcode's parallel-testing clones included. It runs from a launchd agent in the
 # image, so it is there before any job, for every repository on the image,
 # with nothing in their workflows. A job that needs a service it turns off
 # stops the agent first (docs/mac-studio.md, "Slim simulators in CI").
@@ -163,9 +163,17 @@ if has simslim; then
 </plist>
 PLIST
 
-  # Check it as a job would meet it: a new simulator, the newest iPhone on
-  # the newest iOS runtime, slimmed by the agent before it boots. A failure
-  # here fails the build, which keeps the image the slots have.
+  # Xcode's parallel testing makes its clones in this folder, and makes the
+  # folder itself with the first one, which the agent would then find only on
+  # its next scan. With the folder there it can watch for clones from the
+  # start.
+  mkdir -p "$HOME/Library/Developer/XCTestDevices"
+
+  # Check it as a job meets it: a new simulator, the newest iPhone on the
+  # newest iOS runtime, booted straight after it is made. The agent slims it
+  # before the boot if it gets there first, or as it boots if not, and says
+  # `slimmed` once it is done with that boot. A failure here fails the build,
+  # which keeps the image the slots have.
   step "a slim simulator"
   gui="gui/$(id -u)"
   launchctl bootout "$gui/$label" 2>/dev/null || true
@@ -176,12 +184,6 @@ PLIST
   device_type="$(jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty' <<<"$runtime")"
   [[ -n "$runtime_id" && -n "$device_type" ]] || { echo "no iOS runtime with an iPhone to check simslim on" >&2; exit 1; }
   udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id")"
-  waited=0
-  until jq -eRn --arg u "$udid" 'any(inputs | fromjson?; .udid == $u and .event == "slimmed_before_boot")' "$events" >/dev/null 2>&1; do
-    [[ "$waited" -lt 60 ]] || { echo "simslim's agent did not slim a new simulator in 60 seconds:" >&2; tail -n 20 "$events" "${events%.jsonl}.log" >&2 || true; exit 1; }
-    sleep 1
-    waited=$((waited + 1))
-  done
   # Under a limit, since a boot that hangs would keep the runner slot this
   # build borrows.
   xcrun simctl bootstatus "$udid" -b &
@@ -193,6 +195,21 @@ PLIST
     waited=$((waited + 5))
   done
   wait "$boot"
+  # Whether the agent wrote the event $1 about this simulator.
+  agent_said() {
+    jq -eRn --arg u "$udid" --arg e "$1" 'any(inputs | fromjson?; .udid == $u and .event == $e)' "$events" >/dev/null 2>&1
+  }
+  waited=0
+  until agent_said slimmed; do
+    [[ "$waited" -lt 180 ]] || { echo "simslim's agent did not slim a new simulator within 3 minutes of its boot:" >&2; tail -n 20 "$events" "${events%.jsonl}.log" >&2 || true; exit 1; }
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if agent_said slimmed_before_boot; then
+    echo "slimmed before its first boot"
+  else
+    echo "warning: slimmed only as it booted: the boot got ahead of simslim's agent" >&2
+  fi
   "$simslim" verify "$udid" --except "$SIMSLIM_EXCEPT"
   # Its process count and memory, for the build's log. Nothing depends on
   # them, so a failure to read them is only a warning.
