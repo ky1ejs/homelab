@@ -23,3 +23,13 @@ time env XCODE_VERSION="$v" CI_TOOLS="ios-simulator simslim" SIMSLIM_VERSION="$(
 ls -la ~/Library/LaunchAgents
 xcrun simctl list devices | grep -c "simslim check" || true
 xcrun simctl runtime list -j | jq -c '.[] | [.platformIdentifier, .version, .build, .state, .path]'; df -h /
+# As in a job's VM, which starts with both runtimes in place: do they stay usable?
+sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService simdiskimaged; sleep 10
+for n in 1 2 3 4 5 6; do
+  for m in "iPhone-Duo iOS-27-1" "iPhone-18-Pro iOS-27-0"; do
+    read -r d r <<<"$m"
+    if u="$(xcrun simctl create t "com.apple.CoreSimulator.SimDeviceType.$d" "com.apple.CoreSimulator.SimRuntime.$r" 2>&1)"; then echo "CREATE $n $d: ok"; xcrun simctl delete "$u"; else echo "CREATE $n $d: FAILED $u"; fi
+  done
+  xcrun simctl runtime list -j | jq -c '.[] | [.version, .state, .mountPath]'
+  sleep 40
+done

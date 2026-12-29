@@ -231,16 +231,6 @@ PLIST
   agent_said() {
     jq -eRn --arg u "$udid" --arg e "$1" 'any(inputs | fromjson?; .udid == $u and .event == $e)' "$events" >/dev/null 2>&1
   }
-  # Whether the runtime $1 is ready and its files are there. Adding another
-  # runtime makes macOS unmount the ones it had, and until they are back
-  # `simctl list` still calls them available while `simctl create` fails with
-  # "runtime path not found".
-  runtime_mounted() {
-    local path
-    path="$(xcrun simctl runtime list -j | jq -r --arg r "$1" '
-      [.[] | select(.runtimeIdentifier == $r and .state == "Ready") | .mountPath // empty] | first // empty')"
-    [[ -n "$path" && -d "$path" ]]
-  }
   check_slim() {
     local model="$1" choice device_type runtime_id boot waited ended
     step "a slim $model"
@@ -251,13 +241,16 @@ PLIST
     [[ -n "$choice" ]] || { echo "no iOS runtime has the $model" >&2; exit 1; }
     read -r device_type runtime_id <<<"$choice"
     echo "$model on $runtime_id"
+    # Adding a runtime makes macOS unmount the ones it had, and it mounts one
+    # again when it is next used. Until then `simctl list` calls it available
+    # while `simctl create` can fail with "runtime path not found".
     waited=0
-    until xcrun simctl runtime list -j | jq -c '.[] | [.runtimeIdentifier, .state, .mountPath, .unusableErrorMessage]'; runtime_mounted "$runtime_id"; do
-      [[ "$waited" -lt 300 ]] || { xcrun simctl runtime list -v >&2 || true; echo "$runtime_id was not mounted within 5 minutes" >&2; exit 1; }
+    until udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id" 2>"$tmp/create.log")"; do
+      [[ "$waited" -lt 300 ]] || { cat "$tmp/create.log" >&2; xcrun simctl runtime list -v >&2 || true; echo "could not create an $model on $runtime_id in 5 minutes" >&2; exit 1; }
+      [[ "$waited" -gt 0 ]] || { cat "$tmp/create.log"; echo "trying again for up to 5 minutes"; }
       sleep 5
       waited=$((waited + 5))
     done
-    udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id")"
     # Under a limit, since a boot that hangs would keep the runner slot this
     # build borrows.
     xcrun simctl bootstatus "$udid" -b >"$tmp/boot.log" 2>&1 &
