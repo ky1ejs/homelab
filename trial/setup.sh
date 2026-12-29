@@ -10,7 +10,7 @@ v="$(basename "$(readlink -f "$xc")" .app)"; v="${v#Xcode_}"; echo "version $v"
 df -h /
 xcrun simctl runtime list -j | jq -c '.[] | [.platformIdentifier, .version, .build, .state, .path]'
 sudo xcrun simctl runtime delete all; sleep 30
-time xcodebuild -downloadPlatform iOS -buildVersion 27.1 -exportPath /tmp/r271 || [ $? -eq 70 ]
+time xcodebuild -downloadPlatform iOS -buildVersion 24A94425 -exportPath /tmp/r271 || [ $? -eq 70 ]
 ls -la /tmp/r271; du -sh /tmp/r271; df -h /
 sudo xcrun simctl runtime delete all || true; sleep 30
 for r in /tmp/r271/*; do if [ -d "$r" ]; then sudo xcodebuild -importPlatform "$r"; else xcodebuild -importPlatform "$r"; fi; done

@@ -9,9 +9,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [norestart, restart, plain]
+        kind: [setup, setup-again]
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: bash trial/runtimes.sh ${{ matrix.kind }}
+      - run: bash trial/setup.sh
