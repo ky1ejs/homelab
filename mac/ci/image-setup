@@ -73,19 +73,51 @@ if has ios-simulator; then
     xcrun simctl list runtimes available -j |
       jq -r '[.runtimes[] | select(.platform == "iOS") | .supportedDeviceTypes[].name] | unique[]'
   }
+  # The runtimes macOS keeps in its own asset store, one identifier a line.
+  asset_runtimes() {
+    xcrun simctl runtime list -j | jq -r '.[] | select(.path // "" | contains("/com_apple_MobileAsset_")) | .identifier' | sort
+  }
+  # Adds a runtime the way Cirrus's image adds its own: a download is saved,
+  # the copy macOS keeps in its asset store is deleted, and the saved one is
+  # imported. A copy left in that store can override the imported runtimes
+  # once the VM is cloned (cirruslabs/macos-image-templates issue 391).
+  add_ios_runtime() {
+    local before added id waited saved
+    rm -rf "$tmp/runtime"
+    before="$(asset_runtimes)"
+    # Xcode can exit 70 after it saved the runtime; the checks below decide.
+    xcodebuild -downloadPlatform iOS "$@" -exportPath "$tmp/runtime" || [[ $? -eq 70 ]]
+    saved="$(find "$tmp/runtime" -mindepth 1 -maxdepth 1 \( -name '*.exportedBundle' -o -name '*.dmg' \))"
+    [[ -n "$saved" && "$saved" != *$'\n'* ]] || { echo "expected one saved runtime, found: ${saved:-none}" >&2; exit 1; }
+    added="$(comm -13 <(echo "$before") <(asset_runtimes))"
+    for id in $added; do
+      sudo xcrun simctl runtime delete "$id"
+      waited=0
+      while asset_runtimes | grep -Fxq "$id"; do
+        [[ "$waited" -lt 300 ]] || { echo "the downloaded runtime $id was not deleted within 5 minutes" >&2; exit 1; }
+        sleep 5
+        waited=$((waited + 5))
+      done
+    done
+    # A saved folder, unlike a disk image, needs root to import.
+    if [[ -d "$saved" ]]; then sudo xcodebuild -importPlatform "$saved"; else xcodebuild -importPlatform "$saved"; fi
+    rm -rf "$tmp/runtime"
+    [[ "$(asset_runtimes)" == "$before" ]] || { echo "the runtime is still in macOS's asset store" >&2; exit 1; }
+  }
   models="$(ios_models)"
   if ! grep -Fxq "iPhone Duo" <<<"$models"; then
-    xcodebuild -downloadPlatform iOS
+    add_ios_runtime
     models="$(ios_models)"
   fi
   if ! grep -Fxq "iPhone 18 Pro" <<<"$models"; then
-    xcodebuild -downloadPlatform iOS -buildVersion 27.0
+    add_ios_runtime -buildVersion 27.0
     models="$(ios_models)"
   fi
   for model in "iPhone 18 Pro" "iPhone Duo"; do
     grep -Fxq "$model" <<<"$models" || { echo "no iOS runtime in this image has the $model" >&2; exit 1; }
   done
   xcrun simctl list runtimes
+  df -h /
 fi
 
 # ios-setup copies XcodeGen to /usr/local unless `xcodegen` is on PATH.

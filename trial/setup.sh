@@ -6,9 +6,20 @@ xc="$(dirname "$(dirname "$(xcode-select -p)")")"; echo "selected $xc"
 xcodebuild -version
 v="$(basename "$(readlink -f "$xc")" .app)"; v="${v#Xcode_}"; echo "version $v"
 [ -d "/Applications/Xcode_$v.app" ] || ls -d /Applications/Xcode*
+# The Studio's image: one iOS runtime, 27.1, imported. So the 18 Pro's has to be added.
+df -h /
+xcrun simctl runtime list -j | jq -c '.[] | [.platformIdentifier, .version, .build, .state, .path]'
+sudo xcrun simctl runtime delete all; sleep 30
+time xcodebuild -downloadPlatform iOS -buildVersion 27.1 -exportPath /tmp/r271 || [ $? -eq 70 ]
+ls -la /tmp/r271; du -sh /tmp/r271; df -h /
+sudo xcrun simctl runtime delete all || true; sleep 30
+for r in /tmp/r271/*; do if [ -d "$r" ]; then sudo xcodebuild -importPlatform "$r"; else xcodebuild -importPlatform "$r"; fi; done
+rm -rf /tmp/r271
+xcrun simctl runtime list -j | jq -c '.[] | [.platformIdentifier, .version, .build, .state, .path]'; df -h /
 sed '/^# The Docker CLI, without a daemon/,$d' mac/ci/image-setup >/tmp/part
 echo 'echo "part done"' >>/tmp/part
 get() { sed -n "s/^ *$1 = \"\\([^\"]*\\)\";\$/\\1/p" mac/simslim/release.nix; }
 time env XCODE_VERSION="$v" CI_TOOLS="ios-simulator simslim" SIMSLIM_VERSION="$(get version)" SIMSLIM_SHA256="$(get sha256)" SIMSLIM_EXCEPT=pim,photos SIMSLIM_INTERVAL_SECONDS=3 /bin/bash -s </tmp/part
 ls -la ~/Library/LaunchAgents
 xcrun simctl list devices | grep -c "simslim check" || true
+xcrun simctl runtime list -j | jq -c '.[] | [.platformIdentifier, .version, .build, .state, .path]'; df -h /

@@ -11,7 +11,7 @@ jobs:
       matrix:
         kind: [setup]
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: bash trial/setup.sh
