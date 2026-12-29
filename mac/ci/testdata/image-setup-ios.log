@@ -4,9 +4,24 @@ xcrun metal --version
 xcodebuild -downloadComponent MetalToolchain
 xcrun metal --version
 xcrun simctl list runtimes available -j
-xcodebuild -downloadPlatform iOS
+xcrun simctl runtime list -j
+xcodebuild -downloadPlatform iOS -exportPath @T@/guest-tmp/runtime
+xcrun simctl runtime list -j
+sudo xcrun simctl runtime delete asset-runtime
+xcrun simctl runtime delete asset-runtime
+xcrun simctl runtime list -j
+xcodebuild -importPlatform @T@/guest-tmp/runtime/runtime.dmg
+xcrun simctl runtime list -j
 xcrun simctl list runtimes available -j
-xcodebuild -downloadPlatform iOS -buildVersion 27.0
+xcrun simctl runtime list -j
+xcodebuild -downloadPlatform iOS -buildVersion 27.0 -exportPath @T@/guest-tmp/runtime
+xcrun simctl runtime list -j
+sudo xcrun simctl runtime delete asset-runtime-27.0
+xcrun simctl runtime delete asset-runtime-27.0
+xcrun simctl runtime list -j
+sudo xcodebuild -importPlatform @T@/guest-tmp/runtime/runtime-27.0.exportedBundle
+xcodebuild -importPlatform @T@/guest-tmp/runtime/runtime-27.0.exportedBundle
+xcrun simctl runtime list -j
 xcrun simctl list runtimes available -j
 xcrun simctl list runtimes
 curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o @T@/guest-tmp/xcodegen.zip

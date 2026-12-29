@@ -217,16 +217,32 @@ esac'
 
 # Each logs its name and arguments to $T/guest.log.
 log_line='printf "%s\n" "$(basename "$0") $*" >>"$T/guest.log"'
-for cmd in sudo xcodegen docker socat; do
+for cmd in xcodegen docker socat; do
   stub "$guest/$cmd" "$log_line"
 done
+# sudo runs only the two commands whose stand-ins keep what they did.
+stub "$guest/sudo" "$log_line"'
+case "$1" in xcrun | xcodebuild) exec "$@" ;; esac'
 stub "$guest/brew" "$log_line"'
 [ "$1" != --prefix ] || echo /opt/homebrew'
-# xcodebuild -version fails while $T/fail-setup exists: a broken image.
+# xcodebuild -version fails while $T/fail-setup exists: a broken image. A
+# download with -exportPath leaves the runtime in macOS's asset store and
+# saves it, iOS 27.0 as a folder and the other as a disk image; it exits 70
+# after the first, as Xcode can. An import counts only from the saved copy,
+# with the asset store's gone.
 stub "$guest/xcodebuild" "$log_line"'
 case "$1" in
   -downloadComponent) touch "$T/metal" ;;
-  -downloadPlatform) if [ "${3:-} ${4:-}" = "-buildVersion 27.0" ]; then touch "$T/runtime-27.0"; else touch "$T/runtime"; fi ;;
+  -downloadPlatform)
+    case "${*:3}" in
+      "-buildVersion 27.0 -exportPath "*) mkdir -p "$6/runtime-27.0.exportedBundle"; touch "$T/asset-runtime-27.0" ;;
+      "-exportPath "*) mkdir -p "$4"; touch "$4/runtime.dmg" "$T/asset-runtime"; exit 70 ;;
+      *) exit 64 ;;
+    esac ;;
+  -importPlatform)
+    name="$(basename "$2")"; name="${name%.*}"
+    [ -e "$2" ] && [ ! -e "$T/asset-$name" ] || exit 1
+    touch "$T/$name" ;;
   -version) [ ! -e "$T/fail-setup" ] || exit 1 ;;
 esac'
 # Neither the Metal toolchain nor an iOS runtime is there until xcodebuild
@@ -251,6 +267,13 @@ case "$*" in
         runtime iOS 27.0 "$(model "iPhone 18 Pro" iPhone-18-Pro), $(model "iPhone 11" iPhone-11)"
       fi
     } | jq -s "{runtimes: .}" ;;
+  "simctl runtime list -j")
+    for f in "$T"/asset-runtime* "$T"/runtime*; do
+      [ -e "$f" ] || continue
+      case "$f" in */asset-*) dir=/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime ;; *) dir=/Library/Developer/CoreSimulator/Images ;; esac
+      echo "{\"identifier\": \"$(basename "$f")\", \"path\": \"$dir/x\"}"
+    done | jq -s "map({key: .identifier, value: .}) | from_entries" ;;
+  "simctl runtime delete "*) [ -e "$T/keeps-asset" ] || rm "$T/$4" ;;
   "simctl create "*)
     udid="UDID-$4"
     echo "$udid"
@@ -479,8 +502,9 @@ pass "a failed build deletes cut-ci-new and the pulled source, and its lock"
 
 # An image whose simulators do not come up slim is not kept: the agent never
 # slims the new one, simslim finds a service still on, or the 18 Pro's boot
-# fails. Nor is one with no runtime for the 18 Pro.
-for broken in boot-fails not-slimmed not-verified no-18-pro; do
+# fails. Nor is one with no runtime for the 18 Pro, or whose download can't be
+# taken out of macOS's asset store.
+for broken in boot-fails not-slimmed not-verified no-18-pro keeps-asset; do
   new_case cut-ci cut-ci-prev
   echo UDID-iPhone-18-Pro >"$T/$broken"
   run "$here/build-image"
@@ -491,13 +515,14 @@ for broken in boot-fails not-slimmed not-verified no-18-pro; do
     boot-fails) said="iPhone 18 Pro's boot ended with 'Data Migration Failed', not 'Finished'" ;;
     not-slimmed) said="did not slim a new iPhone 18 Pro within 3 minutes" ;;
     no-18-pro) said="no iOS runtime in this image has the iPhone 18 Pro" ;;
+    keeps-asset) said="the downloaded runtime asset-runtime was not deleted within 5 minutes" ;;
     *) said="" ;;
   esac
   grep -qF "$said" "$T/out" || fail "a build that was $broken said: $(cat "$T/out")"
   verified=false
   if grep -q '^simslim verify' "$T/guest.log"; then verified=true; fi
   case "$broken $verified" in
-    "not-verified true" | "boot-fails false" | "not-slimmed false" | "no-18-pro false") ;;
+    "not-verified true" | "boot-fails false" | "not-slimmed false" | "no-18-pro false" | "keeps-asset false") ;;
     *) fail "a build that was $broken: simslim verify ran: $verified" ;;
   esac
 done
