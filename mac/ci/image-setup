@@ -8,12 +8,13 @@
 # Actions runner and its tool cache. Then each of the profile's `tools`, in
 # the order below whatever order the profile lists them:
 #   metal           the Metal toolchain, which Xcode 27 ships without
-#   ios-simulator   the iOS simulator runtime
+#   ios-simulator   iOS simulator runtimes for the iPhone 18 Pro and the
+#                   iPhone Duo, as mac/ios-runtimes keeps on the Mac
 #   xcodegen, apollo-ios-cli, periphery
 #                   what Cut's .github/actions/ios-setup and dead code check
 #                   would otherwise download, at the paths they look in
 #   simslim         an agent that slims every simulator a job makes, checked
-#                   on one it boots here, so it needs ios-simulator
+#                   on one of each of those iPhones, so it needs ios-simulator
 # mac/ci/repositories.nix refuses a tool not named here, and this refuses
 # one too. The `ios` profile, Cut's and Pillar's, lists all six;
 # mac/ci/test-build-image compares its commands with
@@ -64,10 +65,26 @@ if has metal; then
 fi
 
 if has ios-simulator; then
-  step "iOS simulator runtime"
-  if ! xcrun simctl list runtimes | grep -q '^iOS'; then
+  # Both iPhones the Studio's projects use, as mac/ios-runtimes keeps them on
+  # the Mac: one runtime need not have both. iOS 27.1 (24A94425) has the Duo
+  # alone, and iOS 27.0 is the one asked for the 18 Pro.
+  step "iOS simulator runtimes"
+  ios_models() {
+    xcrun simctl list runtimes available -j |
+      jq -r '[.runtimes[] | select(.platform == "iOS") | .supportedDeviceTypes[].name] | unique[]'
+  }
+  models="$(ios_models)"
+  if ! grep -Fxq "iPhone Duo" <<<"$models"; then
     xcodebuild -downloadPlatform iOS
+    models="$(ios_models)"
   fi
+  if ! grep -Fxq "iPhone 18 Pro" <<<"$models"; then
+    xcodebuild -downloadPlatform iOS -buildVersion 27.0
+    models="$(ios_models)"
+  fi
+  for model in "iPhone 18 Pro" "iPhone Duo"; do
+    grep -Fxq "$model" <<<"$models" || { echo "no iOS runtime in this image has the $model" >&2; exit 1; }
+  done
   xcrun simctl list runtimes
 fi
 
@@ -169,53 +186,75 @@ PLIST
   # start.
   mkdir -p "$HOME/Library/Developer/XCTestDevices"
 
-  # Check it as a job meets it: a new simulator, the newest iPhone on the
-  # newest iOS runtime, booted straight after it is made. The agent slims it
-  # before the boot if it gets there first, or as it boots if not, and says
-  # `slimmed` once it is done with that boot. A failure here fails the build,
-  # which keeps the image the slots have.
-  step "a slim simulator"
+  # Check it as a job meets it, on each iPhone the image keeps: a new
+  # simulator on the newest runtime that has the model, booted straight after
+  # it is made. The agent slims it before the boot if it gets there first, or
+  # as it boots if not, and says `slimmed` once it is done with that boot. A
+  # failure here fails the build, which keeps the image the slots have.
   gui="gui/$(id -u)"
   launchctl bootout "$gui/$label" 2>/dev/null || true
   launchctl bootstrap "$gui" "$agent"
-  runtime="$(xcrun simctl list runtimes available -j |
-    jq -c '[.runtimes[] | select(.platform == "iOS")] | last // empty')"
-  runtime_id="$(jq -r '.identifier // empty' <<<"$runtime")"
-  device_type="$(jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty' <<<"$runtime")"
-  [[ -n "$runtime_id" && -n "$device_type" ]] || { echo "no iOS runtime with an iPhone to check simslim on" >&2; exit 1; }
-  udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id")"
-  # Under a limit, since a boot that hangs would keep the runner slot this
-  # build borrows.
-  xcrun simctl bootstatus "$udid" -b &
-  boot=$!
-  waited=0
-  while kill -0 "$boot" 2>/dev/null; do
-    [[ "$waited" -lt 600 ]] || { kill "$boot" || true; echo "the slim simulator did not boot in 10 minutes" >&2; exit 1; }
-    sleep 5
-    waited=$((waited + 5))
-  done
-  wait "$boot"
-  # Whether the agent wrote the event $1 about this simulator.
+
+  # Whether the agent wrote the event $1 about the simulator $udid.
   agent_said() {
     jq -eRn --arg u "$udid" --arg e "$1" 'any(inputs | fromjson?; .udid == $u and .event == $e)' "$events" >/dev/null 2>&1
   }
-  waited=0
-  until agent_said slimmed; do
-    [[ "$waited" -lt 180 ]] || { echo "simslim's agent did not slim a new simulator within 3 minutes of its boot:" >&2; tail -n 20 "$events" "${events%.jsonl}.log" >&2 || true; exit 1; }
-    sleep 1
-    waited=$((waited + 1))
-  done
-  if agent_said slimmed_before_boot; then
-    echo "slimmed before its first boot"
-  else
-    echo "warning: slimmed only as it booted: the boot got ahead of simslim's agent" >&2
-  fi
-  "$simslim" verify "$udid" --except "$SIMSLIM_EXCEPT"
-  # Its process count and memory, for the build's log. Nothing depends on
-  # them, so a failure to read them is only a warning.
-  "$simslim" measure "$udid" || echo "warning: could not measure the slim simulator" >&2
-  xcrun simctl shutdown "$udid"
-  xcrun simctl delete "$udid"
+  check_slim() {
+    local model="$1" choice device_type runtime_id boot waited ended
+    step "a slim $model"
+    choice="$(xcrun simctl list runtimes available -j | jq -r --arg n "$model" '
+      [.runtimes[] | select(.platform == "iOS") | . as $r | .supportedDeviceTypes[] | select(.name == $n)
+        | { version: ($r.version | split(".") | map(tonumber)), ids: "\(.identifier) \($r.identifier)" }]
+      | max_by(.version) | .ids // empty')"
+    [[ -n "$choice" ]] || { echo "no iOS runtime has the $model" >&2; exit 1; }
+    read -r device_type runtime_id <<<"$choice"
+    echo "$model on $runtime_id"
+    udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id")"
+    # Under a limit, since a boot that hangs would keep the runner slot this
+    # build borrows.
+    xcrun simctl bootstatus "$udid" -b >"$tmp/boot.log" 2>&1 &
+    boot=$!
+    waited=0
+    while kill -0 "$boot" 2>/dev/null; do
+      [[ "$waited" -lt 600 ]] || { kill "$boot" || true; tail -n 20 "$tmp/boot.log" >&2; echo "the slim $model did not boot in 10 minutes" >&2; exit 1; }
+      sleep 5
+      waited=$((waited + 5))
+    done
+    wait "$boot" || { tail -n 20 "$tmp/boot.log" >&2; echo "the slim $model did not boot" >&2; exit 1; }
+    # bootstatus exits 0 on a boot that failed too, so its last line is what
+    # says how it ended. The Duo's data migration fails on a stock simulator
+    # as well: 5 of the 6 Cut jobs read on 2026-12-29, before any slimming,
+    # ended their boot that way, and passed.
+    ended="$(awk 'NF { last = $0 } END { sub(/^[[:space:]]+/, "", last); print last }' "$tmp/boot.log")"
+    case "$model: $ended" in
+      *": Finished") ;;
+      "iPhone Duo: Data Migration Failed")
+        echo "warning: the $model's boot ended with '$ended', as a stock one's can" >&2 ;;
+      *)
+        tail -n 20 "$tmp/boot.log" >&2
+        echo "the slim $model's boot ended with '$ended', not 'Finished'" >&2
+        exit 1 ;;
+    esac
+    waited=0
+    until agent_said slimmed; do
+      [[ "$waited" -lt 180 ]] || { echo "simslim's agent did not slim a new $model within 3 minutes of its boot:" >&2; tail -n 20 "$events" "${events%.jsonl}.log" >&2 || true; exit 1; }
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if agent_said slimmed_before_boot; then
+      echo "slimmed before its first boot"
+    else
+      echo "warning: slimmed only as it booted: the boot got ahead of simslim's agent" >&2
+    fi
+    "$simslim" verify "$udid" --except "$SIMSLIM_EXCEPT"
+    # Its process count and memory, for the build's log. Nothing depends on
+    # them, so a failure to read them is only a warning.
+    "$simslim" measure "$udid" || echo "warning: could not measure the slim $model" >&2
+    xcrun simctl shutdown "$udid"
+    xcrun simctl delete "$udid"
+  }
+  check_slim "iPhone 18 Pro"
+  check_slim "iPhone Duo"
   # The agent starts again, with empty logs, when a clone logs in.
   launchctl bootout "$gui/$label" || true
   rm -f "$events" "${events%.jsonl}.log"

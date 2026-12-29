@@ -3,8 +3,11 @@ xcodebuild -version
 xcrun metal --version
 xcodebuild -downloadComponent MetalToolchain
 xcrun metal --version
-xcrun simctl list runtimes
+xcrun simctl list runtimes available -j
 xcodebuild -downloadPlatform iOS
+xcrun simctl list runtimes available -j
+xcodebuild -downloadPlatform iOS -buildVersion 27.0
+xcrun simctl list runtimes available -j
 xcrun simctl list runtimes
 curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o @T@/guest-tmp/xcodegen.zip
 unzip -q -o @T@/guest-tmp/xcodegen.zip -d @T@/guest-tmp
@@ -29,12 +32,19 @@ simslim --version
 launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
 launchctl bootstrap gui/@uid@ @T@/guest-home/Library/LaunchAgents/dev.kylejs.simslim-watch.plist
 xcrun simctl list runtimes available -j
-xcrun simctl create simslim check iPhone-Duo iOS-27-0
-xcrun simctl bootstatus NEW-UDID -b
-simslim verify NEW-UDID --except pim,photos
-simslim measure NEW-UDID
-xcrun simctl shutdown NEW-UDID
-xcrun simctl delete NEW-UDID
+xcrun simctl create simslim check iPhone-18-Pro iOS-27.0
+xcrun simctl bootstatus UDID-iPhone-18-Pro -b
+simslim verify UDID-iPhone-18-Pro --except pim,photos
+simslim measure UDID-iPhone-18-Pro
+xcrun simctl shutdown UDID-iPhone-18-Pro
+xcrun simctl delete UDID-iPhone-18-Pro
+xcrun simctl list runtimes available -j
+xcrun simctl create simslim check iPhone-Duo iOS-28.10
+xcrun simctl bootstatus UDID-iPhone-Duo -b
+simslim verify UDID-iPhone-Duo --except pim,photos
+simslim measure UDID-iPhone-Duo
+xcrun simctl shutdown UDID-iPhone-Duo
+xcrun simctl delete UDID-iPhone-Duo
 launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
 brew install docker docker-compose socat
 brew --prefix

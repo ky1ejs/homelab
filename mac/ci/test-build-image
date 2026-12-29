@@ -20,7 +20,7 @@
 #    this until the testdata moves with it; Xcode's, which
 #    moves monthly, is the one written as @xcode@.
 #    A build whose new simulator the agent does not slim, or that verifies
-#    as anything but slim, fails and keeps the old image; one whose boot got
+#    as anything but slim, or whose boot fails, fails and keeps the old image; one whose boot got
 #    ahead of the agent passes with a warning.
 # 3. `build-image macos` builds ci-macos from its own source and Xcode, with
 #    none of Cut's tools, and leaves cut-ci alone.
@@ -226,34 +226,44 @@ stub "$guest/brew" "$log_line"'
 stub "$guest/xcodebuild" "$log_line"'
 case "$1" in
   -downloadComponent) touch "$T/metal" ;;
-  -downloadPlatform) touch "$T/runtime" ;;
+  -downloadPlatform) if [ "${3:-} ${4:-}" = "-buildVersion 27.0" ]; then touch "$T/runtime-27.0"; else touch "$T/runtime"; fi ;;
   -version) [ ! -e "$T/fail-setup" ] || exit 1 ;;
 esac'
-# Neither the Metal toolchain nor the iOS runtime is there until
-# xcodebuild downloads it. The JSON list has two iOS runtimes and one of
-# another platform after them, so the setup must pick the newest iOS one, and
-# its last iPhone, not its iPad.
+# Neither the Metal toolchain nor an iOS runtime is there until xcodebuild
+# downloads it. As with Xcode 27.1, the plain download has the iPhone Duo
+# alone, here in two versions, the newer first and by number, not by text;
+# iOS 27.0, asked for by its version, has the 18 Pro. A simulator's UDID
+# names its model, so each boot's end can be told apart.
 stub "$guest/xcrun" "$log_line"'
+says() { echo "{\"event\":\"$1\",\"udid\":\"$2\",\"set\":\"default\"}" >>"$(cat "$T/agent")"; }
+runtime() { echo "{\"platform\": \"$1\", \"version\": \"$2\", \"identifier\": \"$1-$2\", \"supportedDeviceTypes\": [$3]}"; }
+model() { echo "{\"name\": \"$1\", \"identifier\": \"$2\"}"; }
 case "$*" in
   "metal --version") [ -e "$T/metal" ] ;;
   "simctl list runtimes available -j")
-    echo "{\"runtimes\": [
-      {\"platform\": \"iOS\", \"identifier\": \"iOS-26-4\", \"supportedDeviceTypes\": [{\"productFamily\": \"iPhone\", \"identifier\": \"iPhone-17\"}]},
-      {\"platform\": \"iOS\", \"identifier\": \"iOS-27-0\", \"supportedDeviceTypes\": [{\"productFamily\": \"iPhone\", \"identifier\": \"iPhone-17\"}, {\"productFamily\": \"iPhone\", \"identifier\": \"iPhone-Duo\"}, {\"productFamily\": \"iPad\", \"identifier\": \"iPad-Pro\"}]},
-      {\"platform\": \"watchOS\", \"identifier\": \"watchOS-27-0\", \"supportedDeviceTypes\": []}]}" ;;
+    {
+      runtime watchOS 28.0 ""
+      if [ -e "$T/runtime" ]; then
+        runtime iOS 28.10 "$(model "iPhone Duo" iPhone-Duo)"
+        runtime iOS 28.9 "$(model "iPhone Duo" iPhone-Duo)"
+      fi
+      if [ -e "$T/runtime-27.0" ] && [ ! -e "$T/no-18-pro" ]; then
+        runtime iOS 27.0 "$(model "iPhone 18 Pro" iPhone-18-Pro), $(model "iPhone 11" iPhone-11)"
+      fi
+    } | jq -s "{runtimes: .}" ;;
   "simctl create "*)
-    echo NEW-UDID
+    udid="UDID-$4"
+    echo "$udid"
     # simslim, if its agent runs, slims the new simulator before its boot,
     # unless the boot gets there first, and again as it boots.
-    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ] && [ ! -e "$T/boots-first" ]; then
-      echo "{\"event\":\"slimmed_before_boot\",\"udid\":\"NEW-UDID\",\"set\":\"default\",\"services\":170}" >>"$(cat "$T/agent")"
-    fi ;;
+    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ] && [ ! -e "$T/boots-first" ]; then says slimmed_before_boot "$udid"; fi ;;
   "simctl bootstatus "*)
-    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ]; then
-      echo "{\"event\":\"slimming\",\"udid\":\"NEW-UDID\",\"set\":\"default\"}" >>"$(cat "$T/agent")"
-      echo "{\"event\":\"slimmed\",\"udid\":\"NEW-UDID\",\"set\":\"default\"}" >>"$(cat "$T/agent")"
-    fi ;;
-  "simctl list runtimes") if [ -e "$T/runtime" ]; then echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0"; else echo "== Runtimes =="; fi ;;
+    # A boot whose data migration fails still exits 0, as simctl does.
+    # $T/boot-fails names the simulator it happens to.
+    if [ "$(cat "$T/boot-fails" 2>/dev/null)" = "$3" ]; then ended="Data Migration Failed"; else ended=Finished; fi
+    printf "[2026-12-29 15:30:53 +0000] Status=x, isTerminal=YES, Elapsed=01:37.\\n\\t%s\\n\\n" "$ended"
+    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ]; then says slimming "$3"; says slimmed "$3"; fi ;;
+  "simctl list runtimes") echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0" ;;
 esac'
 # launchctl: bootstrap runs the agent, which writes to the file its plist
 # names, starting with lines about another simulator; bootout of an agent
@@ -468,22 +478,38 @@ grep -qx "delete $source" "$T/tart.log" || fail "a failed build left the pulled 
 pass "a failed build deletes cut-ci-new and the pulled source, and its lock"
 
 # An image whose simulators do not come up slim is not kept: the agent never
-# slims the new one, or simslim finds a service still on.
-for broken in not-slimmed not-verified; do
+# slims the new one, simslim finds a service still on, or the 18 Pro's boot
+# fails. Nor is one with no runtime for the 18 Pro.
+for broken in boot-fails not-slimmed not-verified no-18-pro; do
   new_case cut-ci cut-ci-prev
-  touch "$T/$broken"
+  echo UDID-iPhone-18-Pro >"$T/$broken"
   run "$here/build-image"
-  [ "$status" != 0 ] || fail "a build whose check simulator was $broken exited 0"
+  [ "$status" != 0 ] || fail "a build that was $broken exited 0"
   [ "$(holds cut-ci)" = "old cut-ci" ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] && [ "$(holds cut-ci-new)" = missing ] ||
-    fail "a build whose check simulator was $broken left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev), cut-ci-new: $(holds cut-ci-new)"
+    fail "a build that was $broken left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev), cut-ci-new: $(holds cut-ci-new)"
+  case "$broken" in
+    boot-fails) said="iPhone 18 Pro's boot ended with 'Data Migration Failed', not 'Finished'" ;;
+    not-slimmed) said="did not slim a new iPhone 18 Pro within 3 minutes" ;;
+    no-18-pro) said="no iOS runtime in this image has the iPhone 18 Pro" ;;
+    *) said="" ;;
+  esac
+  grep -qF "$said" "$T/out" || fail "a build that was $broken said: $(cat "$T/out")"
+  verified=false
+  if grep -q '^simslim verify' "$T/guest.log"; then verified=true; fi
+  case "$broken $verified" in
+    "not-verified true" | "boot-fails false" | "not-slimmed false" | "no-18-pro false") ;;
+    *) fail "a build that was $broken: simslim verify ran: $verified" ;;
+  esac
 done
-grep -q '^simslim verify NEW-UDID' "$T/guest.log" || fail "the not-verified build did not reach simslim verify"
+pass "a build whose new simulator does not boot slim, or that has no iPhone 18 Pro, fails, says so, and keeps the old image"
+
+# The Duo's migration fails on stock simulators too, so it is a warning.
 new_case cut-ci
-touch "$T/not-slimmed"
+echo UDID-iPhone-Duo >"$T/boot-fails"
 run "$here/build-image"
-grep -q 'did not slim a new simulator within 3 minutes' "$T/out" || fail "a build whose agent slims nothing said: $(cat "$T/out")"
-if grep -q 'simslim verify' "$T/guest.log"; then fail "a build whose agent slims nothing reached simslim verify"; fi
-pass "a build whose new simulator does not come up slim fails, says so, and keeps the old image"
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "a build whose iPhone Duo's migration failed exited $status"; }
+grep -qF "warning: the iPhone Duo's boot ended with 'Data Migration Failed'" "$T/out" || fail "a build whose iPhone Duo's migration failed said: $(cat "$T/out")"
+pass "a build whose iPhone Duo's data migration fails, as a stock one's can, warns and keeps the image"
 
 # A boot that gets ahead of the agent is slimmed as it runs: the image is
 # good, and the log says which it was.

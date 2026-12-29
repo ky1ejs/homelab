@@ -2796,7 +2796,10 @@ clone: its Tart `image`, its `xcode` version, its `source` (null for Cirrus
 Labs' Xcode image for the host's macOS) and the `tools` it bakes in beyond
 the common macOS tooling. Each profile has its own Xcode. `ios` is Cut's:
 `cut-ci`, Xcode from `mac/xcode-version`, and all six tools, `simslim`
-among them ([Slim simulators in CI](#slim-simulators-in-ci)). `macos` is for
+among them ([Slim simulators in CI](#slim-simulators-in-ci)). Its
+`ios-simulator` keeps runtimes for the iPhone 18 Pro and the iPhone Duo in
+the image, as `mac/ios-runtimes` does on the Mac: it asks for iOS 27.0 when
+no other runtime has the 18 Pro, since iOS 27.1 has the Duo alone. `macos` is for
 a macOS app: `ci-macos`, Xcode 26.6 from Cirrus Labs' Tahoe image, no
 simulator runtime and no consumer's tools. No entry uses it yet, and it is
 not built until someone runs `build-image macos`; whether Cirrus Labs
@@ -2887,8 +2890,10 @@ list under *Slim simulators* in
 Sign in with Apple, iCloud, universal links, Spotlight, widgets, Siri,
 HealthKit and DeviceCheck, among others.
 
-A job that tests one of those stops the agent before it makes its simulator,
-which is then stock. The VM is that job's alone, so no other job sees it:
+A job that tests one of those stops the agent, then creates its own
+simulator, which is stock. A simulator already in the image is not: the
+agent has slimmed it, during the image's build or as the VM started. The VM
+is that job's alone, so no other job sees it:
 
 ```sh
 launchctl bootout "gui/$(id -u)/dev.kylejs.simslim-watch"
@@ -2907,8 +2912,11 @@ tart exec cut-ci-1 launchctl list dev.kylejs.simslim-watch
 tart exec cut-ci-1 cat /Users/admin/Library/Logs/simslim-watch.jsonl
 ```
 
-`build-image` boots one simulator to check this before it keeps an image,
-and logs its process count and memory. If slim simulators break a
+`build-image` boots an iPhone 18 Pro and an iPhone Duo to check this before
+it keeps an image, and logs their process counts and memory. A Duo's boot may
+end with `Data Migration Failed`, which the build only warns about: stock
+ones do the same (5 of 6 of Cut's jobs read on 2026-12-29, which passed).
+If slim simulators break a
 repository's jobs, `build-image --rollback ios` puts the earlier image back
 in seconds, and taking `simslim` out of the profile's `tools` keeps the next
 build stock.
@@ -4631,21 +4639,26 @@ after this change leaves both slots running (their plists are main's).
 Not yet tested: slim simulators in the CI VMs (added 2026-12-29, issue 253).
 Its part of `mac/ci/image-setup` ran on GitHub's macOS runners (3 cores, 7 GB)
 as `build-image` runs it, and there new simulators, booted as soon as they
-were made, compared as below (3 stock boots and 2 slim ones for each Xcode;
-processes, memory and load a minute after the boot):
+were made, compared as below (an iPhone 11, 3 stock boots and 2 slim ones for
+each Xcode; processes, memory and load a minute after the boot, when a stock
+one's load was at or near its highest and a slim one's had fallen by a third
+or more):
 
 | | Boot | Processes | Memory | Load |
 |---|---|---|---|---|
-| Xcode 27.1, iOS 27.2, stock | 76 to 130 s | 193 to 217 | 1.7 to 1.9 GB | 393 to 447, rising |
-| Xcode 27.1, iOS 27.2, slim | 60 and 62 s | 94 | 0.7 and 0.8 GB | 121 and 145, falling |
-| Xcode 26.6, iOS 26.5, stock | 98 to 131 s | 230 to 234 | 3.4 to 3.5 GB | 362 to 401, rising |
-| Xcode 26.6, iOS 26.5, slim | 61 and 64 s | 85 and 86 | 1.1 and 1.2 GB | 67 and 75, falling |
+| Xcode 27.1, iOS 27.2, stock | 76 to 130 s | 193 to 217 | 1.7 to 1.9 GB | 393 to 447 |
+| Xcode 27.1, iOS 27.2, slim | 60 and 62 s | 94 | 0.7 and 0.8 GB | 121 and 145 |
+| Xcode 26.6, iOS 26.5, stock | 98 to 131 s | 230 to 234 | 3.4 to 3.5 GB | 362 to 401 |
+| Xcode 26.6, iOS 26.5, slim | 61 and 64 s | 85 and 86 | 1.1 and 1.2 GB | 67 and 75 |
 
 The agent got to each slim one before its boot, and to one made with
 `simctl` in the parallel-testing set too; no clone that `xcodebuild` made
-was tried. On the Studio, after the apply and `build-image`: the build's log
-ends its *a slim simulator* step with `matches the profile` and a process
-count; in a job's VM the agent is running ([Slim simulators in
+was tried. Pillar's `test-ios --no-ui` ran there once on each, without the
+modules' tests: on the slim simulator all 290 unit tests passed, the first
+started 56 s into their phase and the phase took 759 s; on the stock one a
+test's wait timed out, and the figures were 136 s and 958 s. On the Studio,
+after the apply and `build-image`: the build's log ends both its *a slim
+iPhone* steps with `matches the profile` and a process count; in a job's VM the agent is running ([Slim simulators in
 CI](#slim-simulators-in-ci) has the command), which the build can't show,
 since it starts the agent by hand and a clone starts it at login; Cut's iOS
 and tvOS jobs and Pillar's `test-ios` and `ui-tests` pass; and `test-ios`'s

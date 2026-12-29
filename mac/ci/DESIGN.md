@@ -1574,7 +1574,7 @@ it carries an iOS simulator runtime, and which extra tools it bakes.
 
 | Profile | Xcode | Simulator runtime | Extra tools | Today |
 |---|---|---|---|---|
-| `ios` | `mac/xcode-version` (27 now) | iOS, its simulators slim | Cut's (XcodeGen, Apollo CLI, Periphery), simslim, Docker CLI, socat | `cut-ci` |
+| `ios` | `mac/xcode-version` (27 now) | iOS, with the iPhone 18 Pro and the iPhone Duo, slim | Cut's (XcodeGen, Apollo CLI, Periphery), simslim, Docker CLI, socat | `cut-ci` |
 | `macos` | per profile, e.g. 26.6 for a macOS app | none | Docker CLI, socat | none |
 
 Consumers install their own tools in their workflows; the image bakes only
@@ -1597,9 +1597,10 @@ against about 75 for a slim one on the host.
 - *In the image, not in the runner.* The agent starts when the clone logs
   in, before its runner registers. The slots' plists don't change, so
   applying it restarts no slot, and `build-image --rollback ios` undoes it.
-- *Checked by the build.* `./image-setup` boots a new simulator under the
-  agent, and fails the build, which keeps the old image, unless simslim
-  finds it slim. The build logs its process count and memory.
+- *Checked by the build.* `./image-setup` boots a new iPhone 18 Pro and
+  iPhone Duo under the agent, and fails the build, which keeps the old
+  image, unless simslim finds each slim. The build logs their process counts
+  and memory.
 - *Not chosen:* a step in each repository's workflow (`simslim on` after
   `simctl create`), which every repository would have to copy and which
   misses Xcode's parallel-testing clones, which xcodebuild makes and boots
@@ -1988,8 +1989,8 @@ Added for a public entry's caches (D13):
 
 Added for slim simulators (section 9):
 
-21. `build-image` ends its simslim step with a verified simulator, and logs
-    its process count; the agent runs in a job's clone (`tart exec
+21. `build-image` ends its simslim step with a verified iPhone 18 Pro and
+    iPhone Duo, and logs their process counts; the agent runs in a job's clone (`tart exec
     cut-ci-<slot> launchctl list dev.kylejs.simslim-watch`), which shows
     that it starts at login, the one part the build doesn't check; Cut's and
     Pillar's jobs pass; and Pillar's `test-ios` phases before and after:
