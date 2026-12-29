@@ -1634,6 +1634,9 @@ scheduled
 moves "$old_sha" 2026-12-19T14:00:01Z "$main_sha" 2026-12-19T09:00:00Z
 push_answer "a scheduled run from before main moved to its commit" no
 scheduled
+moves "$main_sha" 2026-12-19T14:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+push_answer "a scheduled run on a commit main left in the second it was created" no
+scheduled
 moves "$old_sha" 2026-12-19T14:00:01Z
 push_answer "a scheduled run from before any move of main's listed" no
 scheduled

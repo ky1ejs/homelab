@@ -1078,7 +1078,8 @@ default_push() {
 #   seconds before the run. A tag named as the branch would still have to be
 #   on its newest commit, minutes old;
 # - a schedule, which GitHub starts on the branch's newest commit however
-#   old that is: the last move before the run was to that commit. So one
+#   old that is: the last move by the second the run was created, that
+#   second included, was to that commit. So one
 #   the branch had already gone past, or back from, is no. Of two moves in
 #   one second, both must be.
 check_history() {

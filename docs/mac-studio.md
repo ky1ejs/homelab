@@ -3465,10 +3465,11 @@ sudo tail -n 20 ~worker/Library/Logs/ci-heartbeat.log # "ok", or the problems
 - **To reset a public entry's caches**, delete its store. The next push to
   its default branch, or scheduled run on it, fills it again. Do it after
   reverting anything harmful, such as a bad dependency: the revert doesn't
-  take back what its jobs left in the store. First let the Studio's jobs of
-  pushes and scheduled runs from before the revert end, or cancel them: one
-  that ends later fills it again. A re-run of one doesn't: only a run's
-  first attempt fills the store.
+  take back what its jobs left in the store. First let the runs of pushes
+  and schedules created before the revert end, or cancel them, those still
+  waiting with no job on the Studio included (the repository's Actions tab
+  lists them): one that ends later fills it again. A re-run of one doesn't:
+  only a run's first attempt fills the store.
 
   ```sh
   sudo rm -rf ~worker/Library/Caches/ci/store-pillar

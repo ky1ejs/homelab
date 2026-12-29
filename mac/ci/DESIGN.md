@@ -1718,8 +1718,8 @@ later job starts from.
        runs of Pillar's last 100 pushes within 5 seconds of them (read
        2026-12-27).
      - For a schedule, which starts long after the push whose commit it
-       runs: the branch's last move before GitHub created the run was to
-       that commit. So a run on a commit the branch had already gone past,
+       runs: the branch's last move by the second GitHub created the run was
+       to that commit. So a run on a commit the branch had already gone past,
        or been taken back from, saves nothing. Pillar's last 138 scheduled
        runs all pass it (read 2026-12-29).
 
@@ -1747,10 +1747,11 @@ later job starts from.
 
 What it doesn't stop: code merged to the default branch, a dependency's
 included, writes the store, and reverting it leaves the store as it was.
-Deleting `store-<entry>` resets it (`docs/mac-studio.md`), once no job of
-a push or a scheduled run from before the revert is left to fill it again.
-And every later job of the entry can read what such a job left in those two
-folders, so no job may put a secret there.
+Deleting `store-<entry>` resets it (`docs/mac-studio.md`), once no push's
+run or scheduled run created before the revert is left to fill it again:
+the fifth check looks at the branch when the run was created, not when its
+job ends. And every later job of the entry can read what such a job left in
+those two folders, so no job may put a secret there.
 
 **Not built: the plan this section first held** (Kyle dropped it, D9, below;
 kept for its reasoning, as AGENTS.md's "Reversals" asks. D13 later built
@@ -2516,15 +2517,15 @@ file edited. That store was 671 MB.
 too.** This first took pushes alone, because they were often enough to keep
 the store fresh. Pillar has since moved most of its UI test runs on `main`
 to a schedule (its decision 0146): from 08:00 UTC on 2026-12-28 to 15:00 on
-2026-12-29, 10 of the 15 that succeeded on the Studio were scheduled, and
+2026-12-29, 10 of the 18 that succeeded on the Studio were scheduled, and
 could save nothing. Asked whether Pillar's scheduled runs on `main` should
 fill its cache too, Kyle said: "Open the PR". No pull request, tag or other
 branch can start a schedule, and it takes no inputs, so it runs only what a
 push to the default branch already may. A push's 10 minutes can't hold for
 it, so its commit must be the branch's newest when GitHub created it
 (section 10). Refused: `workflow_dispatch`, for its inputs; and a longer
-time limit in place of that test, which would let a commit the branch has
-since been taken back from fill the store.
+time limit in place of that test, which would let a run created after the
+branch had been taken back from its commit fill the store.
 
 It costs the time to save on the slot after each such job, and, for each
 job of a public entry that no push has, one more list from GitHub and the
