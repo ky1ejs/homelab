@@ -1583,8 +1583,10 @@ its first user.
 
 **Slim simulators** (issue 253, 2026-12-29). A profile with the `simslim`
 tool has simslim's watch agent in its image, so every simulator a job makes
-has its widgets, wallpapers, Siri, push and the rest turned off before its
-first boot, as the sessions' simulators on the Mac have (`mac/simslim`).
+has its widgets, wallpapers, Siri, push and the rest turned off, as the
+sessions' simulators on the Mac have (`mac/simslim`): before its first
+boot, or as it boots when the boot gets ahead of the agent, as Xcode's
+parallel-testing clones can.
 Before it, nothing in the image did this, and a stackshot of one Pillar
 job's VM held 287 processes of one simulator (Pillar's decision 0163),
 against about 75 for a slim one on the host.
@@ -1600,7 +1602,8 @@ against about 75 for a slim one on the host.
   finds it slim. The build logs its process count and memory.
 - *Not chosen:* a step in each repository's workflow (`simslim on` after
   `simctl create`), which every repository would have to copy and which
-  misses Xcode's parallel-testing clones; and one simulator slimmed in the
+  misses Xcode's parallel-testing clones, which xcodebuild makes and boots
+  itself; and one simulator slimmed in the
   image for jobs to find, since Cut's and Pillar's scripts each create their
   own.
 

@@ -20,7 +20,8 @@
 #    this until the testdata moves with it; Xcode's, which
 #    moves monthly, is the one written as @xcode@.
 #    A build whose new simulator the agent does not slim, or that verifies
-#    as anything but slim, fails and keeps the old image.
+#    as anything but slim, fails and keeps the old image; one whose boot got
+#    ahead of the agent passes with a warning.
 # 3. `build-image macos` builds ci-macos from its own source and Xcode, with
 #    none of Cut's tools, and leaves cut-ci alone.
 # 4. A successful build keeps the image it replaced as <image>-prev; a failed
@@ -242,20 +243,27 @@ case "$*" in
       {\"platform\": \"watchOS\", \"identifier\": \"watchOS-27-0\", \"supportedDeviceTypes\": []}]}" ;;
   "simctl create "*)
     echo NEW-UDID
-    # simslim, if its agent runs, slims the new simulator before its boot.
-    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ]; then
+    # simslim, if its agent runs, slims the new simulator before its boot,
+    # unless the boot gets there first, and again as it boots.
+    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ] && [ ! -e "$T/boots-first" ]; then
       echo "{\"event\":\"slimmed_before_boot\",\"udid\":\"NEW-UDID\",\"set\":\"default\",\"services\":170}" >>"$(cat "$T/agent")"
+    fi ;;
+  "simctl bootstatus "*)
+    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ]; then
+      echo "{\"event\":\"slimming\",\"udid\":\"NEW-UDID\",\"set\":\"default\"}" >>"$(cat "$T/agent")"
+      echo "{\"event\":\"slimmed\",\"udid\":\"NEW-UDID\",\"set\":\"default\"}" >>"$(cat "$T/agent")"
     fi ;;
   "simctl list runtimes") if [ -e "$T/runtime" ]; then echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0"; else echo "== Runtimes =="; fi ;;
 esac'
 # launchctl: bootstrap runs the agent, which writes to the file its plist
-# names, starting with a line about another simulator; bootout of an agent
+# names, starting with lines about another simulator; bootout of an agent
 # that does not run fails.
 stub "$guest/launchctl" "$log_line"'
 case "$1" in
   bootstrap)
     sed -n "s/.*StandardOutPath<\/key><string>\(.*\)<\/string>.*/\1/p" "$3" >"$T/agent"
-    echo "{\"event\":\"slimmed_before_boot\",\"udid\":\"OTHER-UDID\",\"set\":\"default\",\"services\":170}" >"$(cat "$T/agent")" ;;
+    echo "{\"event\":\"slimmed_before_boot\",\"udid\":\"OTHER-UDID\",\"set\":\"default\",\"services\":170}" >"$(cat "$T/agent")"
+    echo "{\"event\":\"slimmed\",\"udid\":\"OTHER-UDID\",\"set\":\"default\"}" >>"$(cat "$T/agent")" ;;
   bootout) [ -e "$T/agent" ] || exit 113; rm "$T/agent" ;;
 esac'
 stub "$guest/curl" "$log_line"'
@@ -473,9 +481,23 @@ grep -q '^simslim verify NEW-UDID' "$T/guest.log" || fail "the not-verified buil
 new_case cut-ci
 touch "$T/not-slimmed"
 run "$here/build-image"
-grep -q 'did not slim a new simulator in 60 seconds' "$T/out" || fail "a build whose agent slims nothing said: $(cat "$T/out")"
-if grep -q bootstatus "$T/guest.log"; then fail "a build whose agent slims nothing booted the simulator"; fi
+grep -q 'did not slim a new simulator within 3 minutes' "$T/out" || fail "a build whose agent slims nothing said: $(cat "$T/out")"
+if grep -q 'simslim verify' "$T/guest.log"; then fail "a build whose agent slims nothing reached simslim verify"; fi
 pass "a build whose new simulator does not come up slim fails, says so, and keeps the old image"
+
+# A boot that gets ahead of the agent is slimmed as it runs: the image is
+# good, and the log says which it was.
+new_case cut-ci
+run "$here/build-image"
+[ "$status" = 0 ] || fail "a build whose agent was first exited $status"
+grep -qx 'slimmed before its first boot' "$T/out" || fail "a build whose agent was first said: $(cat "$T/out")"
+new_case cut-ci
+touch "$T/boots-first"
+run "$here/build-image"
+[ "$status" = 0 ] || fail "a build whose boot was first exited $status"
+grep -q '^warning: slimmed only as it booted' "$T/out" || fail "a build whose boot was first said: $(cat "$T/out")"
+if grep -q 'slimmed before its first boot' "$T/out"; then fail "a build whose boot was first says the agent was"; fi
+pass "a build says whether its check simulator was slimmed before its boot or as it booted, and keeps the image either way"
 
 # A source that is a local VM, not an OCI name, is never deleted.
 new_case cut-ci local-base

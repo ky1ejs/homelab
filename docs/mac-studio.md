@@ -2875,9 +2875,11 @@ versions in its testdata.
 An image whose profile lists `simslim`, today `ios`, Cut's and Pillar's, has
 simslim's watch agent in it: `~/simslim/simslim` and
 `~/Library/LaunchAgents/dev.kylejs.simslim-watch.plist` in the VM. It starts
-as the clone logs in, before the job's runner registers, and slims every
-simulator the job makes before it boots, tvOS and Xcode's parallel-testing
-clones included. A repository's workflow does nothing for it. The release
+as the VM's user logs in and slims every simulator the job makes, tvOS
+included: before its first boot when the agent sees it first, and otherwise
+as it boots, a few seconds in. Xcode's parallel-testing clones are booted as
+soon as they are made, so the second may be the one they get. A repository's
+workflow does nothing for it. The release
 and the categories left on (`pim` and `photos`) are the sessions' own
 ([`mac/simslim`](../mac/simslim/)), so what a slim simulator lacks is the
 list under *Slim simulators* in
@@ -2893,8 +2895,9 @@ launchctl bootout "gui/$(id -u)/dev.kylejs.simslim-watch"
 ```
 
 To check a job's VM, in `worker-shell` while the job runs, with its slot's
-number: the agent's process is the `PID` line, and its log says
-`slimmed_before_boot` for each simulator.
+number: the agent's process is the `PID` line, and its log has a `slimmed`
+line for each boot of a simulator, with a `slimmed_before_boot` line ahead
+of it when the agent got there first.
 
 ```sh
 tart exec cut-ci-1 launchctl list dev.kylejs.simslim-watch
@@ -4626,16 +4629,28 @@ it while a build is at its peak, during its setup; and the first apply
 after this change leaves both slots running (their plists are main's).
 
 Not yet tested: slim simulators in the CI VMs (added 2026-12-29, issue 253).
-`mac/ci/image-setup`'s simslim part ran on GitHub's macOS runner, from
-standard input and under macOS's bash 3.2 as `build-image` runs it: the
-agent slimmed a new simulator before its boot, `simslim verify` passed, and
-it had 86 processes and 1.04 GB as the boot ended. On the Studio, after the
-apply and `build-image`: the build's log ends its *a slim simulator* step
-with `matches the profile` and a process count; in a job's VM the agent is
-running ([Slim simulators in CI](#slim-simulators-in-ci) has the command),
-which the build can't show, since it starts the agent by hand and a clone
-starts it at login; and Cut's iOS and tvOS jobs and Pillar's `test-ios` and
-`ui-tests` pass, their times beside the ones before.
+Its part of `mac/ci/image-setup` ran on GitHub's macOS runners (3 cores, 7 GB)
+as `build-image` runs it, and there new simulators, booted as soon as they
+were made, compared as below (3 stock boots and 2 slim ones for each Xcode;
+processes, memory and load a minute after the boot):
+
+| | Boot | Processes | Memory | Load |
+|---|---|---|---|---|
+| Xcode 27.1, iOS 27.2, stock | 76 to 130 s | 193 to 217 | 1.7 to 1.9 GB | 393 to 447, rising |
+| Xcode 27.1, iOS 27.2, slim | 60 and 62 s | 94 | 0.7 and 0.8 GB | 121 and 145, falling |
+| Xcode 26.6, iOS 26.5, stock | 98 to 131 s | 230 to 234 | 3.4 to 3.5 GB | 362 to 401, rising |
+| Xcode 26.6, iOS 26.5, slim | 61 and 64 s | 85 and 86 | 1.1 and 1.2 GB | 67 and 75, falling |
+
+The agent got to each slim one before its boot, and to one made with
+`simctl` in the parallel-testing set too; no clone that `xcodebuild` made
+was tried. On the Studio, after the apply and `build-image`: the build's log
+ends its *a slim simulator* step with `matches the profile` and a process
+count; in a job's VM the agent is running ([Slim simulators in
+CI](#slim-simulators-in-ci) has the command), which the build can't show,
+since it starts the agent by hand and a clone starts it at login; Cut's iOS
+and tvOS jobs and Pillar's `test-ios` and `ui-tests` pass; and `test-ios`'s
+boot, its wait before the first test and its tests take less than before,
+which issue 253 asks to compare.
 
 Not yet tested: the workflow template and the onboarding runbook (added
 2026-12-19, HOMELAB-12). `mac/ci/test-workflow-template` runs the

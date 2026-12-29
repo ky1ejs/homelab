@@ -330,9 +330,9 @@ header comments carry the rationale, not just the mechanics:
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
   `image-setup` for Cut's `ios` profile against stand-ins and compares its
-  commands with `mac/ci/testdata/image-setup-ios.log`, taken from main
-  before profiles: a change to what Cut's image gets, a tool version
-  included, changes that file in the same commit. A tool `image-setup` adds
+  commands with `mac/ci/testdata/image-setup-ios.log`: a change to what
+  Cut's image gets, a tool version included, changes that file in the same
+  commit. A tool `image-setup` adds
   goes in `mac/ci/repositories.nix`'s `profileTools` too. Its `simslim`
   tool runs the host's watch agent in the VMs, from `mac/simslim`'s
   `release.nix` and `settings.nix`: `docs/mac-studio.md`'s "Slim simulators

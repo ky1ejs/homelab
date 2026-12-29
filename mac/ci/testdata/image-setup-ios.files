@@ -6,6 +6,8 @@ guest-home/.docker/ 755
 guest-home/.docker/config.json 644
   | { "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"] }
 guest-home/Library/ 755
+guest-home/Library/Developer/ 755
+guest-home/Library/Developer/XCTestDevices/ 755
 guest-home/Library/LaunchAgents/ 755
 guest-home/Library/LaunchAgents/dev.kylejs.simslim-watch.plist 644
   | <?xml version="1.0" encoding="UTF-8"?>
