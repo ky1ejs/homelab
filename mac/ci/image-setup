@@ -8,25 +8,29 @@
 # Actions runner and its tool cache. Then each of the profile's `tools`, in
 # the order below whatever order the profile lists them:
 #   metal           the Metal toolchain, which Xcode 27 ships without
-#   ios-simulator   the iOS simulator runtime
+#   ios-simulator   iOS simulator runtimes for the iPhone 18 Pro and the
+#                   iPhone Duo, as mac/ios-runtimes keeps on the Mac
 #   xcodegen, apollo-ios-cli, periphery
 #                   what Cut's .github/actions/ios-setup and dead code check
 #                   would otherwise download, at the paths they look in
+#   simslim         an agent that slims every simulator a job makes, checked
+#                   on one of each of those iPhones, so it needs ios-simulator
 # mac/ci/repositories.nix refuses a tool not named here, and this refuses
-# one too. The `ios` profile, Cut's, lists all five, so its image gets what
-# it got before profiles; mac/ci/test-build-image compares the commands with
+# one too. The `ios` profile, Cut's and Pillar's, lists all six;
+# mac/ci/test-build-image compares its commands with
 # testdata/image-setup-ios.log.
 #
 # Environment, from ./build-image: XCODE_VERSION, CI_TOOLS (the tools,
-# space-separated, maybe none), XCODEGEN_VERSION, APOLLO_CLI_VERSION,
-# PERIPHERY_VERSION and PERIPHERY_SHA256, the last four needed only by the
-# tools that use them.
+# space-separated, maybe none), and, needed only by the tools that use them,
+# XCODEGEN_VERSION, APOLLO_CLI_VERSION, PERIPHERY_VERSION, PERIPHERY_SHA256,
+# SIMSLIM_VERSION, SIMSLIM_SHA256, SIMSLIM_EXCEPT (the simslim categories
+# left on, comma-separated) and SIMSLIM_INTERVAL_SECONDS.
 set -euo pipefail
 
 : "${XCODE_VERSION:?}" "${CI_TOOLS?}"
 for tool in $CI_TOOLS; do
   case "$tool" in
-    metal | ios-simulator | xcodegen | apollo-ios-cli | periphery) ;;
+    metal | ios-simulator | xcodegen | apollo-ios-cli | periphery | simslim) ;;
     *) echo "unknown tool in the profile: $tool" >&2; exit 1 ;;
   esac
 done
@@ -37,6 +41,9 @@ has() {
 if has xcodegen; then : "${XCODEGEN_VERSION:?}"; fi
 if has apollo-ios-cli; then : "${APOLLO_CLI_VERSION:?}"; fi
 if has periphery; then : "${PERIPHERY_VERSION:?}" "${PERIPHERY_SHA256:?}"; fi
+if has simslim; then
+  : "${SIMSLIM_VERSION:?}" "${SIMSLIM_SHA256:?}" "${SIMSLIM_EXCEPT:?}" "${SIMSLIM_INTERVAL_SECONDS:?}"
+fi
 xcode="/Applications/Xcode_${XCODE_VERSION}.app"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -58,11 +65,59 @@ if has metal; then
 fi
 
 if has ios-simulator; then
-  step "iOS simulator runtime"
-  if ! xcrun simctl list runtimes | grep -q '^iOS'; then
-    xcodebuild -downloadPlatform iOS
+  # Both iPhones the Studio's projects use, as mac/ios-runtimes keeps them on
+  # the Mac: one runtime need not have both. iOS 27.1 (24A94425) has the Duo
+  # alone, and iOS 27.0 is the one asked for the 18 Pro.
+  step "iOS simulator runtimes"
+  ios_models() {
+    xcrun simctl list runtimes available -j |
+      jq -r '[.runtimes[] | select(.platform == "iOS") | .supportedDeviceTypes[].name] | unique[]'
+  }
+  # The runtimes macOS keeps in its own asset store, one identifier a line.
+  asset_runtimes() {
+    xcrun simctl runtime list -j | jq -r '.[] | select(.path // "" | contains("/com_apple_MobileAsset_")) | .identifier' | sort
+  }
+  # Adds a runtime the way Cirrus's image adds its own: a download is saved,
+  # the copy macOS keeps in its asset store is deleted, and the saved one is
+  # imported. A copy left in that store can override the imported runtimes
+  # once the VM is cloned (cirruslabs/macos-image-templates issue 391).
+  add_ios_runtime() {
+    local before added id waited saved
+    rm -rf "$tmp/runtime"
+    before="$(asset_runtimes)"
+    # Xcode can exit 70 after it saved the runtime; the checks below decide.
+    xcodebuild -downloadPlatform iOS "$@" -exportPath "$tmp/runtime" || [[ $? -eq 70 ]]
+    saved="$(find "$tmp/runtime" -mindepth 1 -maxdepth 1 \( -name '*.exportedBundle' -o -name '*.dmg' \))"
+    [[ -n "$saved" && "$saved" != *$'\n'* ]] || { echo "expected one saved runtime, found: ${saved:-none}" >&2; exit 1; }
+    added="$(comm -13 <(echo "$before") <(asset_runtimes))"
+    for id in $added; do
+      sudo xcrun simctl runtime delete "$id"
+      waited=0
+      while asset_runtimes | grep -Fxq "$id"; do
+        [[ "$waited" -lt 300 ]] || { echo "the downloaded runtime $id was not deleted within 5 minutes" >&2; exit 1; }
+        sleep 5
+        waited=$((waited + 5))
+      done
+    done
+    # A saved folder, unlike a disk image, needs root to import.
+    if [[ -d "$saved" ]]; then sudo xcodebuild -importPlatform "$saved"; else xcodebuild -importPlatform "$saved"; fi
+    rm -rf "$tmp/runtime"
+    [[ "$(asset_runtimes)" == "$before" ]] || { echo "the runtime is still in macOS's asset store" >&2; exit 1; }
+  }
+  models="$(ios_models)"
+  if ! grep -Fxq "iPhone Duo" <<<"$models"; then
+    add_ios_runtime
+    models="$(ios_models)"
   fi
+  if ! grep -Fxq "iPhone 18 Pro" <<<"$models"; then
+    add_ios_runtime -buildVersion 27.0
+    models="$(ios_models)"
+  fi
+  for model in "iPhone 18 Pro" "iPhone Duo"; do
+    grep -Fxq "$model" <<<"$models" || { echo "no iOS runtime in this image has the $model" >&2; exit 1; }
+  done
   xcrun simctl list runtimes
+  df -h /
 fi
 
 # ios-setup copies XcodeGen to /usr/local unless `xcodegen` is on PATH.
@@ -102,6 +157,149 @@ if has periphery; then
   installed="$("$HOME/periphery/periphery" version)"
   [[ "$installed" == "$PERIPHERY_VERSION" ]] || { echo "periphery reports $installed, expected $PERIPHERY_VERSION" >&2; exit 1; }
   echo "periphery $installed"
+fi
+
+# Slim simulators, as the sessions' on the Mac are (mac/simslim): a stock iOS
+# 27 simulator runs about 290 processes, and for minutes after it boots its
+# widgets, wallpapers and the like take the cores and memory of a VM that has
+# 6 and 8 GB. simslim's `watch` turns those services off in each simulator as
+# it is created, before its first boot, or as it boots if the boot comes
+# first, Xcode's parallel-testing clones included. It runs from a launchd agent in the
+# image, so it is there before any job, for every repository on the image,
+# with nothing in their workflows. A job that needs a service it turns off
+# stops the agent first (docs/mac-studio.md, "Slim simulators in CI").
+if has simslim; then
+  step "simslim $SIMSLIM_VERSION"
+  curl -fsSL "https://github.com/MobAI-App/simslim/releases/download/v${SIMSLIM_VERSION}/simslim-v${SIMSLIM_VERSION}-macos-arm64.tar.gz" -o "$tmp/simslim.tar.gz"
+  echo "${SIMSLIM_SHA256}  $tmp/simslim.tar.gz" | shasum -a 256 -c -
+  mkdir -p "$tmp/simslim"
+  tar -xzf "$tmp/simslim.tar.gz" -C "$tmp/simslim"
+  mkdir -p "$HOME/simslim" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  simslim="$HOME/simslim/simslim"
+  install -m 755 "$tmp/simslim/simslim" "$simslim"
+  installed="$("$simslim" --version)"
+  [[ "$installed" == "simslim $SIMSLIM_VERSION" ]] || { echo "simslim reports '$installed', expected $SIMSLIM_VERSION" >&2; exit 1; }
+
+  # The label, the log and its JSON events are the host agent's
+  # (mac/simslim/default.nix). PATH holds the system's tools alone: simslim
+  # runs xcrun, ps and top, and needs macOS's top.
+  label="dev.kylejs.simslim-watch"
+  agent="$HOME/Library/LaunchAgents/$label.plist"
+  events="$HOME/Library/Logs/simslim-watch.jsonl"
+  cat >"$agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$simslim</string>
+    <string>watch</string>
+    <string>--json</string>
+    <string>--except</string><string>$SIMSLIM_EXCEPT</string>
+    <string>--interval</string><string>${SIMSLIM_INTERVAL_SECONDS}s</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>StandardOutPath</key><string>$events</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/simslim-watch.log</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+PLIST
+
+  # Xcode's parallel testing makes its clones in this folder, and makes the
+  # folder itself with the first one, which the agent would then find only on
+  # its next scan. With the folder there it can watch for clones from the
+  # start.
+  mkdir -p "$HOME/Library/Developer/XCTestDevices"
+
+  # Check it as a job meets it, on each iPhone the image keeps: a new
+  # simulator on the newest runtime that has the model, booted straight after
+  # it is made. The agent slims it before the boot if it gets there first, or
+  # as it boots if not, and says `slimmed` once it is done with that boot. A
+  # failure here fails the build, which keeps the image the slots have.
+  gui="gui/$(id -u)"
+  launchctl bootout "$gui/$label" 2>/dev/null || true
+  launchctl bootstrap "$gui" "$agent"
+
+  # Whether the agent wrote the event $1 about the simulator $udid.
+  agent_said() {
+    jq -eRn --arg u "$udid" --arg e "$1" 'any(inputs | fromjson?; .udid == $u and .event == $e)' "$events" >/dev/null 2>&1
+  }
+  check_slim() {
+    local model="$1" choice device_type runtime_id boot waited ended
+    step "a slim $model"
+    choice="$(xcrun simctl list runtimes available -j | jq -r --arg n "$model" '
+      [.runtimes[] | select(.platform == "iOS") | . as $r | .supportedDeviceTypes[] | select(.name == $n)
+        | { version: ($r.version | split(".") | map(tonumber)), ids: "\(.identifier) \($r.identifier)" }]
+      | max_by(.version) | .ids // empty')"
+    [[ -n "$choice" ]] || { echo "no iOS runtime has the $model" >&2; exit 1; }
+    read -r device_type runtime_id <<<"$choice"
+    echo "$model on $runtime_id"
+    # Adding a runtime can make macOS unmount the ones it had. It mounts them
+    # again by itself, half a minute to a few minutes later. Until then
+    # `simctl list` calls one available while `simctl create` can fail with
+    # "runtime path not found".
+    waited=0
+    until udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id" 2>"$tmp/create.log")"; do
+      [[ "$waited" -lt 600 ]] || { cat "$tmp/create.log" >&2; xcrun simctl runtime list -v >&2 || true; echo "could not create an $model on $runtime_id in 10 minutes" >&2; exit 1; }
+      [[ "$waited" -gt 0 ]] || { cat "$tmp/create.log"; echo "trying again for up to 10 minutes"; }
+      sleep 5
+      waited=$((waited + 5))
+    done
+    # Under a limit, since a boot that hangs would keep the runner slot this
+    # build borrows.
+    xcrun simctl bootstatus "$udid" -b >"$tmp/boot.log" 2>&1 &
+    boot=$!
+    waited=0
+    while kill -0 "$boot" 2>/dev/null; do
+      [[ "$waited" -lt 600 ]] || { kill "$boot" || true; tail -n 20 "$tmp/boot.log" >&2; echo "the slim $model did not boot in 10 minutes" >&2; exit 1; }
+      sleep 5
+      waited=$((waited + 5))
+    done
+    wait "$boot" || { tail -n 20 "$tmp/boot.log" >&2; echo "the slim $model did not boot" >&2; exit 1; }
+    # bootstatus exits 0 on a boot that failed too, so its last line is what
+    # says how it ended. The Duo's data migration fails on a stock simulator
+    # as well: 5 of the 6 Cut jobs read on 2026-12-29, before any slimming,
+    # ended their boot that way, and passed.
+    ended="$(awk 'NF { last = $0 } END { sub(/^[[:space:]]+/, "", last); print last }' "$tmp/boot.log")"
+    case "$model: $ended" in
+      *": Finished") ;;
+      "iPhone Duo: Data Migration Failed")
+        echo "warning: the $model's boot ended with '$ended', as a stock one's can" >&2 ;;
+      *)
+        tail -n 20 "$tmp/boot.log" >&2
+        echo "the slim $model's boot ended with '$ended', not 'Finished'" >&2
+        exit 1 ;;
+    esac
+    waited=0
+    until agent_said slimmed; do
+      [[ "$waited" -lt 180 ]] || { echo "simslim's agent did not slim a new $model within 3 minutes of its boot:" >&2; tail -n 20 "$events" "${events%.jsonl}.log" >&2 || true; exit 1; }
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if agent_said slimmed_before_boot; then
+      echo "slimmed before its first boot"
+    else
+      echo "warning: slimmed only as it booted: the boot got ahead of simslim's agent" >&2
+    fi
+    "$simslim" verify "$udid" --except "$SIMSLIM_EXCEPT"
+    # Its process count and memory, for the build's log. Nothing depends on
+    # them, so a failure to read them is only a warning.
+    "$simslim" measure "$udid" || echo "warning: could not measure the slim $model" >&2
+    xcrun simctl shutdown "$udid"
+    xcrun simctl delete "$udid"
+  }
+  check_slim "iPhone 18 Pro"
+  check_slim "iPhone Duo"
+  # The agent starts again, with empty logs, when a clone logs in.
+  launchctl bootout "$gui/$label" || true
+  rm -f "$events" "${events%.jsonl}.log"
 fi
 
 # The Docker CLI, without a daemon: macOS guests can't run one. The runner

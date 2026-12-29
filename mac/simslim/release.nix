@@ -1,4 +1,5 @@
-# The simslim release the mac studio runs. Its CLI is a Go binary until
+# The simslim release the mac studio and its CI VMs' image run
+# (mac/ci/image-setup): a new one needs an apply, then `build-image`. Its CLI is a Go binary until
 # v0.15.0; an open pull request upstream ports it to Swift, so an upgrade past
 # that may need ./package.nix changed, not only these two lines.
 #

@@ -22,12 +22,14 @@
 # Sign in with Apple or iCloud (icloud), universal links (web), Spotlight
 # (search), widgets, Siri, HealthKit or DeviceCheck, among others; `simslim
 # profiles` lists every category. Contacts and Photos stay on
-# (`except` below): Cut's friend finder reads Contacts and its image picker
-# uses Photos. mac/claude/worker-CLAUDE.md tells sessions when to run
-# sim-full.
+# (`except` in ./settings.nix): Cut's friend finder reads Contacts and its
+# image picker uses Photos. mac/claude/worker-CLAUDE.md tells sessions when
+# to run sim-full.
 #
-# Only worker runs the agent. kylejs's simulators, in Xcode on the screen,
-# stay stock.
+# On the Mac itself only worker runs the agent: kylejs's simulators, in Xcode
+# on the screen, stay stock. The CI VMs of a profile with the "simslim" tool
+# run one of their own, from the same ./release.nix and ./settings.nix, which
+# mac/ci/image-setup puts in their image.
 { lib, pkgs, ... }:
 
 let
@@ -37,13 +39,13 @@ let
   release = import ./release.nix;
   simslim = pkgs.callPackage ./package.nix { inherit release; };
 
-  # simslim categories (`simslim profiles`) the agent leaves on.
-  except = [ "pim" "photos" ];
+  # The categories the agent leaves on and how often it scans, which the CI
+  # VMs' agent shares.
+  inherit (import ./settings.nix) except intervalSeconds;
 
   # sim-full reads the agent's events from here, and gives the agent two
   # scans plus a margin to start a pass on a simulator that just booted.
   eventsFile = "${home}/Library/Logs/simslim-watch.jsonl";
-  intervalSeconds = 3;
   freshWaitSeconds = 2 * intervalSeconds + 4;
 
   simFull = pkgs.runCommand "sim-full" { } ''

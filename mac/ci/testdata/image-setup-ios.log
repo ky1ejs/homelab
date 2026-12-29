@@ -3,8 +3,26 @@ xcodebuild -version
 xcrun metal --version
 xcodebuild -downloadComponent MetalToolchain
 xcrun metal --version
-xcrun simctl list runtimes
-xcodebuild -downloadPlatform iOS
+xcrun simctl list runtimes available -j
+xcrun simctl runtime list -j
+xcodebuild -downloadPlatform iOS -exportPath @T@/guest-tmp/runtime
+xcrun simctl runtime list -j
+sudo xcrun simctl runtime delete asset-runtime
+xcrun simctl runtime delete asset-runtime
+xcrun simctl runtime list -j
+xcodebuild -importPlatform @T@/guest-tmp/runtime/runtime.dmg
+xcrun simctl runtime list -j
+xcrun simctl list runtimes available -j
+xcrun simctl runtime list -j
+xcodebuild -downloadPlatform iOS -buildVersion 27.0 -exportPath @T@/guest-tmp/runtime
+xcrun simctl runtime list -j
+sudo xcrun simctl runtime delete asset-runtime-27.0
+xcrun simctl runtime delete asset-runtime-27.0
+xcrun simctl runtime list -j
+sudo xcodebuild -importPlatform @T@/guest-tmp/runtime/runtime-27.0.exportedBundle
+xcodebuild -importPlatform @T@/guest-tmp/runtime/runtime-27.0.exportedBundle
+xcrun simctl runtime list -j
+xcrun simctl list runtimes available -j
 xcrun simctl list runtimes
 curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o @T@/guest-tmp/xcodegen.zip
 unzip -q -o @T@/guest-tmp/xcodegen.zip -d @T@/guest-tmp
@@ -21,6 +39,29 @@ shasum -a 256 -c -
 stdin: 5ac86b08e6535ab8b6ef7f48b161949f9ce6cd3b3101f71fa233ec0d234e5445  @T@/guest-tmp/periphery.zip
 unzip -q -o @T@/guest-tmp/periphery.zip -d @T@/guest-tmp
 periphery version
+curl -fsSL https://github.com/MobAI-App/simslim/releases/download/v0.15.0/simslim-v0.15.0-macos-arm64.tar.gz -o @T@/guest-tmp/simslim.tar.gz
+shasum -a 256 -c -
+stdin: 8db2d7b9c41f7cbc925c883a2907a2941e8b8bf8d6fc8cc4ce7343a830d61a31  @T@/guest-tmp/simslim.tar.gz
+tar -xzf @T@/guest-tmp/simslim.tar.gz -C @T@/guest-tmp/simslim
+simslim --version
+launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
+launchctl bootstrap gui/@uid@ @T@/guest-home/Library/LaunchAgents/dev.kylejs.simslim-watch.plist
+xcrun simctl list runtimes available -j
+xcrun simctl create simslim check iPhone-18-Pro iOS-27.0
+xcrun simctl create simslim check iPhone-18-Pro iOS-27.0
+xcrun simctl bootstatus UDID-iPhone-18-Pro -b
+simslim verify UDID-iPhone-18-Pro --except pim,photos
+simslim measure UDID-iPhone-18-Pro
+xcrun simctl shutdown UDID-iPhone-18-Pro
+xcrun simctl delete UDID-iPhone-18-Pro
+xcrun simctl list runtimes available -j
+xcrun simctl create simslim check iPhone-Duo iOS-28.10
+xcrun simctl bootstatus UDID-iPhone-Duo -b
+simslim verify UDID-iPhone-Duo --except pim,photos
+simslim measure UDID-iPhone-Duo
+xcrun simctl shutdown UDID-iPhone-Duo
+xcrun simctl delete UDID-iPhone-Duo
+launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
 brew install docker docker-compose socat
 brew --prefix
 docker --version

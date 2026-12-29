@@ -147,7 +147,8 @@ header comments carry the rationale, not just the mechanics:
   (`mac/cli/homelab`) adds `--pull` unless given `--no-pull`
 - On the Mac Studio, use iPhone 18 Pro across projects for iOS development,
   tests and screenshots unless the user explicitly requests another device.
-  Keep `mac/ios-runtimes`, `mac/test-ios-runtimes`, both shared instruction
+  Keep `mac/ios-runtimes`, `mac/test-ios-runtimes`, the models
+  `mac/ci/image-setup` keeps in the CI image, both shared instruction
   files in `mac/claude/` and the runbook in sync when changing this default.
 - `mac/bootstrap` — day one fetches it from `main` by URL, so a merge
   changes what a fresh Mac runs. It runs under macOS's `/bin/bash` 3.2,
@@ -330,10 +331,13 @@ header comments carry the rationale, not just the mechanics:
   Xcode; `build-image <profile>` builds one and keeps the image it replaces
   as `-prev`. `mac/ci/test-build-image`, under bash 3.2 too, runs
   `image-setup` for Cut's `ios` profile against stand-ins and compares its
-  commands with `mac/ci/testdata/image-setup-ios.log`, taken from main
-  before profiles: a change to what Cut's image gets, a tool version
-  included, changes that file in the same commit. A tool `image-setup` adds
-  goes in `mac/ci/repositories.nix`'s `profileTools` too. The slots' JSON
+  commands with `mac/ci/testdata/image-setup-ios.log`: a change to what
+  Cut's image gets, a tool version included, changes that file in the same
+  commit. A tool `image-setup` adds
+  goes in `mac/ci/repositories.nix`'s `profileTools` too. Its `simslim`
+  tool runs the host's watch agent in the VMs, from `mac/simslim`'s
+  `release.nix` and `settings.nix`: `docs/mac-studio.md`'s "Slim simulators
+  in CI" and DESIGN.md section 9 describe it. The slots' JSON
   file (`CI_REPOSITORIES`) is named in their plists, so it holds only what a
   slot reads; a build-only setting, such as a profile's Xcode, goes in the
   builders' file (`CI_BUILD_CONFIG`), or every Xcode bump restarts both
@@ -543,9 +547,12 @@ header comments carry the rationale, not just the mechanics:
   or checked as `package.nix`'s header says. `check-mac`'s `nix-build` job
   builds it on Linux and runs its CPU tests
 - `mac/simslim/` — simslim, which slims worker's simulators, its watch
-  agent and `sim-full`. `release.nix` pins the release by hand. `sim-full`
-  reads the agent's events file and gets its wait from the agent's scan
-  interval, both set in `default.nix`, so a change to either is a change to
+  agent and `sim-full`. `release.nix` pins the release by hand, and
+  `settings.nix` holds the categories left on and the scan interval; the CI
+  image reads both files too, so a change to either needs `build-image`
+  after the apply. `sim-full`
+  reads the agent's events file, set in `default.nix`, and gets its wait
+  from the scan interval, so a change to either is a change to
   the script. The
   categories the agent leaves on, the services a slim simulator loses and the
   `sim-full` usage are in `mac/claude/worker-CLAUDE.md` for the sessions and

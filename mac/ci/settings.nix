@@ -54,16 +54,20 @@
   #            not be newer than the host's
   #   tools    what ./image-setup bakes in beyond the common macOS tooling
   #            (Xcode, the Docker CLI, the runner): any of "metal",
-  #            "ios-simulator", "xcodegen", "apollo-ios-cli", "periphery"
+  #            "ios-simulator", "xcodegen", "apollo-ios-cli", "periphery",
+  #            "simslim". "simslim" slims every simulator a job of any entry
+  #            on the profile makes, as mac/simslim does the sessions', and
+  #            needs "ios-simulator"
   profiles = {
     # Cut's. `cut-ci`, the image from before the scheduler, so the change
     # to it renamed nothing. Its Xcode is the host's (mac/xcode-version), and
-    # its tools are everything Cut's jobs would otherwise download.
+    # its tools are everything Cut's jobs would otherwise download, and
+    # simslim, for Cut's and Pillar's simulators alike.
     ios = {
       image = "cut-ci";
       xcode = builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile ../xcode-version);
       source = null;
-      tools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" ];
+      tools = [ "metal" "ios-simulator" "xcodegen" "apollo-ios-cli" "periphery" "simslim" ];
     };
     # For a macOS app: no simulator runtime and no consumer's tools, which
     # its workflows install. No entry uses it yet. Whether Cirrus Labs

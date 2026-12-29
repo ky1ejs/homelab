@@ -13,11 +13,15 @@
 #    home and /Users (each with its mode and contents, over a home that
 #    already held an older Periphery and runner) match
 #    testdata/image-setup-ios.files. Both were taken from main's
-#    build-image and image-setup before the profiles existed, so a change to
-#    what Cut's image gets shows here. The versions come from the config
-#    (mac/ci/default.nix, mac/periphery/release.nix), so a version moved
-#    there fails this until the testdata moves with it; Xcode's, which
+#    build-image and image-setup before the profiles existed, and simslim's
+#    part added since, so a change to what Cut's image gets shows here. The
+#    versions come from the config (mac/ci/default.nix,
+#    mac/periphery/release.nix, mac/simslim), so a version moved there fails
+#    this until the testdata moves with it; Xcode's, which
 #    moves monthly, is the one written as @xcode@.
+#    A build whose new simulator the agent does not slim, or that verifies
+#    as anything but slim, or whose boot fails, fails and keeps the old image; one whose boot got
+#    ahead of the agent passes with a warning.
 # 3. `build-image macos` builds ci-macos from its own source and Xcode, with
 #    none of Cut's tools, and leaves cut-ci alone.
 # 4. A successful build keeps the image it replaced as <image>-prev; a failed
@@ -65,8 +69,13 @@ xcodegen="$(nix_string xcodegenVersion "$here/default.nix")"
 apollo="$(nix_string apolloCliVersion "$here/default.nix")"
 periphery_version="$(nix_string version "$mac/periphery/release.nix")"
 periphery_sha="$(nix_string sha256 "$mac/periphery/release.nix")"
-for v in "$xcode" "$xcodegen" "$apollo" "$periphery_version" "$periphery_sha"; do
-  [ -n "$v" ] || fail "could not read a version from mac/ci/default.nix or mac/periphery/release.nix"
+simslim_version="$(nix_string version "$mac/simslim/release.nix")"
+simslim_sha="$(nix_string sha256 "$mac/simslim/release.nix")"
+# except = [ "a" "b" ]; as a,b, and intervalSeconds = N;
+simslim_except="$(sed -n 's/^ *except = \[ "\(.*\)" \];$/\1/p' "$mac/simslim/settings.nix" | sed 's/" "/,/g')"
+simslim_interval="$(sed -n 's/^ *intervalSeconds = \([0-9]*\);$/\1/p' "$mac/simslim/settings.nix")"
+for v in "$xcode" "$xcodegen" "$apollo" "$periphery_version" "$periphery_sha" "$simslim_version" "$simslim_sha" "$simslim_except" "$simslim_interval"; do
+  [ -n "$v" ] || fail "could not read a version from mac/ci/default.nix, mac/periphery/release.nix or mac/simslim"
 done
 
 # The wrappers' environment, as mac/ci/default.nix sets it, with the
@@ -74,6 +83,8 @@ done
 export CI_IMAGE=cut-ci CI_CPU=6 CI_MEMORY_MB=8192 CI_SLOTS=2 CI_DEFAULT_PROFILE=ios
 export XCODEGEN_VERSION="$xcodegen" APOLLO_CLI_VERSION="$apollo"
 export PERIPHERY_VERSION="$periphery_version" PERIPHERY_SHA256="$periphery_sha"
+export SIMSLIM_VERSION="$simslim_version" SIMSLIM_SHA256="$simslim_sha"
+export SIMSLIM_EXCEPT="$simslim_except" SIMSLIM_INTERVAL_SECONDS="$simslim_interval"
 export CI_IMAGE_SETUP="$here/image-setup" CI_DRAIN="$fake/ci-drain"
 export CI_BUILD_CONFIG="$tmp/builds.json" CI_STATE="$T/state"
 sed "s/@mac\\/xcode-version@/$xcode/" "$here/testdata/builds.json" >"$CI_BUILD_CONFIG"
@@ -206,24 +217,94 @@ esac'
 
 # Each logs its name and arguments to $T/guest.log.
 log_line='printf "%s\n" "$(basename "$0") $*" >>"$T/guest.log"'
-for cmd in sudo xcodegen docker socat; do
+for cmd in xcodegen docker socat; do
   stub "$guest/$cmd" "$log_line"
 done
+# sudo runs only the two commands whose stand-ins keep what they did.
+stub "$guest/sudo" "$log_line"'
+case "$1" in xcrun | xcodebuild) exec "$@" ;; esac'
 stub "$guest/brew" "$log_line"'
 [ "$1" != --prefix ] || echo /opt/homebrew'
-# xcodebuild -version fails while $T/fail-setup exists: a broken image.
+# xcodebuild -version fails while $T/fail-setup exists: a broken image. A
+# download with -exportPath leaves the runtime in macOS's asset store and
+# saves it, iOS 27.0 as a folder and the other as a disk image; it exits 70
+# after the first, as Xcode can. An import counts only from the saved copy,
+# with the asset store's gone.
 stub "$guest/xcodebuild" "$log_line"'
 case "$1" in
   -downloadComponent) touch "$T/metal" ;;
-  -downloadPlatform) touch "$T/runtime" ;;
+  -downloadPlatform)
+    case "${*:3}" in
+      "-buildVersion 27.0 -exportPath "*) mkdir -p "$6/runtime-27.0.exportedBundle"; touch "$T/asset-runtime-27.0" ;;
+      "-exportPath "*) mkdir -p "$4"; touch "$4/runtime.dmg" "$T/asset-runtime"; exit 70 ;;
+      *) exit 64 ;;
+    esac ;;
+  -importPlatform)
+    name="$(basename "$2")"; name="${name%.*}"
+    [ -e "$2" ] && [ ! -e "$T/asset-$name" ] || exit 1
+    touch "$T/$name"
+    touch "$T/unmounted" ;;
   -version) [ ! -e "$T/fail-setup" ] || exit 1 ;;
 esac'
-# Neither the Metal toolchain nor the iOS runtime is there until
-# xcodebuild downloads it.
+# Neither the Metal toolchain nor an iOS runtime is there until xcodebuild
+# downloads it. As with Xcode 27.1, the plain download has the iPhone Duo
+# alone, here in two versions, the newer first and by number, not by text;
+# iOS 27.0, asked for by its version, has the 18 Pro. A simulator's UDID
+# names its model, so each boot's end can be told apart.
 stub "$guest/xcrun" "$log_line"'
-case "$1 $2" in
+says() { echo "{\"event\":\"$1\",\"udid\":\"$2\",\"set\":\"default\"}" >>"$(cat "$T/agent")"; }
+runtime() { echo "{\"platform\": \"$1\", \"version\": \"$2\", \"identifier\": \"$1-$2\", \"supportedDeviceTypes\": [$3]}"; }
+model() { echo "{\"name\": \"$1\", \"identifier\": \"$2\"}"; }
+case "$*" in
   "metal --version") [ -e "$T/metal" ] ;;
-  "simctl list") if [ -e "$T/runtime" ]; then echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0"; else echo "== Runtimes =="; fi ;;
+  "simctl list runtimes available -j")
+    {
+      runtime watchOS 28.0 ""
+      if [ -e "$T/runtime" ]; then
+        runtime iOS 28.10 "$(model "iPhone Duo" iPhone-Duo)"
+        runtime iOS 28.9 "$(model "iPhone Duo" iPhone-Duo)"
+      fi
+      if [ -e "$T/runtime-27.0" ] && [ ! -e "$T/no-18-pro" ]; then
+        runtime iOS 27.0 "$(model "iPhone 18 Pro" iPhone-18-Pro), $(model "iPhone 11" iPhone-11)"
+      fi
+    } | jq -s "{runtimes: .}" ;;
+  "simctl runtime list -j")
+    for f in "$T"/asset-runtime* "$T"/runtime*; do
+      [ -e "$f" ] || continue
+      case "$f" in */asset-*) dir=/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime ;; *) dir=/Library/Developer/CoreSimulator/Images ;; esac
+      echo "{\"identifier\": \"$(basename "$f")\", \"path\": \"$dir/x\"}"
+    done | jq -s "map({key: .identifier, value: .}) | from_entries" ;;
+  "simctl runtime delete "*) [ -e "$T/keeps-asset" ] || rm "$T/$4" ;;
+  "simctl create "*)
+    # An import unmounts the runtimes, and the first create then fails.
+    if [ -e "$T/unmounted" ]; then
+      [ -e "$T/stays-unmounted" ] || rm "$T/unmounted"
+      echo "runtime path not found" >&2
+      exit 145
+    fi
+    udid="UDID-$4"
+    echo "$udid"
+    # simslim, if its agent runs, slims the new simulator before its boot,
+    # unless the boot gets there first, and again as it boots.
+    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ] && [ ! -e "$T/boots-first" ]; then says slimmed_before_boot "$udid"; fi ;;
+  "simctl bootstatus "*)
+    # A boot whose data migration fails still exits 0, as simctl does.
+    # $T/boot-fails names the simulator it happens to.
+    if [ "$(cat "$T/boot-fails" 2>/dev/null)" = "$3" ]; then ended="Data Migration Failed"; else ended=Finished; fi
+    printf "[2026-12-29 15:30:53 +0000] Status=x, isTerminal=YES, Elapsed=01:37.\\n\\t%s\\n\\n" "$ended"
+    if [ -e "$T/agent" ] && [ ! -e "$T/not-slimmed" ]; then says slimming "$3"; says slimmed "$3"; fi ;;
+  "simctl list runtimes") echo "iOS 27.0 (27.0 - 24A300) - com.apple.CoreSimulator.SimRuntime.iOS-27-0" ;;
+esac'
+# launchctl: bootstrap runs the agent, which writes to the file its plist
+# names, starting with lines about another simulator; bootout of an agent
+# that does not run fails.
+stub "$guest/launchctl" "$log_line"'
+case "$1" in
+  bootstrap)
+    sed -n "s/.*StandardOutPath<\/key><string>\(.*\)<\/string>.*/\1/p" "$3" >"$T/agent"
+    echo "{\"event\":\"slimmed_before_boot\",\"udid\":\"OTHER-UDID\",\"set\":\"default\",\"services\":170}" >"$(cat "$T/agent")"
+    echo "{\"event\":\"slimmed\",\"udid\":\"OTHER-UDID\",\"set\":\"default\"}" >>"$(cat "$T/agent")" ;;
+  bootout) [ -e "$T/agent" ] || exit 113; rm "$T/agent" ;;
 esac'
 stub "$guest/curl" "$log_line"'
 out=""
@@ -264,9 +345,15 @@ d="" file=""
 while [ $# -gt 0 ]; do
   case "$1" in -C) d="$2"; shift 2 ;; -xzf) file="$2"; shift 2 ;; *) shift ;; esac
 done
-if [ -n "$file" ]; then
-  tool "$d/apollo-ios-cli" "apollo-ios-cli"
-else
+case "$file" in
+  *simslim.tar.gz)
+    # verify fails while $T/not-verified exists.
+    tool "$d/simslim" "simslim $SIMSLIM_VERSION"
+    echo "[ \"\$1\" != verify ] || [ ! -e \"$T/not-verified\" ]" >>"$d/simslim"
+    exit ;;
+  *apollo.tar.gz) tool "$d/apollo-ios-cli" "apollo-ios-cli"; exit ;;
+esac
+if [ -z "$file" ]; then
   mkdir -p "$d/bin"
   tool "$d/bin/Runner.Listener" "2.330.0"
 fi'
@@ -301,10 +388,11 @@ run() {
 holds() { cat "$TART_HOME/vms/$1/config.json" 2>/dev/null || echo missing; }
 
 # The guest's log with the test's paths mapped back to the VM's, and
-# Xcode's version, which moves monthly, as @xcode@.
+# Xcode's version, which moves monthly, as @xcode@, and the user's ID as
+# @uid@.
 guest_log() {
   sed -e "s#$T/Applications/#/Applications/#g" -e "s#$T/Users/#/Users/#g" -e "s#$T#@T@#g" \
-    -e "s#$xcode_re#@xcode@#g" "$T/guest.log"
+    -e "s#$xcode_re#@xcode@#g" -e "s#gui/$(id -u)#gui/@uid@#g" "$T/guest.log"
 }
 
 # Every file and folder the setup left in the VM's home and /Users, with its
@@ -394,7 +482,7 @@ delete $msource"
 $(image_calls)"
 grep -q "XCODE_VERSION=$mxcode " "$T/remote" || fail "the macos setup was not given Xcode $mxcode: $(cat "$T/remote")"
 grep -qx "sudo xcode-select -s /Applications/Xcode_$mxcode.app" <(guest_log) || fail "the macos setup did not select Xcode $mxcode"
-if guest_log | grep -Ei 'metal|downloadPlatform|xcodegen|apollo|periphery'; then
+if guest_log | grep -Ei 'metal|downloadPlatform|xcodegen|apollo|periphery|simslim|simctl|launchctl'; then
   fail "the macos profile ran Cut's tools (above)"
 fi
 for line in "brew install docker docker-compose socat" "Runner.Listener --version"; do
@@ -418,6 +506,58 @@ pass "a failed build leaves cut-ci and cut-ci-prev as they were, and releases th
 grep -qx "delete $source" "$T/tart.log" || fail "a failed build left the pulled source"
 [ ! -e "$CI_STATE/build-image.lock" ] || fail "a failed build left its lock"
 pass "a failed build deletes cut-ci-new and the pulled source, and its lock"
+
+# An image whose simulators do not come up slim is not kept: the agent never
+# slims the new one, simslim finds a service still on, or the 18 Pro's boot
+# fails. Nor is one with no runtime for the 18 Pro, or whose download can't be
+# taken out of macOS's asset store, or whose runtime never comes back after
+# another was added.
+for broken in boot-fails not-slimmed not-verified no-18-pro keeps-asset stays-unmounted; do
+  new_case cut-ci cut-ci-prev
+  echo UDID-iPhone-18-Pro >"$T/$broken"
+  run "$here/build-image"
+  [ "$status" != 0 ] || fail "a build that was $broken exited 0"
+  [ "$(holds cut-ci)" = "old cut-ci" ] && [ "$(holds cut-ci-prev)" = "old cut-ci-prev" ] && [ "$(holds cut-ci-new)" = missing ] ||
+    fail "a build that was $broken left cut-ci: $(holds cut-ci), cut-ci-prev: $(holds cut-ci-prev), cut-ci-new: $(holds cut-ci-new)"
+  case "$broken" in
+    boot-fails) said="iPhone 18 Pro's boot ended with 'Data Migration Failed', not 'Finished'" ;;
+    not-slimmed) said="did not slim a new iPhone 18 Pro within 3 minutes" ;;
+    no-18-pro) said="no iOS runtime in this image has the iPhone 18 Pro" ;;
+    keeps-asset) said="the downloaded runtime asset-runtime was not deleted within 5 minutes" ;;
+    stays-unmounted) said="could not create an iPhone 18 Pro on iOS-27.0 in 10 minutes" ;;
+    *) said="" ;;
+  esac
+  grep -qF "$said" "$T/out" || fail "a build that was $broken said: $(cat "$T/out")"
+  verified=false
+  if grep -q '^simslim verify' "$T/guest.log"; then verified=true; fi
+  case "$broken $verified" in
+    "not-verified true" | "boot-fails false" | "not-slimmed false" | "no-18-pro false" | "keeps-asset false" | "stays-unmounted false") ;;
+    *) fail "a build that was $broken: simslim verify ran: $verified" ;;
+  esac
+done
+pass "a build whose new simulator does not boot slim, or that has no iPhone 18 Pro, fails, says so, and keeps the old image"
+
+# The Duo's migration fails on stock simulators too, so it is a warning.
+new_case cut-ci
+echo UDID-iPhone-Duo >"$T/boot-fails"
+run "$here/build-image"
+[ "$status" = 0 ] || { cat "$T/out" >&2; fail "a build whose iPhone Duo's migration failed exited $status"; }
+grep -qF "warning: the iPhone Duo's boot ended with 'Data Migration Failed'" "$T/out" || fail "a build whose iPhone Duo's migration failed said: $(cat "$T/out")"
+pass "a build whose iPhone Duo's data migration fails, as a stock one's can, warns and keeps the image"
+
+# A boot that gets ahead of the agent is slimmed as it runs: the image is
+# good, and the log says which it was.
+new_case cut-ci
+run "$here/build-image"
+[ "$status" = 0 ] || fail "a build whose agent was first exited $status"
+grep -qx 'slimmed before its first boot' "$T/out" || fail "a build whose agent was first said: $(cat "$T/out")"
+new_case cut-ci
+touch "$T/boots-first"
+run "$here/build-image"
+[ "$status" = 0 ] || fail "a build whose boot was first exited $status"
+grep -q '^warning: slimmed only as it booted' "$T/out" || fail "a build whose boot was first said: $(cat "$T/out")"
+if grep -q 'slimmed before its first boot' "$T/out"; then fail "a build whose boot was first says the agent was"; fi
+pass "a build says whether its check simulator was slimmed before its boot or as it booted, and keeps the image either way"
 
 # A source that is a local VM, not an OCI name, is never deleted.
 new_case cut-ci local-base
