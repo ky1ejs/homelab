@@ -242,7 +242,8 @@ case "$1" in
   -importPlatform)
     name="$(basename "$2")"; name="${name%.*}"
     [ -e "$2" ] && [ ! -e "$T/asset-$name" ] || exit 1
-    touch "$T/$name" ;;
+    touch "$T/$name"
+    touch "$T/unmounted" ;;
   -version) [ ! -e "$T/fail-setup" ] || exit 1 ;;
 esac'
 # Neither the Metal toolchain nor an iOS runtime is there until xcodebuild
@@ -275,6 +276,12 @@ case "$*" in
     done | jq -s "map({key: .identifier, value: .}) | from_entries" ;;
   "simctl runtime delete "*) [ -e "$T/keeps-asset" ] || rm "$T/$4" ;;
   "simctl create "*)
+    # An import unmounts the runtimes, and the first create then fails.
+    if [ -e "$T/unmounted" ]; then
+      [ -e "$T/stays-unmounted" ] || rm "$T/unmounted"
+      echo "runtime path not found" >&2
+      exit 145
+    fi
     udid="UDID-$4"
     echo "$udid"
     # simslim, if its agent runs, slims the new simulator before its boot,
@@ -503,8 +510,9 @@ pass "a failed build deletes cut-ci-new and the pulled source, and its lock"
 # An image whose simulators do not come up slim is not kept: the agent never
 # slims the new one, simslim finds a service still on, or the 18 Pro's boot
 # fails. Nor is one with no runtime for the 18 Pro, or whose download can't be
-# taken out of macOS's asset store.
-for broken in boot-fails not-slimmed not-verified no-18-pro keeps-asset; do
+# taken out of macOS's asset store, or whose runtime never comes back after
+# another was added.
+for broken in boot-fails not-slimmed not-verified no-18-pro keeps-asset stays-unmounted; do
   new_case cut-ci cut-ci-prev
   echo UDID-iPhone-18-Pro >"$T/$broken"
   run "$here/build-image"
@@ -516,13 +524,14 @@ for broken in boot-fails not-slimmed not-verified no-18-pro keeps-asset; do
     not-slimmed) said="did not slim a new iPhone 18 Pro within 3 minutes" ;;
     no-18-pro) said="no iOS runtime in this image has the iPhone 18 Pro" ;;
     keeps-asset) said="the downloaded runtime asset-runtime was not deleted within 5 minutes" ;;
+    stays-unmounted) said="could not create an iPhone 18 Pro on iOS-27.0 in 10 minutes" ;;
     *) said="" ;;
   esac
   grep -qF "$said" "$T/out" || fail "a build that was $broken said: $(cat "$T/out")"
   verified=false
   if grep -q '^simslim verify' "$T/guest.log"; then verified=true; fi
   case "$broken $verified" in
-    "not-verified true" | "boot-fails false" | "not-slimmed false" | "no-18-pro false" | "keeps-asset false") ;;
+    "not-verified true" | "boot-fails false" | "not-slimmed false" | "no-18-pro false" | "keeps-asset false" | "stays-unmounted false") ;;
     *) fail "a build that was $broken: simslim verify ran: $verified" ;;
   esac
 done

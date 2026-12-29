@@ -241,7 +241,17 @@ PLIST
     [[ -n "$choice" ]] || { echo "no iOS runtime has the $model" >&2; exit 1; }
     read -r device_type runtime_id <<<"$choice"
     echo "$model on $runtime_id"
-    udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id")"
+    # Adding a runtime can make macOS unmount the ones it had. It mounts them
+    # again by itself, half a minute to a few minutes later. Until then
+    # `simctl list` calls one available while `simctl create` can fail with
+    # "runtime path not found".
+    waited=0
+    until udid="$(xcrun simctl create "simslim check" "$device_type" "$runtime_id" 2>"$tmp/create.log")"; do
+      [[ "$waited" -lt 600 ]] || { cat "$tmp/create.log" >&2; xcrun simctl runtime list -v >&2 || true; echo "could not create an $model on $runtime_id in 10 minutes" >&2; exit 1; }
+      [[ "$waited" -gt 0 ]] || { cat "$tmp/create.log"; echo "trying again for up to 10 minutes"; }
+      sleep 5
+      waited=$((waited + 5))
+    done
     # Under a limit, since a boot that hangs would keep the runner slot this
     # build borrows.
     xcrun simctl bootstatus "$udid" -b >"$tmp/boot.log" 2>&1 &

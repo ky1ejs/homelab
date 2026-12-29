@@ -48,6 +48,7 @@ launchctl bootout gui/@uid@/dev.kylejs.simslim-watch
 launchctl bootstrap gui/@uid@ @T@/guest-home/Library/LaunchAgents/dev.kylejs.simslim-watch.plist
 xcrun simctl list runtimes available -j
 xcrun simctl create simslim check iPhone-18-Pro iOS-27.0
+xcrun simctl create simslim check iPhone-18-Pro iOS-27.0
 xcrun simctl bootstatus UDID-iPhone-18-Pro -b
 simslim verify UDID-iPhone-18-Pro --except pim,photos
 simslim measure UDID-iPhone-18-Pro
