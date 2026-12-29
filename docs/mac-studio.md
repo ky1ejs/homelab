@@ -4661,10 +4661,11 @@ after the apply and `build-image`: the build's log ends both its *a slim
 iPhone* steps with `matches the profile` and a process count; in a job's VM the agent is running ([Slim simulators in
 CI](#slim-simulators-in-ci) has the command), which the build can't show,
 since it starts the agent by hand and a clone starts it at login; the same
-VM lists an iOS runtime for each iPhone, as the build's log does, and has
-room left on its disk (`tart exec cut-ci-1 xcrun simctl list runtimes`, and
-the same with `df -h /`), since Cirrus found that a clone can show other
-runtimes than its image; Cut's iOS
+VM can create a simulator of each iPhone, printing its UDID, and has room
+left on its disk (`tart exec cut-ci-1 xcrun simctl create check "iPhone 18
+Pro"`, the same for `"iPhone Duo"`, and `tart exec cut-ci-1 df -h /`),
+since Cirrus found that a clone can show other runtimes than its image, and
+no job uses the 18 Pro's; Cut's iOS
 and tvOS jobs and Pillar's `test-ios` and `ui-tests` pass; and `test-ios`'s
 boot, its wait before the first test and its tests take less than before,
 which issue 253 asks to compare.

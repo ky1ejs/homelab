@@ -1992,9 +1992,10 @@ Added for slim simulators (section 9):
 21. `build-image` ends its simslim step with a verified iPhone 18 Pro and
     iPhone Duo, and logs their process counts; the agent runs in a job's clone (`tart exec
     cut-ci-<slot> launchctl list dev.kylejs.simslim-watch`), which shows
-    that it starts at login; the clone lists the image's iOS runtimes, one of
-    them for the 18 Pro, and has free space (`xcrun simctl list runtimes`
-    and `df -h /`, run the same way); the build can check neither; Cut's and
+    that it starts at login; the clone can create a simulator of each
+    iPhone and has free space (`xcrun simctl create check "iPhone 18 Pro"`,
+    the same for `"iPhone Duo"`, and `df -h /`, run the same way); the build
+    can check none of these; Cut's and
     Pillar's jobs pass; and Pillar's `test-ios` phases before and after:
     the boot, the wait before the first test, and the tests.
 
