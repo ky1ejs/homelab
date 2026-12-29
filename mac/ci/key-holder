@@ -33,8 +33,9 @@
 #     repository scope, the organisation's (every group) at organisation
 #     scope, up to 3 pages of 100;
 #   key-holder default-push <owner>/<repo> <runner name>
-#     whether the job that runner took was a push to the repository's
-#     default branch, by GitHub's own record of it (DESIGN.md D13): what
+#     whether the job that runner took was of a push to the repository's
+#     default branch, or of a scheduled run on it, by GitHub's own record
+#     (DESIGN.md D13; the name is from when it was pushes alone): what
 #     mac/ci/runner asks before it keeps anything a public entry's job
 #     built (DESIGN.md section 10).
 #
@@ -178,7 +179,8 @@
 # permissions/fork-pr-contributor-approval; GET .../collaborators/<login>/
 # permission; GET /orgs/<owner>/members/<login>; GET .../actions/runners
 # ?per_page=100&page=<n>; and for default-push, GET /repos/<owner>/<repo>,
-# .../actions/runs?event=push&branch=<default branch>&per_page=100, .../jobs
+# .../actions/runs?event=push&branch=<default branch>&per_page=100, the same
+# with event=schedule when no push has the job, .../jobs
 # of the runs it could be, and .../activity?ref=refs/heads/<default branch>.
 # curl and the tools that see the key or a token
 # are fixed paths, curl runs with an empty environment and -q (no
@@ -211,7 +213,7 @@
 # mints one, and 4 when GitHub answers 401 to a cached one (the read, the
 # lookup, the token, the read again); runners 2 more, for its pages; a
 # member read of a personal account's entry 1, the lookup. default-push makes
-# up to 3 calls and one per run it reads, and starts none once
+# up to 4 calls and one per run it reads, and starts none once
 # DEFAULT_PUSH_SECONDS have passed since the request began, so it ends
 # within that and one call more.
 # So any other takes at most 4 *
@@ -987,15 +989,17 @@ ok() {
 }
 
 # default_push: sets verdict to yes only when GitHub's own records prove that
-# the one job runner $name took was a push to the default branch, and
-# finished well; to running when that job is not finished yet; otherwise to
-# no. Nothing the job's VM said is asked or read. The proof, each part from
-# GitHub:
+# the one job runner $name took was of a push to the default branch, or of a
+# scheduled run on it, and finished well; to running when that job is not
+# finished yet; otherwise to no. Nothing the job's VM said is asked or read.
+# The proof, each part from GitHub:
 # - the repository's default branch;
-# - a run GitHub lists for event push on that branch, whose own fields say
-#   the same and that its commit is in this repository, not a fork. A run's
-#   event and branch are GitHub's record of what started it: a pull
-#   request's run has event pull_request, whatever its workflow says. Its
+# - a run GitHub lists for event push or schedule on that branch, whose own
+#   fields say the same and that its commit is in this repository, not a
+#   fork. A run's event and branch are GitHub's record of what started it: a
+#   pull request's run has event pull_request, whatever its workflow says,
+#   and GitHub starts a schedule on the default branch alone. A run someone
+#   dispatched is neither: it takes that person's inputs, on any branch. Its
 #   first attempt alone: a re-run runs its old commit again, whatever the
 #   branch has since reverted;
 # - the ref that run came from, refs/heads/<branch>. The run itself has only
@@ -1008,74 +1012,88 @@ ok() {
 #   one the runner registered, made for one job, so one job alone has it;
 #   two is no;
 # - that job completed, with conclusion success;
-# - the branch's own history: GitHub lists a push or merge that moved the
-#   branch to the run's commit, and the run was created within
-#   DEFAULT_PUSH_LAG seconds of it. It backs the ref above, a field whose
-#   meaning GitHub shows but doesn't spell out: a tag named as the branch
-#   would still have to be on its newest commit, minutes old. That the
-#   commit is reachable from the branch is not enough: so is every commit of
-#   a merged pull request, one it later undid included.
+# - the branch's own history (check_history). It backs the ref above, a field
+#   whose meaning GitHub shows but doesn't spell out. That the commit is
+#   reachable from the branch is not enough: so is every commit of a merged
+#   pull request, one it later undid included.
 default_push() {
-  local branch candidates listed run sha made from found count status conclusion moved
+  local branch event candidates listed run sha made from found count status conclusion
   verdict=no
   timed_read "$path"
   [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read $owner/$repo"; }
   branch="$("$JQ" -r '.default_branch | if type == "string" then . else "" end' "$work/answer" 2>/dev/null)" || branch=""
   plain_name "$branch" || die "GitHub gave no default branch for $owner/$repo that this can ask about"
-  path="/repos/$owner/$repo/actions/runs?event=push&branch=$branch&per_page=100"
-  timed_read "$path"
-  [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the pushes to $branch of $owner/$repo"; }
-  candidates="$("$JQ" -r --arg branch "$branch" --arg full "$asked" --argjson since "$((asked_at - DEFAULT_PUSH_AGE))" '
-    .workflow_runs[] | select(
-      .event == "push" and .head_branch == $branch
-      and ((.head_repository.full_name // "") | ascii_downcase) == $full
-      and ((.repository.full_name // "") | ascii_downcase) == $full
-      and (.status != "completed" or (.updated_at | fromdateiso8601) >= $since)
-      and (.id | type == "number" and . >= 1 and floor == .)
-      and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))) |
-      (.head_sha as $sha | [.referenced_workflows[]? | select(
-        (.path // "" | ascii_downcase | startswith($full + "/.github/workflows/") and endswith("@" + $sha)))]) as $called |
-      "\(.id) \(.head_sha) \(.created_at | fromdateiso8601) \(
-        if .run_attempt != 1 then "rerun" elif $called == [] then "unknown"
-        elif all($called[]; .ref == "refs/heads/" + $branch) then "branch" else "other" end)"' "$work/answer" 2>/dev/null)" ||
-    die "GitHub's answer for the pushes to $branch of $owner/$repo is not a list of them"
   listed=0
-  while read -r run sha made from; do
-    [ -n "$run" ] || continue
-    if ! an_id "$run" || ! digits "$made" 12; then die "GitHub gave a run of $owner/$repo no ID or time"; fi
-    listed=$((listed + 1))
-    [ "$listed" -le "$DEFAULT_PUSH_RUNS" ] ||
-      die "$owner/$repo has over $DEFAULT_PUSH_RUNS pushes to $branch it could be, and the first ones have no job of runner $name"
-    path="/repos/$owner/$repo/actions/runs/$run/jobs?filter=latest&per_page=100"
+  for event in push schedule; do
+    path="/repos/$owner/$repo/actions/runs?event=$event&branch=$branch&per_page=100"
     timed_read "$path"
-    [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the jobs of $owner/$repo"; }
-    found="$("$JQ" -r --arg name "$name" '
-      [.jobs[] | select(.runner_name == $name)] |
-      "\(length) \(.[0].status // "none") \(.[0].conclusion // "none")"' "$work/answer" 2>/dev/null)" ||
-      die "GitHub's answer for the jobs of $owner/$repo is not a list of them"
-    read -r count status conclusion <<<"$found"
-    [ "$count" != 0 ] || continue
-    [ "$count" = 1 ] || return 0
-    if [ "$status" != completed ]; then
-      verdict=running
+    [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the $event runs on $branch of $owner/$repo"; }
+    candidates="$("$JQ" -r --arg event "$event" --arg branch "$branch" --arg full "$asked" --argjson since "$((asked_at - DEFAULT_PUSH_AGE))" '
+      .workflow_runs[] | select(
+        .event == $event and .head_branch == $branch
+        and ((.head_repository.full_name // "") | ascii_downcase) == $full
+        and ((.repository.full_name // "") | ascii_downcase) == $full
+        and (.status != "completed" or (.updated_at | fromdateiso8601) >= $since)
+        and (.id | type == "number" and . >= 1 and floor == .)
+        and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))) |
+        (.head_sha as $sha | [.referenced_workflows[]? | select(
+          (.path // "" | ascii_downcase | startswith($full + "/.github/workflows/") and endswith("@" + $sha)))]) as $called |
+        "\(.id) \(.head_sha) \(.created_at | fromdateiso8601) \(
+          if .run_attempt != 1 then "rerun" elif $called == [] then "unknown"
+          elif all($called[]; .ref == "refs/heads/" + $branch) then "branch" else "other" end)"' "$work/answer" 2>/dev/null)" ||
+      die "GitHub's answer for the $event runs on $branch of $owner/$repo is not a list of them"
+    while read -r run sha made from; do
+      [ -n "$run" ] || continue
+      if ! an_id "$run" || ! digits "$made" 12; then die "GitHub gave a run of $owner/$repo no ID or time"; fi
+      listed=$((listed + 1))
+      [ "$listed" -le "$DEFAULT_PUSH_RUNS" ] ||
+        die "$owner/$repo has over $DEFAULT_PUSH_RUNS runs on $branch it could be, and the first ones have no job of runner $name"
+      path="/repos/$owner/$repo/actions/runs/$run/jobs?filter=latest&per_page=100"
+      timed_read "$path"
+      [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the jobs of $owner/$repo"; }
+      found="$("$JQ" -r --arg name "$name" '
+        [.jobs[] | select(.runner_name == $name)] |
+        "\(length) \(.[0].status // "none") \(.[0].conclusion // "none")"' "$work/answer" 2>/dev/null)" ||
+        die "GitHub's answer for the jobs of $owner/$repo is not a list of them"
+      read -r count status conclusion <<<"$found"
+      [ "$count" != 0 ] || continue
+      [ "$count" = 1 ] || return 0
+      if [ "$status" != completed ]; then
+        verdict=running
+        return 0
+      fi
+      [ "$conclusion" = success ] || return 0
+      [ "$from" != unknown ] ||
+        printf 'key-holder: run %s of %s/%s called no workflow of its own repository by path, so GitHub does not record the ref it came from\n' "$run" "$owner" "$repo" >&2
+      [ "$from" = branch ] || return 0
+      check_history "$event" "$branch" "$sha" "$((10#$made))"
       return 0
-    fi
-    [ "$conclusion" = success ] || return 0
-    [ "$from" != unknown ] ||
-      printf 'key-holder: run %s of %s/%s called no workflow of its own repository by path, so GitHub does not record the ref it came from\n' "$run" "$owner" "$repo" >&2
-    [ "$from" = branch ] || return 0
-    path="/repos/$owner/$repo/activity?ref=refs/heads/$branch&per_page=100"
-    timed_read "$path"
-    [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the history of $branch of $owner/$repo"; }
-    moved="$("$JQ" -r --arg ref "refs/heads/$branch" --arg sha "$sha" --argjson made "$((10#$made))" \
-      --argjson lag "$DEFAULT_PUSH_LAG" '
-      any(.[]; .ref == $ref and .after == $sha
-        and ((.timestamp | fromdateiso8601) as $at | $made >= $at - 60 and $made <= $at + $lag))' \
-      "$work/answer" 2>/dev/null)" ||
-      die "GitHub's answer for the history of $branch of $owner/$repo is not a list of it"
-    [ "$moved" != true ] || verdict=yes
-    return 0
-  done <<<"$candidates"
+    done <<<"$candidates"
+  done
+}
+# check_history <event> <branch> <commit> <time>: sets verdict to yes if the
+# branch's own history, GitHub's list of the pushes and merges that moved
+# it, fits a run of that event on that commit, created then:
+# - a push: the branch moved to the commit within the DEFAULT_PUSH_LAG
+#   seconds before the run. A tag named as the branch would still have to be
+#   on its newest commit, minutes old;
+# - a schedule, which GitHub starts on the branch's newest commit however
+#   old that is: the last move before the run was to that commit. So one
+#   the branch had already gone past, or back from, is no. Of two moves in
+#   one second, both must be.
+check_history() {
+  local fits
+  path="/repos/$owner/$repo/activity?ref=refs/heads/$2&per_page=100"
+  timed_read "$path"
+  [ "$code" = 200 ] || { said "$code" GET "$path"; die "could not read the history of $2 of $owner/$repo"; }
+  fits="$("$JQ" -r --arg event "$1" --arg ref "refs/heads/$2" --arg sha "$3" --argjson made "$4" --argjson lag "$DEFAULT_PUSH_LAG" '
+    [.[] | {ref, after, at: (.timestamp | fromdateiso8601)} | select(.ref == $ref)] |
+    if $event == "push" then any(.[]; .after == $sha and $made >= .at - 60 and $made <= .at + $lag)
+    elif $event == "schedule" then map(select(.at <= $made)) | (map(.at) | max) as $last |
+      map(select(.at == $last)) | length > 0 and all(.[]; .after == $sha)
+    else false end' "$work/answer" 2>/dev/null)" ||
+    die "GitHub's answer for the history of $2 of $owner/$repo is not a list of it"
+  [ "$fits" != true ] || verdict=yes
 }
 # timed_read <path>: read_call, unless DEFAULT_PUSH_SECONDS have passed
 # since the request began, its token's mint included.

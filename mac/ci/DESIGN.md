@@ -286,7 +286,7 @@ from the allowlist, never the request's spelling.
 | `permission` | login | `GET /repos/{owner}/{repo}/collaborators/{username}/permission` | the repository, Metadata: read | `permission`; any status but 200 is a failure |
 | `member` | login | an organisation owner: `GET /orgs/{org}/members/{username}`. A personal account: only the `GET /repos/{owner}/{repo}/installation` every request makes, whose account type says it is one; no membership call and no token | organisation Members: read | `member`: true for 204, false for 404 or 302; false, with no membership call, when the installation's account is a user |
 | `runners` | none | repository: `GET /repos/{owner}/{repo}/actions/runners?per_page=100&page=N`. Organisation: `GET /orgs/{org}/actions/runners?per_page=100&page=N`. Pages until a short one, at most 3; a fourth is a failure | repository: the repository, Administration: read. Organisation: Self-hosted runners: read | per runner whose name is this Studio's (`mac-studio-<slot>-<14 digits>`) only: `id`, `name`, `online` (GitHub's `status` is `online`), `busy` |
-| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=100`, `GET .../actions/runs/{run_id}/jobs` for at most 50 of those runs that are unfinished or ended in the last 30 minutes, and `GET .../activity?ref=refs/heads/{default}&per_page=100`, the branch's history. A run's attempt, commit and called workflows come from the first list | as `runs`; the history needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
+| `default-push` | runner name | `GET /repos/{owner}/{repo}` for the default branch, `GET .../actions/runs?event=push&branch={default}&per_page=100` and, when no push has the job, the same with `event=schedule`, `GET .../actions/runs/{run_id}/jobs` for at most 50 of those runs, both lists together, that are unfinished or ended in the last 30 minutes, and `GET .../activity?ref=refs/heads/{default}&per_page=100`, the branch's history. A run's attempt, commit, time and called workflows come from its list | as `runs`; the history needs Contents: read except on a public repository | `default_push`: `yes`, `no` or `running` (section 10) |
 
 The endpoints' permissions are from [Permissions required for GitHub
 Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
@@ -1109,7 +1109,7 @@ them.
 | Fresh VM per job, deleted after | VM (`./runner`) | GitHub's own caveat: a compromised job sees what the VM holds during that job |
 | Internet only, no LAN or tailnet | VM (Softnet's default) | The VM reaches the Mac's bridge address, as today ("Accepted risks") |
 | No secrets in jobs from forks | GitHub | Secrets of trusted jobs are in the VM while they run |
-| A public entry's caches are read-only to its jobs: a job gets a copy, shared read-only, and the store is saved only from a job GitHub's record shows was a successful push to the default branch (D13) | Runner and key holder (section 10) | What is merged to the default branch, its dependencies included, fills the cache, and stays in it after a revert until the store is deleted. A private entry's cache is copied back from every job it serves, so a served job's own dependencies can poison that entry's cache |
+| A public entry's caches are read-only to its jobs: a job gets a copy, shared read-only, and the store is saved only from a job GitHub's record shows succeeded in a push to the default branch or a scheduled run on it (D13) | Runner and key holder (section 10) | What is merged to the default branch, its dependencies included, fills the cache, and stays in it after a revert until the store is deleted. A private entry's cache is copied back from every job it serves, so a served job's own dependencies can poison that entry's cache |
 | No App key, token or credential in the VM | Runner | The JIT config is in the VM; it registers one runner once |
 
 **What the hold costs the consumer.** An untrusted queued job blocks its
@@ -1656,12 +1656,13 @@ future private entry would join it.
 
 **A public entry's caches** (D13, 2026-12-27, which reverses HOMELAB-35's
 and Orca HOMELAB-D14's "a public entry keeps no cache"). A pull request's
-code runs in these VMs, so the rule is that no job but a successful push to
-the default branch changes what a later job starts from.
+code runs in these VMs, so the rule is that no job but a successful one of
+a push to the default branch, or of a scheduled run on it, changes what a
+later job starts from.
 
 - **One store per entry**, `~/Library/Caches/ci/store-<entry>`, holding
   `swiftpm.tar` and `compilation.tar` for the kinds its `caches` name. Both
-  slots use it: pushes to the default branch are few, and a store per slot
+  slots use it: the jobs that may fill it are few, and a store per slot
   would be stale on whichever slot had none lately.
 - **A job reads a copy.** The runner clones the tars to `given-<slot>`
   (APFS, no room and no time), shares that folder read-only (`tart run
@@ -1673,10 +1674,15 @@ the default branch changes what a later job starts from.
   the runner asks the key holder `default-push <owner>/<repo> <runner
   name>`. The key holder answers `yes` only when GitHub's records show all
   of:
-  1. a run of event `push` whose `head_branch` is the repository's default
-     branch and whose head repository is the repository itself, on its first
-     attempt: a re-run runs its old commit again, whatever the branch has
-     reverted since;
+  1. a run of event `push` or `schedule` whose `head_branch` is the
+     repository's default branch and whose head repository is the repository
+     itself, on its first attempt: a re-run runs its old commit again,
+     whatever the branch has reverted since. Only the default branch has
+     schedules: "Scheduled workflows will only run on the default branch",
+     on its last commit
+     ([Events that trigger workflows,
+     `schedule`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule),
+     read 2026-12-29 in `github/docs`);
   2. exactly one job of it given to a runner of that name. The runner made
      the name for this one job, and GitHub gives a just-in-time runner "at
      most one job"
@@ -1698,16 +1704,25 @@ the default branch changes what a later job starts from.
      entry's store must call one**, as Pillar's do to choose their runner;
      without it the answer is `no`, and the slot's log says why. Read
      2026-12-27 on Pillar's runs: `refs/heads/main` for each push to `main`
-     and `refs/pull/<number>/merge` for a pull request. That a tag's says
-     `refs/tags/<name>` follows from that and has not been seen;
-  5. in the default branch's own history (`GET .../activity`), a push or
-     merge that moved the branch to the run's commit, no more than 10
-     minutes before GitHub created the run. This backs the fourth: were a
-     tag's ref ever recorded another way, the tag would still have to be on
-     the branch's newest commit, minutes old. That the commit is on the
-     branch would not be enough: so is each commit of a merged pull
-     request, one it later undid included. GitHub created all 500 runs of
-     Pillar's last 100 pushes within 5 seconds of them (read 2026-12-27).
+     and `refs/pull/<number>/merge` for a pull request; and 2026-12-29,
+     `refs/heads/main` for each of its last 100 scheduled runs. That a tag's
+     says `refs/tags/<name>` follows from that and has not been seen;
+  5. in the default branch's own history (`GET .../activity`), a move that
+     fits the run. This backs the fourth. That the commit is on the branch
+     would not be enough: so is each commit of a merged pull request, one it
+     later undid included.
+     - For a push: a push or merge that moved the branch to the run's
+       commit, no more than 10 minutes before GitHub created the run. Were a
+       tag's ref ever recorded another way, the tag would still have to be
+       on the branch's newest commit, minutes old. GitHub created all 500
+       runs of Pillar's last 100 pushes within 5 seconds of them (read
+       2026-12-27).
+     - For a schedule, which starts long after the push whose commit it
+       runs: the branch's last move before GitHub created the run was to
+       that commit. So a run on a commit the branch had already gone past,
+       or been taken back from, saves nothing. Pillar's last 138 scheduled
+       runs all pass it (read 2026-12-29).
+
      [List repository
      activities](https://docs.github.com/en/rest/repos/repos#list-repository-activities)
      takes Contents: read, or no permission for a public repository
@@ -1715,7 +1730,7 @@ the default branch changes what a later job starts from.
      `github/docs`, read 2026-12-27).
 
   The fourth and the first's attempt came from reviews of
-  ky1ejs/homelab#251, as did the fifth's timing.
+  ky1ejs/homelab#251, as did the fifth's timing for a push.
 
   The job's workflow, its environment and its VM have no part in the
   answer, and the runner reads no file of the VM's before it. A pull
@@ -1733,9 +1748,9 @@ the default branch changes what a later job starts from.
 What it doesn't stop: code merged to the default branch, a dependency's
 included, writes the store, and reverting it leaves the store as it was.
 Deleting `store-<entry>` resets it (`docs/mac-studio.md`), once no job of
-a push from before the revert is left to fill it again. And every later
-job of the entry can read what a push's job left in those two folders, so
-no job may put a secret there.
+a push or a scheduled run from before the revert is left to fill it again.
+And every later job of the entry can read what such a job left in those two
+folders, so no job may put a secret there.
 
 **Not built: the plan this section first held** (Kyle dropped it, D9, below;
 kept for its reasoning, as AGENTS.md's "Reversals" asks. D13 later built
@@ -1959,6 +1974,9 @@ Added for a public entry's caches (D13):
     repository's activity (section 10; `ci-key-holder default-push ky1ejs/pillar <runner
     name>` answers within 30 minutes of the job). How long a 2 GB tar takes over
     `tart exec`: it holds the slot after each push's job.
+21. The same for a scheduled run on Pillar's `main` (D13's change of
+    2026-12-29): a UI test job of TestFlight's schedule that succeeds logs
+    `compilation cache saved`, where it logged `nothing saved from it`.
 
 ## Open decisions for Kyle
 
@@ -2479,9 +2497,9 @@ Why these parts:
   thing, that its workflow calls another of its own by path.
 - **The branch's history, not `git`'s.** Ancestry can't tell a commit the
   branch moved to from one a merged pull request carried in.
-- **Only `push`.** A `schedule` or `workflow_dispatch` run on the default
-  branch runs its code too, but a dispatch takes inputs from whoever sends
-  it, and pushes are often enough to keep the store fresh.
+- **Only `push`, and since 2026-12-29 `schedule`** (below). A
+  `workflow_dispatch` run on the default branch runs its code too, but takes
+  inputs from whoever sends it.
 - **Not the whole DerivedData** (D12's C): the two kinds are looked up by
   content or by commit, so a store from an older `main` is slower, never
   wrong.
@@ -2494,6 +2512,25 @@ Studio yet. In a CI VM there on 2026-12-27, Pillar's build for testing took
 full compile store as well 10 seconds for the same code and 15 with one
 file edited. That store was 671 MB.
 
-Revisit if a push's save holds its slot long enough to matter, or if
+**Changed 2026-12-29: a scheduled run on the default branch fills them
+too.** This first took pushes alone, because they were often enough to keep
+the store fresh. Pillar has since moved most of its UI test runs on `main`
+to a schedule (its decision 0146): from 08:00 UTC on 2026-12-28 to 15:00 on
+2026-12-29, 10 of the 15 that succeeded on the Studio were scheduled, and
+could save nothing. Asked whether Pillar's scheduled runs on `main` should
+fill its cache too, Kyle said: "Open the PR". No pull request, tag or other
+branch can start a schedule, and it takes no inputs, so it runs only what a
+push to the default branch already may. A push's 10 minutes can't hold for
+it, so its commit must be the branch's newest when GitHub created it
+(section 10). Refused: `workflow_dispatch`, for its inputs; and a longer
+time limit in place of that test, which would let a commit the branch has
+since been taken back from fill the store.
+
+It costs the time to save on the slot after each such job, and, for each
+job of a public entry that no push has, one more list from GitHub and the
+jobs of the few recent scheduled runs on it.
+
+Revisit if a push's or a schedule's save holds its slot long enough to
+matter, or if
 GitHub changes what a run's event, its `referenced_workflows` or a job's
 `runner_name` records.

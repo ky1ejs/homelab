@@ -63,11 +63,11 @@
 # kinds its caches name, and both slots use it. A job gets a copy, shared
 # with its VM read-only, and no other path to the Mac's disk. The store is
 # saved from a VM only after its job has ended and the key holder has
-# answered, from GitHub's own record, that the job was a push to the
-# repository's default branch which succeeded (its default-push). A pull
-# request's job, a job GitHub doesn't show, and any failure to find out all
-# save nothing. Nothing the VM says is part of that answer, and the runner
-# reads the VM's files only after it.
+# answered, from GitHub's own record, that the job was of a push to the
+# repository's default branch, or of a scheduled run on it, and succeeded (its
+# default-push). A pull request's job, a job GitHub doesn't show, and any
+# failure to find out all save nothing. Nothing the VM says is part of that
+# answer, and the runner reads the VM's files only after it.
 #
 # Registering (DESIGN.md sections 1 and 2). One GitHub App, ci-der, serves
 # every entry (Orca HOMELAB-D9). It has repository Administration: write,
@@ -90,7 +90,8 @@
 #     prints deleted, busy or gone (no such runner);
 #   $CI_KEY_HOLDER default-push <owner>/<repo> <runner name>
 #     for a public entry that keeps caches: whether the job that runner
-#     took was a push to the default branch, as {"answer": "ok",
+#     took was of a push to the default branch, or of a scheduled run on
+#     it, and succeeded, as {"answer": "ok",
 #     "default_push": "yes", "no" or "running", ...}.
 # Each exits non-zero when the key holder refuses or fails, and one that
 # runs past its limit (90 seconds, 12 in cleanup) is killed, with anything
@@ -463,7 +464,7 @@ if [ "$public" = true ]; then
   if [ -n "$store_kinds" ]; then
     store_dir="$state/store-$entry"
     given_dir="$state/given-$slot"
-    log "a public repository's job: a read-only copy of its caches ($store_kinds), kept only from a push to its default branch"
+    log "a public repository's job: a read-only copy of its caches ($store_kinds), kept only from a push to its default branch or a scheduled run on it"
   else
     log "a public repository's job: its entry keeps no caches, and $vm gets no shared folder"
   fi
@@ -694,8 +695,9 @@ umask 077
 #   or fails. Cleanup gives it key_holder_exit_seconds; the rest, the
 #   default;
 # - key_holder_default_push: asks it whether the job this run's runner took
-#   was a push to the default branch, and prints yes, no or running, or
-#   nothing for any other answer, such as a rate limit.
+#   was of a push to the default branch, or of a scheduled run on it, and
+#   succeeded, and prints yes, no or running, or nothing for any other answer,
+#   such as a rate limit.
 # All go through key_holder, which bounds them.
 key_holder_jitconfig() {
   key_holder "$key_holder_seconds" jitconfig "$owner/$repo" "$name" "$label"
@@ -1135,7 +1137,8 @@ max_mb() { case "$1" in swiftpm) echo "$swiftpm_max_mb" ;; compilation) echo "$c
 # exists, so before any of a job's code. given_ready is set once a kind's
 # folder is as the store has it, and only such a kind may be saved. One that
 # fails to unpack goes from the store: this VM has run no job, so its tar is
-# bad, and the next push to the default branch saves a new one.
+# bad, and the next push to the default branch, or scheduled run on it,
+# saves a new one.
 given_ready=""
 if [ -n "$given_dir" ] && ! share_ready "$guest_given"; then
   log "warning: $guest_given did not appear in $vm: no caches for this job"
@@ -1216,17 +1219,17 @@ fi
 [ -z "$svc_image" ] || connect_services || stop_services
 
 # Saves what a public entry's job left in its caches' folders, for every
-# later job of the entry, if the job was a push to the default branch. That
-# is the key holder's answer to give, from GitHub alone, and until it is yes
-# this neither reads a file from the VM nor writes one to the store. GitHub
-# can still show the job as running for a moment after its runner ends, so
-# that answer is asked for again, up to 6 times. Each kind comes as one tar
-# over tart exec, not through a shared folder: there is none the VM can
-# write to. The tar is made in the VM first, so its size is known: when one
-# is cut short the store keeps the one before, and when a kind has grown
-# over its limit the store starts it again from nothing. ulimit -f stops a
-# tar longer than its limit from filling the Mac's disk (bash's unit is
-# 1024 bytes).
+# later job of the entry, if the job was of a push to the default branch or of
+# a scheduled run on it, and succeeded. That is the key holder's answer to
+# give, from GitHub alone, and until it is yes this neither reads a file from
+# the VM nor writes one to the store. GitHub can still show the job as running
+# for a moment after its runner ends, so that answer is asked for again, up to
+# 6 times. Each kind comes as one tar over tart exec, not through a shared
+# folder: there is none the VM can write to. The tar is made in the VM first,
+# so its size is known: when one is cut short the store keeps the one before,
+# and when a kind has grown over its limit the store starts it again from
+# nothing. ulimit -f stops a tar longer than its limit from filling the Mac's
+# disk (bash's unit is 1024 bytes).
 #
 # Every step that can take long has a limit, and is a program or a
 # background job the runner waits for, never one in $(...) or a pipe, so
@@ -1245,7 +1248,7 @@ save_public() {
   done
   case "$answer" in
     yes) ;;
-    no) log "GitHub doesn't show this job as a push to $owner/$repo's default branch that succeeded: nothing saved from it"; return 0 ;;
+    no) log "GitHub doesn't show this job as one that succeeded in a push to $owner/$repo's default branch or a scheduled run on it: nothing saved from it"; return 0 ;;
     *) log "warning: could not tell which job runner $name took: nothing saved from it"; return 0 ;;
   esac
   for kind in $given_ready; do

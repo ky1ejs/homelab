@@ -173,7 +173,9 @@ bare="${path%%\?*}"
 key="$method-${bare##*/}"
 page="$(printf "%s" "$path" | sed -n "s/.*[?&]page=\([0-9]*\).*/\1/p")"
 file=""
-if [ -e "$T/at${bare//\//_}" ]; then file="$T/at${bare//\//_}"
+at="$T/at${bare//\//_}"
+case "$path" in *"?event=schedule&"*) [ ! -e "$at-schedule" ] || at="$at-schedule" ;; esac
+if [ -e "$at" ]; then file="$at"
 elif [ -e "$T/once-$key" ]; then file="$T/once-$key"
 elif [ -n "$page" ] && [ -e "$T/answer-$key-p$page" ]; then file="$T/answer-$key-p$page"
 elif [ -e "$T/answer-$key" ]; then file="$T/answer-$key"; fi
@@ -1423,11 +1425,12 @@ done
 [ -z "$(find "$keydir" -mindepth 1 -maxdepth 1 -name 'req.*')" ] || fail "parallel reads left a request folder: $(ls -A "$keydir")"
 pass "eight of the new reads at once: each answer whole, each cache file whole, nothing left over"
 
-# --- default-push: was the job this runner took a push to the default branch --------------
+# --- default-push: was the job this runner took the default branch's own ------------------
 
 # What the runner asks before it keeps what a public entry's job built
 # (DESIGN.md section 10), so each way a job that is not a finished push to
-# the default branch could pass for one has a case that must answer no.
+# the default branch, or scheduled run on it, could pass for one has a case
+# that must answer no.
 ran=mac-studio-1-20261219100002
 refused "default-push with no runner" "default-push takes <owner>/<repo> <runner name>" default-push ky1ejs/pr-bar
 refused "default-push with more" "default-push takes <owner>/<repo> <runner name>" default-push ky1ejs/pr-bar "$ran" yes
@@ -1443,7 +1446,7 @@ old_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 # well, on a commit main has since gone past: a merge moved main there 3
 # seconds before GitHub created the run. As Pillar's do, each run called a
 # workflow of its own repository by path. $1, a jq filter, changes the
-# runs' answer, and $2 the second run's jobs'.
+# runs' answer, and $2 the second run's jobs'. No schedule has run.
 pushed() {
   reset
   printf '200\n{"id": 1, "full_name": "ky1ejs/pr-bar", "default_branch": "main", "description": "SECRETSTEP"}\n' >"$(at "$repo_at")"
@@ -1454,10 +1457,25 @@ pushed() {
       head_branch: "main", head_sha: $sha, head_repository: {full_name: "ky1ejs/pr-bar"},
       repository: {full_name: "ky1ejs/pr-bar"}};
     {total_count: 2, workflow_runs: [run(31; $main; "in_progress"), run(32; $old; "completed")]}' | jq -c "${1:-.}"; } >"$(at "$repo_at/actions/runs")"
+  printf '200\n{"total_count": 0, "workflow_runs": []}\n' >"$(at "$repo_at/actions/runs")-schedule"
   printf '200\n{"jobs": [{"id": 1, "run_id": 31, "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 7"}, {"id": 2, "run_id": 31, "status": "queued", "conclusion": null, "runner_name": null}]}\n' >"$(at "$repo_at/actions/runs/31/jobs")"
   { echo 200; jq -cn --arg ran "$ran" '{jobs: [{id: 3, run_id: 32, status: "completed", conclusion: "success", runner_name: "mac-studio-1-20261219100001"},
     {id: 4, run_id: 32, name: "SECRETSTEP", status: "completed", conclusion: "success", runner_name: $ran}]}' | jq -c "${2:-.}"; } >"$(at "$repo_at/actions/runs/32/jobs")"
   moves "$main_sha" 2026-12-19T09:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+}
+# The same with that second run a scheduled one, which GitHub lists only
+# when asked for schedules. It started 5 hours after the merge that brought
+# main to its commit, and main has moved on since. $1 changes that list,
+# and $2 its run's jobs.
+scheduled() {
+  local runs
+  pushed . "${2:-.}"
+  runs="$(at "$repo_at/actions/runs")"
+  { echo 200; sed 1d "$runs" | jq -c '.workflow_runs |= (.[1:] | map(.event = "schedule" | .created_at = "2026-12-19T14:00:00Z"))' |
+    jq -c "${1:-.}"; } >"$runs-schedule"
+  { echo 200; sed 1d "$runs" | jq -c '.workflow_runs |= .[:1]'; } >"$T/pushes"
+  mv "$T/pushes" "$runs"
+  moves "$main_sha" 2026-12-19T14:00:01Z "$old_sha" 2026-12-19T09:00:00Z
 }
 # main's history, as GitHub lists it: a merge to each commit at each time.
 moves() {
@@ -1489,11 +1507,13 @@ push_answer "the same on main's newest commit" yes
 pushed . '.jobs[1].runner_name = "mac-studio-1-20261219100003"'
 push_answer "a runner no push's job names, as a pull request's is" no
 [ "$(grep -c '/activity' "$T/curl.calls")" = 0 ] || fail "default-push read main's history for a job it never found"
+[ "$(sed -n 's/.*[?&]event=\([a-z_]*\).*/\1/p' "$T/curl.calls" | paste -sd ' ' -)" = "push schedule" ] ||
+  fail "default-push looked for the job in more than pushes and schedules: $(cat "$T/curl.calls")"
 pushed '.workflow_runs = []'
 push_answer "no push at all" no
-for event in pull_request pull_request_target workflow_dispatch schedule workflow_run; do
+for event in pull_request pull_request_target workflow_dispatch workflow_run schedule; do
   pushed '.workflow_runs[1].event = "'"$event"'"'
-  push_answer "a run of event $event" no
+  push_answer "a run of event $event among the pushes" no
 done
 pushed '.workflow_runs[1].head_branch = "feature"'
 push_answer "a push to another branch" no
@@ -1573,7 +1593,69 @@ push_answer "two jobs on one runner's name" no
 pushed . '.jobs[1] |= (.status = "in_progress" | .conclusion = null)'
 push_answer "the job GitHub still shows running" running
 
+# A scheduled run on main is main's own too. GitHub starts one long after
+# the push it runs, so its place in main's history is another: main's
+# newest commit when it was created.
+scheduled
+push_answer "a finished job of a scheduled run on main, since moved on" yes
+calls_were "GET /repos/ky1ejs/pr-bar/installation" "POST /app/installations/9/access_tokens" \
+  "GET /repos/ky1ejs/pr-bar" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?event=push&branch=main&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs/31/jobs?filter=latest&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs?event=schedule&branch=main&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/actions/runs/32/jobs?filter=latest&per_page=100" \
+  "GET /repos/ky1ejs/pr-bar/activity?ref=refs/heads/main&per_page=100"
+pass "default-push: a schedule is asked for only when no push has the job"
+for event in pull_request pull_request_target workflow_dispatch workflow_run push; do
+  scheduled '.workflow_runs[0].event = "'"$event"'"'
+  push_answer "a run of event $event among the schedules" no
+done
+scheduled '.workflow_runs[0].head_branch = "feature"'
+push_answer "a scheduled run on another branch" no
+scheduled '.workflow_runs[0].head_repository.full_name = "someone/pr-bar"'
+push_answer "a scheduled run of a fork's commit" no
+scheduled '.workflow_runs[0].run_attempt = 2'
+push_answer "a re-run of a scheduled run" no
+scheduled '.workflow_runs[0].referenced_workflows[0].ref = "refs/tags/main"'
+push_answer "a scheduled run from a tag named main" no
+scheduled '.workflow_runs[0].referenced_workflows = []'
+unproven "a scheduled run that called no workflow"
+scheduled . '.jobs[1].conclusion = "failure"'
+push_answer "a scheduled job that failed" no
+scheduled . '.jobs[1] |= (.status = "in_progress" | .conclusion = null)'
+push_answer "a scheduled job GitHub still shows running" running
+scheduled
+moves "$main_sha" 2026-12-19T09:00:00Z
+push_answer "a scheduled run on a commit main never moved to" no
+scheduled
+moves "$main_sha" 2026-12-19T13:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+push_answer "a scheduled run on a commit main had gone past" no
+scheduled
+moves "$old_sha" 2026-12-19T14:00:01Z "$main_sha" 2026-12-19T09:00:00Z
+push_answer "a scheduled run from before main moved to its commit" no
+scheduled
+moves "$old_sha" 2026-12-19T14:00:01Z
+push_answer "a scheduled run from before any move of main's listed" no
+scheduled
+moves "$old_sha" 2026-12-19T13:00:00Z "$main_sha" 2026-12-19T13:00:00Z
+push_answer "a scheduled run after two moves in one second, one to its commit" no
+scheduled
+moves "$old_sha" 2026-12-19T13:00:00Z "$main_sha" 2026-12-19T12:00:00Z "$old_sha" 2026-12-19T09:00:00Z
+push_answer "a scheduled run on a commit main went back to" yes
+scheduled
+sed -i 's|refs/heads/main|refs/tags/main|g' "$(at "$repo_at/activity")"
+push_answer "a scheduled run whose commit another ref moved to" no
+
 # What it can't read is a failure, never a yes.
+check="default-push when the schedules can't be read" message="could not read the schedule runs on main of ky1ejs/pr-bar"
+scheduled; printf '500\n{}\n' >"$(at "$repo_at/actions/runs")-schedule"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when the schedules are not a list" message="GitHub's answer for the schedule runs on main of ky1ejs/pr-bar is not a list of them"
+scheduled; printf '200\n{"total_count": 1}\n' >"$(at "$repo_at/actions/runs")-schedule"
+fails_read default-push ky1ejs/pr-bar "$ran"
+check="default-push when a scheduled run's main history is not a list" message="GitHub's answer for the history of main of ky1ejs/pr-bar is not a list of it"
+scheduled; printf '200\n[{"ref": "refs/heads/main", "after": "%s", "timestamp": "then"}]\n' "$old_sha" >"$(at "$repo_at/activity")"
+fails_read default-push ky1ejs/pr-bar "$ran"
 check="default-push with no default branch" message="GitHub gave no default branch for ky1ejs/pr-bar that this can ask about"
 pushed; printf '200\n{"full_name": "ky1ejs/pr-bar"}\n' >"$(at "$repo_at")"
 fails_read default-push ky1ejs/pr-bar "$ran"
@@ -1589,7 +1671,7 @@ fails_read default-push ky1ejs/pr-bar "$ran"
 check="default-push when a run's jobs can't be read" message="could not read the jobs of ky1ejs/pr-bar"
 pushed; printf '500\n{}\n' >"$(at "$repo_at/actions/runs/31/jobs")"
 fails_read default-push ky1ejs/pr-bar "$ran"
-check="default-push when the pushes are not a list" message="GitHub's answer for the pushes to main of ky1ejs/pr-bar is not a list of them"
+check="default-push when the pushes are not a list" message="GitHub's answer for the push runs on main of ky1ejs/pr-bar is not a list of them"
 pushed; printf '200\n{"total_count": 1}\n' >"$(at "$repo_at/actions/runs")"
 fails_read default-push ky1ejs/pr-bar "$ran"
 
@@ -1597,9 +1679,15 @@ fails_read default-push ky1ejs/pr-bar "$ran"
 most="$(sed -n 's/^DEFAULT_PUSH_RUNS=//p' "$here/key-holder")"
 pushed ".workflow_runs = [range(0; $((most + 1))) as \$n | .workflow_runs[0] | .id = 100 + \$n]"
 printf '200\n{"jobs": []}\n' >"$T/answer-GET-jobs"
-check="default-push with $((most + 1)) runs it could be" message="ky1ejs/pr-bar has over $most pushes to main it could be"
+check="default-push with $((most + 1)) runs it could be" message="ky1ejs/pr-bar has over $most runs on main it could be"
 fails_read default-push ky1ejs/pr-bar "$ran"
 [ "$(grep -c '/jobs?' "$T/curl.calls")" = "$most" ] || fail "default-push read the jobs of $(grep -c '/jobs?' "$T/curl.calls") runs, not $most"
+# The pushes and the schedules share that number.
+scheduled ".workflow_runs = [range(0; $most) as \$n | .workflow_runs[0] | .id = 100 + \$n]"
+printf '200\n{"jobs": []}\n' >"$T/answer-GET-jobs"
+check="default-push with one push and $most schedules it could be"
+fails_read default-push ky1ejs/pr-bar "$ran"
+[ "$(grep -c '/jobs?' "$T/curl.calls")" = "$most" ] || fail "default-push read the jobs of $(grep -c '/jobs?' "$T/curl.calls") runs, pushes and schedules, not $most"
 # It starts no call past its time, the token's calls counted, so its time
 # with one call more is inside the runner's limit.
 pushed
@@ -1609,7 +1697,7 @@ check="default-push out of time" message="ran out of time finding the job of run
 fails_read default-push ky1ejs/pr-bar "$ran"
 cp "$tmp/key-holder.whole" "$script"
 [ "$(sed 1,2d "$T/curl.calls")" = "" ] || fail "default-push called GitHub past its time: $(cat "$T/curl.calls")"
-in_default_push="$(sed -n '/^default_push() {$/,/^}$/p' "$here/key-holder")"
+in_default_push="$(sed -n '/^default_push() {$/,/^}$/p; /^check_history() {$/,/^}$/p' "$here/key-holder")"
 if [ "$(grep -c 'timed_read "' <<<"$in_default_push")" != 4 ] || grep -q 'read_call' <<<"$in_default_push"; then
   fail "a call of default_push's is not timed"
 fi

@@ -1768,7 +1768,7 @@ pass "an entry whose caches don't name compilation gets no compile store"
 
 # A public repository's job runs a pull request's code, so it can only read
 # its entry's caches, as a copy, and what it leaves is kept only when the
-# key holder says, from GitHub, that it was a push to the default branch
+# key holder says, from GitHub, that it was the default branch's own
 # (DESIGN.md section 10 and D13). pub_run <what>: one pubapp job, which
 # ended well and left no copy, half-saved file or folder of its own.
 pub_store="$state/store-pubapp"
