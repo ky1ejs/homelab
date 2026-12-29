@@ -95,8 +95,9 @@
   #                      demand; default slots - 1 (DESIGN.md section 7)
   #   public             whether the repository is public; default false. A
   #                      public entry's caches are read-only to its jobs and
-  #                      saved only from a push to its default branch, whose
-  #                      workflow calls another of its own by path
+  #                      saved only from a push to its default branch or a
+  #                      scheduled run on it, whose workflow calls
+  #                      another of its own by path
   #                      (DESIGN.md section 10)
   #   allowPublicRepositories
   #                      Kyle's per-entry permission for a public repository
@@ -173,7 +174,8 @@
       # and this hour is its limit here. testflight.yml's upload (60
       # minutes) signs a build and stays on GitHub's runners.
       maxJobSeconds = 60 * 60;
-      # Filled only by pushes to Pillar's main (DESIGN.md D13).
+      # Filled only by pushes to Pillar's main and scheduled runs on it
+      # (DESIGN.md D13).
       caches = [ "swiftpm" "compilation" ];
       services = null;
     };
