@@ -17,3 +17,12 @@ December 30 at 01:47:07 UTC. This is a compatibility change.
 Remove the override once the monthly pin catches up and passes the same
 macOS tests. Revisit the diagnosis if Desktop still takes the fallback
 after the [live checks](../mac-studio.md#still-to-test-1).
+
+## 2026-12-26. Keep the pin for the first mobile turn
+
+Matching the version alone no longer suffices. The legacy workspace
+selector on a message fails after thread creation succeeds. Build the
+CLI with [the worker patch](../../mac/codex/worker-workspace.patch)
+and retain the matching release helpers. Switching back automatically
+would drop that fix. Return to nixpkgs once the unpatched package passes
+`test-codex` and a new phone chat can run `pwd` with automated review.

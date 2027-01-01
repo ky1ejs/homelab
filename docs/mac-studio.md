@@ -2208,12 +2208,14 @@ launchctl kickstart -k gui/$(id -u)/dev.kylejs.codex-rc
   file, then close with `XcodeCloseWorkspace`. Report missing tools or
   prompts and fall back to repo scripts.
 - [`requirements.toml`](../mac/codex/requirements.toml) holds every chat to one
-  sandbox, `worker`, whatever the phone asks for, "full access" and "read
-  only" included. One gap is left: Codex lets a message in an open chat
-  swap `worker` for its own "read only" or workspace sandbox, by an older
-  field, and those read all of worker's home. Only the app can send that,
-  not the chat itself, and the app offers neither here. A
-  command in it writes the chat's own folder and Codex's temporary one, reads
+  sandbox, `worker`. Codex falls back to it when creating a thread.
+  The phone can also send `sandboxPolicy` with the first message.
+  Stock 0.180.0 rejects that request with “managed requirements do
+  not allow `:workspace`”. The [Studio patch](../mac/codex/worker-workspace.patch)
+  reselects `worker` for an offline workspace request in a `worker`
+  chat. It discards the supplied writable roots. Leave `:workspace`
+  off the allowlist because it can read worker's home.
+  A command in the worker sandbox writes the chat's own folder and Codex's temporary one, reads
   `~/code` and the tools, and has no network. Go's shared build cache is
   closed to it, since a changed entry there would reach every session's
   builds; a chat keeps one in its clone. The rest of worker's home is
@@ -5838,14 +5840,13 @@ monitoring ports only, not on 5900.
   nixpkgs-unstable, so they move with the same flake update. A new Softnet
   changes the CI slots' plists, whose PATH names its store path, so the apply
   drains and restarts them; a new idb restarts nothing.
-- Codex uses the checksum-pinned Apple Silicon release 0.180.0 until
-  the monthly nixpkgs-unstable pin reaches that version or newer.
-  At that point the flake switches back to nixpkgs automatically.
-  The interim pin uses the full `codex-package` archive. The standalone CLI can accept chats
+- Codex builds the patched 0.180.0 CLI from source and takes the matching
+  helpers from the checksum-pinned Apple Silicon release. Allow extra time
+  for the first Rust build. Keep the pin until an unpatched release passes
+  the workspace checks in `test-codex`. The standalone CLI can accept chats
   but lacks `bin/codex-code-mode-host` for tool calls. After an upgrade,
   ask a new remote chat to run `pwd` and check for a command result.
   Restarting the server cannot supply a missing executable.
-  In both cases
   `check-mac.yml` tests the new version against `mac/codex`'s settings on a
   macOS runner. The apply that brings it restarts the server, so a chat in
   the middle of a turn loses that turn. If the heartbeat then says it is not

@@ -225,6 +225,20 @@ for cwd, asked in [(f, r) for f in folders for r in requests]:
         die("asking for %s has %s review, not auto_review" % (asked, got["approvalsReviewer"]))
     if got["approvalPolicy"] != "on-request":
         die("asking for %s gave the approval policy %s" % (asked, got["approvalPolicy"]))
+# The phone can send sandboxPolicy again after thread/start. Exercise
+# both paths without calling a model. A reviewer error on turn/start
+# means the request made it past the legacy sandbox check.
+thread = call("thread/start", {"cwd": folders[0], "sandbox": "workspace-write"})
+tid = thread["thread"]["id"]
+workspace = {"type": "workspaceWrite", "writableRoots": [folders[0]], "networkAccess": False}
+call("thread/settings/update", {"threadId": tid, "sandboxPolicy": workspace})
+current = call("thread/resume", {"threadId": tid})
+if (current.get("activePermissionProfile") or {}).get("id") != "worker":
+    die("legacy workspace request lost worker")
+said = call("turn/start", {"threadId": tid, "sandboxPolicy": workspace, "approvalsReviewer": "user",
+                            "input": [{"type": "text", "text": "hi"}]}, fails=True)
+if "allowed set [AutoReview]" not in said:
+    die("first workspace turn should fail only on reviewer: " + said)
 # With no folder named, the server's own, set in mac/codex/default.nix.
 got = call("thread/start", {})
 if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"] != empty:
@@ -235,6 +249,8 @@ if (got.get("activePermissionProfile") or {}).get("id") != "worker" or got["cwd"
 for asked, rejection in (
         ({"approvalsReviewer": "user"}, "allowed set [AutoReview]"),
         ({"approvalPolicy": "never"}, "allowed set [OnRequest]"),
+        ({"sandboxPolicy": dict(workspace, networkAccess=True)}, "sandboxPolicy exceeds"),
+        ({"sandboxPolicy": {"type": "readOnly"}}, "managed requirements do not allow `:read-only`"),
         ({"sandboxPolicy": {"type": "dangerFullAccess"}}, "managed requirements do not allow `:danger-full-access`")):
     for method, more in (("thread/settings/update", {}), ("turn/start", {"input": [{"type": "text", "text": "hi"}]})):
         said = call(method, dict(asked, threadId=got["thread"]["id"], **more), fails=True)
