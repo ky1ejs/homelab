@@ -26,6 +26,11 @@ env:
   # -> ghcr.io/<owner>/homelab/monitoring
   IMAGE_NAME: ${{ github.repository }}/monitoring
 
+# Read-only by default. A job that needs more, such as build's push to GHCR
+# and its provenance attestation, asks for it in its own permissions.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

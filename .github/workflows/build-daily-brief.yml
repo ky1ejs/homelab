@@ -27,6 +27,11 @@ env:
   # -> ghcr.io/<owner>/homelab/daily-brief
   IMAGE_NAME: ${{ github.repository }}/daily-brief
 
+# Read-only by default. A job that needs more, such as build's push to GHCR
+# and its provenance attestation, asks for it in its own permissions.
+permissions:
+  contents: read
+
 jobs:
   # Same pin and invocation as the other stacks' shellcheck jobs. Reproduce:
   #   cd daily-brief && docker run --rm -v "$PWD:/mnt" -w /mnt \
