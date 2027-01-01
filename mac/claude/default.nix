@@ -196,19 +196,23 @@ let
   # until they are archived. It counts the server's running session
   # processes, the standing session's (serverAgent) among them once it runs:
   # always after a restart, which brings it back, but not on a new
-  # environment until someone opens it. So the app gets 10, or 11 until the
-  # standing session first runs. An idle session costs little; a
+  # environment until someone opens it. So the app gets one fewer, or the
+  # full number until the standing session first runs. An idle session costs
+  # little, about 0.25 GB (8 Claude processes held 2 GB on 2027-01-01); a
   # build with a simulator is about 6 to 10 GB, and the heartbeat reports swap
-  # over 8 GB. mac/diag-mcp/diskscan.py's WORKTREE_REPOS copies these names,
-  # and its tests fail when the two differ.
+  # over 8 GB. Capacity limits sessions, not load: nothing limits how many
+  # build at once.
+  # mac/diag-mcp/diskscan.py's WORKTREE_REPOS copies these names, and its
+  # tests fail when the two differ.
   repos = {
     cut = { repo = "cut-watch/cut"; capacity = 11; };
   };
 
   # The "any repo" server: ~/code/any is not a git repo, so its sessions get
   # their folders from ./any-session through the WorktreeCreate and
-  # WorktreeRemove hooks in ~/code/any/.claude/settings.json.
-  anyServer = { dir = "${code}/any"; capacity = 6; };
+  # WorktreeRemove hooks in ~/code/any/.claude/settings.json. Its capacity was
+  # 6 until 2027-01-01, when idle sessions alone filled it.
+  anyServer = { dir = "${code}/any"; capacity = 17; };
 
   logFile = name: "${home}/Library/Logs/claude-rc-${name}.log";
 

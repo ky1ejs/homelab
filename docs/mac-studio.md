@@ -984,7 +984,13 @@ commands for reaching worker's session over SSH. Cut is the only listed repo.
 | Environment, as the Claude app lists it (the repo's name, or the folder's without a remote) | Folder | Each session from the app gets | At once, standing session included |
 |---|---|---|---|
 | `cut` | `~worker/code/cut` | its own git worktree | 11, the standing session's process once it runs among them |
-| `any` | `~worker/code/any` | an empty folder, to clone into | 6, likewise |
+| `any` | `~worker/code/any` | an empty folder, to clone into | 17, likewise |
+
+An idle session counts until it is archived, so a full server takes new ones
+once old ones are archived in the app. The number limits sessions, not load:
+an idle one holds about 0.25 GB, a build with a simulator 6 to 10 GB, and
+nothing stops many building at once. The [heartbeat](#the-heartbeat) reports
+memory pressure and swap over 8 GB.
 
 Claude Code 2.1.322 serves one folder per server, which is why there are two
 kinds. [Fresh main, and any repo](#fresh-main-and-any-repo) says what each
@@ -2137,7 +2143,7 @@ seconds of exiting.
 | In the app | an environment per repo, and `any` | one host, `mac-studio` |
 | A new chat gets | a git worktree, or an empty folder | an empty folder, `DATE/NAME`, to clone into |
 | A command | runs, once a classifier has passed it | runs in a sandbox with no network, or outside it once a reviewer agent has passed it |
-| At once | 11 on `cut`, 6 on `any` | no limit: Codex has no setting for one |
+| At once | 11 on `cut`, 17 on `any` | no limit: Codex has no setting for one |
 
 **Start a chat without a project.** It then gets its own folder, and clones
 the repo it needs, as an `any` session does. A chat started in a folder that
